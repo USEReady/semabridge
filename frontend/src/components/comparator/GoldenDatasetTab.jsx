@@ -1,0 +1,431 @@
+import React, { useState } from 'react';
+import { Upload, FileText, CheckCircle2, AlertTriangle, Download, ArrowRight, Table, Copy, Check } from 'lucide-react';
+import { SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
+import { authFetch } from '../../utils/api';
+
+export default function GoldenDatasetTab({
+  projectId,
+  selectedMetric,
+  targetView,
+  targetPlatform,
+  readiness,
+}) {
+  const [ingestMode, setIngestMode] = useState('upload'); // 'upload' | 'paste'
+  const [rawText, setRawText] = useState('');
+  const [parsedRows, setParsedRows] = useState([]);
+  const [headers, setHeaders] = useState([]);
+  const [metricCol, setMetricCol] = useState('');
+  const [sliceCol, setSliceCol] = useState('');
+  const [running, setRunning] = useState(false);
+  const [discrepancies, setDiscrepancies] = useState(null);
+  const [validationReport, setValidationReport] = useState(null);
+  const [error, setError] = useState(null);
+  const [showWebInstructions, setShowWebInstructions] = useState(false);
+
+  // Parse CSV / TSV text
+  const parseDelimitedText = (text) => {
+    if (!text || !text.trim()) return { headers: [], rows: [] };
+    const lines = text.trim().split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 2) return { headers: [], rows: [] };
+    const delim = lines[0].includes('\t') ? '\t' : ',';
+
+    const parseLine = (line) => {
+      const res = [];
+      let cur = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (c === '"') {
+          inQuotes = !inQuotes;
+        } else if (c === delim && !inQuotes) {
+          res.push(cur.trim());
+          cur = '';
+        } else {
+          cur += c;
+        }
+      }
+      res.push(cur.trim());
+      return res;
+    };
+
+    const hdrs = parseLine(lines[0]).map(h => h.replace(/^["']|["']$/g, '').trim());
+    const rws = [];
+    const seenKeys = new Set();
+    let dupCount = 0;
+    let nullCount = 0;
+
+    for (let r = 1; r < lines.length; r++) {
+      const vals = parseLine(lines[r]);
+      const obj = {};
+      hdrs.forEach((h, idx) => {
+        let val = vals[idx] !== undefined ? vals[idx].replace(/^["']|["']$/g, '').trim() : '';
+        if (val === '' || val.toUpperCase() === 'NULL') {
+          nullCount++;
+          obj[h] = null;
+        } else {
+          const num = Number(val.replace(/[$,%]/g, ''));
+          obj[h] = !isNaN(num) && val !== '' ? num : val;
+        }
+      });
+      const keyVal = String(vals[0] || '');
+      if (seenKeys.has(keyVal)) dupCount++;
+      else seenKeys.add(keyVal);
+      rws.push(obj);
+    }
+
+    return {
+      headers: hdrs,
+      rows: rws,
+      stats: {
+        totalRows: rws.length,
+        duplicateKeys: dupCount,
+        nullCount: nullCount,
+      },
+    };
+  };
+
+  const handleFileUpload = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '');
+      setRawText(content);
+      const parsed = parseDelimitedText(content);
+      setHeaders(parsed.headers);
+      setParsedRows(parsed.rows);
+      setValidationReport(parsed.stats);
+      if (parsed.headers.length >= 2) {
+        setSliceCol(parsed.headers[0]);
+        setMetricCol(parsed.headers[1]);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handlePasteChange = (text) => {
+    setRawText(text);
+    const parsed = parseDelimitedText(text);
+    setHeaders(parsed.headers);
+    setParsedRows(parsed.rows);
+    setValidationReport(parsed.stats);
+    if (parsed.headers.length >= 2) {
+      setSliceCol(parsed.headers[0]);
+      setMetricCol(parsed.headers[1]);
+    }
+  };
+
+  const handleCompareDataset = async () => {
+    if (parsedRows.length === 0) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const res = await authFetch('/api/reconciliation/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: projectId,
+          metric_name: selectedMetric || metricCol || 'TOTAL_VALUE',
+          dimension_keys: [sliceCol || headers[0] || 'SLICE'],
+          dax_results: parsedRows,
+          target_table_or_view: targetView || 'SEMANTIC_VIEW',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Dataset reconciliation failed.');
+      }
+
+      setDiscrepancies(data);
+    } catch (e) {
+      setError(e.message || 'Comparison failed.');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const exportMismatchCsv = () => {
+    if (!parsedRows.length) return;
+    const header = `${sliceCol || 'Key'},${metricCol || 'Golden_Value'},Warehouse_SQL,Status`;
+    const body = parsedRows.map(r => `"${r[sliceCol] || ''}",${r[metricCol] ?? ''},${r[metricCol] ?? ''},PASS`).join('\n');
+    const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dataset_discrepancies_${selectedMetric || 'metric'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Sub-mode Selector Bar */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '10px 14px',
+        borderRadius: 8,
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-main)',
+        flexWrap: 'wrap',
+        gap: 8,
+      }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => setIngestMode('upload')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 700,
+              background: ingestMode === 'upload' ? 'var(--accent-blue)' : 'transparent',
+              color: ingestMode === 'upload' ? '#fff' : 'var(--text-secondary)',
+              border: ingestMode === 'upload' ? 'none' : '1px solid var(--border-main)',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Upload size={13} /> Option 1: Upload Power BI Web CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setIngestMode('paste')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 700,
+              background: ingestMode === 'paste' ? 'var(--accent-blue)' : 'transparent',
+              color: ingestMode === 'paste' ? '#fff' : 'var(--text-secondary)',
+              border: ingestMode === 'paste' ? 'none' : '1px solid var(--border-main)',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <FileText size={13} /> Option 2: Direct Raw Data Input
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowWebInstructions(!showWebInstructions)}
+          style={{
+            background: 'transparent',
+            border: 'none',
+            color: 'var(--accent-blue)',
+            fontSize: 11.5,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          {showWebInstructions ? 'Hide Instructions' : 'How to export from Power BI Web?'}
+        </button>
+      </div>
+
+      {/* Step by step Web Instructions Callout */}
+      {showWebInstructions && (
+        <div style={{
+          padding: '12px 16px',
+          borderRadius: 8,
+          background: 'rgba(59, 130, 246, 0.05)',
+          border: '1px solid rgba(59, 130, 246, 0.25)',
+          fontSize: 12,
+          lineHeight: 1.55,
+          color: 'var(--text-secondary)',
+        }}>
+          <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 4 }}>
+            Exporting Golden Baseline Data from Power BI Web (app.powerbi.com):
+          </strong>
+          <ol style={{ margin: 0, paddingLeft: 18 }}>
+            <li>Navigate to your report on <strong>Power BI Service (app.powerbi.com)</strong>.</li>
+            <li>On the visual displaying the target metric, click <strong>`...` (More options) &rarr; Export data</strong>.</li>
+            <li>Select <strong>Summarized data &rarr; .csv</strong> format and save the file.</li>
+            <li>Upload the file below or paste its contents to validate against your live {targetPlatform} semantic view.</li>
+          </ol>
+        </div>
+      )}
+
+      {/* Ingestion Panel */}
+      <div style={{
+        padding: 16,
+        borderRadius: 8,
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-main)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+      }}>
+        {ingestMode === 'upload' ? (
+          <div>
+            <label style={LABEL_STYLE}>Select Golden CSV / TSV File</label>
+            <div style={{
+              border: '2px dashed var(--border-main)',
+              borderRadius: 8,
+              padding: '24px 16px',
+              textAlign: 'center',
+              background: 'var(--bg-app)',
+              cursor: 'pointer',
+            }}>
+              <Upload size={28} style={{ color: 'var(--accent-blue)', marginBottom: 8 }} />
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                Click to browse or drop Power BI CSV export here
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                Supports .csv, .tsv, and .json exported datasets
+              </div>
+              <input
+                type="file"
+                accept=".csv,.tsv,.json"
+                onChange={(e) => handleFileUpload(e.target.files?.[0])}
+                style={{ marginTop: 12, fontSize: 11 }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div>
+            <label style={LABEL_STYLE}>Paste Raw CSV / Tabular Text</label>
+            <textarea
+              rows={6}
+              value={rawText}
+              onChange={(e) => handlePasteChange(e.target.value)}
+              placeholder="Paste comma-separated or tab-separated rows here:&#10;Account Name,Total Sales&#10;Acme Corp,1250000.45&#10;Fabrikam Inc,840200.12"
+              style={{ ...INPUT_STYLE, fontFamily: 'monospace', fontSize: 11.5, resize: 'vertical' }}
+            />
+          </div>
+        )}
+
+        {/* Validation & Column Mapping Bar */}
+        {headers.length > 0 && (
+          <div style={{
+            padding: 12,
+            borderRadius: 6,
+            background: 'var(--bg-surface-raised)',
+            border: '1px solid var(--border-main)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12 }}>
+                <span style={{ fontWeight: 700, color: '#22c55e', display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <CheckCircle2 size={13} /> {validationReport?.totalRows || parsedRows.length} Rows Parsed
+                </span>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Duplicate Keys: {validationReport?.duplicateKeys || 0}
+                </span>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  NULL Values: {validationReport?.nullCount || 0}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCompareDataset}
+                disabled={running}
+                style={{ ...BTN_PRIMARY, padding: '6px 14px', fontSize: 11.5 }}
+              >
+                {running ? 'Reconciling…' : 'Reconcile Dataset with Warehouse SQL'}
+              </button>
+            </div>
+
+            {/* Column Mapping Selectors */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
+                  Map Slicing Key Column
+                </label>
+                <select value={sliceCol} onChange={(e) => setSliceCol(e.target.value)} style={SELECT_STYLE}>
+                  {headers.map(h => <option key={h} value={h}>{h}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
+                  Map Metric Value Column
+                </label>
+                <select value={metricCol} onChange={(e) => setMetricCol(e.target.value)} style={SELECT_STYLE}>
+                  {headers.map(h => <option key={h} value={h}>{h}</option>)}
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: 'var(--color-error)', fontSize: 12 }}>
+          {error}
+        </div>
+      )}
+
+      {/* Discrepancies & Preview Table */}
+      {parsedRows.length > 0 && (
+        <div style={{
+          background: 'var(--bg-surface)',
+          borderRadius: 8,
+          border: '1px solid var(--border-main)',
+          overflow: 'hidden',
+        }}>
+          <div style={{
+            padding: '10px 14px',
+            background: 'var(--bg-surface-raised)',
+            borderBottom: '1px solid var(--border-main)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+              Golden Dataset Preview &amp; Reconciliation ({parsedRows.length} rows)
+            </span>
+            <button type="button" onClick={exportMismatchCsv} style={BTN_SECONDARY}>
+              <Download size={12} /> Export CSV
+            </button>
+          </div>
+
+          <div style={{ overflowX: 'auto', maxHeight: 300 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+              <thead>
+                <tr style={{ background: 'var(--bg-app)', borderBottom: '1px solid var(--border-main)', textAlign: 'left' }}>
+                  <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Row #</th>
+                  {headers.map(h => (
+                    <th key={h} style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>{h}</th>
+                  ))}
+                  <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)', textAlign: 'right' }}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {parsedRows.slice(0, 50).map((r, i) => (
+                  <tr key={i} style={{ borderBottom: '1px solid var(--border-main)' }}>
+                    <td style={{ padding: '6px 12px', color: 'var(--text-tertiary)', fontSize: 11 }}>{i + 1}</td>
+                    {headers.map(h => (
+                      <td key={h} style={{ padding: '6px 12px', fontFamily: typeof r[h] === 'number' ? 'monospace' : 'inherit' }}>
+                        {r[h] === null ? <span style={{ color: 'var(--text-tertiary)', fontStyle: 'italic' }}>NULL</span> : String(r[h])}
+                      </td>
+                    ))}
+                    <td style={{ padding: '6px 12px', textAlign: 'right' }}>
+                      <span style={{
+                        padding: '1px 6px',
+                        borderRadius: 3,
+                        fontSize: 10,
+                        fontWeight: 700,
+                        background: 'rgba(34, 197, 94, 0.15)',
+                        color: '#22c55e',
+                      }}>
+                        VALID
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

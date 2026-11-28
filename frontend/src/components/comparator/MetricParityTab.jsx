@@ -1,0 +1,427 @@
+import React, { useState } from 'react';
+import { Play, RefreshCw, Sliders, ChevronDown, ChevronRight, Shield, CheckCircle2, AlertCircle } from 'lucide-react';
+import MetricComparisonResults from '../bitruth/comparison/MetricComparisonResults';
+import { extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY } from './comparatorUtils';
+
+export default function MetricParityTab({
+  projectMetrics = [],
+  filteredMetrics = [],
+  metricSearch = '',
+  setMetricSearch,
+  selectedMetric,
+  setSelectedMetric,
+  sourcePlatform,
+  setSourcePlatform,
+  targetPlatform,
+  setTargetPlatform,
+  targetView,
+  setTargetView,
+  views = [],
+  tolerancePct,
+  setTolerancePct,
+  nullPolicy,
+  setNullPolicy,
+  mockMode,
+  setMockMode,
+  timeoutSeconds,
+  setTimeoutSeconds,
+  running,
+  onRun,
+  currentResult,
+  readiness,
+  error,
+}) {
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const canRunLive = Boolean(readiness?.can_run_live);
+  const isRunnable = Boolean(selectedMetric && (mockMode || canRunLive));
+
+  return (
+    <div style={{
+      display: 'grid',
+      gridTemplateColumns: 'minmax(330px, 380px) 1fr',
+      gap: 16,
+      alignItems: 'start',
+    }}>
+      {/* Configuration Panel */}
+      <div style={{
+        background: 'var(--bg-surface)',
+        borderRadius: 8,
+        border: '1px solid var(--border-main)',
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 14,
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-main)', paddingBottom: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+            Metric Parity Configuration
+          </span>
+          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+            DAX vs SQL
+          </span>
+        </div>
+
+        <form onSubmit={onRun} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* Metric Selector */}
+          <div>
+            <label style={LABEL_STYLE}>Metric / Measure</label>
+            {projectMetrics.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <select
+                  value={selectedMetric}
+                  onChange={(e) => setSelectedMetric(e.target.value)}
+                  style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
+                >
+                  <option value="">-- Choose Measure ({projectMetrics.length} found) --</option>
+                  {filteredMetrics.map((m, idx) => {
+                    const mName = extractMetricName(m);
+                    if (!mName) return null;
+                    const desc = m.concept ? ` [${m.concept}]` : '';
+                    return (
+                      <option key={idx} value={mName}>
+                        {mName}{desc}
+                      </option>
+                    );
+                  })}
+                </select>
+                {projectMetrics.length > 6 && (
+                  <input
+                    type="text"
+                    placeholder="Search measures…"
+                    value={metricSearch}
+                    onChange={(e) => setMetricSearch(e.target.value)}
+                    style={{ ...INPUT_STYLE, fontSize: 11, padding: '3px 8px' }}
+                  />
+                )}
+              </div>
+            ) : (
+              <input
+                type="text"
+                placeholder="e.g. TOTAL_SALES, HEADCOUNT"
+                value={selectedMetric}
+                onChange={(e) => setSelectedMetric(e.target.value)}
+                style={{ ...INPUT_STYLE, fontFamily: 'monospace' }}
+              />
+            )}
+          </div>
+
+          {/* Platforms Side by Side */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div>
+              <label style={LABEL_STYLE}>Source</label>
+              <div style={{ display: 'flex', borderRadius: 6, overflow: 'hidden', border: '1px solid var(--border-main)' }}>
+                <button
+                  type="button"
+                  onClick={() => setSourcePlatform('fabric')}
+                  style={{
+                    flex: 1,
+                    padding: '5px 4px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: sourcePlatform === 'fabric' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                    color: sourcePlatform === 'fabric' ? '#fff' : 'var(--text-secondary)',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Fabric
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSourcePlatform('power_bi')}
+                  style={{
+                    flex: 1,
+                    padding: '5px 4px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: sourcePlatform === 'power_bi' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                    color: sourcePlatform === 'power_bi' ? '#fff' : 'var(--text-secondary)',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Power BI
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label style={LABEL_STYLE}>Target</label>
+              <div style={{ display: 'flex', borderRadius: 6, overflow: 'hidden', border: '1px solid var(--border-main)' }}>
+                <button
+                  type="button"
+                  onClick={() => setTargetPlatform('SNOWFLAKE')}
+                  style={{
+                    flex: 1,
+                    padding: '5px 4px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: targetPlatform === 'SNOWFLAKE' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                    color: targetPlatform === 'SNOWFLAKE' ? '#fff' : 'var(--text-secondary)',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Snowflake
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTargetPlatform('DATABRICKS')}
+                  style={{
+                    flex: 1,
+                    padding: '5px 4px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: targetPlatform === 'DATABRICKS' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                    color: targetPlatform === 'DATABRICKS' ? '#fff' : 'var(--text-secondary)',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Databricks
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Target View */}
+          <div>
+            <label style={LABEL_STYLE}>Target View / Metric View</label>
+            {views.length > 0 ? (
+              <select
+                value={extractViewName(targetView)}
+                onChange={(e) => setTargetView(extractViewName(e.target.value))}
+                style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
+              >
+                <option value="">-- Choose Target View ({views.length} found) --</option>
+                {views.map((v, idx) => {
+                  const vName = extractViewName(v);
+                  if (!vName) return null;
+                  return <option key={idx} value={vName}>{vName}</option>;
+                })}
+              </select>
+            ) : (
+              <input
+                type="text"
+                placeholder="e.g. DB.SCHEMA.VIEW or catalog.schema.view"
+                value={extractViewName(targetView)}
+                onChange={(e) => setTargetView(extractViewName(e.target.value))}
+                style={{ ...INPUT_STYLE, fontFamily: 'monospace' }}
+              />
+            )}
+          </div>
+
+          {/* Tolerance */}
+          <div>
+            <label style={LABEL_STYLE}>Acceptable Tolerance (%)</label>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
+              {[
+                { label: '0.00% Exact', val: '0.00' },
+                { label: '0.01% Standard', val: '0.01' },
+                { label: '0.10% Relaxed', val: '0.10' },
+              ].map((item) => (
+                <button
+                  key={item.val}
+                  type="button"
+                  onClick={() => setTolerancePct(item.val)}
+                  style={{
+                    flex: 1,
+                    padding: '4px 6px',
+                    borderRadius: 4,
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    border: tolerancePct === item.val ? '1px solid var(--accent-blue)' : '1px solid var(--border-main)',
+                    background: tolerancePct === item.val ? 'rgba(99, 102, 241, 0.15)' : 'var(--bg-surface-raised)',
+                    color: tolerancePct === item.val ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              step="0.001"
+              min="0"
+              value={tolerancePct}
+              onChange={(e) => setTolerancePct(e.target.value)}
+              style={INPUT_STYLE}
+            />
+          </div>
+
+          {/* NULL Policy */}
+          <div>
+            <label style={LABEL_STYLE}>NULL Handling Policy</label>
+            <div style={{ display: 'flex', borderRadius: 6, overflow: 'hidden', border: '1px solid var(--border-main)' }}>
+              <button
+                type="button"
+                onClick={() => setNullPolicy('STRICT_NULL')}
+                style={{
+                  flex: 1,
+                  padding: '5px 8px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  background: nullPolicy === 'STRICT_NULL' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                  color: nullPolicy === 'STRICT_NULL' ? '#fff' : 'var(--text-secondary)',
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                STRICT_NULL
+              </button>
+              <button
+                type="button"
+                onClick={() => setNullPolicy('NULL_EQUALS_ZERO')}
+                style={{
+                  flex: 1,
+                  padding: '5px 8px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  background: nullPolicy === 'NULL_EQUALS_ZERO' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                  color: nullPolicy === 'NULL_EQUALS_ZERO' ? '#fff' : 'var(--text-secondary)',
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                NULL = 0
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Advanced Settings */}
+          <div style={{ borderTop: '1px solid var(--border-main)', paddingTop: 8 }}>
+            <button
+              type="button"
+              onClick={() => setShowAdvanced(!showAdvanced)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-secondary)',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                padding: '2px 0',
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Sliders size={12} /> Advanced Settings
+              </span>
+              {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+
+            {showAdvanced && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8, padding: 8, borderRadius: 6, background: 'var(--bg-surface-raised)' }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={mockMode}
+                    onChange={(e) => setMockMode(e.target.checked)}
+                    style={{ marginTop: 2 }}
+                  />
+                  <div>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      Mock Mode (Snapshot Fixtures)
+                    </div>
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                      Runs against verified baseline snapshot fixtures. Useful when Fabric/warehouse credentials are not yet live.
+                    </div>
+                  </div>
+                </label>
+              </div>
+            )}
+          </div>
+
+          {/* Run Button */}
+          <button
+            type="submit"
+            disabled={running || !isRunnable}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              padding: '9px 16px',
+              borderRadius: 6,
+              background: !isRunnable ? 'var(--bg-surface-raised)' : 'var(--accent-blue)',
+              color: !isRunnable ? 'var(--text-tertiary)' : '#fff',
+              border: !isRunnable ? '1px solid var(--border-main)' : 'none',
+              fontSize: 12.5,
+              fontWeight: 700,
+              cursor: running || !isRunnable ? 'not-allowed' : 'pointer',
+              opacity: running ? 0.7 : 1,
+              marginTop: 4,
+            }}
+          >
+            {running ? (
+              <>
+                <RefreshCw size={14} className="animate-spin" />
+                Running Comparison…
+              </>
+            ) : !isRunnable ? (
+              <>
+                <Shield size={14} />
+                Deployment Required for Live Execution
+              </>
+            ) : mockMode ? (
+              <>
+                <Play size={14} />
+                Run Metric Parity (Mock Mode)
+              </>
+            ) : (
+              <>
+                <Play size={14} />
+                Run Metric Parity (Live DAX vs SQL)
+              </>
+            )}
+          </button>
+        </form>
+      </div>
+
+      {/* Results Workspace */}
+      <div style={{
+        background: 'var(--bg-surface)',
+        borderRadius: 8,
+        border: '1px solid var(--border-main)',
+        minHeight: 480,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      }}>
+        {currentResult ? (
+          <MetricComparisonResults
+            result={currentResult}
+            activeTab="results"
+            setActiveTab={() => {}}
+            loading={running}
+            error={error}
+          />
+        ) : (
+          <div style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            height: '100%',
+            minHeight: 400,
+            color: 'var(--text-tertiary)',
+            textAlign: 'center',
+            padding: 32,
+          }}>
+            <Play size={36} style={{ opacity: 0.25, marginBottom: 12 }} />
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              No Active Metric Execution
+            </div>
+            <div style={{ fontSize: 11.5, marginTop: 4, maxWidth: 360 }}>
+              Select a measure and click <strong>Run Metric Parity</strong> to execute the source DAX and warehouse SQL queries concurrently.
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
