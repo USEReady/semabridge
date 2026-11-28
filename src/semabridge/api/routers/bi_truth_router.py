@@ -527,17 +527,23 @@ def get_metric_comparison_metrics(
     """Retrieve available metrics using semantic model metadata for the project."""
     from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
     data = get_project_reconciliation_metrics(project_id=project_id, view=view)
+    target_view = data.get("view") or data.get("semantic_view") or ""
+    if not target_view and data.get("metrics"):
+        target_view = data["metrics"][0].get("target_table_or_view") or ""
+    if isinstance(target_view, dict):
+        target_view = target_view.get("semantic_view") or target_view.get("view") or target_view.get("name") or ""
     return {
         "project_id": project_id,
         "count": len(data.get("metrics", [])),
         "metrics": data.get("metrics", []),
-        "target_view": data.get("target_view") or data.get("view_name") or "",
+        "target_view": str(target_view or ""),
     }
 
 
 @router.post("/metric-comparison/run", response_model=Dict[str, Any])
 async def run_metric_comparison_endpoint(
     req: RunMetricComparisonRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Run real-time source DAX vs target warehouse SQL comparison."""
@@ -549,6 +555,13 @@ async def run_metric_comparison_endpoint(
     tol = req.tolerance_pct if req.tolerance_pct is not None else req.tolerance_percentage
     is_mock = req.mock_mode or (bool(req.execution_mode) and str(req.execution_mode).upper() == "MOCK")
 
+    user_id = None
+    try:
+        from semabridge.api.auth import require_request_user_id
+        user_id = require_request_user_id(request)
+    except Exception:
+        pass
+
     svc = MetricComparisonService(db_session=db)
     try:
         res = await svc.run_comparison_async(
@@ -557,14 +570,15 @@ async def run_metric_comparison_endpoint(
             source_platform=req.source_platform,
             target_platform=req.target_platform,
             target_view=tgt_view,
-            source_config=req.source_config,
-            target_config=req.target_config,
+            source_config=req.source_config or {},
+            target_config=req.target_config or {},
             slice_filters=req.slice_filters,
             tolerance_pct=tol,
             floor=req.floor,
-            null_policy=req.null_policy,
+            null_policy=req.null_policy or "STRICT_NULL",
             mock_mode=is_mock,
-            timeout_seconds=req.timeout_seconds,
+            timeout_seconds=req.timeout_seconds or 60,
+            owner_id=user_id,
         )
         return res
     except Exception as exc:

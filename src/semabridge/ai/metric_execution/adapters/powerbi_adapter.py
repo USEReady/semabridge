@@ -47,8 +47,8 @@ class PowerBISourceAdapter(SourceAdapter):
         t0 = time.perf_counter()
         query_text = build_dax_query(metric_name, slice_filters)
 
-        # If desktop specified or port given, or if no dataset_id is present, attempt local desktop
-        if self.backend == "pbi_desktop" or self.port or not self.dataset_id:
+        # ONLY execute against local Power BI Desktop if explicitly requested (backend="pbi_desktop" or port provided)
+        if self.backend == "pbi_desktop" or self.port:
             try:
                 cols, rows, meta = _execute_pbi_desktop(query_text, port=self.port)
                 val = extract_single_value(rows, metric_name)
@@ -63,18 +63,16 @@ class PowerBISourceAdapter(SourceAdapter):
                     metadata={"backend": "pbi_desktop", **meta},
                 )
             except Exception as desktop_err:
-                # If explicit desktop requested, fail with desktop reason
-                if self.backend == "pbi_desktop" or not self.dataset_id:
-                    return SourceResult(
-                        success=False,
-                        platform=self.platform,
-                        query_text=query_text,
-                        execution_ms=(time.perf_counter() - t0) * 1000,
-                        error=f"Power BI Desktop error: {str(desktop_err)}",
-                        metadata={"backend": "pbi_desktop"},
-                    )
+                return SourceResult(
+                    success=False,
+                    platform=self.platform,
+                    query_text=query_text,
+                    execution_ms=(time.perf_counter() - t0) * 1000,
+                    error=f"Power BI Desktop error: {str(desktop_err)}",
+                    metadata={"backend": "pbi_desktop"},
+                )
 
-        # Fallback or explicit REST API backend
+        # Deployed execution via Power BI / Fabric REST API
         return self._execute_rest_api(query_text, metric_name, t0, timeout_seconds)
 
     def _execute_rest_api(
@@ -89,7 +87,7 @@ class PowerBISourceAdapter(SourceAdapter):
                 success=False,
                 platform=self.platform,
                 query_text=query,
-                error="Power BI dataset_id is required for REST API execution.",
+                error="No deployed Power BI/Fabric semantic model endpoint (dataset_id / XMLA endpoint) is configured for this model. Please configure your deployed workspace and dataset ID in Settings or Project Configuration.",
                 execution_ms=(time.perf_counter() - t0) * 1000,
             )
 

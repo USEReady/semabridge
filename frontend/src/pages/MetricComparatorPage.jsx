@@ -49,16 +49,19 @@ function extractViewName(v) {
   if (!v) return '';
   if (typeof v === 'string') {
     const trimmed = v.trim();
-    return trimmed === '[object Object]' ? '' : trimmed;
+    return (trimmed === '[object Object]' || trimmed === 'undefined' || trimmed === 'null') ? '' : trimmed;
   }
   if (typeof v === 'object' && v !== null) {
-    const candidate = v.semantic_view || v.view || v.view_name || v.name || v.target_view;
+    const candidate = v.semantic_view || v.view || v.view_name || v.name || v.target_view || v.target_table_or_view;
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
-      return trimmed === '[object Object]' ? '' : trimmed;
+      return (trimmed === '[object Object]' || trimmed === 'undefined' || trimmed === 'null') ? '' : trimmed;
     }
     if (typeof candidate === 'object' && candidate !== null) {
       return extractViewName(candidate);
+    }
+    if (v.database && v.schema && (v.view || v.table)) {
+      return `${v.database}.${v.schema}.${v.view || v.table}`;
     }
   }
   return '';
@@ -230,7 +233,7 @@ export default function MetricComparatorPage() {
     }
   }, [config]);
 
-  // Auto-select view when loaded (prioritizing selectedView or first deployed view)
+  // Auto-select view when loaded (prioritizing selectedView, metric's target view, or first deployed view)
   useEffect(() => {
     if (selectedView && (!targetView || targetView === '[object Object]')) {
       const clean = extractViewName(selectedView);
@@ -240,6 +243,20 @@ export default function MetricComparatorPage() {
       if (firstView) setTargetView(firstView);
     }
   }, [selectedView, views, targetView]);
+
+  // Auto-sync targetView from metric metadata if targetView is empty
+  useEffect(() => {
+    if (!selectedMetric || !projectMetrics || projectMetrics.length === 0) return;
+    const mObj = projectMetrics.find(
+      (m) => (m.name || m.logical_name) === selectedMetric
+    );
+    if (mObj) {
+      const autoV = extractViewName(mObj.target_table_or_view || mObj.semantic_view);
+      if (autoV && (!targetView || targetView === '[object Object]')) {
+        setTargetView(autoV);
+      }
+    }
+  }, [selectedMetric, projectMetrics, targetView]);
 
   // Filtered metrics list for selection
   const filteredMetrics = useMemo(() => {
@@ -644,7 +661,7 @@ export default function MetricComparatorPage() {
               {views.length > 0 ? (
                 <select
                   value={extractViewName(targetView)}
-                  onChange={(e) => setTargetView(e.target.value)}
+                  onChange={(e) => setTargetView(extractViewName(e.target.value))}
                   style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
                 >
                   <option value="">-- Choose Target View ({views.length} found) --</option>
@@ -663,7 +680,7 @@ export default function MetricComparatorPage() {
                   type="text"
                   placeholder="e.g. DB.SCHEMA.VIEW or catalog.schema.metric_view"
                   value={extractViewName(targetView)}
-                  onChange={(e) => setTargetView(e.target.value)}
+                  onChange={(e) => setTargetView(extractViewName(e.target.value))}
                   style={{ ...INPUT_STYLE, fontFamily: 'monospace' }}
                 />
               )}

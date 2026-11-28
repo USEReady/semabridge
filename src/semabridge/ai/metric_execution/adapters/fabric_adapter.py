@@ -61,7 +61,7 @@ class FabricSourceAdapter(SourceAdapter):
                 success=False,
                 platform=self.platform,
                 query_text=query,
-                error="Fabric dataset_id is required.",
+                error="No deployed Fabric semantic model endpoint (dataset_id / XMLA endpoint) is configured for this model. Please configure your deployed workspace and dataset ID in Settings or Project Configuration.",
                 execution_ms=(time.perf_counter() - t0) * 1000,
             )
 

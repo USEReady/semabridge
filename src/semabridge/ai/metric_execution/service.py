@@ -68,46 +68,139 @@ class MetricComparisonService:
 
     def _execute_target(
         self,
+        project_id: str,
         target_platform: str,
         target_view: str,
         metric_name: str,
         target_config: Dict[str, Any],
         slice_filters: Optional[Dict[str, Any]] = None,
         timeout_seconds: int = 60,
+        owner_id: Optional[str] = None,
+        sql_expression: Optional[str] = None,
+        mock_mode: bool = False,
     ) -> Dict[str, Any]:
         """Execute target query against Snowflake or Databricks."""
         t0 = time.perf_counter()
-        builder = get_target_sql_builder(target_platform)
+        norm_platform = str(target_platform or "").upper().strip()
+        builder = get_target_sql_builder(norm_platform)
         query = builder.build_metric_query(target_view, metric_name, slice_filters)
 
+        # Handle Mock Mode fallback using baseline snapshot fixtures
+        if mock_mode:
+            from semabridge.ai.metric_execution.adapters.mock_source_adapter import MockSourceAdapter
+            mock_src = MockSourceAdapter({"project_id": project_id})
+            mock_res = mock_src.execute_metric(metric_name, slice_filters)
+            if mock_res.success:
+                return {
+                    "success": True,
+                    "platform": norm_platform,
+                    "query_text": query,
+                    "raw_value": mock_res.raw_value,
+                    "columns": mock_res.columns,
+                    "rows": mock_res.rows,
+                    "execution_ms": mock_res.execution_ms,
+                    "error": None,
+                }
+
+        # Resolve warehouse configuration from SemaBridge settings / accounts
+        resolved_tgt_cfg = dict(target_config or {})
         try:
-            executor = get_executor(target_platform, target_config)
-            # Use execute_query from TruthExecutor
-            cols, rows = executor.execute_query(query, timeout_seconds=timeout_seconds)
-            duration_ms = (time.perf_counter() - t0) * 1000
+            from semabridge.ai.project_connection import resolve_project_warehouse_config
+            wh_cfg = resolve_project_warehouse_config(project_id, norm_platform, owner_id=owner_id)
+        except Exception as exc:
+            logger.warning("Error resolving warehouse config for %s: %s", norm_platform, exc)
+            wh_cfg = None
 
-            raw_val = None
-            if rows:
-                first_row = rows[0]
-                if isinstance(first_row, dict):
-                    raw_val = next(iter(first_row.values())) if first_row else None
-                elif isinstance(first_row, (list, tuple)):
-                    raw_val = first_row[0] if len(first_row) > 0 else None
-
+        if wh_cfg is None and not resolved_tgt_cfg:
             return {
-                "success": True,
-                "platform": target_platform,
+                "success": False,
+                "platform": norm_platform,
                 "query_text": query,
-                "raw_value": raw_val,
-                "columns": cols,
-                "rows": rows,
-                "execution_ms": duration_ms,
-                "error": None,
+                "raw_value": None,
+                "columns": [],
+                "rows": [],
+                "execution_ms": (time.perf_counter() - t0) * 1000,
+                "error": f"No {norm_platform} warehouse connection configured for project '{project_id}'. Please configure warehouse credentials in Settings.",
             }
+
+        # Initialize TruthExecutor
+        try:
+            if norm_platform == "SNOWFLAKE":
+                from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+                executor = SnowflakeTruthExecutor(project_id, wh_cfg or resolved_tgt_cfg)
+            elif norm_platform == "DATABRICKS":
+                from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+                executor = DatabricksTruthExecutor(project_id, wh_cfg or resolved_tgt_cfg)
+            else:
+                return {
+                    "success": False,
+                    "platform": norm_platform,
+                    "query_text": query,
+                    "raw_value": None,
+                    "columns": [],
+                    "rows": [],
+                    "execution_ms": (time.perf_counter() - t0) * 1000,
+                    "error": f"Unsupported target warehouse platform: '{norm_platform}'",
+                }
         except Exception as exc:
             return {
                 "success": False,
-                "platform": target_platform,
+                "platform": norm_platform,
+                "query_text": query,
+                "raw_value": None,
+                "columns": [],
+                "rows": [],
+                "execution_ms": (time.perf_counter() - t0) * 1000,
+                "error": f"Failed to initialize executor for {norm_platform}: {str(exc)}",
+            }
+
+        try:
+            with executor:
+                qres = executor.execute(query, timeout=timeout_seconds)
+
+                # Fallback to direct SQL expression query if SEMANTIC_VIEW table function failed
+                if qres.error and "SEMANTIC_VIEW" in query and sql_expression:
+                    fallback_query = f"SELECT {sql_expression} AS {builder.quote_identifier(metric_name)} FROM {builder.quote_identifier(target_view)};"
+                    logger.info("SEMANTIC_VIEW query failed; attempting fallback SQL expression: %s", fallback_query)
+                    qres_fb = executor.execute(fallback_query, timeout=timeout_seconds)
+                    if not qres_fb.error:
+                        qres = qres_fb
+                        query = fallback_query
+
+                if qres.error:
+                    return {
+                        "success": False,
+                        "platform": norm_platform,
+                        "query_text": query,
+                        "raw_value": None,
+                        "columns": qres.columns,
+                        "rows": qres.rows,
+                        "execution_ms": (time.perf_counter() - t0) * 1000,
+                        "error": qres.error,
+                    }
+
+                raw_val = None
+                if qres.rows:
+                    first_row = qres.rows[0]
+                    if isinstance(first_row, dict):
+                        raw_val = next(iter(first_row.values())) if first_row else None
+                    elif isinstance(first_row, (list, tuple)):
+                        raw_val = first_row[0] if len(first_row) > 0 else None
+
+                return {
+                    "success": True,
+                    "platform": norm_platform,
+                    "query_text": query,
+                    "raw_value": raw_val,
+                    "columns": qres.columns,
+                    "rows": qres.rows,
+                    "execution_ms": (time.perf_counter() - t0) * 1000,
+                    "error": None,
+                }
+        except Exception as exc:
+            return {
+                "success": False,
+                "platform": norm_platform,
                 "query_text": query,
                 "raw_value": None,
                 "columns": [],
@@ -131,18 +224,100 @@ class MetricComparisonService:
         null_policy: str = "STRICT_NULL",
         mock_mode: bool = False,
         timeout_seconds: int = 60,
+        owner_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute source and target queries concurrently and compute comparison."""
         loop = asyncio.get_running_loop()
+
+        # Resolve canonical project ID
+        canonical_pid = project_id
+        try:
+            from semabridge.api.services.project_shared import resolve_canonical_project_id
+            c = resolve_canonical_project_id(project_id)
+            if c:
+                canonical_pid = c
+        except Exception:
+            pass
+
+        from semabridge.ai.project_connection import _project_meta
+        meta = _project_meta(canonical_pid) if canonical_pid else {}
+
+        # Resolve metric's sql_expression and target_view from project reconciliation metrics
+        sql_expr = None
+        clean_target_view = str(target_view or "").strip()
+        if clean_target_view == "[object Object]":
+            clean_target_view = ""
+
+        try:
+            from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
+            p_metrics_data = get_project_reconciliation_metrics(canonical_pid)
+            if not clean_target_view:
+                clean_target_view = str(p_metrics_data.get("view") or p_metrics_data.get("semantic_view") or "").strip()
+            for m in p_metrics_data.get("metrics", []):
+                if (m.get("name") or m.get("logical_name")) == metric_name:
+                    sql_expr = m.get("sql_expression")
+                    if not clean_target_view:
+                        clean_target_view = str(m.get("target_table_or_view") or "").strip()
+                    break
+        except Exception as exc:
+            logger.debug("Could not resolve metric sql_expression from ontology: %s", exc)
+
+        if not clean_target_view and meta:
+            tgt = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+            if isinstance(tgt, dict) and tgt.get("database") and tgt.get("schema") and tgt.get("view"):
+                clean_target_view = f"{tgt['database']}.{tgt['schema']}.{tgt['view']}"
 
         # 1. Resolve tolerance (metric-level wins > project-level > default)
         effective_tol = self.resolve_tolerance(project_id, metric_name, tolerance_pct)
         effective_floor = floor if floor is not None else DEFAULT_FLOOR
 
-        # 2. Get source adapter
-        src_adapter = get_source_adapter(source_platform, source_config, mock_mode=mock_mode)
+        # 2. Merge and auto-resolve source_config from project metadata + settings.fabric
+        resolved_src_cfg = dict(source_config or {})
+        proj_src_cfg = meta.get("source_config") or {}
+        if isinstance(proj_src_cfg, dict):
+            for k, v in proj_src_cfg.items():
+                if k not in resolved_src_cfg or not resolved_src_cfg[k]:
+                    resolved_src_cfg[k] = v
 
-        # 3. Concurrently execute source DAX and target SQL
+        if not resolved_src_cfg.get("workspace_id"):
+            resolved_src_cfg["workspace_id"] = (
+                meta.get("workspace_id")
+                or (proj_src_cfg.get("workspace_id") if isinstance(proj_src_cfg, dict) else None)
+            )
+        if not resolved_src_cfg.get("dataset_id"):
+            resolved_src_cfg["dataset_id"] = (
+                meta.get("dataset_id")
+                or (proj_src_cfg.get("dataset_id") if isinstance(proj_src_cfg, dict) else None)
+                or meta.get("model_id")
+                or meta.get("source_model_id")
+            )
+
+        try:
+            from semabridge.core.settings import get_settings
+            app_settings = get_settings()
+            fab = getattr(app_settings, "fabric", None)
+            if fab:
+                if not resolved_src_cfg.get("workspace_id"):
+                    resolved_src_cfg["workspace_id"] = fab.workspace_id or fab.default_workspace_id
+                if not resolved_src_cfg.get("tenant_id") and fab.tenant_id:
+                    resolved_src_cfg["tenant_id"] = fab.tenant_id
+                if not resolved_src_cfg.get("client_id") and fab.client_id:
+                    resolved_src_cfg["client_id"] = fab.client_id
+                if not resolved_src_cfg.get("client_secret") and fab.client_secret:
+                    resolved_src_cfg["client_secret"] = (
+                        fab.client_secret.get_secret_value()
+                        if hasattr(fab.client_secret, "get_secret_value")
+                        else str(fab.client_secret)
+                    )
+        except Exception as exc:
+            logger.debug("Could not resolve Fabric settings for comparator: %s", exc)
+
+        resolved_src_cfg["project_id"] = canonical_pid or project_id
+
+        # 3. Get source adapter
+        src_adapter = get_source_adapter(source_platform, resolved_src_cfg, mock_mode=mock_mode)
+
+        # 4. Concurrently execute source DAX and target SQL
         def run_source():
             return src_adapter.execute_metric(
                 metric_name=metric_name,
@@ -152,12 +327,16 @@ class MetricComparisonService:
 
         def run_target():
             return self._execute_target(
+                project_id=canonical_pid or project_id,
                 target_platform=target_platform,
-                target_view=target_view,
+                target_view=clean_target_view,
                 metric_name=metric_name,
                 target_config=target_config,
                 slice_filters=slice_filters,
                 timeout_seconds=timeout_seconds,
+                owner_id=owner_id,
+                sql_expression=sql_expr,
+                mock_mode=mock_mode,
             )
 
         src_future = loop.run_in_executor(_EXECUTOR_POOL, run_source)
@@ -206,7 +385,7 @@ class MetricComparisonService:
             },
             "target": {
                 "platform": target_platform,
-                "view": target_view,
+                "view": clean_target_view,
                 "query": tgt_res["query_text"],
                 "raw_value": str(tgt_res["raw_value"]) if tgt_res["raw_value"] is not None else None,
                 "normalized_value": str(norm_tgt) if norm_tgt is not None else None,
@@ -234,7 +413,7 @@ class MetricComparisonService:
                     metric_name=metric_name,
                     source_platform=src_res.platform,
                     target_platform=target_platform,
-                    target_view=target_view,
+                    target_view=clean_target_view,
                     execution_mode="MOCK" if mock_mode else "LIVE",
                     source_query=src_res.query_text,
                     target_query=tgt_res["query_text"],
