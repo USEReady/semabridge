@@ -1381,12 +1381,30 @@ def get_project_reconciliation_metrics(
     if not metrics_list and canonical_pid:
         metrics_list = _build_metrics_from_project_snapshots_or_view(canonical_pid, dep_info)
 
+    all_dims = []
+    seen_dims = set()
+    for dom in domains:
+        for c in getattr(dom, "concepts", []):
+            c_name = c.logical_name or c.name
+            for a in getattr(c, "attributes", []):
+                if not getattr(a, "is_hidden", False) and not re.search(r"INT|DEC|FLOAT|NUM", getattr(a, "data_type", "") or "", re.I):
+                    qname = f"{c_name}.{a.logical_name or a.name}"
+                    if qname not in seen_dims:
+                        seen_dims.add(qname)
+                        all_dims.append({
+                            "qualified_name": qname,
+                            "table": c_name,
+                            "column": a.logical_name or a.name,
+                            "label": f"{c_name} · {a.logical_name or a.name}",
+                        })
+
     return {
         "project_id": canonical_pid or project_id,
         "view": resolved_view,
         "semantic_view": resolved_view,
         "count": len(metrics_list),
         "metrics": metrics_list,
+        "dimensions": all_dims,
     }
 
 

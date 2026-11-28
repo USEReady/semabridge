@@ -6,12 +6,13 @@ import { authFetch } from '../../utils/api';
 export default function TimeWindowParityTab({
   projectId,
   projectMetrics = [],
+  projectDimensions = [],
   targetView,
   targetPlatform,
   readiness,
 }) {
   const [metricName, setMetricName] = useState('');
-  const [dateDim, setDateDim] = useState('Date.Date');
+  const [dateDim, setDateDim] = useState('');
   const [granularity, setGranularity] = useState('MONTHLY'); // 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY'
   const [startDate, setStartDate] = useState('2024-01-01');
   const [endDate, setEndDate] = useState('2024-12-31');
@@ -31,9 +32,19 @@ export default function TimeWindowParityTab({
     const seen = new Set();
     const addD = (raw) => {
       if (!raw || seen.has(raw)) return;
+      if (!raw.includes('.')) return;
       seen.add(raw);
       list.push(raw);
     };
+
+    if (Array.isArray(projectDimensions)) {
+      projectDimensions.forEach((d) => {
+        const str = typeof d === 'string' ? d : (d.qualified_name || `${d.table}.${d.column}`);
+        if (/date|calendar|year|month|period|day|quarter/i.test(str)) {
+          addD(str);
+        }
+      });
+    }
 
     projectMetrics.forEach((m) => {
       if (Array.isArray(m.dimensions)) {
@@ -46,11 +57,25 @@ export default function TimeWindowParityTab({
       }
     });
 
-    if (list.length === 0) {
-      return ['Date.Date', 'Calendar.Year', 'Calendar.Month', 'Orders.OrderDate', 'Fiscal.Period'];
+    if (list.length === 0 && Array.isArray(projectDimensions)) {
+      projectDimensions.forEach((d) => {
+        const str = typeof d === 'string' ? d : (d.qualified_name || `${d.table}.${d.column}`);
+        addD(str);
+      });
     }
+
     return list;
-  }, [projectMetrics]);
+  }, [projectMetrics, projectDimensions]);
+
+  React.useEffect(() => {
+    if (dateDimOptions.length > 0) {
+      if (!dateDimOptions.includes(dateDim)) {
+        setDateDim(dateDimOptions[0]);
+      }
+    } else {
+      setDateDim('');
+    }
+  }, [dateDimOptions, dateDim]);
 
   const [timeResult, setTimeResult] = useState(null);
 

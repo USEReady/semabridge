@@ -129,7 +129,7 @@ export default function EvidenceActionBar({
 
   return (
     <div style={{
-      marginTop: 20,
+      width: '100%',
       padding: '12px 18px',
       borderRadius: 8,
       background: 'var(--bg-surface)',

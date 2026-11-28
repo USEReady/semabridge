@@ -757,6 +757,7 @@ def get_metric_comparison_metrics(
         "project_id": project_id,
         "count": len(data.get("metrics", [])),
         "metrics": data.get("metrics", []),
+        "dimensions": data.get("dimensions", []),
         "target_view": resolved_view,
         "catalog": readiness.get("target", {}).get("catalog"),
         "schema": readiness.get("target", {}).get("schema"),

@@ -169,6 +169,7 @@ export default function MetricComparatorPage() {
   // ─── Project Views & Metrics ─────────────────────────────────────────
   const { views = [], selectedView = '', loading: viewsLoading } = useDeployedViews(activeProjectId);
   const [projectMetrics, setProjectMetrics] = useState([]);
+  const [projectDimensions, setProjectDimensions] = useState([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [metricSearch, setMetricSearch] = useState('');
 
@@ -185,6 +186,7 @@ export default function MetricComparatorPage() {
       if (res.ok) {
         const data = await res.json();
         setProjectMetrics(data.metrics || []);
+        setProjectDimensions(data.dimensions || []);
         if (data.readiness) {
           setReadiness(data.readiness);
         }
@@ -429,10 +431,8 @@ export default function MetricComparatorPage() {
     <div style={{
       display: 'flex',
       flexDirection: 'column',
-      height: '100%',
-      minHeight: 0,
+      minHeight: '100%',
       padding: '20px 24px',
-      overflowY: 'auto',
       background: 'var(--bg-app)',
       gap: 16,
     }}>
@@ -645,7 +645,7 @@ export default function MetricComparatorPage() {
       </div>
 
       {/* ── 4. ACTIVE TAB WORKBENCH BODY ─────────────────────────────────── */}
-      <div style={{ flex: 1, minHeight: 0 }}>
+      <div style={{ width: '100%' }}>
         {activeTab === 'metric_parity' && (
           <MetricParityTab
             projectMetrics={projectMetrics}
@@ -679,6 +679,7 @@ export default function MetricComparatorPage() {
           <SliceParityTab
             projectId={activeProjectId}
             projectMetrics={projectMetrics}
+            projectDimensions={projectDimensions}
             views={views}
             targetPlatform={targetPlatform}
             readiness={readiness}
@@ -699,6 +700,7 @@ export default function MetricComparatorPage() {
           <TimeWindowParityTab
             projectId={activeProjectId}
             projectMetrics={projectMetrics}
+            projectDimensions={projectDimensions}
             targetView={targetView}
             targetPlatform={targetPlatform}
             readiness={readiness}
@@ -721,13 +723,15 @@ export default function MetricComparatorPage() {
       </div>
 
       {/* ── 5. EVIDENCE PACK & CERTIFICATION ACTION BAR ─────────────────── */}
-      <EvidenceActionBar
-        projectId={activeProjectId}
-        selectedMetric={selectedMetric}
-        currentResult={currentResult}
-        historyCount={history.length}
-        onOpenHistory={() => setShowHistoryModal(true)}
-      />
+      <div style={{ width: '100%', flexShrink: 0, marginTop: 8 }}>
+        <EvidenceActionBar
+          projectId={activeProjectId}
+          selectedMetric={selectedMetric}
+          currentResult={currentResult}
+          historyCount={history.length}
+          onOpenHistory={() => setShowHistoryModal(true)}
+        />
+      </div>
 
       {/* ── 6. COMPARISON HISTORY MODAL / DRAWER ────────────────────────── */}
       {showHistoryModal && (

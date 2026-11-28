@@ -6,6 +6,7 @@ import { authFetch } from '../../utils/api';
 export default function SliceParityTab({
   projectId,
   projectMetrics = [],
+  projectDimensions = [],
   views = [],
   targetPlatform,
   readiness,
@@ -51,14 +52,15 @@ export default function SliceParityTab({
 
     const addDim = (d) => {
       if (!d) return;
-      let raw = typeof d === 'string' ? d : (d.qualified_name || d.name || `${d.table}.${d.column}`);
+      let raw = typeof d === 'string' ? d : (d.qualified_name || `${d.table}.${d.column}` || d.name);
       if (!raw || seen.has(raw)) return;
+      if (!raw.includes('.')) return;
       seen.add(raw);
 
       let label = raw;
       if (typeof d === 'object' && d.label) {
         label = d.label;
-      } else if (raw.includes('.')) {
+      } else {
         const parts = raw.split('.');
         const tbl = parts[0].replace(/["\[\]]/g, '');
         const col = parts.slice(1).join('.').replace(/["\[\]]/g, '');
@@ -66,6 +68,10 @@ export default function SliceParityTab({
       }
       list.push({ value: raw, label });
     };
+
+    if (Array.isArray(projectDimensions) && projectDimensions.length > 0) {
+      projectDimensions.forEach(addDim);
+    }
 
     if (selectedMetricObj?.dimensions && Array.isArray(selectedMetricObj.dimensions)) {
       selectedMetricObj.dimensions.forEach(addDim);
@@ -77,17 +83,8 @@ export default function SliceParityTab({
       }
     });
 
-    if (list.length === 0) {
-      return [
-        { value: 'DIM_CUSTOMER.REGION', label: 'Customer · Region' },
-        { value: 'DIM_CUSTOMER.ACCOUNT_NAME', label: 'Customer · Account Name' },
-        { value: 'DIM_DATE.YEAR', label: 'Date · Year' },
-        { value: 'DIM_PRODUCT.CATEGORY', label: 'Product · Category' },
-      ];
-    }
-
     return list;
-  }, [selectedMetricObj, projectMetrics]);
+  }, [selectedMetricObj, projectMetrics, projectDimensions]);
 
   useEffect(() => {
     if (availableDims.length > 0) {
@@ -95,11 +92,13 @@ export default function SliceParityTab({
       if (!exists) {
         setDimension(availableDims[0].value);
       }
+    } else {
+      setDimension('');
     }
   }, [availableDims, dimension]);
 
   const handleRunSlicedParity = async () => {
-    if (!metricName.trim()) return;
+    if (!metricName.trim() || !dimension.trim()) return;
     setRunning(true);
     setError(null);
     try {
@@ -124,7 +123,13 @@ export default function SliceParityTab({
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || 'Sliced parity check failed.');
+        throw new Error(data.detail || data.reason || 'Sliced parity check failed.');
+      }
+
+      if (data.verdict === 'NOT_COMPARABLE' || data.verification?.verdict === 'NOT_COMPARABLE') {
+        setError(data.reason || data.verification?.reason || 'Deployment Gate: Source model not connected.');
+        setSliceRows([]);
+        return;
       }
 
       setResult(data.verification || data);
