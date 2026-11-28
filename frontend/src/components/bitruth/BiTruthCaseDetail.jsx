@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Star, Check, X, ShieldAlert, Copy, CheckCircle2, AlertTriangle, AlertCircle,
-  HelpCircle, Trash2, Calendar, Database, Code, RefreshCw, Clock, Sparkles,
+  HelpCircle, Trash2, Calendar, Database, Code, RefreshCw, Clock, Sparkles, ExternalLink,
 } from 'lucide-react';
 import TimeWindowEditor from './TimeWindowEditor';
 import { formatTimestamp, formatTruthValue } from '../../utils/biTruthLabels';
@@ -99,6 +100,7 @@ export default function BiTruthCaseDetail({
   onAcceptBenchmark,
   onDelete,
 }) {
+  const navigate = useNavigate();
   const [editingCritical, setEditingCritical] = useState(false);
   const [tolerance, setTolerance] = useState(
     caseItem?.tolerance !== undefined && caseItem?.tolerance !== null
@@ -149,6 +151,7 @@ export default function BiTruthCaseDetail({
 
   // ─── Genie Space Integration State ─────────────────────────────────
   const [showGeniePanel, setShowGeniePanel] = useState(false);
+  const [genieConnStatus, setGenieConnStatus] = useState(null);
   const [genieSpaces, setGenieSpaces] = useState([]);
   const [selectedSpaceId, setSelectedSpaceId] = useState('');
   const [customSpaceId, setCustomSpaceId] = useState('');
@@ -161,19 +164,23 @@ export default function BiTruthCaseDetail({
   const handleToggleGeniePanel = () => {
     const next = !showGeniePanel;
     setShowGeniePanel(next);
-    if (next && genieSpaces.length === 0) {
+    if (next) {
       setLoadingGenieSpaces(true);
       const q = caseItem?.project_id ? `?project_id=${encodeURIComponent(caseItem.project_id)}` : '';
-      authFetch(`/api/genie/spaces${q}`)
+      authFetch(`/api/genie/status${q}`)
         .then((r) => r.json())
         .then((data) => {
+          setGenieConnStatus(data);
           const spaces = data.spaces || [];
           setGenieSpaces(spaces);
-          if (spaces.length > 0) {
+          if (spaces.length > 0 && !selectedSpaceId) {
             setSelectedSpaceId(spaces[0].space_id || spaces[0].id || '');
           }
         })
-        .catch((err) => console.warn('Could not load Genie spaces', err))
+        .catch((err) => {
+          console.warn('Could not check Genie status', err);
+          setGenieConnStatus({ status: 'error', error: String(err) });
+        })
         .finally(() => setLoadingGenieSpaces(false));
     }
   };
@@ -483,14 +490,105 @@ export default function BiTruthCaseDetail({
             flexDirection: 'column',
             gap: 10,
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
               <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Sparkles size={13} style={{ color: '#FF3621' }} /> Databricks Genie Space Integration
               </div>
-              <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
-                Sync approved question-SQL benchmarks
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {loadingGenieSpaces ? (
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>Checking connection…</span>
+                ) : genieConnStatus?.status === 'connected' ? (
+                  <span style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 10.5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(16, 185, 129, 0.12)',
+                    color: '#10B981',
+                    border: '1px solid rgba(16, 185, 129, 0.25)',
+                    fontWeight: 600,
+                  }}>
+                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10B981' }} />
+                    Connected {genieConnStatus.host ? `(${genieConnStatus.host})` : ''}
+                  </span>
+                ) : genieConnStatus?.status === 'not_configured' ? (
+                  <span style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 10.5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    color: '#f59e0b',
+                    border: '1px solid rgba(245, 158, 11, 0.25)',
+                    fontWeight: 600,
+                  }}>
+                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f59e0b' }} />
+                    Not Configured
+                  </span>
+                ) : genieConnStatus?.status === 'error' ? (
+                  <span style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 10.5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(239, 68, 68, 0.12)',
+                    color: '#ef4444',
+                    border: '1px solid rgba(239, 68, 68, 0.25)',
+                    fontWeight: 600,
+                  }}>
+                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ef4444' }} />
+                    Connection Error
+                  </span>
+                ) : null}
+                <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                  Reuses Databricks settings credentials
+                </span>
+              </div>
             </div>
+
+            {/* If not configured, show guide to Settings */}
+            {genieConnStatus?.status === 'not_configured' && (
+              <div style={{
+                padding: '10px 12px',
+                borderRadius: 6,
+                background: 'rgba(245, 158, 11, 0.08)',
+                border: '1px solid rgba(245, 158, 11, 0.25)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+              }}>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  <strong style={{ color: '#f59e0b' }}>No Databricks Connection Linked:</strong> Connect your Databricks workspace under Settings &rarr; Connections to publish benchmarks and run evaluations.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/settings?tab=connections')}
+                  style={{
+                    ...BTN,
+                    background: 'var(--accent-blue)',
+                    color: '#fff',
+                    border: 'none',
+                    fontSize: 11,
+                    padding: '4px 10px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Open Settings <ExternalLink size={11} />
+                </button>
+              </div>
+            )}
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               {loadingGenieSpaces ? (

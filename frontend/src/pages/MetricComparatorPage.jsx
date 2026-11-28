@@ -50,11 +50,14 @@ function extractViewName(v) {
     const trimmed = v.trim();
     return trimmed === '[object Object]' ? '' : trimmed;
   }
-  if (typeof v === 'object') {
+  if (typeof v === 'object' && v !== null) {
     const candidate = v.semantic_view || v.view || v.view_name || v.name || v.target_view;
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
       return trimmed === '[object Object]' ? '' : trimmed;
+    }
+    if (typeof candidate === 'object' && candidate !== null) {
+      return extractViewName(candidate);
     }
   }
   return '';
@@ -66,11 +69,14 @@ function extractMetricName(m) {
     const trimmed = m.trim();
     return trimmed === '[object Object]' ? '' : trimmed;
   }
-  if (typeof m === 'object') {
+  if (typeof m === 'object' && m !== null) {
     const candidate = m.name || m.logical_name || m.metric_name || m.measure_name || m.id;
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
       return trimmed === '[object Object]' ? '' : trimmed;
+    }
+    if (typeof candidate === 'object' && candidate !== null) {
+      return extractMetricName(candidate);
     }
   }
   return '';
@@ -142,6 +148,12 @@ export default function MetricComparatorPage() {
       if (res.ok) {
         const data = await res.json();
         setProjectMetrics(data.metrics || []);
+        if (data.target_view) {
+          const autoV = extractViewName(data.target_view);
+          if (autoV) {
+            setTargetView((prev) => (!prev || prev === '[object Object]' ? autoV : prev));
+          }
+        }
       }
     } catch (e) {
       console.warn('Could not load project metrics', e);

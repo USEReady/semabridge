@@ -51,10 +51,9 @@ class GenieConnector(BaseConnector):
         # 1. Resolve host
         host = (
             self.config.get("host")
-            or os.environ.get(self.config.get("host_env", ""))
+            or (os.environ.get(self.config.get("host_env", "")) if self.config.get("host_env") else None)
             or os.environ.get("DATABRICKS_HOST")
             or os.environ.get("GENIE_HOST")
-            or "https://adb-mock.azuredatabricks.net"
         )
 
         # 2. Resolve token
@@ -66,12 +65,25 @@ class GenieConnector(BaseConnector):
             or os.environ.get("GENIE_TOKEN")
         )
 
-        if not token:
-            # Check if running in simulated/test mode
-            if os.environ.get("SEMABRIDGE_ALLOW_LOCAL_DB") == "true" or os.environ.get("PYTEST_CURRENT_TEST"):
-                token = "mock-genie-token"
+        if not host or not token:
+            is_test_env = (
+                os.environ.get("SEMABRIDGE_ALLOW_LOCAL_DB") == "true"
+                or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                or bool(self.config.get("mock_mode"))
+            )
+            if is_test_env:
+                host = host or "https://adb-mock.azuredatabricks.net"
+                token = token or "mock-genie-token"
             else:
-                raise MissingCredentialError("token_env", "GenieConnector")
+                missing = []
+                if not host:
+                    missing.append("Databricks workspace host (DATABRICKS_HOST)")
+                if not token:
+                    missing.append("Databricks access token (DATABRICKS_TOKEN)")
+                raise MissingCredentialError(
+                    ", ".join(missing),
+                    "Databricks Genie integration is not configured. Please configure your Databricks connection in Settings → Connections."
+                )
 
         self._client = GenieClient(host=host, token=token)
         self._discovery = SpaceDiscoveryService(self._client)

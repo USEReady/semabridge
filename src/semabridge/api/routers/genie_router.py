@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from semabridge.connectors.genie.connector import GenieConnector
+from semabridge.core.exceptions import MissingCredentialError
 
 logger = logging.getLogger("semabridge.api.genie_router")
 
@@ -46,12 +48,17 @@ def _get_connector(
     host: Optional[str] = None,
     token: Optional[str] = None,
     project_id: Optional[str] = None,
+    user_id: Optional[Any] = None,
 ) -> GenieConnector:
-    cfg = {}
-    if project_id:
+    cfg: Dict[str, Any] = {}
+    if project_id or not (host and token):
         try:
             from semabridge.ai.project_connection import resolve_project_warehouse_config
-            db_cfg = resolve_project_warehouse_config(project_id, "DATABRICKS")
+            db_cfg = resolve_project_warehouse_config(
+                project_id,
+                "DATABRICKS",
+                owner_id=str(user_id) if user_id else None,
+            )
             if db_cfg:
                 resolved_host = getattr(db_cfg, "host", None) or getattr(db_cfg, "server_hostname", None)
                 resolved_token = getattr(db_cfg, "token", None) or getattr(db_cfg, "access_token", None)
@@ -68,19 +75,124 @@ def _get_connector(
         cfg["host"] = host
     if token:
         cfg["token"] = token
-    conn = GenieConnector(cfg)
-    conn.authenticate()
-    return conn
+
+    try:
+        conn = GenieConnector(cfg)
+        conn.authenticate()
+        return conn
+    except MissingCredentialError as mce:
+        raise HTTPException(
+            status_code=400,
+            detail="Databricks connection is not configured in Settings. Please configure your Databricks connection in Settings → Connections to enable Genie Space integration.",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Databricks Genie connection error: {str(exc)}",
+        )
+
+
+@router.get("/status", response_model=Dict[str, Any])
+def get_genie_connection_status(
+    request: Request,
+    project_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Retrieve connection status of Databricks Genie integration without exposing secrets.
+    
+    Returns:
+        status: 'connected' | 'not_configured' | 'error'
+        configured: bool
+        connected: bool
+        host: Optional[str] (sanitized hostname only, no secrets)
+        spaces_count: int
+        spaces: List[Dict[str, Any]]
+        message: str
+        error: Optional[str]
+    """
+    uid = getattr(request.state, "user_id", None)
+    try:
+        from semabridge.ai.project_connection import resolve_project_warehouse_config
+        db_cfg = resolve_project_warehouse_config(
+            project_id,
+            "DATABRICKS",
+            owner_id=str(uid) if uid else None,
+        )
+        resolved_host = getattr(db_cfg, "host", None) or getattr(db_cfg, "server_hostname", None) if db_cfg else None
+        resolved_token = getattr(db_cfg, "token", None) or getattr(db_cfg, "access_token", None) if db_cfg else None
+        if hasattr(resolved_token, "get_secret_value"):
+            resolved_token = resolved_token.get_secret_value()
+
+        # Check if running in test environment with mock fallback
+        is_test = (
+            os.environ.get("SEMABRIDGE_ALLOW_LOCAL_DB") == "true"
+            or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        )
+
+        if not resolved_host or not resolved_token:
+            if is_test:
+                resolved_host = resolved_host or "https://adb-mock.azuredatabricks.net"
+                resolved_token = resolved_token or "mock-genie-token"
+            else:
+                return {
+                    "status": "not_configured",
+                    "configured": False,
+                    "connected": False,
+                    "host": None,
+                    "spaces_count": 0,
+                    "spaces": [],
+                    "message": "No Databricks connection configured. Please configure your Databricks connection in Settings → Connections.",
+                    "error": None,
+                }
+
+        conn = GenieConnector({"host": str(resolved_host), "token": str(resolved_token)})
+        conn.authenticate()
+        health = conn.health_check()
+        if health.connected:
+            spaces = conn.list_spaces()
+            return {
+                "status": "connected",
+                "configured": True,
+                "connected": True,
+                "host": str(resolved_host),
+                "spaces_count": len(spaces),
+                "spaces": [s.__dict__ for s in spaces],
+                "message": f"Connected to Databricks ({len(spaces)} Genie space{'s' if len(spaces) != 1 else ''} available)",
+                "error": None,
+            }
+        else:
+            return {
+                "status": "error",
+                "configured": True,
+                "connected": False,
+                "host": str(resolved_host),
+                "spaces_count": 0,
+                "spaces": [],
+                "message": f"Connection error: {health.error or 'Failed to connect to Databricks'}",
+                "error": health.error,
+            }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "configured": False,
+            "connected": False,
+            "host": None,
+            "spaces_count": 0,
+            "spaces": [],
+            "message": f"Databricks connection resolution error: {str(exc)}",
+            "error": str(exc),
+        }
 
 
 @router.get("/health", response_model=Dict[str, Any])
 def check_genie_health(
+    request: Request,
     project_id: Optional[str] = None,
     host: Optional[str] = None,
     token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validate connectivity and write permissions to Databricks Genie APIs."""
-    conn = _get_connector(host=host, token=token, project_id=project_id)
+    uid = getattr(request.state, "user_id", None)
+    conn = _get_connector(host=host, token=token, project_id=project_id, user_id=uid)
     res = conn.health_check()
     return {
         "connected": res.connected,
@@ -94,12 +206,14 @@ def check_genie_health(
 
 @router.get("/spaces", response_model=Dict[str, Any])
 def list_genie_spaces(
+    request: Request,
     project_id: Optional[str] = None,
     host: Optional[str] = None,
     token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """List available Genie Spaces in the workspace."""
-    conn = _get_connector(host=host, token=token, project_id=project_id)
+    uid = getattr(request.state, "user_id", None)
+    conn = _get_connector(host=host, token=token, project_id=project_id, user_id=uid)
     spaces = conn.list_spaces()
     return {
         "count": len(spaces),
@@ -110,12 +224,14 @@ def list_genie_spaces(
 @router.get("/spaces/{space_id}", response_model=Dict[str, Any])
 def get_genie_space_details(
     space_id: str,
+    request: Request,
     project_id: Optional[str] = None,
     host: Optional[str] = None,
     token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Retrieve details and configuration of a specific Genie Space."""
-    conn = _get_connector(host=host, token=token, project_id=project_id)
+    uid = getattr(request.state, "user_id", None)
+    conn = _get_connector(host=host, token=token, project_id=project_id, user_id=uid)
     space = conn.get_space_details(space_id)
     if not space:
         raise HTTPException(status_code=404, detail=f"Genie Space '{space_id}' not found.")
@@ -125,9 +241,11 @@ def get_genie_space_details(
 @router.post("/map", response_model=Dict[str, Any])
 def map_genie_space_to_metric_view(
     req: MapSpaceRequest,
+    request: Request,
 ) -> Dict[str, Any]:
     """Map a Genie Space to a target metric view."""
-    conn = _get_connector(host=req.host, token=req.token, project_id=req.project_id)
+    uid = getattr(request.state, "user_id", None)
+    conn = _get_connector(host=req.host, token=req.token, project_id=req.project_id, user_id=uid)
     try:
         return conn.map_space_to_metric_view(req.space_id, req.metric_view)
     except ValueError as exc:
@@ -139,9 +257,11 @@ def map_genie_space_to_metric_view(
 @router.post("/publish", response_model=Dict[str, Any])
 def publish_genie_benchmarks(
     req: PublishBenchmarksRequest,
+    request: Request,
 ) -> Dict[str, Any]:
     """Publish approved question-SQL pairs to a Genie Space."""
-    conn = _get_connector(host=req.host, token=req.token, project_id=req.project_id)
+    uid = getattr(request.state, "user_id", None)
+    conn = _get_connector(host=req.host, token=req.token, project_id=req.project_id, user_id=uid)
     benchmark_pairs = req.pairs if req.pairs is not None else (req.questions or [])
     try:
         res = conn.publish_benchmarks(
@@ -157,9 +277,11 @@ def publish_genie_benchmarks(
 @router.post("/evaluate", response_model=Dict[str, Any])
 def evaluate_genie_benchmarks(
     req: EvaluateBenchmarksRequest,
+    request: Request,
 ) -> Dict[str, Any]:
     """Trigger Genie benchmark evaluation and retrieve accuracy outcomes."""
-    conn = _get_connector(host=req.host, token=req.token, project_id=req.project_id)
+    uid = getattr(request.state, "user_id", None)
+    conn = _get_connector(host=req.host, token=req.token, project_id=req.project_id, user_id=uid)
     try:
         res = conn.evaluate_benchmarks(
             space_id=req.space_id,
