@@ -577,7 +577,7 @@ export function ParityPanel({ gov = {}, metricOptions = [], dimensionOptions = [
   const [showQueries, setShowQueries] = React.useState(true);
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const [isEditingSql, setIsEditingSql] = React.useState(false);
-  const [parityMode, setParityMode] = React.useState('realtime');
+  const [parityMode, setParityMode] = React.useState('sliced');
 
   const availableMetrics = React.useMemo(() => {
     if (parityProjectMetrics?.length > 0) return parityProjectMetrics;
@@ -864,12 +864,33 @@ export function ParityPanel({ gov = {}, metricOptions = [], dimensionOptions = [
         <div style={{ display: 'flex', gap: 8 }}>
           <button
             type="button"
-            onClick={() => setParityMode('realtime')}
+            onClick={() => setParityMode('sliced')}
             style={{
               padding: '7px 16px',
               borderRadius: 6,
               fontSize: 12,
               fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              background: parityMode === 'sliced' ? 'var(--accent-blue, #2563eb)' : 'transparent',
+              color: parityMode === 'sliced' ? '#ffffff' : 'var(--text-secondary)',
+              border: parityMode === 'sliced' ? '1px solid var(--accent-blue, #2563eb)' : '1px solid var(--border-main)',
+              cursor: 'pointer',
+              boxShadow: parityMode === 'sliced' ? '0 1px 3px rgba(0,0,0,0.2)' : 'none',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            📊 Slice-by-Slice Golden Parity (Dimensions &amp; Evidence)
+          </button>
+          <button
+            type="button"
+            onClick={() => setParityMode('realtime')}
+            style={{
+              padding: '7px 16px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 600,
               display: 'flex',
               alignItems: 'center',
               gap: 6,
@@ -881,28 +902,7 @@ export function ParityPanel({ gov = {}, metricOptions = [], dimensionOptions = [
               transition: 'all 0.15s ease',
             }}
           >
-            ⚡ Real-Time Comparison (Fabric / Power BI ↔ Snowflake / Databricks)
-          </button>
-          <button
-            type="button"
-            onClick={() => setParityMode('manual')}
-            style={{
-              padding: '7px 16px',
-              borderRadius: 6,
-              fontSize: 12,
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              background: parityMode === 'manual' ? 'var(--accent-blue, #2563eb)' : 'transparent',
-              color: parityMode === 'manual' ? '#ffffff' : 'var(--text-secondary)',
-              border: parityMode === 'manual' ? '1px solid var(--accent-blue, #2563eb)' : '1px solid var(--border-main)',
-              cursor: 'pointer',
-              boxShadow: parityMode === 'manual' ? '0 1px 3px rgba(0,0,0,0.2)' : 'none',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            📁 Manual CSV / Upload Mode
+            ⚡ Single-Metric Quick Execution
           </button>
         </div>
         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -911,9 +911,9 @@ export function ParityPanel({ gov = {}, metricOptions = [], dimensionOptions = [
             width: 7,
             height: 7,
             borderRadius: '50%',
-            background: parityMode === 'realtime' ? '#10b981' : '#64748b',
+            background: parityMode === 'sliced' ? '#10b981' : '#64748b',
           }} />
-          {parityMode === 'realtime' ? 'Live REST / Driver API execution' : 'Static CSV reconciliation'}
+          {parityMode === 'sliced' ? 'Multi-dimensional slice reconciliation & audit evidence' : 'Live single-measure comparator'}
         </div>
       </div>
 

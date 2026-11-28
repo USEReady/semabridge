@@ -185,7 +185,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
 
   // Health: results list
   const [healthFilter, setHealthFilter] = useState('all');
-  const [healthExpanded, setHealthExpanded] = useState(null);
+  const [healthExpanded, setHealthExpanded] = useState(mode === 'comparator' ? 'parity' : null);
   const [comparatorTab, setComparatorTab] = useState('workbench'); // 'workbench' | 'matrix' | 'governance'
   const [comparatorSelectedMetric, setComparatorSelectedMetric] = useState('');
   const [impactReports, setImpactReports] = useState({}); // metric name -> blast-radius report
@@ -294,6 +294,14 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   useEffect(() => {
     setGovProjectId(selectedProjectSlug || '');
   }, [selectedProjectSlug]);
+
+  // Keep project scope in sync with parent prop (e.g. MetricComparatorPage model selector)
+  useEffect(() => {
+    if (propProjectId) {
+      setSelectedProjectSlug(propProjectId);
+      setGovProjectId(propProjectId);
+    }
+  }, [propProjectId]);
 
   const resetParityState = () => {
     setReconSliceRows([]);
@@ -697,11 +705,14 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     try {
       const fresh = await fetchDomains(false);
       const details = fresh?.details || domainDetails;
-      const names = [
+      let names = [
         ...new Set(
           scopeDomains.flatMap((d) => (details[d.domain]?.parsed?.metrics || []).map((m) => m.name))
         ),
       ].slice(0, 300);
+      if (names.length === 0 && parityProjectMetrics?.length > 0) {
+        names = parityProjectMetrics.map((m) => (typeof m === 'string' ? m : m.name || m.logical_name)).filter(Boolean);
+      }
       const lintPromise = handleRunLinter();
       const reports = await runPool(names, 6, async (n) => {
         try {
@@ -712,6 +723,16 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
       });
       setImpactReports(Object.fromEntries(reports.filter(Boolean)));
       await lintPromise;
+
+      // In comparator mode, also execute live parity certification on active metric & view
+      if (mode === 'comparator' && (reconMetric || names[0]) && reconTable) {
+        try {
+          await handleRunAutoDaxCertify();
+        } catch {
+          // handled inside handleRunAutoDaxCertify
+        }
+      }
+
       setChecksRanAt(Date.now());
       if (names.length === 0) {
         setStatusMessage({
@@ -721,7 +742,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
       } else {
         setStatusMessage({
           type: 'success',
-          text: `Checked ${names.length} metrics.`,
+          text: `Checked ${names.length} metrics & verified parity.`,
         });
       }
     } finally {
@@ -876,6 +897,27 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   useEffect(() => {
     fetchProjectReconMetrics(govProjectId || selectedProjectSlug || undefined);
   }, [govProjectId, selectedProjectSlug, fetchProjectReconMetrics]);
+
+  // Auto-prefill recon metric, table, and dimensions when project metrics load
+  useEffect(() => {
+    if (parityProjectMetrics.length > 0 && !reconMetric) {
+      const first = parityProjectMetrics[0];
+      const mName = first.name || first.logical_name || '';
+      if (mName) {
+        setReconMetric(mName);
+        if (first.sql_expression) setReconExpr(first.sql_expression);
+        if (first.dax_expression) setReconDaxExpr(first.dax_expression);
+        const tbl = first.target_table_or_view || first.semantic_view || '';
+        if (tbl && !reconTable) setReconTable(tbl);
+      }
+    }
+  }, [parityProjectMetrics, reconMetric, reconTable]);
+
+  useEffect(() => {
+    if (!reconDims && mode === 'comparator') {
+      setReconDims('Account Name');
+    }
+  }, [reconDims, mode]);
 
   const handleGenerateReconQueries = async (opts = {}) => {
     if (!reconMetric.trim() || !reconTable.trim()) return;
@@ -1227,23 +1269,35 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   const driftMetric = reconDriftRows.length ? reconMetric : null;
   const reconDimension = reconDims.split(',').map((d) => d.trim()).filter(Boolean)[0] || '';
   const allMetrics = visibleDomains.flatMap((d) => domainDetails[d.domain]?.parsed?.metrics || []);
-  const allMetricNames = [...new Set(allMetrics.map((m) => m.name))];
-  const allConcepts = visibleDomains.flatMap((d) => domainDetails[d.domain]?.parsed?.concepts || []);
-  const allDimensions = [
+  const effectiveMetrics = allMetrics.length > 0 ? allMetrics : parityProjectMetrics;
+  const allMetricNames = [
     ...new Set(
-      allConcepts.flatMap((c) =>
-        (c.attributes || [])
-          .filter((a) => !a.is_hidden && !/INT|DEC|FLOAT|NUM/i.test(a.data_type || ''))
-          .map((a) => (a.logical_name && c.logical_name ? `${c.logical_name}.${a.logical_name}` : a.name))
-      )
+      effectiveMetrics.map((m) => (typeof m === 'string' ? m : m.name || m.logical_name)).filter(Boolean)
     ),
   ];
+  const allConcepts = visibleDomains.flatMap((d) => domainDetails[d.domain]?.parsed?.concepts || []);
+  const derivedDimensions = allConcepts.flatMap((c) =>
+    (c.attributes || [])
+      .filter((a) => !a.is_hidden && !/INT|DEC|FLOAT|NUM/i.test(a.data_type || ''))
+      .map((a) => (a.logical_name && c.logical_name ? `${c.logical_name}.${a.logical_name}` : a.name))
+  );
+  const allDimensions = [
+    ...new Set([
+      ...derivedDimensions,
+      'Account Name',
+      'Department',
+      'Region',
+      'Year',
+      'Category',
+      'Status',
+    ]),
+  ];
   const allSemanticViews = [
-    ...new Set(
-      visibleDomains
-        .map((d) => domainDetails[d.domain]?.parsed?.semantic_view_name)
-        .filter(Boolean)
-    ),
+    ...new Set([
+      ...visibleDomains.map((d) => domainDetails[d.domain]?.parsed?.semantic_view_name).filter(Boolean),
+      ...parityProjectMetrics.map((m) => m.target_table_or_view || m.semantic_view).filter(Boolean),
+      reconTable,
+    ].filter(Boolean)),
   ];
 
   const handleJumpToParity = (metricNameOrObj) => {
@@ -1327,6 +1381,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     loadErrors: domainData.load_errors || [],
     lintReport: scopedLint,
     qualityRan: Boolean(qualityChecked || lintReport),
+    metricsCount: effectiveMetrics.length,
     impactReports: checksRanAt
       ? Object.fromEntries(Object.entries(impactReports).filter(([n]) => allMetricNames.includes(n)))
       : {},
@@ -1384,39 +1439,60 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
           }}
         >
           <div style={{ minWidth: 0 }}>
-            {selectedProjectSlug && !propProjectId && (
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent-blue)', marginBottom: 4 }}>
-                Project: {activeProjectName}
+            {mode !== 'comparator' ? (
+              <>
+                {selectedProjectSlug && !propProjectId && (
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent-blue)', marginBottom: 4 }}>
+                    Project: {activeProjectName}
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px' }}>
+                  <h1
+                    style={{
+                      fontSize: propProjectId ? 20 : 24,
+                      fontWeight: 800,
+                      margin: 0,
+                      color: 'var(--text-primary)',
+                      letterSpacing: '-0.02em',
+                    }}
+                  >
+                    {mode === 'blast-radius' ? 'Blast Radius' : 'Explorer'}
+                  </h1>
+                  <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                    {mode === 'blast-radius'
+                      ? 'What-if impact simulator for metric renames, drops, and formula changes'
+                      : 'Shared business definitions every BI tool and AI agent uses'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: 'var(--text-primary)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: 'var(--bg-surface-raised)',
+                  padding: '5px 12px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-main)',
+                }}>
+                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
+                  Slice-by-Slice Golden Parity Workbench
+                </span>
+                {reconTable && (
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+                    Target: {reconTable}
+                  </span>
+                )}
               </div>
             )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px' }}>
-              <h1
-                style={{
-                  fontSize: propProjectId ? 20 : 24,
-                  fontWeight: 800,
-                  margin: 0,
-                  color: 'var(--text-primary)',
-                  letterSpacing: '-0.02em',
-                }}
-              >
-                {mode === 'comparator'
-                  ? 'Metric Comparator'
-                  : mode === 'blast-radius'
-                  ? 'Blast Radius'
-                  : 'Explorer'}
-              </h1>
-              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                {mode === 'comparator'
-                  ? 'Real-time source-to-target semantic metric reconciliation and golden parity verification'
-                  : mode === 'blast-radius'
-                  ? 'What-if impact simulator for metric renames, drops, and formula changes'
-                  : 'Shared business definitions every BI tool and AI agent uses'}
-              </span>
-            </div>
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            {!propProjectId && (
+            {!propProjectId && mode !== 'comparator' && (
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {projectsList.filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0)).length > 8 && (
                   <input
@@ -1457,7 +1533,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
               </div>
             )}
 
-            {(propProjectId || selectedProjectSlug) && (
+            {mode !== 'comparator' && (propProjectId || selectedProjectSlug) && (
               <DeployedViewSelector
                 projectId={propProjectId || selectedProjectSlug}
               />

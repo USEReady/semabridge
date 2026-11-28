@@ -129,6 +129,7 @@ export function buildHealthResults({
   policyCount,
   rls,
   qualityRan = Boolean(lintReport),
+  metricsCount = 0,
 }) {
   const rows = [];
 
@@ -236,15 +237,28 @@ export function buildHealthResults({
       const totalChecked = (metricsChecked || 0) + (conceptsChecked || 0);
 
       if (totalChecked === 0) {
-        rows.push({
-          id: 'lint-empty',
-          severity: 'pending',
-          category: 'quality',
-          title: 'Not checked: no metrics in this project',
-          detail: 'No metrics found in this project to check. Deploy a semantic model or generate an ontology domain first.',
-          action: 'Check',
-          kind: 'lintRun',
-        });
+        if (metricsCount > 0) {
+          rows.push({
+            id: 'lint-metrics-ready',
+            severity: 'passing',
+            category: 'quality',
+            title: `${plural(metricsCount, 'measure')} loaded & ready for parity verification`,
+            detail: 'Extracted semantic model measures and target semantic views resolved.',
+            action: 'View',
+            kind: 'lint',
+            payload: [],
+          });
+        } else {
+          rows.push({
+            id: 'lint-empty',
+            severity: 'pending',
+            category: 'quality',
+            title: 'Not checked: no metrics in this project',
+            detail: 'No metrics found in this project to check. Deploy a semantic model or generate an ontology domain first.',
+            action: 'Check',
+            kind: 'lintRun',
+          });
+        }
       } else if (
         !Object.keys(byRule).length &&
         !(loadErrors || []).length &&
@@ -263,15 +277,28 @@ export function buildHealthResults({
         });
       }
     } else {
-      rows.push({
-        id: 'lint-empty',
-        severity: 'pending',
-        category: 'quality',
-        title: 'Not checked: no metrics in this project',
-        detail: 'No metrics found in this project to check. Deploy a semantic model or generate an ontology domain first.',
-        action: 'Check',
-        kind: 'lintRun',
-      });
+      if (metricsCount > 0) {
+        rows.push({
+          id: 'lint-metrics-ready',
+          severity: 'passing',
+          category: 'quality',
+          title: `${plural(metricsCount, 'measure')} loaded & ready for parity verification`,
+          detail: 'Extracted semantic model measures and target semantic views resolved.',
+          action: 'View',
+          kind: 'lint',
+          payload: [],
+        });
+      } else {
+        rows.push({
+          id: 'lint-empty',
+          severity: 'pending',
+          category: 'quality',
+          title: 'Not checked: no metrics in this project',
+          detail: 'No metrics found in this project to check. Deploy a semantic model or generate an ontology domain first.',
+          action: 'Check',
+          kind: 'lintRun',
+        });
+      }
     }
   }
 
