@@ -318,6 +318,50 @@ export default function MetricComparatorPage() {
     { id: 'access_policy', label: '6. Access Policy', icon: Lock, desc: 'Power BI TMDL vs Warehouse RLS' },
   ];
 
+  // ─── Section 10: Restored Validation Checklist Status Capabilities ──
+  const parityStatus = useMemo(() => {
+    if (running) return 'RUNNING';
+    if (currentResult?.verdict === 'PASS') return 'PASSED';
+    if (currentResult?.verdict === 'FAIL') return 'FAILED';
+    if (currentResult?.verdict === 'NOT_COMPARABLE') return 'NOT_COMPARABLE';
+    if (history.length > 0) {
+      const last = history[0];
+      if (last.verdict === 'PASS') return 'PASSED';
+      if (last.verdict === 'FAIL') return 'FAILED';
+      if (last.verdict === 'NOT_COMPARABLE') return 'NOT_COMPARABLE';
+    }
+    return 'NOT_CHECKED';
+  }, [running, currentResult, history]);
+
+  const parityDetails = useMemo(() => {
+    const res = currentResult || history[0];
+    if (!res) {
+      return {
+        title: 'Parity not checked yet',
+        detail: 'Real-time comparison: Fabric / Power BI DAX vs Snowflake / Databricks SQL measure with tolerance checks.',
+        lastRunTime: null,
+        modelPair: null,
+      };
+    }
+    const isPass = (res.verdict === 'PASS');
+    const variance = res.variance_pct !== undefined ? `${Number(res.variance_pct).toFixed(4)}%` : '0.00%';
+    const metric = res.metric_name || selectedMetric || 'Metric';
+    const timeStr = res.timestamp || res.created_at ? new Date(res.timestamp || res.created_at).toLocaleTimeString() : 'Recent';
+    return {
+      title: isPass ? `Parity verified (${metric})` : `Parity variance detected (${metric})`,
+      detail: `Variance: ${variance} · Absolute Δ: ${res.absolute_difference ?? 0} · Tolerance: ${res.tolerance_pct ?? tolerancePct}%`,
+      lastRunTime: timeStr,
+      modelPair: `${sourcePlatform.toUpperCase()} ↔ ${targetPlatform.toUpperCase()}`,
+      diagnostics: res.reason || (isPass ? 'Execution values match within configured tolerance bounds.' : 'Values exceed tolerance threshold.'),
+      verdict: res.verdict,
+    };
+  }, [currentResult, history, selectedMetric, sourcePlatform, targetPlatform, tolerancePct]);
+
+  const accessDetails = useMemo(() => ({
+    title: 'Row-level security not checked yet',
+    detail: `Compile a Power BI role filter into a ${targetPlatform === 'DATABRICKS' ? 'Databricks row filter' : 'Snowflake row access policy'} to keep both in sync.`,
+  }), [targetPlatform]);
+
   return (
     <div style={{
       display: 'flex',
@@ -460,6 +504,15 @@ export default function MetricComparatorPage() {
         loading={readinessLoading}
         activeProjectId={activeProjectId}
         targetView={targetView}
+        targetPlatform={targetPlatform}
+        onRefresh={() => fetchProjectMetrics(activeProjectId)}
+        parityStatus={parityStatus}
+        parityDetails={parityDetails}
+        onCheckParity={handleRun}
+        parityRunning={running}
+        accessStatus="NOT_CHECKED"
+        accessDetails={accessDetails}
+        onOpenAccessPolicy={() => setActiveTab('access_policy')}
       />
 
       {/* ── 3. 6 RESTORED GOLDEN PARITY NAVIGATION TABS ─────────────────── */}
