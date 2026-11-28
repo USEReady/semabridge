@@ -42,6 +42,7 @@ export default function MetricComparatorPage() {
   const [deployedMap, setDeployedMap] = useState({});
   const [readiness, setReadiness] = useState(null);
   const [readinessLoading, setReadinessLoading] = useState(false);
+  const [selectedModelId, setSelectedModelId] = useState('');
 
   // Active Tab State: 6 Golden Parity & Comparator Tabs
   // 'metric_parity' | 'slice_parity' | 'golden_dataset' | 'time_window' | 'quality_linter' | 'access_policy'
@@ -81,7 +82,7 @@ export default function MetricComparatorPage() {
     };
   }, []);
 
-  // Compute counts per warehouse
+  // Compute counts per warehouse across all projects
   const warehouseCounts = useMemo(() => {
     let sf = 0;
     let db = 0;
@@ -95,76 +96,21 @@ export default function MetricComparatorPage() {
     return { ALL: projects.length, SNOWFLAKE: sf, DATABRICKS: db };
   }, [projects, deployedMap]);
 
-  // Filter projects/models based on active warehouse filter & deployedOnly toggle
-  const filteredProjects = useMemo(() => {
-    let list = projects;
-    if (warehouseFilter !== 'ALL') {
-      list = list.filter((p) => {
-        const pid = String(p.id || p.project_id || '').trim();
-        const dep = deployedMap[pid];
-        return getProjectWarehouse(p, dep) === warehouseFilter;
-      });
-    }
-    if (deployedOnly && Object.keys(deployedMap).length > 0) {
-      const deployed = list.filter((p) => {
-        const pid = String(p.id || p.project_id || p.name || '').trim();
-        const d = deployedMap[pid];
-        return d ? Boolean(d.target_deployed || d.fully_deployed) : true;
-      });
-      if (deployed.length > 0) return deployed;
-    }
-    return list;
-  }, [projects, warehouseFilter, deployedOnly, deployedMap]);
-
-  // Active project ID: only active if explicitly selected or if there is exactly 1 valid candidate in filtered list
+  // Active project ID strictly matches selection or fallback if exactly 1 project available
   const activeProjectId = useMemo(() => {
-    if (!selectedProjectId) {
-      if (filteredProjects.length === 1) {
-        return filteredProjects[0]?.id || filteredProjects[0]?.project_id || '';
-      }
-      return '';
+    if (selectedProjectId) {
+      const exists = projects.some((p) => (p.id || p.project_id || p.name) === selectedProjectId);
+      if (exists) return selectedProjectId;
     }
-    const exists = filteredProjects.some((p) => (p.id || p.project_id || p.name) === selectedProjectId);
-    if (!exists) {
-      if (filteredProjects.length === 1) {
-        return filteredProjects[0]?.id || filteredProjects[0]?.project_id || '';
-      }
-      return '';
+    if (projects.length === 1) {
+      return projects[0]?.id || projects[0]?.project_id || '';
     }
-    return selectedProjectId;
-  }, [selectedProjectId, filteredProjects]);
+    return selectedProjectId || '';
+  }, [selectedProjectId, projects]);
 
-  // Handle warehouse filter change and auto-align selected project and target platform
-  const handleWarehouseFilterChange = (w) => {
-    setWarehouseFilter(w);
-    setTargetPlatform(w === 'ALL' ? 'SNOWFLAKE' : w);
-
-    // Filter projects for the new warehouse
-    const nextList = projects.filter((p) => {
-      const pid = String(p.id || p.project_id || '').trim();
-      const dep = deployedMap[pid];
-      const matchWh = (w === 'ALL') || getProjectWarehouse(p, dep) === w;
-      if (!matchWh) return false;
-      if (deployedOnly && Object.keys(deployedMap).length > 0) {
-        const d = deployedMap[pid];
-        return d ? Boolean(d.target_deployed || d.fully_deployed) : true;
-      }
-      return true;
-    });
-
-    // Check if currently selected model is valid in nextList
-    const isCurrentValid = selectedProjectId && nextList.some((p) => (p.id || p.project_id || p.name) === selectedProjectId);
-
-    if (isCurrentValid) {
-      // Keep selection
-    } else if (nextList.length === 1) {
-      // Auto-select only when there is exactly one valid candidate
-      setSelectedProjectId?.(nextList[0].id || nextList[0].project_id || nextList[0].name);
-    } else {
-      // Clear incompatible selection and require explicit selection
-      setSelectedProjectId?.('');
-    }
-  };
+  const selectedProject = useMemo(() => {
+    return projects.find((p) => (p.id || p.project_id) === activeProjectId);
+  }, [projects, activeProjectId]);
 
   // ─── Project Views & Metrics ─────────────────────────────────────────
   const { views = [], selectedView = '', loading: viewsLoading } = useDeployedViews(activeProjectId);
@@ -172,6 +118,121 @@ export default function MetricComparatorPage() {
   const [projectDimensions, setProjectDimensions] = useState([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [metricSearch, setMetricSearch] = useState('');
+
+  // ─── Project-Aware & Warehouse-Aware Candidate Models ─────────────────
+  const projectModels = useMemo(() => {
+    if (!activeProjectId) return [];
+    const proj = selectedProject;
+    const projName = proj?.name || activeProjectId;
+    const dep = deployedMap[activeProjectId];
+    const baseWh = getProjectWarehouse(proj, dep);
+
+    if (views && views.length > 0) {
+      return views.map((v) => {
+        const viewName = v.semantic_view || v.view || '';
+        const cleanName = extractViewName(viewName);
+        const wh = v.platform ? String(v.platform).toUpperCase() : baseWh;
+        const isDep = Boolean(v.is_latest || v.deployed_at || dep?.target_deployed);
+        return {
+          id: viewName || `${activeProjectId}:${cleanName}`,
+          name: projName,
+          cleanView: cleanName,
+          rawView: viewName,
+          platform: wh === 'DATABRICKS' ? 'DATABRICKS' : 'SNOWFLAKE',
+          deployed: isDep,
+          status: isDep ? 'Deployed' : 'Extracted Only',
+          label: `${projName} — ${wh === 'DATABRICKS' ? 'Databricks' : 'Snowflake'} — ${isDep ? 'Deployed' : 'Extracted Only'}${cleanName ? ` [${cleanName}]` : ''}`,
+        };
+      });
+    }
+
+    const isDep = Boolean(dep?.target_deployed || dep?.fully_deployed);
+    const viewName = dep?.target_view ? extractViewName(dep.target_view) : '';
+    return [{
+      id: activeProjectId,
+      name: projName,
+      cleanView: viewName,
+      rawView: dep?.target_view || '',
+      platform: baseWh === 'DATABRICKS' ? 'DATABRICKS' : 'SNOWFLAKE',
+      deployed: isDep,
+      status: isDep ? 'Deployed' : 'Extracted Only',
+      label: `${projName} — ${baseWh === 'DATABRICKS' ? 'Databricks' : 'Snowflake'} — ${isDep ? 'Deployed' : 'Extracted Only'}${viewName ? ` [${viewName}]` : ''}`,
+    }];
+  }, [activeProjectId, views, deployedMap, selectedProject]);
+
+  // Filter project models by warehouse and deployedOnly
+  const filteredProjectModels = useMemo(() => {
+    return projectModels.filter((m) => {
+      if (warehouseFilter !== 'ALL' && m.platform !== warehouseFilter) {
+        return false;
+      }
+      if (deployedOnly && !m.deployed) {
+        return false;
+      }
+      return true;
+    });
+  }, [projectModels, warehouseFilter, deployedOnly]);
+
+  // Selected Model Object for display
+  const selectedModelObj = useMemo(() => {
+    return filteredProjectModels.find((m) => m.id === selectedModelId) || (filteredProjectModels.length === 1 ? filteredProjectModels[0] : null);
+  }, [filteredProjectModels, selectedModelId]);
+
+  // Automatically select model only when there is exactly one valid candidate; otherwise require explicit selection
+  useEffect(() => {
+    if (filteredProjectModels.length === 1) {
+      const single = filteredProjectModels[0];
+      setSelectedModelId(single.id);
+      if (single.rawView || single.cleanView) {
+        setTargetView(single.cleanView || single.rawView);
+      }
+      if (single.platform) {
+        setTargetPlatform(single.platform);
+      }
+    } else if (filteredProjectModels.length > 1) {
+      const exists = filteredProjectModels.some((m) => m.id === selectedModelId);
+      if (!exists) {
+        setSelectedModelId('');
+      }
+    } else {
+      setSelectedModelId('');
+    }
+  }, [filteredProjectModels, selectedModelId]);
+
+  const handleProjectChange = (newPid) => {
+    setSelectedProjectId?.(newPid);
+    setSelectedModelId('');
+    setTargetView('');
+    setSelectedMetric('');
+  };
+
+  const handleModelSelect = (mId) => {
+    setSelectedModelId(mId);
+    const m = filteredProjectModels.find((cand) => cand.id === mId);
+    if (m) {
+      if (m.cleanView || m.rawView) {
+        setTargetView(m.cleanView || m.rawView);
+      }
+      if (m.platform) {
+        setTargetPlatform(m.platform);
+      }
+    }
+  };
+
+  const handleWarehouseFilterChange = (w) => {
+    setWarehouseFilter(w);
+    if (w !== 'ALL') {
+      setTargetPlatform(w);
+    }
+    if (w !== 'ALL' && selectedModelId) {
+      const m = filteredProjectModels.find((cand) => cand.id === selectedModelId);
+      if (m && m.platform !== w) {
+        setSelectedModelId('');
+        setTargetView('');
+        setSelectedMetric('');
+      }
+    }
+  };
 
   const fetchProjectMetrics = useCallback(async (projId, platform) => {
     if (!projId) return;
@@ -385,12 +446,33 @@ export default function MetricComparatorPage() {
       };
     }
     const isPass = (res.verdict === 'PASS');
-    const variance = res.variance_pct !== undefined ? `${Number(res.variance_pct).toFixed(4)}%` : '0.00%';
+    const isNotComparable = (res.verdict === 'NOT_COMPARABLE');
     const metric = res.metric_name || selectedMetric || 'Metric';
     const timeStr = res.timestamp || res.created_at ? new Date(res.timestamp || res.created_at).toLocaleTimeString() : 'Recent';
+
+    if (isNotComparable) {
+      return {
+        title: `Parity comparison blocked (${metric})`,
+        detail: `${res.reason || 'Source model is extracted from PBIX metadata only; live workspace endpoint not connected.'} · Variance: N/A · Absolute Δ: N/A`,
+        lastRunTime: timeStr,
+        modelPair: `${sourcePlatform.toUpperCase()} ↔ ${targetPlatform.toUpperCase()}`,
+        diagnostics: res.reason || 'Source or target endpoint not ready for live comparison.',
+        verdict: 'NOT_COMPARABLE',
+      };
+    }
+
+    const hasValidNumbers = res.variance_pct !== null && res.variance_pct !== undefined &&
+                            res.absolute_difference !== null && res.absolute_difference !== undefined &&
+                            res.source?.success !== false && res.target?.success !== false;
+
+    const variance = hasValidNumbers ? `${Number(res.variance_pct).toFixed(4)}%` : 'N/A';
+    const absDiff = hasValidNumbers ? `${Number(res.absolute_difference).toFixed(4)}` : 'N/A';
+
     return {
       title: isPass ? `Parity verified (${metric})` : `Parity variance detected (${metric})`,
-      detail: `Variance: ${variance} · Absolute Δ: ${res.absolute_difference ?? 0} · Tolerance: ${res.tolerance_pct ?? tolerancePct}%`,
+      detail: hasValidNumbers
+        ? `Variance: ${variance} · Absolute Δ: ${absDiff} · Tolerance: ${res.tolerance_pct ?? tolerancePct}%`
+        : `${res.reason || 'Execution failed on one or more platforms.'} · Variance: N/A · Absolute Δ: N/A`,
       lastRunTime: timeStr,
       modelPair: `${sourcePlatform.toUpperCase()} ↔ ${targetPlatform.toUpperCase()}`,
       diagnostics: res.reason || (isPass ? 'Execution values match within configured tolerance bounds.' : 'Values exceed tolerance threshold.'),
@@ -441,8 +523,36 @@ export default function MetricComparatorPage() {
         title="Metric Comparator"
         description="Golden Parity Reconciliation & Cross-Platform Semantic Metric Verification."
         action={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            {/* Warehouse Filter Control */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {/* 1. Project Selector */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-tertiary)', fontWeight: 600 }}>Project:</span>
+              <select
+                value={activeProjectId}
+                onChange={(e) => handleProjectChange(e.target.value)}
+                style={{
+                  ...SELECT_STYLE,
+                  width: 'auto',
+                  minWidth: 220,
+                  maxWidth: 280,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: !activeProjectId ? '1px solid #eab308' : undefined,
+                }}
+              >
+                <option value="">-- Choose Project ({projects.length} available) --</option>
+                {projects.map((p) => {
+                  const pid = p.id || p.project_id || p.name;
+                  return (
+                    <option key={pid} value={pid}>
+                      {p.name || pid} ({pid})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {/* 2. Warehouse Filter Control */}
             <div style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -504,7 +614,7 @@ export default function MetricComparatorPage() {
               })}
             </div>
 
-            {/* Deployed Only Filter Toggle */}
+            {/* 3. Deployed Only Filter Toggle */}
             <button
               type="button"
               onClick={() => setDeployedOnly(!deployedOnly)}
@@ -529,40 +639,87 @@ export default function MetricComparatorPage() {
               {deployedOnly && <Check size={11} />}
             </button>
 
-            {/* Model / Project Selector Filtered by Warehouse */}
+            {/* 4. Model Selector Scoped to Selected Project */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontSize: 12, color: 'var(--text-tertiary)', fontWeight: 600 }}>Model:</span>
               <select
-                value={activeProjectId}
-                onChange={(e) => setSelectedProjectId?.(e.target.value)}
+                value={selectedModelId}
+                onChange={(e) => handleModelSelect(e.target.value)}
+                disabled={!activeProjectId}
                 style={{
                   ...SELECT_STYLE,
                   width: 'auto',
                   minWidth: 260,
+                  maxWidth: 360,
                   fontSize: 12,
                   fontWeight: 600,
-                  border: !activeProjectId ? '1px solid #eab308' : undefined,
+                  border: (!selectedModelId && activeProjectId) ? '1px solid #eab308' : undefined,
                 }}
               >
-                <option value="">-- Choose Semantic Model ({filteredProjects.length} available) --</option>
-                {filteredProjects.map((p) => {
-                  const pid = p.id || p.project_id || p.name;
-                  const dep = deployedMap[pid];
-                  const wh = getProjectWarehouse(p, dep);
-                  const tag = wh === 'SNOWFLAKE' ? '❄️ Snowflake' : wh === 'DATABRICKS' ? '🧱 Databricks' : wh;
-                  const depStatus = dep?.fully_deployed ? 'Live Ready' : dep?.target_deployed ? 'Deployed' : 'Extracted Only';
-                  const targetObj = dep?.target_view ? ` · View: ${extractViewName(dep.target_view)}` : '';
-                  return (
-                    <option key={pid} value={pid}>
-                      {p.name || pid} [{tag} · {depStatus}{targetObj}]
-                    </option>
-                  );
-                })}
+                {!activeProjectId ? (
+                  <option value="">-- Choose a Project first --</option>
+                ) : filteredProjectModels.length === 0 ? (
+                  <option value="">-- No matching models for {warehouseFilter} --</option>
+                ) : (
+                  <>
+                    <option value="">-- Choose Semantic Model ({filteredProjectModels.length} candidates) --</option>
+                    {filteredProjectModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
           </div>
         }
       />
+
+      {/* ── PERSISTENT CONTEXT LINE ────────────────────────────────────── */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '8px 14px',
+        background: 'var(--bg-surface)',
+        borderRadius: 6,
+        border: '1px solid var(--border-main)',
+        fontSize: 12,
+        color: 'var(--text-secondary)',
+        flexWrap: 'wrap',
+      }}>
+        <span>
+          <strong style={{ color: 'var(--text-tertiary)' }}>Project:</strong>{' '}
+          <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+            {selectedProject?.name || 'None selected'}
+          </span>
+        </span>
+        <span style={{ color: 'var(--border-main)' }}>|</span>
+        <span>
+          <strong style={{ color: 'var(--text-tertiary)' }}>Project ID:</strong>{' '}
+          <code style={{ fontSize: 11, background: 'var(--bg-surface-raised)', padding: '2px 6px', borderRadius: 4, color: 'var(--accent-blue)' }}>
+            {activeProjectId || 'None'}
+          </code>
+        </span>
+        <span style={{ color: 'var(--border-main)' }}>|</span>
+        <span>
+          <strong style={{ color: 'var(--text-tertiary)' }}>Warehouse:</strong>{' '}
+          <span style={{
+            fontWeight: 700,
+            color: targetPlatform === 'DATABRICKS' ? '#FF3621' : '#29B5E8',
+          }}>
+            {targetPlatform === 'DATABRICKS' ? '🧱 Databricks' : '❄️ Snowflake'}
+          </span>
+        </span>
+        <span style={{ color: 'var(--border-main)' }}>|</span>
+        <span>
+          <strong style={{ color: 'var(--text-tertiary)' }}>Model:</strong>{' '}
+          <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+            {selectedModelObj?.label || (selectedModelId || 'No model selected')}
+          </span>
+        </span>
+      </div>
 
       {/* ── 2. DEPLOYMENT & MODEL CONTEXT CARD ───────────────────────────── */}
       {!activeProjectId && (

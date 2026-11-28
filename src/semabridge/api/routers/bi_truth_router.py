@@ -670,10 +670,11 @@ def get_metric_comparison_readiness(
 def list_metric_comparison_models(
     deployed_only: bool = Query(False, description="Filter for deployed models only"),
     platform: Optional[str] = Query(None, description="Optional target warehouse filter (SNOWFLAKE or DATABRICKS)"),
+    project_id: Optional[str] = Query(None, description="Optional project ID filter"),
 ) -> List[Dict[str, Any]]:
     """List semantic models for Metric Comparison with deployment status."""
     from semabridge.repository.model_repository import ModelRepository
-    from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
+    from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects, resolve_canonical_project_id
     from semabridge.core.settings import get_settings
 
     _compat_ensure_loaded()
@@ -683,10 +684,18 @@ def list_metric_comparison_models(
 
     models_list = []
     norm_plat_filter = platform.strip().upper() if platform and platform.strip().upper() != "ALL" else None
+    canonical_filter_pid = resolve_canonical_project_id(project_id) if project_id else None
 
     for pid, meta in _compat_projects.items():
         if not isinstance(meta, dict):
             continue
+
+        if canonical_filter_pid:
+            norm_pid = str(pid).strip().lower().replace("proj-", "")
+            norm_tgt = str(canonical_filter_pid).strip().lower().replace("proj-", "")
+            if norm_pid != norm_tgt:
+                continue
+
         deps = repo.list_project_deployments(pid, include_unmanaged=True)
         latest_dep = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
         target_deployed = bool(deps)
@@ -719,17 +728,42 @@ def list_metric_comparison_models(
         if norm_plat_filter and tgt_plat != norm_plat_filter:
             continue
 
-        models_list.append({
-            "id": pid,
-            "project_id": pid,
-            "name": meta.get("name") or pid,
-            "target_type": tgt_plat,
-            "target_deployed": target_deployed,
-            "target_view": latest_dep.get("semantic_view") if latest_dep else None,
-            "source_deployed": source_deployed,
-            "fully_deployed": fully_deployed,
-            "status": "FULLY_DEPLOYED" if fully_deployed else ("TARGET_DEPLOYED" if target_deployed else "EXTRACTED_ONLY"),
-        })
+        # If a specific project was requested and has multiple distinct deployed views, list each view
+        if canonical_filter_pid and deps and len(deps) > 1:
+            for dep in deps:
+                view_name = dep.get("semantic_view") or dep.get("view")
+                dep_plat = str(dep.get("platform") or tgt_plat).upper().strip()
+                if "DATABRICKS" in dep_plat:
+                    dep_plat = "DATABRICKS"
+                else:
+                    dep_plat = "SNOWFLAKE"
+
+                if norm_plat_filter and dep_plat != norm_plat_filter:
+                    continue
+
+                models_list.append({
+                    "id": f"{pid}:{view_name}" if view_name else pid,
+                    "project_id": pid,
+                    "name": meta.get("name") or pid,
+                    "target_type": dep_plat,
+                    "target_deployed": True,
+                    "target_view": view_name,
+                    "source_deployed": source_deployed,
+                    "fully_deployed": fully_deployed,
+                    "status": "FULLY_DEPLOYED" if fully_deployed else "TARGET_DEPLOYED",
+                })
+        else:
+            models_list.append({
+                "id": pid,
+                "project_id": pid,
+                "name": meta.get("name") or pid,
+                "target_type": tgt_plat,
+                "target_deployed": target_deployed,
+                "target_view": latest_dep.get("semantic_view") if latest_dep else None,
+                "source_deployed": source_deployed,
+                "fully_deployed": fully_deployed,
+                "status": "FULLY_DEPLOYED" if fully_deployed else ("TARGET_DEPLOYED" if target_deployed else "EXTRACTED_ONLY"),
+            })
 
     models_list.sort(key=lambda m: (not m["fully_deployed"], not m["target_deployed"], m["name"].lower()))
     return models_list

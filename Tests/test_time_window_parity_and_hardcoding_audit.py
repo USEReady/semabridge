@@ -179,3 +179,39 @@ def test_no_hardcoded_proj_default_fallback_in_evidence():
 
     assert "projectId || 'proj-default'" not in content
     assert "Please select a project first to certify" in content
+
+
+def test_models_endpoint_with_project_id_filter():
+    """Verify /api/bi-truth/metric-comparison/models supports project_id filter."""
+    res = client.get("/api/bi-truth/metric-comparison/models?project_id=proj-le")
+    assert res.status_code == 200
+    data = res.json()
+    assert isinstance(data, list)
+    for item in data:
+        assert item["project_id"] == "proj-le" or "proj-le" in item["id"]
+
+
+def test_metric_comparator_page_project_selector_and_context_line():
+    """Verify MetricComparatorPage.jsx includes project selector and persistent context line."""
+    repo_root = Path(__file__).resolve().parent.parent
+    page_file = repo_root / "frontend" / "src" / "pages" / "MetricComparatorPage.jsx"
+    content = page_file.read_text(encoding="utf-8")
+
+    assert "Project:" in content
+    assert "Choose Project" in content
+    assert "Persistent Context Line" in content or "PERSISTENT CONTEXT LINE" in content
+    assert "Variance: N/A" in content
+    assert "Parity comparison blocked" in content
+
+
+def test_metric_comparison_results_na_variance_guard():
+    """Verify MetricComparisonResults.jsx guards against misleading 0.0000% on NOT_COMPARABLE."""
+    repo_root = Path(__file__).resolve().parent.parent
+    res_file = repo_root / "frontend" / "src" / "components" / "bitruth" / "comparison" / "MetricComparisonResults.jsx"
+    content = res_file.read_text(encoding="utf-8")
+
+    assert "isBlocked" in content
+    assert "BLOCKED" in content
+    assert "NOT EXECUTED" in content
+    assert "verdict !== 'NOT_COMPARABLE'" in content
+

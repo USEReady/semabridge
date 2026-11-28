@@ -284,6 +284,28 @@ export default function MetricComparisonResults({ result, running, error, projec
   const variancePct = result.variance_pct ?? result.percentage_variance;
   const tolerancePct = result.tolerance_pct ?? result.tolerance_percentage;
 
+  // Independent execution status determination
+  const isBlocked = verdict === 'NOT_COMPARABLE' ||
+    String(sourceObj.error || '').toLowerCase().includes('deployment gate') ||
+    String(result.reason || '').toLowerCase().includes('deployment gate') ||
+    String(result.reason || '').toLowerCase().includes('extracted from pbix');
+
+  const sourceStatusLabel = sourceObj.success
+    ? 'SUCCESS'
+    : (isBlocked ? 'BLOCKED' : 'FAILED');
+
+  const sourceBadgeStyle = sourceObj.success
+    ? { bg: 'rgba(16, 185, 129, 0.1)', color: '#10B981' }
+    : (isBlocked ? { bg: 'rgba(245, 158, 11, 0.1)', color: '#F59E0B' } : { bg: 'rgba(239, 68, 68, 0.1)', color: '#EF4444' });
+
+  const targetStatusLabel = targetObj.success
+    ? 'SUCCESS'
+    : (verdict === 'NOT_COMPARABLE' ? 'NOT EXECUTED' : 'FAILED');
+
+  const targetBadgeStyle = targetObj.success
+    ? { bg: 'rgba(16, 185, 129, 0.1)', color: '#10B981' }
+    : (verdict === 'NOT_COMPARABLE' ? { bg: 'rgba(245, 158, 11, 0.1)', color: '#F59E0B' } : { bg: 'rgba(239, 68, 68, 0.1)', color: '#EF4444' });
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* ── 1. OVERALL COMPARISON VERDICT HEADER ─────────────────────── */}
@@ -357,10 +379,10 @@ export default function MetricComparisonResults({ result, running, error, projec
               fontWeight: 600,
               padding: '1px 6px',
               borderRadius: 4,
-              background: sourceObj.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-              color: sourceObj.success ? '#10B981' : '#EF4444',
+              background: sourceBadgeStyle.bg,
+              color: sourceBadgeStyle.color,
             }}>
-              {sourceObj.success ? 'SUCCESS' : 'FAILED'}
+              {sourceStatusLabel}
             </span>
           </div>
 
@@ -380,7 +402,7 @@ export default function MetricComparisonResults({ result, running, error, projec
           </div>
 
           {sourceObj.error && (
-            <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4, background: 'rgba(239, 68, 68, 0.1)', color: '#EF4444', fontSize: 11 }}>
+            <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4, background: isBlocked ? 'rgba(245, 158, 11, 0.1)' : 'rgba(239, 68, 68, 0.1)', color: isBlocked ? '#F59E0B' : '#EF4444', fontSize: 11 }}>
               {sourceObj.error}
             </div>
           )}
@@ -402,10 +424,10 @@ export default function MetricComparisonResults({ result, running, error, projec
               fontWeight: 600,
               padding: '1px 6px',
               borderRadius: 4,
-              background: targetObj.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-              color: targetObj.success ? '#10B981' : '#EF4444',
+              background: targetBadgeStyle.bg,
+              color: targetBadgeStyle.color,
             }}>
-              {targetObj.success ? 'SUCCESS' : 'FAILED'}
+              {targetStatusLabel}
             </span>
           </div>
 
@@ -445,7 +467,7 @@ export default function MetricComparisonResults({ result, running, error, projec
         <div>
           <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>ABSOLUTE VARIANCE</div>
           <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace', marginTop: 2 }}>
-            {absDiff !== null && absDiff !== undefined
+            {absDiff !== null && absDiff !== undefined && verdict !== 'NOT_COMPARABLE' && sourceObj.success && targetObj.success
               ? Number(absDiff).toFixed(4)
               : 'N/A'}
           </div>
@@ -456,11 +478,13 @@ export default function MetricComparisonResults({ result, running, error, projec
           <div style={{
             fontSize: 13,
             fontWeight: 700,
-            color: result.passed ? '#10B981' : '#EF4444',
+            color: (verdict === 'NOT_COMPARABLE' || !sourceObj.success || !targetObj.success || variancePct === null || variancePct === undefined)
+              ? 'var(--text-tertiary)'
+              : (result.passed ? '#10B981' : '#EF4444'),
             fontFamily: 'monospace',
             marginTop: 2,
           }}>
-            {variancePct !== null && variancePct !== undefined
+            {variancePct !== null && variancePct !== undefined && verdict !== 'NOT_COMPARABLE' && sourceObj.success && targetObj.success
               ? `${Number(variancePct).toFixed(4)}%`
               : 'N/A'}
           </div>
