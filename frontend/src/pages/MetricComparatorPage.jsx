@@ -49,6 +49,15 @@ export default function MetricComparatorPage() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [historyWarehouseFilter, setHistoryWarehouseFilter] = useState('ALL');
 
+  // ─── Configuration Form State ────────────────────────────────────────
+  const [selectedMetric, setSelectedMetric] = useState('');
+  const [sourcePlatform, setSourcePlatform] = useState('fabric'); // 'fabric' | 'power_bi'
+  const [targetPlatform, setTargetPlatform] = useState('SNOWFLAKE'); // 'SNOWFLAKE' | 'DATABRICKS'
+  const [targetView, setTargetView] = useState('');
+  const [tolerancePct, setTolerancePct] = useState('0.01');
+  const [nullPolicy, setNullPolicy] = useState('STRICT_NULL'); // 'STRICT_NULL' | 'NULL_EQUALS_ZERO'
+  const [timeoutSeconds, setTimeoutSeconds] = useState(60);
+
   // Fetch deployed status of all models
   useEffect(() => {
     let mounted = true;
@@ -187,15 +196,6 @@ export default function MetricComparatorPage() {
     config,
     runComparison,
   } = useMetricComparison(activeProjectId);
-
-  // ─── Configuration Form State ────────────────────────────────────────
-  const [selectedMetric, setSelectedMetric] = useState('');
-  const [sourcePlatform, setSourcePlatform] = useState('fabric'); // 'fabric' | 'power_bi'
-  const [targetPlatform, setTargetPlatform] = useState('SNOWFLAKE'); // 'SNOWFLAKE' | 'DATABRICKS'
-  const [targetView, setTargetView] = useState('');
-  const [tolerancePct, setTolerancePct] = useState('0.01');
-  const [nullPolicy, setNullPolicy] = useState('STRICT_NULL'); // 'STRICT_NULL' | 'NULL_EQUALS_ZERO'
-  const [timeoutSeconds, setTimeoutSeconds] = useState(60);
 
   // Auto-select first metric when loaded
   useEffect(() => {
