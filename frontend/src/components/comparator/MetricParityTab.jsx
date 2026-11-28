@@ -21,8 +21,6 @@ export default function MetricParityTab({
   setTolerancePct,
   nullPolicy,
   setNullPolicy,
-  mockMode,
-  setMockMode,
   timeoutSeconds,
   setTimeoutSeconds,
   running,
@@ -33,7 +31,7 @@ export default function MetricParityTab({
 }) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const canRunLive = Boolean(readiness?.can_run_live);
-  const isRunnable = Boolean(selectedMetric && (mockMode || canRunLive));
+  const isRunnable = Boolean(selectedMetric && canRunLive);
 
   return (
     <div style={{
@@ -316,22 +314,20 @@ export default function MetricParityTab({
 
             {showAdvanced && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8, padding: 8, borderRadius: 6, background: 'var(--bg-surface-raised)' }}>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={mockMode}
-                    onChange={(e) => setMockMode(e.target.checked)}
-                    style={{ marginTop: 2 }}
-                  />
-                  <div>
-                    <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)' }}>
-                      Mock Mode (Snapshot Fixtures)
-                    </div>
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-                      Runs against verified baseline snapshot fixtures. Useful when Fabric/warehouse credentials are not yet live.
-                    </div>
+                <div>
+                  <label style={{ ...LABEL_STYLE, fontSize: 10 }}>Query Execution Timeout</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      type="number"
+                      min={10}
+                      max={300}
+                      value={timeoutSeconds}
+                      onChange={(e) => setTimeoutSeconds?.(Number(e.target.value) || 60)}
+                      style={{ ...INPUT_STYLE, padding: '4px 8px', fontSize: 11.5, width: 80 }}
+                    />
+                    <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>seconds</span>
                   </div>
-                </label>
+                </div>
               </div>
             )}
           </div>
@@ -360,17 +356,12 @@ export default function MetricParityTab({
             {running ? (
               <>
                 <RefreshCw size={14} className="animate-spin" />
-                Running Comparison…
+                Executing Live Comparison…
               </>
             ) : !isRunnable ? (
               <>
                 <Shield size={14} />
                 Deployment Required for Live Execution
-              </>
-            ) : mockMode ? (
-              <>
-                <Play size={14} />
-                Run Metric Parity (Mock Mode)
               </>
             ) : (
               <>

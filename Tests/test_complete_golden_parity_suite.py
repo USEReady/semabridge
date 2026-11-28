@@ -489,9 +489,9 @@ def test_tc40_export_instructions_metadata():
     assert len(instructions) == 3
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# TC41 - TC50: Quality, Access, Certification & Evidence
-# ══════════════════════════════════════════════════════════════════════════════
+#| ══════════════════════════════════════════════════════════════════════════════|
+#|TC41 - TC50: Quality, Access, Certification & Evidence                         |
+#| ══════════════════════════════════════════════════════════════════════════════|
 
 def test_tc41_quality_linter_execution():
     res = client.post("/api/governance/lint", json={"steward_severity": "WARNING"})

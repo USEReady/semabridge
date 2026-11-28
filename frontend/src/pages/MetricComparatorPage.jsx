@@ -183,7 +183,6 @@ export default function MetricComparatorPage() {
   const [targetView, setTargetView] = useState('');
   const [tolerancePct, setTolerancePct] = useState('0.01');
   const [nullPolicy, setNullPolicy] = useState('STRICT_NULL'); // 'STRICT_NULL' | 'NULL_EQUALS_ZERO'
-  const [mockMode, setMockMode] = useState(false);
   const [timeoutSeconds, setTimeoutSeconds] = useState(60);
 
   // Auto-select first metric when loaded
@@ -266,7 +265,6 @@ export default function MetricComparatorPage() {
         target_view: extractViewName(targetView) || undefined,
         tolerance_pct: parseFloat(tolerancePct) || 0.01,
         null_policy: nullPolicy,
-        mock_mode: mockMode,
         timeout_seconds: timeoutSeconds || 60,
       });
     } catch {
@@ -462,8 +460,6 @@ export default function MetricComparatorPage() {
         loading={readinessLoading}
         activeProjectId={activeProjectId}
         targetView={targetView}
-        mockMode={mockMode}
-        setMockMode={setMockMode}
       />
 
       {/* ── 3. 6 RESTORED GOLDEN PARITY NAVIGATION TABS ─────────────────── */}
@@ -530,8 +526,6 @@ export default function MetricComparatorPage() {
             setTolerancePct={setTolerancePct}
             nullPolicy={nullPolicy}
             setNullPolicy={setNullPolicy}
-            mockMode={mockMode}
-            setMockMode={setMockMode}
             timeoutSeconds={timeoutSeconds}
             setTimeoutSeconds={setTimeoutSeconds}
             running={running}
@@ -549,7 +543,6 @@ export default function MetricComparatorPage() {
             views={views}
             targetPlatform={targetPlatform}
             readiness={readiness}
-            mockMode={mockMode}
           />
         )}
 
@@ -586,6 +579,7 @@ export default function MetricComparatorPage() {
       <EvidenceActionBar
         projectId={activeProjectId}
         selectedMetric={selectedMetric}
+        currentResult={currentResult}
         historyCount={history.length}
         onOpenHistory={() => setShowHistoryModal(true)}
       />

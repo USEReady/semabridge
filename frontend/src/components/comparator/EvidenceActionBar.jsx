@@ -9,6 +9,7 @@ import { authFetch } from '../../utils/api';
 export default function EvidenceActionBar({
   projectId,
   selectedMetric,
+  currentResult,
   onOpenHistory,
   historyCount = 0,
 }) {
@@ -19,6 +20,17 @@ export default function EvidenceActionBar({
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadingXlsx, setDownloadingXlsx] = useState(false);
   const [error, setError] = useState(null);
+
+  // Certification Gate: Only genuine passing live runs are eligible for production certification
+  const isLivePass = currentResult?.verdict === 'PASS' && !currentResult?.mock_mode && currentResult?.execution_mode !== 'MOCK';
+  const canCertify = Boolean(selectedMetric && isLivePass);
+  const certifyTooltip = !selectedMetric
+    ? 'Please select a metric first to certify'
+    : (currentResult?.mock_mode || currentResult?.execution_mode === 'MOCK')
+    ? 'Certification Gate: Mock fixture runs cannot be certified or registered to production.'
+    : currentResult?.verdict !== 'PASS'
+    ? 'Certification Gate: A passing live execution is required before production certification.'
+    : 'Certify mathematical parity and register verified SQL for Databricks Genie and BI Truth benchmarks';
 
   // Sync SML
   const handleSyncSml = async () => {
@@ -133,15 +145,15 @@ export default function EvidenceActionBar({
           gap: 6,
           padding: '4px 10px',
           borderRadius: 6,
-          background: 'rgba(16, 185, 129, 0.12)',
-          border: '1px solid rgba(16, 185, 129, 0.25)',
-          color: '#10b981',
+          background: syncSuccess ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-surface-raised)',
+          border: syncSuccess ? '1px solid rgba(16, 185, 129, 0.25)' : '1px solid var(--border-main)',
+          color: syncSuccess ? '#10b981' : 'var(--text-secondary)',
           fontSize: 11,
           fontWeight: 700,
           letterSpacing: '0.02em',
         }}>
-          <ShieldCheck size={13} />
-          <span>SML SYNCHRONIZED</span>
+          {syncSuccess ? <CheckCircle2 size={13} /> : <ShieldCheck size={13} />}
+          <span>{syncSuccess ? 'SML SYNCHRONIZED' : 'SML READY'}</span>
         </div>
 
         <button
@@ -175,13 +187,16 @@ export default function EvidenceActionBar({
         <button
           type="button"
           onClick={handleCertify}
-          disabled={certifying || !selectedMetric}
+          disabled={certifying || !canCertify}
           style={{
             ...BTN_PRIMARY,
-            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-            borderColor: '#059669',
+            background: !canCertify ? 'var(--bg-surface-raised)' : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+            borderColor: !canCertify ? 'var(--border-main)' : '#059669',
+            color: !canCertify ? 'var(--text-tertiary)' : '#fff',
+            cursor: !canCertify ? 'not-allowed' : 'pointer',
+            opacity: certifying ? 0.7 : 1,
           }}
-          title="Certify mathematical parity and register verified SQL for Databricks Genie and BI Truth benchmarks"
+          title={certifyTooltip}
         >
           {certifying ? <RefreshCw size={13} className="animate-spin" /> : <Award size={13} />}
           <span>{certifying ? 'Certifying…' : 'Certify & Register Verified Query'}</span>

@@ -6,8 +6,6 @@ export default function DeploymentContextCard({
   readiness,
   targetView,
   targetPlatform,
-  mockMode,
-  setMockMode,
   onRefresh,
   loading = false,
 }) {
@@ -142,7 +140,7 @@ export default function DeploymentContextCard({
       </div>
 
       {/* Deployment Guidance Banner if live runs are blocked */}
-      {!mockMode && !canRunLive && (
+      {!canRunLive && (
         <div style={{
           padding: '8px 12px',
           borderRadius: 6,
@@ -150,39 +148,18 @@ export default function DeploymentContextCard({
           border: '1px solid rgba(234, 179, 8, 0.25)',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
           gap: 8,
           fontSize: 11,
           color: '#d97706',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <AlertCircle size={14} style={{ flexShrink: 0 }} />
-            <span>
-              {!source.is_deployed
-                ? 'Source model is extracted from PBIX but not deployed to Fabric REST/XMLA. Enable Mock Mode to compare against baseline snapshot fixtures.'
-                : !target.is_deployed
-                ? 'Target semantic view has not been deployed to the warehouse. Please deploy first.'
-                : 'Target warehouse credentials not configured in Settings.'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setMockMode(true)}
-            style={{
-              padding: '3px 8px',
-              borderRadius: 4,
-              background: '#f59e0b',
-              color: '#000',
-              fontWeight: 700,
-              fontSize: 10.5,
-              border: 'none',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Switch to Mock Mode
-          </button>
+          <AlertCircle size={14} style={{ flexShrink: 0 }} />
+          <span>
+            {!source.is_deployed
+              ? 'Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.'
+              : !target.is_deployed
+              ? 'Deployment Gate: Target semantic view has not been deployed to the target warehouse. Deploy the model to Snowflake or Databricks first.'
+              : 'Deployment Gate: Target warehouse credentials are not configured or connection failed. Please verify credentials in Settings.'}
+          </span>
         </div>
       )}
     </div>

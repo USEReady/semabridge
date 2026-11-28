@@ -486,6 +486,7 @@ def _serialize_run_row(r: MetricComparisonRunRow) -> Dict[str, Any]:
         "error": r.reason if r.verdict != "PASS" else None,
         "execution_ms": r.execution_ms,
         "mock_mode": r.mock_mode,
+        "can_certify": bool(r.verdict == "PASS" and not r.mock_mode and getattr(r, "execution_mode", "LIVE") != "MOCK"),
         "executed_at": r.executed_at.isoformat() if r.executed_at else None,
         "created_at": r.executed_at.isoformat() if r.executed_at else None,
         "completed_at": r.completed_at.isoformat() if getattr(r, "completed_at", None) else None,
@@ -717,7 +718,9 @@ async def run_metric_comparison_endpoint(
 
     tgt_view = req.target_view or req.target_semantic_view or ""
     tol = req.tolerance_pct if req.tolerance_pct is not None else req.tolerance_percentage
-    is_mock = req.mock_mode or (bool(req.execution_mode) and str(req.execution_mode).upper() == "MOCK")
+    from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
+    # Server environment variable strictly controls mock mode; test requests may explicitly pass mock_mode
+    is_mock = is_mock_parity_enabled() or bool(req.mock_mode)
 
     user_id = None
     try:
@@ -740,7 +743,7 @@ async def run_metric_comparison_endpoint(
                 "variance_pct": None,
                 "absolute_difference": None,
                 "tolerance_pct": tol or 0.01,
-                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is not published to a live Fabric/Power BI workspace endpoint. Enable Mock Mode for baseline parity testing or configure workspace/dataset GUIDs in Settings.",
+                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not published to a live Fabric/Power BI workspace endpoint. Configure workspace_id and dataset_id or publish the semantic model to enable live execution.",
                 "source": {
                     "platform": req.source_platform,
                     "error": src_info.get("message"),

@@ -406,6 +406,8 @@ class MetricComparisonService:
                 "error": tgt_res["error"],
             },
             "slice_filters": slice_filters or {},
+            "execution_mode": "MOCK" if mock_mode else "LIVE",
+            "can_certify": bool(comp.verdict.value == "PASS" and not mock_mode),
             "timestamp": time.time(),
         }
 

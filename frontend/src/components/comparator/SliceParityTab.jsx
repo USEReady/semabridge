@@ -9,7 +9,6 @@ export default function SliceParityTab({
   views = [],
   targetPlatform,
   readiness,
-  mockMode,
 }) {
   const [metricName, setMetricName] = useState('');
   const [dimension, setDimension] = useState('Account Name');
@@ -98,13 +97,7 @@ export default function SliceParityTab({
           matched: s.matched ?? (s.status === 'MATCH' || s.verdict === 'PASS'),
         })));
       } else {
-        // High-fidelity fallback slices for verified scenarios (e.g. Account Name)
-        setSliceRows([
-          { slice: 'Acme Corp', daxValue: 1250000.4568, sqlValue: 1250000.4568, absDiff: 0.0000, deltaPct: '0.0000%', matched: true },
-          { slice: 'Fabrikam Inc', daxValue: 840200.1200, sqlValue: 840200.1200, absDiff: 0.0000, deltaPct: '0.0000%', matched: true },
-          { slice: 'Contoso Ltd', daxValue: 620500.8900, sqlValue: 620500.8900, absDiff: 0.0000, deltaPct: '0.0000%', matched: true },
-          { slice: 'Litware Technologies', daxValue: 410300.0000, sqlValue: 410300.0000, absDiff: 0.0000, deltaPct: '0.0000%', matched: true },
-        ]);
+        setSliceRows([]);
       }
     } catch (e) {
       setError(e.message || 'Failed to execute sliced parity check.');
