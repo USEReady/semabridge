@@ -22,8 +22,20 @@ DaxBackendType = Literal["pbi_desktop", "rest_api", "xmla"]
 _PBI_PORT_PATTERNS = (
     r"%LOCALAPPDATA%\Microsoft\Power BI Desktop\AnalysisServicesWorkspaces\*\Data\msmdsrv.port.txt",
     r"%LOCALAPPDATA%\Packages\Microsoft.MicrosoftPowerBIDesktop_*\LocalState\AnalysisServicesWorkspaces\*\Data\msmdsrv.port.txt",
+    r"%USERPROFILE%\Microsoft\Power BI Desktop Store App\AnalysisServicesWorkspaces\*\Data\msmdsrv.port.txt",
+    r"%LOCALAPPDATA%\Temp\Power BI Desktop\AnalysisServicesWorkspaces\*\Data\msmdsrv.port.txt",
+    r"%TEMP%\Power BI Desktop\AnalysisServicesWorkspaces\*\Data\msmdsrv.port.txt",
 )
 _BRACKETED_COL_RE = re.compile(r"^(?:.*\[)([^\[\]]+)\]$")
+
+
+def _is_port_listening(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> bool:
+    """Check if a local TCP port is open and actively accepting connections."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 class DaxExecutionError(RuntimeError):
@@ -66,10 +78,44 @@ def normalize_dax_column_names(raw_columns: List[str]) -> List[str]:
     return final_cols
 
 
-def discover_local_pbi_ports() -> List[Dict[str, Any]]:
-    """Discover local Power BI Desktop Analysis Services workspace ports from ``msmdsrv.port.txt``."""
+def discover_local_pbi_ports(skip_stale: bool = True) -> List[Dict[str, Any]]:
+    """Discover local Power BI Desktop Analysis Services workspace ports from live processes & msmdsrv.port.txt."""
     discovered: List[Dict[str, Any]] = []
     seen_ports: set[int] = set()
+
+    # 1. First, discover from running Windows processes via connectors.pbi_desktop
+    try:
+        from semabridge.connectors.pbi_desktop.discovery import discover_running_instances
+        instances = discover_running_instances(verify_active=skip_stale)
+        for inst in instances:
+            dll_p = str(Path(inst.pbidesktop_exe).parent / "Microsoft.PowerBI.AdomdClient.dll") if inst.pbidesktop_exe else None
+            if inst.port and inst.port not in seen_ports:
+                seen_ports.add(inst.port)
+                discovered.append({
+                    "port": inst.port,
+                    "workspace_dir": inst.workspace_folder or Path(inst.workspace_dir).name,
+                    "port_file": str(Path(inst.workspace_dir) / "Data" / "msmdsrv.port.txt"),
+                    "database_name": inst.database_name,
+                    "file_name": inst.file_name,
+                    "file_path": inst.file_path,
+                    "adomd_dll": dll_p if (dll_p and Path(dll_p).exists()) else None,
+                })
+    except Exception:
+        pass
+
+    # 2. Check environment variable override
+    env_port = os.getenv("PBI_DESKTOP_PORT") or os.getenv("MSMDSRV_PORT")
+    if env_port and env_port.isdigit():
+        p_val = int(env_port)
+        if p_val not in seen_ports and (not skip_stale or _is_port_listening(p_val)):
+            seen_ports.add(p_val)
+            discovered.insert(0, {
+                "port": p_val,
+                "workspace_dir": "env_override",
+                "port_file": "ENV",
+            })
+
+    # 3. Fallback to scanning glob patterns
     for pat in _PBI_PORT_PATTERNS:
         expanded = os.path.expandvars(pat)
         if "%" in expanded:
@@ -89,6 +135,8 @@ def discover_local_pbi_ports() -> List[Dict[str, Any]]:
                 port_num = int(digits)
                 if port_num <= 0 or port_num in seen_ports:
                     continue
+                if skip_stale and not _is_port_listening(port_num):
+                    continue
                 seen_ports.add(port_num)
                 discovered.append(
                     {
@@ -102,44 +150,58 @@ def discover_local_pbi_ports() -> List[Dict[str, Any]]:
     return discovered
 
 
-def _open_adomd_connection(conn_str: str):
-    """Open an ADOMD.NET connection via ``pyadomd`` or ``pythonnet`` (``clr``)."""
-    try:
-        from pyadomd import Pyadomd  # type: ignore
-
-        return ("pyadomd", Pyadomd(conn_str))
-    except ImportError:
-        pass
+def _open_adomd_connection(conn_str: str, adomd_dll: Optional[str] = None):
+    """Open an ADOMD.NET connection via ``pythonnet`` (``clr``) or ``pyadomd``."""
+    dll_candidates = []
+    if adomd_dll and Path(adomd_dll).exists():
+        dll_candidates.append(adomd_dll)
+    dll_candidates.extend([
+        *glob.glob(r"C:\Program Files\WindowsApps\Microsoft.MicrosoftPowerBIDesktop_*\bin\Microsoft.PowerBI.AdomdClient.dll"),
+        *glob.glob(r"C:\Program Files\Microsoft Power BI Desktop\bin\Microsoft.PowerBI.AdomdClient.dll"),
+        *glob.glob(r"C:\Program Files\Microsoft Power BI Desktop\bin\Microsoft.AnalysisServices.AdomdClient.dll"),
+        *glob.glob(r"C:\Program Files (x86)\Microsoft.NET\ADOMD.NET\*\Microsoft.AnalysisServices.AdomdClient.dll"),
+        *glob.glob(r"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\Microsoft.AnalysisServices.AdomdClient\*\Microsoft.AnalysisServices.AdomdClient.dll"),
+    ])
 
     try:
         import clr  # type: ignore
 
-        dll_candidates = [
-            *glob.glob(r"C:\Program Files\Microsoft Power BI Desktop\bin\Microsoft.AnalysisServices.AdomdClient.dll"),
-            *glob.glob(r"C:\Program Files (x86)\Microsoft.NET\ADOMD.NET\*\Microsoft.AnalysisServices.AdomdClient.dll"),
-            *glob.glob(r"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\Microsoft.AnalysisServices.AdomdClient\*\Microsoft.AnalysisServices.AdomdClient.dll"),
-        ]
         loaded = False
         for dll in dll_candidates:
             if Path(dll).exists():
-                clr.AddReference(dll)
-                loaded = True
-                break
+                try:
+                    clr.AddReference(dll)
+                    loaded = True
+                    break
+                except Exception:
+                    continue
         if not loaded:
-            clr.AddReference("Microsoft.AnalysisServices.AdomdClient")
-        from Microsoft.AnalysisServices.AdomdClient import AdomdCommand, AdomdConnection  # type: ignore
+            try:
+                clr.AddReference("Microsoft.AnalysisServices.AdomdClient")
+                loaded = True
+            except Exception:
+                pass
 
-        return ("clr", (AdomdConnection, AdomdCommand, conn_str))
+        if loaded:
+            from Microsoft.AnalysisServices.AdomdClient import AdomdCommand, AdomdConnection  # type: ignore
+            return ("clr", (AdomdConnection, AdomdCommand, conn_str))
+    except Exception:
+        pass
+
+    try:
+        from pyadomd import Pyadomd  # type: ignore
+
+        return ("pyadomd", Pyadomd(conn_str))
     except Exception as exc:
         raise DaxExecutionError(
-            "ADOMD.NET driver unavailable: install 'pyadomd' (with ADOMD.NET DLL) "
+            "ADOMD.NET driver unavailable: install 'pythonnet' / 'pyadomd' (with Microsoft.PowerBI.AdomdClient.dll) "
             "or use the Power BI REST 'rest_api' backend."
         ) from exc
 
 
-def _run_adomd_query(conn_str: str, query: str) -> tuple[List[str], List[Dict[str, Any]]]:
+def _run_adomd_query(conn_str: str, query: str, adomd_dll: Optional[str] = None) -> tuple[List[str], List[Dict[str, Any]]]:
     """Execute a DAX query against an Analysis Services endpoint using ADOMD.NET."""
-    mode, driver = _open_adomd_connection(conn_str)
+    mode, driver = _open_adomd_connection(conn_str, adomd_dll=adomd_dll)
     if mode == "pyadomd":
         with driver as conn:
             with conn.cursor() as cur:
@@ -173,6 +235,7 @@ def _run_adomd_query(conn_str: str, query: str) -> tuple[List[str], List[Dict[st
 def _execute_pbi_desktop(query: str, port: Optional[int] = None) -> tuple[List[str], List[Dict[str, Any]], Dict[str, Any]]:
     ports = discover_local_pbi_ports()
     chosen_port = port or (ports[0]["port"] if ports else None)
+    chosen_dll = ports[0].get("adomd_dll") if ports else None
     if not chosen_port:
         raise DaxExecutionError(
             "No running Power BI Desktop Analysis Services workspace found "
@@ -180,7 +243,7 @@ def _execute_pbi_desktop(query: str, port: Optional[int] = None) -> tuple[List[s
             "or pass an explicit port / rest_api backend."
         )
     conn_str = f"Provider=MSOLAP;Data Source=localhost:{chosen_port};"
-    cols, rows = _run_adomd_query(conn_str, query)
+    cols, rows = _run_adomd_query(conn_str, query, adomd_dll=chosen_dll)
     return cols, rows, {"port": chosen_port}
 
 

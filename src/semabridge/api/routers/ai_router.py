@@ -485,8 +485,12 @@ def _local_plan(engine, prompt: str, dialect: str, scope: ProjectScope, offline_
             try:
                 proj_domains = ontology_store.get_project_domains(scope.project_id) if hasattr(ontology_store, "get_project_domains") else []
                 if proj_domains:
+                    domain_map = {
+                        (getattr(d, "name", None) or getattr(d, "domain", None) or str(getattr(d, "id", f"dom_{idx}"))): d
+                        for idx, d in enumerate(proj_domains)
+                    }
                     domain = select_domain_for_view(
-                        type("Fed", (), {"domains": {d.name: d for d in proj_domains}})(),
+                        type("Fed", (), {"domains": domain_map})(),
                         scope.semantic_view,
                     )
                     if domain:
@@ -955,8 +959,12 @@ def execute_semantic_query(
         try:
             proj_domains = ontology_store.get_project_domains(req.project_id) if hasattr(ontology_store, "get_project_domains") else []
             if proj_domains:
+                domain_map = {
+                    (getattr(d, "name", None) or getattr(d, "domain", None) or str(getattr(d, "id", f"dom_{idx}"))): d
+                    for idx, d in enumerate(proj_domains)
+                }
                 domain = select_domain_for_view(
-                    type("Fed", (), {"domains": {d.name: d for d in proj_domains}})(),
+                    type("Fed", (), {"domains": domain_map})(),
                     server_resolved_view,
                 )
                 if domain:

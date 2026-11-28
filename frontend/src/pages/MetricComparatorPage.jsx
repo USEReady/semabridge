@@ -76,7 +76,7 @@ export default function MetricComparatorPage() {
           setDeployedMap(map);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       mounted = false;
     };
@@ -462,8 +462,8 @@ export default function MetricComparatorPage() {
     }
 
     const hasValidNumbers = res.variance_pct !== null && res.variance_pct !== undefined &&
-                            res.absolute_difference !== null && res.absolute_difference !== undefined &&
-                            res.source?.success !== false && res.target?.success !== false;
+      res.absolute_difference !== null && res.absolute_difference !== undefined &&
+      res.source?.success !== false && res.target?.success !== false;
 
     const variance = hasValidNumbers ? `${Number(res.variance_pct).toFixed(4)}%` : 'N/A';
     const absDiff = hasValidNumbers ? `${Number(res.absolute_difference).toFixed(4)}` : 'N/A';

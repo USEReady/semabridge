@@ -414,6 +414,11 @@ class DomainOntology(_StrictModel):
     relationships: List[DomainRelationship] = Field(default_factory=list)
     policies: List[DomainPolicy] = Field(default_factory=list)
 
+    @property
+    def name(self) -> str:
+        """Alias for domain display name for compatibility with federated loader."""
+        return self.domain or str(self.id or "")
+
     @field_validator("domain")
     @classmethod
     def _valid_domain(cls, v: str) -> str:
