@@ -21,8 +21,8 @@ import AccessPolicyTab from '../components/comparator/AccessPolicyTab';
 import EvidenceActionBar from '../components/comparator/EvidenceActionBar';
 
 // Helper to determine warehouse type for a project / model
-function getProjectWarehouse(p) {
-  const t = String(p?.target_type || p?.platform || '').toUpperCase();
+function getProjectWarehouse(p, dep) {
+  const t = String(p?.target_type || p?.platform || dep?.target_type || dep?.platform || '').toUpperCase();
   if (t.includes('DATABRICKS')) return 'DATABRICKS';
   if (t.includes('SNOWFLAKE')) return 'SNOWFLAKE';
   return 'OTHER';
@@ -77,18 +77,24 @@ export default function MetricComparatorPage() {
     let sf = 0;
     let db = 0;
     projects.forEach((p) => {
-      const w = getProjectWarehouse(p);
+      const pid = String(p.id || p.project_id || '').trim();
+      const dep = deployedMap[pid];
+      const w = getProjectWarehouse(p, dep);
       if (w === 'SNOWFLAKE') sf++;
       else if (w === 'DATABRICKS') db++;
     });
     return { ALL: projects.length, SNOWFLAKE: sf, DATABRICKS: db };
-  }, [projects]);
+  }, [projects, deployedMap]);
 
   // Filter projects/models based on active warehouse filter & deployedOnly toggle
   const filteredProjects = useMemo(() => {
     let list = projects;
     if (warehouseFilter !== 'ALL') {
-      list = list.filter((p) => getProjectWarehouse(p) === warehouseFilter);
+      list = list.filter((p) => {
+        const pid = String(p.id || p.project_id || '').trim();
+        const dep = deployedMap[pid];
+        return getProjectWarehouse(p, dep) === warehouseFilter;
+      });
     }
     if (deployedOnly && Object.keys(deployedMap).length > 0) {
       const deployed = list.filter((p) => {
@@ -109,10 +115,14 @@ export default function MetricComparatorPage() {
     if (w === 'ALL') return;
 
     const currentProj = projects.find((p) => (p.id || p.project_id) === activeProjectId);
-    const currentW = getProjectWarehouse(currentProj);
+    const currentDep = deployedMap[String(activeProjectId || '').trim()];
+    const currentW = getProjectWarehouse(currentProj, currentDep);
 
     if (currentW !== w) {
-      const firstMatching = projects.find((p) => getProjectWarehouse(p) === w);
+      const firstMatching = projects.find((p) => {
+        const pid = String(p.id || p.project_id || '').trim();
+        return getProjectWarehouse(p, deployedMap[pid]) === w;
+      });
       if (firstMatching) {
         setSelectedProjectId?.(firstMatching.id || firstMatching.project_id || firstMatching.name);
       }
@@ -126,12 +136,13 @@ export default function MetricComparatorPage() {
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [metricSearch, setMetricSearch] = useState('');
 
-  const fetchProjectMetrics = useCallback(async (projId) => {
+  const fetchProjectMetrics = useCallback(async (projId, platform) => {
     if (!projId) return;
     setMetricsLoading(true);
     setReadinessLoading(true);
     try {
-      let res = await authFetch(`/api/bi-truth/metric-comparison/metrics?project_id=${encodeURIComponent(projId)}`);
+      const platQuery = platform ? `&platform=${encodeURIComponent(platform)}` : '';
+      let res = await authFetch(`/api/bi-truth/metric-comparison/metrics?project_id=${encodeURIComponent(projId)}${platQuery}`);
       if (!res.ok) {
         res = await authFetch(`/api/reconciliation/project-metrics?project_id=${encodeURIComponent(projId)}`);
       }
@@ -141,10 +152,11 @@ export default function MetricComparatorPage() {
         if (data.readiness) {
           setReadiness(data.readiness);
         }
-        if (data.target_view) {
-          const autoV = extractViewName(data.target_view);
+        const resolvedV = data.target_view || data.readiness?.target?.semantic_view;
+        if (resolvedV) {
+          const autoV = extractViewName(resolvedV);
           if (autoV) {
-            setTargetView((prev) => (!prev || prev === '[object Object]' ? autoV : prev));
+            setTargetView(autoV);
           }
         }
       }
@@ -160,9 +172,9 @@ export default function MetricComparatorPage() {
     if (activeProjectId) {
       setTargetView('');
       setSelectedMetric('');
-      fetchProjectMetrics(activeProjectId);
+      fetchProjectMetrics(activeProjectId, targetPlatform);
     }
-  }, [activeProjectId, fetchProjectMetrics]);
+  }, [activeProjectId, targetPlatform, fetchProjectMetrics]);
 
   // ─── Comparison Hook ─────────────────────────────────────────────────
   const {

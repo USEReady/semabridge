@@ -524,6 +524,7 @@ def get_metric_comparison_health(
 def get_metric_comparison_readiness(
     project_id: str = Query(..., description="Project ID to check deployment readiness for"),
     view: Optional[str] = Query(None, description="Optional target view name"),
+    platform: Optional[str] = Query(None, description="Optional target platform (SNOWFLAKE or DATABRICKS)"),
 ) -> Dict[str, Any]:
     """Inspect and verify deployed execution readiness for both Source and Target models."""
     from pathlib import Path
@@ -540,13 +541,22 @@ def get_metric_comparison_readiness(
 
     # 1. Target Deployment Resolution
     deployments = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
-    latest_dep = next((d for d in deployments if d.get("is_latest")), None) or (deployments[0] if deployments else None)
 
-    target_platform = str(meta.get("target_type") or (latest_dep.get("platform") if latest_dep else "") or "SNOWFLAKE").upper().strip()
-    if "DATABRICKS" in target_platform:
-        target_platform = "DATABRICKS"
+    explicit_plat = (platform or "").strip().upper()
+    if explicit_plat in ("DATABRICKS", "SNOWFLAKE"):
+        target_platform = explicit_plat
     else:
-        target_platform = "SNOWFLAKE"
+        target_platform = str(meta.get("target_type") or "SNOWFLAKE").upper().strip()
+        if "DATABRICKS" in target_platform:
+            target_platform = "DATABRICKS"
+        else:
+            target_platform = "SNOWFLAKE"
+
+    # Filter deployment matching target platform if available
+    plat_deps = [d for d in deployments if str(d.get("platform") or "").upper() == target_platform]
+    latest_dep = next((d for d in plat_deps if d.get("is_latest")), None) or (plat_deps[0] if plat_deps else None)
+    if not latest_dep and deployments:
+        latest_dep = next((d for d in deployments if d.get("is_latest")), None) or deployments[0]
 
     target_view_resolved = view or (latest_dep.get("semantic_view") if latest_dep else None)
     if not target_view_resolved:
@@ -556,6 +566,37 @@ def get_metric_comparison_readiness(
         except Exception:
             pass
 
+    catalog = None
+    schema = None
+    metric_view = None
+
+    if target_platform == "DATABRICKS":
+        catalog = (
+            meta.get("catalog")
+            or (latest_dep.get("catalog") if latest_dep else None)
+            or (latest_dep.get("database") if latest_dep else None)
+            or meta.get("database")
+            or "main"
+        )
+        schema = (
+            meta.get("schema")
+            or (latest_dep.get("schema") if latest_dep else None)
+            or "default"
+        )
+        raw_view = view or (latest_dep.get("metric_view") if latest_dep else None) or (latest_dep.get("view") if latest_dep else None) or target_view_resolved or "metric_view"
+        if raw_view and "." in raw_view:
+            parts = [p.strip().strip("`") for p in raw_view.split(".") if p.strip()]
+            if len(parts) == 3:
+                catalog, schema, metric_view = parts
+            elif len(parts) == 2:
+                schema, metric_view = parts
+            else:
+                metric_view = parts[-1]
+        else:
+            metric_view = raw_view
+
+        target_view_resolved = f"{catalog}.{schema}.{metric_view}"
+
     wh_cfg = None
     try:
         wh_cfg = resolve_project_warehouse_config(canonical_pid, target_platform)
@@ -563,7 +604,7 @@ def get_metric_comparison_readiness(
         pass
 
     target_connected = wh_cfg is not None
-    target_is_deployed = bool(target_view_resolved and latest_dep)
+    target_is_deployed = bool(target_view_resolved and (latest_dep or wh_cfg or target_platform == "DATABRICKS"))
 
     # 2. Source Deployment Resolution (Fabric / Power BI)
     src_cfg = meta.get("source_config") or {}
@@ -612,13 +653,15 @@ def get_metric_comparison_readiness(
             "platform": target_platform,
             "is_deployed": target_is_deployed,
             "semantic_view": target_view_resolved,
-            "database": latest_dep.get("database") if latest_dep else meta.get("database"),
-            "schema": latest_dep.get("schema") if latest_dep else meta.get("schema"),
-            "view": latest_dep.get("view") if latest_dep else target_view_resolved,
+            "catalog": catalog,
+            "database": catalog if target_platform == "DATABRICKS" else (latest_dep.get("database") if latest_dep else meta.get("database")),
+            "schema": schema if target_platform == "DATABRICKS" else (latest_dep.get("schema") if latest_dep else meta.get("schema")),
+            "view": metric_view if target_platform == "DATABRICKS" else (latest_dep.get("view") if latest_dep else target_view_resolved),
+            "metric_view": metric_view,
             "deployed_at": latest_dep.get("deployed_at") if latest_dep else None,
             "warehouse_connected": target_connected,
             "status": "DEPLOYED" if (target_is_deployed and target_connected) else ("DISCONNECTED" if target_is_deployed else "NOT_DEPLOYED"),
-            "message": f"Target semantic view deployed to {target_platform} and warehouse connected." if (target_is_deployed and target_connected) else f"Target model has not been deployed to {target_platform}.",
+            "message": f"Target semantic view deployed to {target_platform} and warehouse connected." if (target_is_deployed and target_connected) else f"Target model has not been deployed to {target_platform} or endpoint unavailable.",
         },
     }
 
@@ -626,6 +669,7 @@ def get_metric_comparison_readiness(
 @router.get("/metric-comparison/models", response_model=List[Dict[str, Any]])
 def list_metric_comparison_models(
     deployed_only: bool = Query(False, description="Filter for deployed models only"),
+    platform: Optional[str] = Query(None, description="Optional target warehouse filter (SNOWFLAKE or DATABRICKS)"),
 ) -> List[Dict[str, Any]]:
     """List semantic models for Metric Comparison with deployment status."""
     from semabridge.repository.model_repository import ModelRepository
@@ -638,6 +682,8 @@ def list_metric_comparison_models(
     fab = getattr(settings, "fabric", None)
 
     models_list = []
+    norm_plat_filter = platform.strip().upper() if platform and platform.strip().upper() != "ALL" else None
+
     for pid, meta in _compat_projects.items():
         if not isinstance(meta, dict):
             continue
@@ -665,6 +711,14 @@ def list_metric_comparison_models(
             continue
 
         tgt_plat = str(meta.get("target_type") or (latest_dep.get("platform") if latest_dep else "") or "SNOWFLAKE").upper().strip()
+        if "DATABRICKS" in tgt_plat:
+            tgt_plat = "DATABRICKS"
+        else:
+            tgt_plat = "SNOWFLAKE"
+
+        if norm_plat_filter and tgt_plat != norm_plat_filter:
+            continue
+
         models_list.append({
             "id": pid,
             "project_id": pid,
@@ -685,6 +739,7 @@ def list_metric_comparison_models(
 def get_metric_comparison_metrics(
     project_id: str = Query(..., description="Project ID to discover metrics for"),
     view: Optional[str] = Query(None, description="Optional target view name"),
+    platform: Optional[str] = Query(None, description="Optional target platform (SNOWFLAKE or DATABRICKS)"),
 ) -> Dict[str, Any]:
     """Retrieve available metrics using semantic model metadata for the project."""
     from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
@@ -695,13 +750,17 @@ def get_metric_comparison_metrics(
     if isinstance(target_view, dict):
         target_view = target_view.get("semantic_view") or target_view.get("view") or target_view.get("name") or ""
 
-    readiness = get_metric_comparison_readiness(project_id=project_id, view=target_view)
+    readiness = get_metric_comparison_readiness(project_id=project_id, view=target_view, platform=platform)
+    resolved_view = readiness.get("target", {}).get("semantic_view") or str(target_view or "")
 
     return {
         "project_id": project_id,
         "count": len(data.get("metrics", [])),
         "metrics": data.get("metrics", []),
-        "target_view": str(target_view or ""),
+        "target_view": resolved_view,
+        "catalog": readiness.get("target", {}).get("catalog"),
+        "schema": readiness.get("target", {}).get("schema"),
+        "metric_view": readiness.get("target", {}).get("metric_view"),
         "readiness": readiness,
     }
 

@@ -193,7 +193,13 @@ export default function DeploymentContextCard({
             {extractViewName(targetView) || target.semantic_view || 'No Target View'}
           </div>
           <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
-            {targetPlatform} {target.database ? `· DB: ${target.database}.${target.schema || 'PUBLIC'}` : '· Not deployed to warehouse'}
+            {targetPlatform === 'DATABRICKS' ? (
+              target.is_deployed
+                ? `Catalog: ${target.catalog || target.database || 'main'} · Schema: ${target.schema || 'default'} · Metric View: ${target.metric_view || target.view || extractViewName(targetView)}`
+                : 'Databricks · Not deployed to workspace'
+            ) : (
+              target.database ? `Snowflake · DB: ${target.database}.${target.schema || 'PUBLIC'}` : 'Snowflake · Not deployed to warehouse'
+            )}
           </div>
         </div>
       </div>

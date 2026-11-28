@@ -171,10 +171,10 @@ class MetricComparisonService:
             with executor:
                 qres = executor.execute(query, timeout=timeout_seconds)
 
-                # Fallback to direct SQL expression query if SEMANTIC_VIEW table function failed
-                if qres.error and "SEMANTIC_VIEW" in query and sql_expression:
+                # Fallback to direct SQL expression query if primary metric query failed
+                if qres.error and sql_expression:
                     fallback_query = f"SELECT {sql_expression} AS {builder.quote_identifier(metric_name)} FROM {builder.quote_identifier(target_view)};"
-                    logger.info("SEMANTIC_VIEW query failed; attempting fallback SQL expression: %s", fallback_query)
+                    logger.info("Target metric query failed; attempting fallback SQL expression: %s", fallback_query)
                     qres_fb = executor.execute(fallback_query, timeout=timeout_seconds)
                     if not qres_fb.error:
                         qres = qres_fb
@@ -361,9 +361,12 @@ class MetricComparisonService:
 
         # 4. Normalize values (Decimal-safe ROUND(val, 4); COALESCE only if NULL_EQUALS_ZERO)
         norm_src = normalize_metric_value(src_res.raw_value, null_policy=null_policy)
-        norm_tgt = normalize_metric_value(tgt_res["raw_value"], null_policy=null_policy)
+        norm_tgt = normalize_metric_value(tgt_res.get("raw_value"), null_policy=null_policy)
 
-        # 5. Evaluate comparison
+        source_executed = bool(src_res.success and src_res.query_text and not src_res.error)
+        target_executed = bool(tgt_res.get("success") and tgt_res.get("query_text") and not tgt_res.get("error"))
+
+        # 5. Evaluate comparison (Never show PASS if either query was not executed; return NOT_COMPARABLE if endpoint unavailable)
         comp = compare_metric_execution(
             source_val=float(norm_src) if norm_src is not None else None,
             target_val=float(norm_tgt) if norm_tgt is not None else None,
@@ -371,8 +374,10 @@ class MetricComparisonService:
             floor=effective_floor,
             null_policy=null_policy,
             source_error=src_res.error,
-            target_error=tgt_res["error"],
+            target_error=tgt_res.get("error"),
             not_comparable=src_res.is_not_comparable,
+            source_executed=source_executed,
+            target_executed=target_executed,
         )
 
         result_payload = {

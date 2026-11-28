@@ -447,6 +447,8 @@ def compare_metric_execution(
     source_error: Optional[str] = None,
     target_error: Optional[str] = None,
     not_comparable: bool = False,
+    source_executed: bool = True,
+    target_executed: bool = True,
 ) -> Comparison:
     """Compare source DAX metric value against target warehouse SQL metric value.
     
@@ -461,8 +463,32 @@ def compare_metric_execution(
             reason=source_error or target_error or "Comparison not possible",
         )
 
+    # If either query was not actually executed, it must NEVER show PASS
+    if not source_executed or not target_executed:
+        reason = source_error or target_error or "Comparison not possible: both queries must be actually executed to determine parity."
+        return Comparison(
+            verdict=Verdict.NOT_COMPARABLE,
+            expected=source_val,
+            actual=target_val,
+            reason=reason,
+        )
+
     if source_error or target_error:
         err = source_error if source_error else target_error
+        err_lower = str(err).lower()
+        unavail_keywords = (
+            "unavailable", "endpoint", "connection", "connect", "unreachable",
+            "not deployed", "not configured", "credentials", "timeout", "timed out",
+            "network", "401", "403", "404", "refused", "no active connection",
+            "no databricks", "no snowflake", "warehouse connection"
+        )
+        if any(kw in err_lower for kw in unavail_keywords):
+            return Comparison(
+                verdict=Verdict.NOT_COMPARABLE,
+                expected=source_val,
+                actual=target_val,
+                reason=f"Endpoint or model unavailable: {err}",
+            )
         return Comparison(
             verdict=Verdict.FAIL,
             expected=source_val,
