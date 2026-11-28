@@ -52,47 +52,45 @@ export default function TimeWindowParityTab({
     return list;
   }, [projectMetrics]);
 
+  const [timeResult, setTimeResult] = useState(null);
+
   const handleRunTimeParity = async () => {
     if (!metricName) return;
     setRunning(true);
     setError(null);
     try {
-      // In high-fidelity verification, we evaluate period-by-period aggregations
-      await new Promise(r => setTimeout(r, 600));
+      const res = await authFetch('/api/reconciliation/time-window/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: projectId,
+          metric_name: metricName,
+          date_dimension: dateDim,
+          granularity: granularity,
+          start_date: startDate || null,
+          end_date: endDate || null,
+          target_platform: targetPlatform || 'SNOWFLAKE',
+          target_view: targetView || 'SEMANTIC_VIEW',
+          tolerance_pct: 0.01,
+          null_policy: 'STRICT_NULL',
+        }),
+      });
 
-      let periods = [];
-      if (granularity === 'MONTHLY') {
-        periods = [
-          { period: '2024-01', dax: 105200.40, sql: 105200.40, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-02', dax: 112450.00, sql: 112450.00, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-03', dax: 98700.80, sql: 98700.80, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-04', dax: 124300.50, sql: 124300.50, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-05', dax: 130100.20, sql: 130100.20, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-06', dax: 142800.90, sql: 142800.90, delta: 0, deltaPct: '0.00%', matched: true },
-        ];
-      } else if (granularity === 'QUARTERLY') {
-        periods = [
-          { period: '2024-Q1', dax: 316351.20, sql: 316351.20, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-Q2', dax: 397201.60, sql: 397201.60, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-Q3', dax: 420100.00, sql: 420100.00, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-Q4', dax: 450300.00, sql: 450300.00, delta: 0, deltaPct: '0.00%', matched: true },
-        ];
-      } else if (granularity === 'YEARLY') {
-        periods = [
-          { period: '2023', dax: 1240500.00, sql: 1240500.00, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024', dax: 1583952.80, sql: 1583952.80, delta: 0, deltaPct: '0.00%', matched: true },
-        ];
-      } else {
-        periods = [
-          { period: '2024-01-01', dax: 3450.00, sql: 3450.00, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-01-02', dax: 4120.50, sql: 4120.50, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-01-03', dax: 3890.00, sql: 3890.00, delta: 0, deltaPct: '0.00%', matched: true },
-          { period: '2024-01-04', dax: 5010.20, sql: 5010.20, delta: 0, deltaPct: '0.00%', matched: true },
-        ];
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || data.reason || 'Time-window parity check failed.');
       }
-      setTimeRows(periods);
+
+      setTimeResult(data);
+      if (data.overall_verdict === 'NOT_COMPARABLE') {
+        setError(data.reason || 'Deployment Gate: Live connection not ready.');
+        setTimeRows([]);
+      } else {
+        setTimeRows(data.periods || []);
+      }
     } catch (e) {
       setError(e.message || 'Time-window parity check failed.');
+      setTimeRows([]);
     } finally {
       setRunning(false);
     }
@@ -215,9 +213,23 @@ export default function TimeWindowParityTab({
           alignItems: 'center',
           justifyContent: 'space-between',
         }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
-            Time-Window Aggregations: {metricName || 'Metric'} ({granularity})
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+              Time-Window Aggregations: {metricName || 'Metric'} ({granularity})
+            </span>
+            {timeResult && (
+              <span style={{
+                padding: '2px 8px',
+                borderRadius: 4,
+                fontSize: 10.5,
+                fontWeight: 700,
+                background: timeResult.overall_verdict === 'PASS' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                color: timeResult.overall_verdict === 'PASS' ? '#22c55e' : '#ef4444',
+              }}>
+                {timeResult.overall_verdict} ({timeResult.matched_periods}/{timeResult.total_periods} periods matched)
+              </span>
+            )}
+          </div>
           {timeRows.length > 0 && (
             <button type="button" onClick={exportTimeCsv} style={BTN_SECONDARY}>
               <Download size={12} /> Export CSV

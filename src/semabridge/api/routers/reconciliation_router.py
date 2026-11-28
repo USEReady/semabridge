@@ -25,6 +25,7 @@ from semabridge.reconciliation.golden_verifier import (
     VerificationResult,
     VerificationTolerance,
 )
+from semabridge.reconciliation.time_window_service import TimeWindowReconcileRequest
 
 logger = logging.getLogger("semabridge.api.reconciliation_router")
 
@@ -1553,5 +1554,36 @@ def get_golden_dataset_endpoint(project_id: str, dataset_id: str) -> Dict[str, A
     if not dataset:
         raise HTTPException(status_code=404, detail=f"Golden dataset '{dataset_id}' not found.")
     return dataset
+
+
+@router.post("/time-window/reconcile", response_model=Dict[str, Any])
+def reconcile_time_window_endpoint(
+    req: TimeWindowReconcileRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Dynamically execute period-by-period DAX vs warehouse SQL parity comparisons."""
+    from semabridge.reconciliation.time_window_service import reconcile_time_window_parity_end_to_end
+
+    user_id = None
+    try:
+        from semabridge.api.auth import require_request_user_id
+        user_id = require_request_user_id(request)
+    except Exception:
+        pass
+
+    return reconcile_time_window_parity_end_to_end(
+        project_id=req.project_id,
+        metric_name=req.metric_name,
+        date_dimension=req.date_dimension,
+        granularity=req.granularity,
+        start_date=req.start_date,
+        end_date=req.end_date,
+        target_platform=req.target_platform or "SNOWFLAKE",
+        target_view=req.target_view,
+        tolerance_pct=req.tolerance_pct or 0.01,
+        null_policy=req.null_policy or "STRICT_NULL",
+        owner_id=user_id,
+    )
+
 
 

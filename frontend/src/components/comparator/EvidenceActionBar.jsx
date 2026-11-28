@@ -94,6 +94,10 @@ export default function EvidenceActionBar({
       setError('Please select a metric first to certify.');
       return;
     }
+    if (!projectId) {
+      setError('Please select a project first to certify.');
+      return;
+    }
     setCertifying(true);
     setError(null);
     try {
@@ -101,7 +105,7 @@ export default function EvidenceActionBar({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project_id: projectId || 'proj-default',
+          project_id: projectId,
           metric_name: selectedMetric,
           target_table_or_view: 'SEMANTIC_VIEW',
           register_verified_query: true,

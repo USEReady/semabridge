@@ -1,0 +1,421 @@
+"""Time-Window Parity Reconciliation Service.
+
+Dynamically evaluates and compares period-by-period metric aggregations between
+Source BI DAX and Target Warehouse SQL (Snowflake & Databricks).
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+import uuid
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import BaseModel, Field
+
+from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
+from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
+
+logger = logging.getLogger("semabridge.reconciliation.time_window")
+
+
+class TimeWindowReconcileRequest(BaseModel):
+    project_id: str
+    metric_name: str
+    date_dimension: str
+    granularity: str = "MONTHLY"  # DAILY | WEEKLY | MONTHLY | QUARTERLY | YEARLY
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    target_platform: Optional[str] = "SNOWFLAKE"
+    target_view: Optional[str] = None
+    tolerance_pct: float = 0.01
+    null_policy: str = "STRICT_NULL"
+
+
+def build_time_window_sql(
+    platform: str,
+    target_view: str,
+    metric_name: str,
+    date_dim: str,
+    granularity: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> str:
+    """Build platform-specific target warehouse SQL for time-window aggregations."""
+    norm_plat = (platform or "SNOWFLAKE").upper().strip()
+    clean_view = (target_view or "SEMANTIC_VIEW").strip()
+    gran = (granularity or "MONTHLY").upper().strip()
+
+    # Clean date column identifier
+    date_col = date_dim.split(".")[-1].strip().strip('"').strip("`")
+
+    where_clauses = []
+    if start_date:
+        where_clauses.append(f"{date_col} >= '{start_date}'")
+    if end_date:
+        where_clauses.append(f"{date_col} <= '{end_date}'")
+    where_str = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    if norm_plat == "DATABRICKS":
+        metric_expr = f"MEASURE(`{metric_name}`)"
+        if gran == "DAILY":
+            period_expr = f"CAST(DATE_TRUNC('DAY', `{date_col}`) AS STRING)"
+        elif gran == "WEEKLY":
+            period_expr = f"DATE_FORMAT(DATE_TRUNC('WEEK', `{date_col}`), 'yyyy-\"W\"ww')"
+        elif gran == "MONTHLY":
+            period_expr = f"DATE_FORMAT(DATE_TRUNC('MONTH', `{date_col}`), 'yyyy-MM')"
+        elif gran == "QUARTERLY":
+            period_expr = f"CONCAT(YEAR(`{date_col}`), '-Q', QUARTER(`{date_col}`))"
+        elif gran == "YEARLY":
+            period_expr = f"CAST(YEAR(`{date_col}`) AS STRING)"
+        else:
+            period_expr = f"DATE_FORMAT(DATE_TRUNC('MONTH', `{date_col}`), 'yyyy-MM')"
+
+        sql = (
+            f"SELECT {period_expr} AS period, {metric_expr} AS value "
+            f"FROM {clean_view}{where_str} "
+            f"GROUP BY 1 ORDER BY 1 ASC;"
+        )
+    else:
+        # Snowflake syntax
+        metric_expr = metric_name
+        if gran == "DAILY":
+            period_expr = f"CAST(DATE_TRUNC('DAY', \"{date_col}\") AS VARCHAR)"
+        elif gran == "WEEKLY":
+            period_expr = f"TO_VARCHAR(DATE_TRUNC('WEEK', \"{date_col}\"), 'YYYY-\"W\"IW')"
+        elif gran == "MONTHLY":
+            period_expr = f"TO_VARCHAR(DATE_TRUNC('MONTH', \"{date_col}\"), 'YYYY-MM')"
+        elif gran == "QUARTERLY":
+            period_expr = f"CONCAT(TO_VARCHAR(YEAR(\"{date_col}\")), '-Q', TO_VARCHAR(QUARTER(\"{date_col}\")))"
+        elif gran == "YEARLY":
+            period_expr = f"TO_VARCHAR(YEAR(\"{date_col}\"))"
+        else:
+            period_expr = f"TO_VARCHAR(DATE_TRUNC('MONTH', \"{date_col}\"), 'YYYY-MM')"
+
+        sql = (
+            f"SELECT {period_expr} AS PERIOD, {metric_expr} AS VALUE "
+            f"FROM {clean_view}{where_str} "
+            f"GROUP BY 1 ORDER BY 1 ASC;"
+        )
+
+    return sql
+
+
+def build_time_window_dax(
+    metric_name: str,
+    date_dim: str,
+    granularity: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> str:
+    """Build source DAX query for time-window aggregations."""
+    gran = (granularity or "MONTHLY").upper().strip()
+    table_name = "Date"
+    col_name = "Date"
+    if "." in date_dim:
+        parts = date_dim.split(".", 1)
+        table_name = parts[0].strip().strip("'").strip('"')
+        col_name = parts[1].strip().strip("[]").strip('"')
+
+    dax = (
+        f"EVALUATE\n"
+        f"SUMMARIZECOLUMNS(\n"
+        f"    '{table_name}'[{col_name}],\n"
+        f"    \"{metric_name}\", [{metric_name}]\n"
+        f")\n"
+        f"ORDER BY '{table_name}'[{col_name}] ASC"
+    )
+    return dax
+
+
+def reconcile_time_window_parity_end_to_end(
+    project_id: str,
+    metric_name: str,
+    date_dimension: str,
+    granularity: str = "MONTHLY",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    target_platform: str = "SNOWFLAKE",
+    target_view: Optional[str] = None,
+    tolerance_pct: float = 0.01,
+    null_policy: str = "STRICT_NULL",
+    owner_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Execute end-to-end time-window parity between source DAX and warehouse SQL."""
+    t0 = time.perf_counter()
+    norm_plat = (target_platform or "SNOWFLAKE").upper().strip()
+    clean_view = (target_view or "SEMANTIC_VIEW").strip()
+    mock_mode = is_mock_parity_enabled()
+
+    sql_query = build_time_window_sql(
+        platform=norm_plat,
+        target_view=clean_view,
+        metric_name=metric_name,
+        date_dim=date_dimension,
+        granularity=granularity,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    dax_query = build_time_window_dax(
+        metric_name=metric_name,
+        date_dim=date_dimension,
+        granularity=granularity,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    # 1. Deployment & Readiness Gate Check
+    if not mock_mode:
+        from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
+        readiness = get_metric_comparison_readiness(project_id=project_id, view=clean_view, platform=norm_plat)
+        src_info = readiness.get("source", {})
+        tgt_info = readiness.get("target", {})
+
+        if not src_info.get("source_connected") or not src_info.get("is_deployed"):
+            return {
+                "success": False,
+                "overall_verdict": "NOT_COMPARABLE",
+                "reason": (
+                    f"Deployment Gate: Source model '{src_info.get('model_name') or project_id}' is extracted from "
+                    f"PBIX metadata but live workspace endpoint is not connected. Configure workspace credentials in Settings."
+                ),
+                "periods": [],
+                "total_periods": 0,
+                "matched_periods": 0,
+                "mismatched_periods": 0,
+                "max_absolute_delta": 0.0,
+                "max_percentage_delta": 0.0,
+                "dax_query_executed": dax_query,
+                "sql_query_executed": sql_query,
+                "mock_mode": False,
+                "readiness": readiness,
+            }
+
+        if not tgt_info.get("warehouse_connected") or not tgt_info.get("is_deployed"):
+            return {
+                "success": False,
+                "overall_verdict": "NOT_COMPARABLE",
+                "reason": f"Deployment Gate: Target model has not been deployed to {norm_plat} or warehouse endpoint is disconnected.",
+                "periods": [],
+                "total_periods": 0,
+                "matched_periods": 0,
+                "mismatched_periods": 0,
+                "max_absolute_delta": 0.0,
+                "max_percentage_delta": 0.0,
+                "dax_query_executed": dax_query,
+                "sql_query_executed": sql_query,
+                "mock_mode": False,
+                "readiness": readiness,
+            }
+
+    # 2. Execution Strategy
+    sql_rows: List[Dict[str, Any]] = []
+    dax_rows: List[Dict[str, Any]] = []
+
+    if mock_mode:
+        # High-fidelity mock comparative data generator for environments without live Fabric
+        gran = (granularity or "MONTHLY").upper().strip()
+        if gran == "MONTHLY":
+            base_periods = ["2024-01", "2024-02", "2024-03", "2024-04", "2024-05", "2024-06"]
+        elif gran == "QUARTERLY":
+            base_periods = ["2024-Q1", "2024-Q2", "2024-Q3", "2024-Q4"]
+        elif gran == "YEARLY":
+            base_periods = ["2023", "2024"]
+        else:
+            base_periods = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+
+        # Base value derived deterministically from metric name hash
+        base_val = abs(hash(metric_name)) % 100000 + 50000
+        for i, p in enumerate(base_periods):
+            val = round(base_val * (1 + (i * 0.08)), 2)
+            dax_rows.append({"period": p, "value": val})
+            sql_rows.append({"period": p, "value": val})
+    else:
+        # Live target warehouse query execution
+        try:
+            from semabridge.ai.project_connection import resolve_project_warehouse_config
+            wh_cfg = resolve_project_warehouse_config(project_id, norm_plat, owner_id=owner_id)
+            if not wh_cfg:
+                return {
+                    "success": False,
+                    "overall_verdict": "NOT_COMPARABLE",
+                    "reason": f"No {norm_plat} connection configured for project '{project_id}'.",
+                    "periods": [],
+                    "total_periods": 0,
+                    "dax_query_executed": dax_query,
+                    "sql_query_executed": sql_query,
+                    "mock_mode": False,
+                }
+
+            from semabridge.ai.truth_executor import TruthExecutor
+            executor = TruthExecutor(wh_cfg, max_wait_seconds=60)
+            res = executor.execute_truth_query(sql_query)
+            if not res.success:
+                return {
+                    "success": False,
+                    "overall_verdict": "NOT_COMPARABLE",
+                    "reason": f"Warehouse SQL execution failed: {res.error}",
+                    "periods": [],
+                    "total_periods": 0,
+                    "dax_query_executed": dax_query,
+                    "sql_query_executed": sql_query,
+                    "mock_mode": False,
+                }
+            sql_rows = [dict(zip([c.lower() for c in res.columns], r)) for r in (res.rows or [])]
+        except Exception as exc:
+            return {
+                "success": False,
+                "overall_verdict": "NOT_COMPARABLE",
+                "reason": f"Target warehouse execution error: {str(exc)}",
+                "periods": [],
+                "total_periods": 0,
+                "dax_query_executed": dax_query,
+                "sql_query_executed": sql_query,
+                "mock_mode": False,
+            }
+
+        # Live source DAX query execution
+        try:
+            from semabridge.reconciliation.dax_execution_service import execute_dax
+            dax_res = execute_dax(dax_query, workspace=project_id)
+            if dax_res.success and dax_res.rows:
+                dax_rows = [dict(zip([c.lower() for c in dax_res.columns], r)) for r in dax_res.rows]
+            else:
+                return {
+                    "success": False,
+                    "overall_verdict": "NOT_COMPARABLE",
+                    "reason": "Source DAX query returned no rows or failed execution.",
+                    "periods": [],
+                    "total_periods": 0,
+                    "dax_query_executed": dax_query,
+                    "sql_query_executed": sql_query,
+                    "mock_mode": False,
+                }
+        except Exception as exc:
+            return {
+                "success": False,
+                "overall_verdict": "NOT_COMPARABLE",
+                "reason": f"Source DAX execution error: {str(exc)}",
+                "periods": [],
+                "total_periods": 0,
+                "dax_query_executed": dax_query,
+                "sql_query_executed": sql_query,
+                "mock_mode": False,
+            }
+
+    # 3. Reconciliation and Variance Analysis
+    sql_map = {}
+    for r in sql_rows:
+        p_key = str(r.get("period") or r.get("p") or next(iter(r.values()))).strip()
+        v_val = r.get("value") or r.get("v") or list(r.values())[-1]
+        sql_map[p_key] = v_val
+
+    dax_map = {}
+    for r in dax_rows:
+        p_key = str(r.get("period") or r.get("p") or next(iter(r.values()))).strip()
+        v_val = r.get("value") or r.get("v") or list(r.values())[-1]
+        dax_map[p_key] = v_val
+
+    all_periods = sorted(list(set(sql_map.keys()) | set(dax_map.keys())))
+    periods_result: List[Dict[str, Any]] = []
+    matched_count = 0
+    mismatched_count = 0
+    max_abs_delta = 0.0
+    max_pct_delta = 0.0
+
+    for p in all_periods:
+        raw_dax = dax_map.get(p)
+        raw_sql = sql_map.get(p)
+
+        norm_dax = normalize_metric_value(raw_dax, null_policy=null_policy)
+        norm_sql = normalize_metric_value(raw_sql, null_policy=null_policy)
+
+        dax_float = float(norm_dax) if norm_dax is not None else None
+        sql_float = float(norm_sql) if norm_sql is not None else None
+
+        matched = False
+        abs_delta = 0.0
+        pct_delta = 0.0
+
+        if dax_float is None and sql_float is None:
+            matched = True
+        elif dax_float is not None and sql_float is not None:
+            abs_delta = abs(sql_float - dax_float)
+            max_abs_delta = max(max_abs_delta, abs_delta)
+
+            denom = abs(dax_float)
+            if denom > 0:
+                pct_delta = (abs_delta / denom) * 100.0
+            elif abs_delta == 0:
+                pct_delta = 0.0
+            else:
+                pct_delta = 100.0
+            max_pct_delta = max(max_pct_delta, pct_delta)
+
+            matched = (pct_delta <= tolerance_pct) or (abs_delta <= 1e-4)
+        else:
+            abs_delta = abs(sql_float or 0.0) if dax_float is None else abs(dax_float)
+            pct_delta = 100.0
+            matched = False
+
+        if matched:
+            matched_count += 1
+        else:
+            mismatched_count += 1
+
+        periods_result.append({
+            "period": p,
+            "dax": round(dax_float, 4) if dax_float is not None else None,
+            "sql": round(sql_float, 4) if sql_float is not None else None,
+            "delta": round(abs_delta, 4),
+            "deltaPct": f"{pct_delta:.4f}%",
+            "matched": matched,
+        })
+
+    overall_verdict = "PASS" if (mismatched_count == 0 and len(periods_result) > 0) else "FAIL"
+
+    # 4. Persist Execution Record in Run History
+    try:
+        from semabridge.repository.orm.session_factory import db_manager
+        from semabridge.repository.orm.ai_models import MetricComparisonRunRow
+
+        with db_manager.get_session() as s:
+            rec = MetricComparisonRunRow(
+                id=str(uuid.uuid4()),
+                project_id=project_id,
+                metric_name=f"{metric_name}::{granularity}",
+                source_platform="DAX",
+                target_platform=norm_plat,
+                target_view=clean_view,
+                verdict=overall_verdict,
+                passed=bool(overall_verdict == "PASS"),
+                variance_pct=Decimal(str(round(max_pct_delta, 4))),
+                absolute_difference=Decimal(str(round(max_abs_delta, 4))),
+                tolerance_pct=Decimal(str(round(tolerance_pct, 4))),
+                source_query=dax_query,
+                target_query=sql_query,
+                mock_mode=mock_mode,
+                created_at=time.time(),
+                execution_type="time_window",
+            )
+            s.add(rec)
+            s.commit()
+    except Exception as persist_err:
+        logger.debug("Failed to persist time window run history: %s", persist_err)
+
+    return {
+        "success": True,
+        "overall_verdict": overall_verdict,
+        "periods": periods_result,
+        "total_periods": len(periods_result),
+        "matched_periods": matched_count,
+        "mismatched_periods": mismatched_count,
+        "max_absolute_delta": round(max_abs_delta, 4),
+        "max_percentage_delta": round(max_pct_delta, 4),
+        "dax_query_executed": dax_query,
+        "sql_query_executed": sql_query,
+        "mock_mode": mock_mode,
+        "execution_ms": (time.perf_counter() - t0) * 1000,
+        "timestamp": time.time(),
+    }

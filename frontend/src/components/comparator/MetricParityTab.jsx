@@ -31,7 +31,7 @@ export default function MetricParityTab({
 }) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const canRunLive = Boolean(readiness?.can_run_live);
-  const isRunnable = Boolean(selectedMetric && canRunLive);
+  const isRunnable = Boolean(selectedMetric);
 
   return (
     <div style={{
@@ -332,6 +332,24 @@ export default function MetricParityTab({
             )}
           </div>
 
+          {/* Prerequisites notice when not fully connected */}
+          {!canRunLive && (
+            <div style={{
+              fontSize: 11,
+              color: '#eab308',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '6px 10px',
+              borderRadius: 6,
+              background: 'rgba(234, 179, 8, 0.08)',
+              border: '1px solid rgba(234, 179, 8, 0.25)',
+            }}>
+              <Shield size={13} style={{ flexShrink: 0 }} />
+              <span>Deployment gate active: Fabric &amp; warehouse credentials needed for live execution.</span>
+            </div>
+          )}
+
           {/* Run Button */}
           <button
             type="submit"
@@ -341,7 +359,7 @@ export default function MetricParityTab({
               alignItems: 'center',
               justifyContent: 'center',
               gap: 8,
-              padding: '9px 16px',
+              padding: '10px 16px',
               borderRadius: 6,
               background: !isRunnable ? 'var(--bg-surface-raised)' : 'var(--accent-blue)',
               color: !isRunnable ? 'var(--text-tertiary)' : '#fff',
@@ -357,11 +375,6 @@ export default function MetricParityTab({
               <>
                 <RefreshCw size={14} className="animate-spin" />
                 Executing Live Comparison…
-              </>
-            ) : !isRunnable ? (
-              <>
-                <Shield size={14} />
-                Deployment Required for Live Execution
               </>
             ) : (
               <>

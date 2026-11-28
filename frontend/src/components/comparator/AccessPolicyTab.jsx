@@ -6,13 +6,39 @@ import {
 import { BTN_PRIMARY, BTN_SECONDARY, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE } from './comparatorUtils';
 import { authFetch } from '../../utils/api';
 
-export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE', onVerifySuccess }) {
+export default function AccessPolicyTab({
+  projectId,
+  targetPlatform = 'SNOWFLAKE',
+  readiness,
+  projectMetrics = [],
+  onVerifySuccess,
+}) {
   const [roleName, setRoleName] = useState('APAC_Regional_Manager');
-  const [tableName, setTableName] = useState('DIM_CUSTOMER');
+  const [tableName, setTableName] = useState('');
   const [filterExpression, setFilterExpression] = useState('[Region] = USERNAME()');
   const [testIdentity, setTestIdentity] = useState('APAC_USER');
-  const [targetDatabase, setTargetDatabase] = useState('SEMABRIDGE');
-  const [targetSchema, setTargetSchema] = useState('PUBLIC');
+  const [targetDatabase, setTargetDatabase] = useState('');
+  const [targetSchema, setTargetSchema] = useState('');
+
+  // Dynamically sync target database and schema from project deployment context
+  React.useEffect(() => {
+    const tgt = readiness?.target || {};
+    if (tgt.database || tgt.catalog) {
+      setTargetDatabase(tgt.database || tgt.catalog);
+    }
+    if (tgt.schema) {
+      setTargetSchema(tgt.schema);
+    }
+  }, [readiness]);
+
+  // Dynamically default target table from project metrics / ontology concepts
+  React.useEffect(() => {
+    if (!tableName && projectMetrics.length > 0) {
+      const first = projectMetrics[0];
+      const cand = first.concept || first.table || (first.dimensions?.[0] ? String(first.dimensions[0]).split('.')[0] : '');
+      if (cand) setTableName(cand.replace(/["\[\]]/g, ''));
+    }
+  }, [projectMetrics, tableName]);
 
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);

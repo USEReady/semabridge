@@ -17,6 +17,7 @@ export default function QualityLinterTab({ projectId }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          project_id: projectId,
           steward_severity: 'WARNING',
         }),
       });

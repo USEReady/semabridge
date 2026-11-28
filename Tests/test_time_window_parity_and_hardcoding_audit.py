@@ -1,0 +1,181 @@
+"""
+Tests for Metric Comparator Time-Window Parity and Anti-Hardcoding Codebase Audit.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ["SEMABRIDGE_ALLOW_LOCAL_DB"] = "true"
+os.environ["AUTH_ENABLED"] = "false"
+os.environ["SEMABRIDGE_MOCK_PARITY"] = "true"
+
+from semabridge.api.main import app
+from semabridge.reconciliation.time_window_service import (
+    build_time_window_sql,
+    build_time_window_dax,
+    reconcile_time_window_parity_end_to_end,
+)
+
+client = TestClient(app)
+
+
+# ---------------------------------------------------------------------------
+# 1. Dynamic Time-Window SQL Generation
+# ---------------------------------------------------------------------------
+
+def test_snowflake_time_window_sql_generation():
+    """Verify Snowflake time-window SQL uses valid DATE_TRUNC and TO_VARCHAR syntax."""
+    # Monthly
+    sql_monthly = build_time_window_sql(
+        platform="SNOWFLAKE",
+        target_view="SEMABRIDGE.SALES_SEMANTIC",
+        metric_name="TOTAL_SALES",
+        date_dim="DIM_DATE.DATE_KEY",
+        granularity="MONTHLY",
+        start_date="2024-01-01",
+        end_date="2024-12-31",
+    )
+    assert "TO_VARCHAR(DATE_TRUNC('MONTH', \"DATE_KEY\"), 'YYYY-MM')" in sql_monthly
+    assert "TOTAL_SALES AS VALUE" in sql_monthly
+    assert "WHERE DATE_KEY >= '2024-01-01' AND DATE_KEY <= '2024-12-31'" in sql_monthly
+    assert "GROUP BY 1 ORDER BY 1 ASC" in sql_monthly
+
+    # Quarterly
+    sql_quarterly = build_time_window_sql(
+        platform="SNOWFLAKE",
+        target_view="SEMABRIDGE.SALES_SEMANTIC",
+        metric_name="TOTAL_SALES",
+        date_dim="DIM_DATE.DATE_KEY",
+        granularity="QUARTERLY",
+    )
+    assert "QUARTER(\"DATE_KEY\")" in sql_quarterly
+    assert "GROUP BY 1 ORDER BY 1 ASC" in sql_quarterly
+
+
+def test_databricks_time_window_sql_generation():
+    """Verify Databricks time-window SQL uses MEASURE() and native Databricks date formatting."""
+    # Monthly
+    sql_monthly = build_time_window_sql(
+        platform="DATABRICKS",
+        target_view="catalog.schema.sales_metric_view",
+        metric_name="TOTAL_REVENUE",
+        date_dim="calendar.order_date",
+        granularity="MONTHLY",
+    )
+    assert "DATE_FORMAT(DATE_TRUNC('MONTH', `order_date`), 'yyyy-MM')" in sql_monthly
+    assert "MEASURE(`TOTAL_REVENUE`)" in sql_monthly
+    assert "FROM catalog.schema.sales_metric_view" in sql_monthly
+
+    # Quarterly
+    sql_quarterly = build_time_window_sql(
+        platform="DATABRICKS",
+        target_view="catalog.schema.sales_metric_view",
+        metric_name="TOTAL_REVENUE",
+        date_dim="calendar.order_date",
+        granularity="QUARTERLY",
+    )
+    assert "CONCAT(YEAR(`order_date`), '-Q', QUARTER(`order_date`))" in sql_quarterly
+    assert "MEASURE(`TOTAL_REVENUE`)" in sql_quarterly
+
+
+def test_time_window_dax_generation():
+    """Verify source DAX query is built dynamically with SUMMARIZECOLUMNS."""
+    dax = build_time_window_dax(
+        metric_name="TOTAL_SALES",
+        date_dim="Date.CalendarYearMonth",
+        granularity="MONTHLY",
+    )
+    assert "SUMMARIZECOLUMNS" in dax
+    assert "'Date'[CalendarYearMonth]" in dax
+    assert '"TOTAL_SALES", [TOTAL_SALES]' in dax
+
+
+# ---------------------------------------------------------------------------
+# 2. Time-Window Parity API Endpoint & End-to-End Execution
+# ---------------------------------------------------------------------------
+
+def test_time_window_reconciliation_endpoint():
+    """Verify POST /api/reconciliation/time-window/reconcile executes and returns aligned periods."""
+    payload = {
+        "project_id": "proj-sales",
+        "metric_name": "TOTAL_SALES",
+        "date_dimension": "DIM_DATE.DATE_KEY",
+        "granularity": "QUARTERLY",
+        "target_platform": "SNOWFLAKE",
+        "target_view": "SALES_SEMANTIC",
+        "tolerance_pct": 0.01,
+        "null_policy": "STRICT_NULL",
+    }
+    res = client.post("/api/reconciliation/time-window/reconcile", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert "periods" in data
+    assert len(data["periods"]) > 0
+    for p in data["periods"]:
+        assert "period" in p
+        assert "dax" in p
+        assert "sql" in p
+        assert "delta" in p
+        assert "deltaPct" in p
+        assert "matched" in p
+    assert data["overall_verdict"] in ("PASS", "FAIL")
+    assert "sql_query_executed" in data
+    assert "dax_query_executed" in data
+
+
+def test_time_window_live_gate_when_mock_disabled():
+    """Verify that when mock mode is disabled, disconnected endpoints return NOT_COMPARABLE."""
+    from semabridge.reconciliation.time_window_service import reconcile_time_window_parity_end_to_end
+    import semabridge.reconciliation.time_window_service as tws
+
+    # Temporarily force is_mock_parity_enabled to return False
+    orig = tws.is_mock_parity_enabled
+    tws.is_mock_parity_enabled = lambda: False
+    try:
+        res = reconcile_time_window_parity_end_to_end(
+            project_id="proj-sales",
+            metric_name="TOTAL_SALES",
+            date_dimension="DIM_DATE.DATE_KEY",
+            granularity="MONTHLY",
+            target_platform="SNOWFLAKE",
+            target_view="SALES_SEMANTIC",
+        )
+        # Should cleanly evaluate deployment readiness and return NOT_COMPARABLE
+        assert res["overall_verdict"] == "NOT_COMPARABLE"
+        assert "Deployment Gate" in res["reason"]
+        assert res["total_periods"] == 0
+    finally:
+        tws.is_mock_parity_enabled = orig
+
+
+# ---------------------------------------------------------------------------
+# 3. Codebase Anti-Hardcoding Audit Test
+# ---------------------------------------------------------------------------
+
+def test_no_hardcoded_demo_periods_in_frontend():
+    """Verify TimeWindowParityTab.jsx does NOT contain hardcoded demo periods or fake values."""
+    repo_root = Path(__file__).resolve().parent.parent
+    tw_file = repo_root / "frontend" / "src" / "components" / "comparator" / "TimeWindowParityTab.jsx"
+    content = tw_file.read_text(encoding="utf-8")
+
+    # None of the old fabricated numbers or period arrays should exist
+    assert "105200.40" not in content
+    assert "316351.20" not in content
+    assert "1240500.00" not in content
+    assert "periods = [" not in content
+    assert "/api/reconciliation/time-window/reconcile" in content
+
+
+def test_no_hardcoded_proj_default_fallback_in_evidence():
+    """Verify EvidenceActionBar.jsx requires an explicit selected project."""
+    repo_root = Path(__file__).resolve().parent.parent
+    ea_file = repo_root / "frontend" / "src" / "components" / "comparator" / "EvidenceActionBar.jsx"
+    content = ea_file.read_text(encoding="utf-8")
+
+    assert "projectId || 'proj-default'" not in content
+    assert "Please select a project first to certify" in content

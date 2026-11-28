@@ -713,6 +713,8 @@ export default function MetricComparatorPage() {
           <AccessPolicyTab
             projectId={activeProjectId}
             targetPlatform={targetPlatform}
+            readiness={readiness}
+            projectMetrics={projectMetrics}
             onVerifySuccess={(data) => setAccessValidationResult(data)}
           />
         )}
