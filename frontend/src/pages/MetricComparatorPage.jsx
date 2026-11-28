@@ -9,6 +9,7 @@ import { useProjects } from '../hooks/useProjects';
 import { useDeployedViews } from '../hooks/useDeployedViews';
 import { useMetricComparison } from '../hooks/useMetricComparison';
 import MetricComparisonResults from '../components/bitruth/comparison/MetricComparisonResults';
+import OntologyDomainManager from '../components/OntologyDomainManager';
 import { authFetch } from '../utils/api';
 
 const SELECT_STYLE = {
@@ -190,6 +191,7 @@ export default function MetricComparatorPage() {
   const [tolerancePct, setTolerancePct] = useState('0.01');
   const [nullPolicy, setNullPolicy] = useState('STRICT_NULL'); // 'STRICT_NULL' | 'NULL_EQUALS_ZERO'
   const [activeTab, setActiveTab] = useState('results'); // 'results' | 'history'
+  const [comparatorMode, setComparatorMode] = useState('realtime'); // 'realtime' | 'golden_parity'
 
   // Advanced settings (collapsible)
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -416,13 +418,68 @@ export default function MetricComparatorPage() {
         }
       />
 
-      {/* ── 2. WORKBENCH CONTAINER (2-COLUMN ENTERPRISE LAYOUT) ────────── */}
+      {/* ── MODE TABS: REAL-TIME CROSS-PLATFORM VS GOLDEN PARITY RECONCILIATION ── */}
       <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'minmax(340px, 390px) 1fr',
-        gap: 18,
-        alignItems: 'start',
+        display: 'flex',
+        gap: 6,
+        marginBottom: 16,
+        borderBottom: '1px solid var(--border-main)',
       }}>
+        <button
+          type="button"
+          onClick={() => setComparatorMode('realtime')}
+          style={{
+            padding: '8px 16px',
+            background: 'transparent',
+            border: 'none',
+            borderBottom: `2px solid ${comparatorMode === 'realtime' ? 'var(--accent-blue)' : 'transparent'}`,
+            color: comparatorMode === 'realtime' ? 'var(--text-primary)' : 'var(--text-secondary)',
+            fontWeight: comparatorMode === 'realtime' ? 700 : 500,
+            fontSize: 12.5,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          <Play size={13} style={{ color: comparatorMode === 'realtime' ? 'var(--accent-blue)' : 'var(--text-tertiary)' }} />
+          Real-Time Cross-Platform Execution (DAX vs SQL)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setComparatorMode('golden_parity')}
+          style={{
+            padding: '8px 16px',
+            background: 'transparent',
+            border: 'none',
+            borderBottom: `2px solid ${comparatorMode === 'golden_parity' ? 'var(--accent-blue)' : 'transparent'}`,
+            color: comparatorMode === 'golden_parity' ? 'var(--text-primary)' : 'var(--text-secondary)',
+            fontWeight: comparatorMode === 'golden_parity' ? 700 : 500,
+            fontSize: 12.5,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          <Layers size={13} style={{ color: comparatorMode === 'golden_parity' ? 'var(--accent-blue)' : 'var(--text-tertiary)' }} />
+          Slice-by-Slice Golden Parity &amp; Evidence Pack
+        </button>
+      </div>
+
+      {comparatorMode === 'golden_parity' ? (
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <OntologyDomainManager projectId={activeProjectId} mode="comparator" />
+        </div>
+      ) : (
+        /* ── 2. WORKBENCH CONTAINER (2-COLUMN ENTERPRISE LAYOUT) ────────── */
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'minmax(340px, 390px) 1fr',
+          gap: 18,
+          alignItems: 'start',
+        }}>
         {/* ── LEFT: COMPARISON CONFIGURATION PANEL ─────────────────────── */}
         <div style={{
           background: 'var(--bg-surface)',
@@ -1027,6 +1084,7 @@ export default function MetricComparatorPage() {
           </div>
         </div>
       </div>
-    </div>
-  );
+    )}
+  </div>
+);
 }
