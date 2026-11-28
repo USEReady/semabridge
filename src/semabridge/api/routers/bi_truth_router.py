@@ -519,6 +519,167 @@ def get_metric_comparison_health(
     }
 
 
+@router.get("/metric-comparison/readiness", response_model=Dict[str, Any])
+def get_metric_comparison_readiness(
+    project_id: str = Query(..., description="Project ID to check deployment readiness for"),
+    view: Optional[str] = Query(None, description="Optional target view name"),
+) -> Dict[str, Any]:
+    """Inspect and verify deployed execution readiness for both Source and Target models."""
+    from pathlib import Path
+    from semabridge.api.services.project_shared import resolve_canonical_project_id
+    from semabridge.ai.project_connection import _project_meta, resolve_project_warehouse_config
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.core.settings import get_settings
+
+    canonical_pid = resolve_canonical_project_id(project_id) or project_id
+    meta = _project_meta(canonical_pid) if canonical_pid else {}
+    repo = ModelRepository()
+    settings = get_settings()
+    fab = getattr(settings, "fabric", None)
+
+    # 1. Target Deployment Resolution
+    deployments = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
+    latest_dep = next((d for d in deployments if d.get("is_latest")), None) or (deployments[0] if deployments else None)
+
+    target_platform = str(meta.get("target_type") or (latest_dep.get("platform") if latest_dep else "") or "SNOWFLAKE").upper().strip()
+    if "DATABRICKS" in target_platform:
+        target_platform = "DATABRICKS"
+    else:
+        target_platform = "SNOWFLAKE"
+
+    target_view_resolved = view or (latest_dep.get("semantic_view") if latest_dep else None)
+    if not target_view_resolved:
+        try:
+            dep_info = repo.get_project_deployment_info(canonical_pid)
+            target_view_resolved = dep_info.get("semantic_view") or dep_info.get("view_name")
+        except Exception:
+            pass
+
+    wh_cfg = None
+    try:
+        wh_cfg = resolve_project_warehouse_config(canonical_pid, target_platform)
+    except Exception:
+        pass
+
+    target_connected = wh_cfg is not None
+    target_is_deployed = bool(target_view_resolved and latest_dep)
+
+    # 2. Source Deployment Resolution (Fabric / Power BI)
+    src_cfg = meta.get("source_config") or {}
+    source_type = str(meta.get("source") or src_cfg.get("type") or "pbix").lower()
+
+    workspace_id = (
+        meta.get("workspace_id")
+        or src_cfg.get("workspace_id")
+        or (fab.workspace_id if fab else None)
+        or (fab.default_workspace_id if fab else None)
+    )
+    dataset_id = (
+        meta.get("dataset_id")
+        or src_cfg.get("dataset_id")
+        or meta.get("model_id")
+        or meta.get("source_model_id")
+    )
+
+    source_is_deployed = bool(workspace_id and dataset_id)
+    source_model_name = meta.get("name") or src_cfg.get("pbix_path") or canonical_pid
+
+    # 3. Baseline Mock Fixtures Available
+    mock_available = False
+    fixtures_dir = Path("Tests/fixtures/baselines")
+    if (fixtures_dir / f"{canonical_pid}_baseline.json").exists() or (fixtures_dir / f"{project_id}_baseline.json").exists() or (fixtures_dir / "baseline_snapshots.json").exists():
+        mock_available = True
+
+    can_run_live = bool(source_is_deployed and target_is_deployed and target_connected)
+
+    return {
+        "project_id": project_id,
+        "canonical_project_id": canonical_pid,
+        "can_run_live": can_run_live,
+        "can_run_mock": mock_available,
+        "source": {
+            "platform": "fabric" if source_type in ("fabric", "pbix") else "power_bi",
+            "model_name": source_model_name,
+            "source_type": source_type,
+            "is_deployed": source_is_deployed,
+            "workspace_id": workspace_id,
+            "dataset_id": dataset_id,
+            "status": "DEPLOYED" if source_is_deployed else ("EXTRACTED_ONLY" if src_cfg.get("pbix_path") else "NOT_CONFIGURED"),
+            "message": "Fabric / Power BI deployed semantic model endpoint resolved." if source_is_deployed else "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint.",
+        },
+        "target": {
+            "platform": target_platform,
+            "is_deployed": target_is_deployed,
+            "semantic_view": target_view_resolved,
+            "database": latest_dep.get("database") if latest_dep else meta.get("database"),
+            "schema": latest_dep.get("schema") if latest_dep else meta.get("schema"),
+            "view": latest_dep.get("view") if latest_dep else target_view_resolved,
+            "deployed_at": latest_dep.get("deployed_at") if latest_dep else None,
+            "warehouse_connected": target_connected,
+            "status": "DEPLOYED" if (target_is_deployed and target_connected) else ("DISCONNECTED" if target_is_deployed else "NOT_DEPLOYED"),
+            "message": f"Target semantic view deployed to {target_platform} and warehouse connected." if (target_is_deployed and target_connected) else f"Target model has not been deployed to {target_platform}.",
+        },
+    }
+
+
+@router.get("/metric-comparison/models", response_model=List[Dict[str, Any]])
+def list_metric_comparison_models(
+    deployed_only: bool = Query(False, description="Filter for deployed models only"),
+) -> List[Dict[str, Any]]:
+    """List semantic models for Metric Comparison with deployment status."""
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
+    from semabridge.core.settings import get_settings
+
+    _compat_ensure_loaded()
+    repo = ModelRepository()
+    settings = get_settings()
+    fab = getattr(settings, "fabric", None)
+
+    models_list = []
+    for pid, meta in _compat_projects.items():
+        if not isinstance(meta, dict):
+            continue
+        deps = repo.list_project_deployments(pid, include_unmanaged=True)
+        latest_dep = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
+        target_deployed = bool(deps)
+
+        src_cfg = meta.get("source_config") or {}
+        ws_id = (
+            meta.get("workspace_id")
+            or src_cfg.get("workspace_id")
+            or (fab.workspace_id if fab else None)
+            or (fab.default_workspace_id if fab else None)
+        )
+        ds_id = (
+            meta.get("dataset_id")
+            or src_cfg.get("dataset_id")
+            or meta.get("model_id")
+            or meta.get("source_model_id")
+        )
+        source_deployed = bool(ws_id and ds_id)
+        fully_deployed = bool(source_deployed and target_deployed)
+
+        if deployed_only and not (target_deployed or fully_deployed):
+            continue
+
+        tgt_plat = str(meta.get("target_type") or (latest_dep.get("platform") if latest_dep else "") or "SNOWFLAKE").upper().strip()
+        models_list.append({
+            "id": pid,
+            "project_id": pid,
+            "name": meta.get("name") or pid,
+            "target_type": tgt_plat,
+            "target_deployed": target_deployed,
+            "target_view": latest_dep.get("semantic_view") if latest_dep else None,
+            "source_deployed": source_deployed,
+            "fully_deployed": fully_deployed,
+            "status": "FULLY_DEPLOYED" if fully_deployed else ("TARGET_DEPLOYED" if target_deployed else "EXTRACTED_ONLY"),
+        })
+
+    models_list.sort(key=lambda m: (not m["fully_deployed"], not m["target_deployed"], m["name"].lower()))
+    return models_list
+
+
 @router.get("/metric-comparison/metrics", response_model=Dict[str, Any])
 def get_metric_comparison_metrics(
     project_id: str = Query(..., description="Project ID to discover metrics for"),
@@ -532,11 +693,15 @@ def get_metric_comparison_metrics(
         target_view = data["metrics"][0].get("target_table_or_view") or ""
     if isinstance(target_view, dict):
         target_view = target_view.get("semantic_view") or target_view.get("view") or target_view.get("name") or ""
+
+    readiness = get_metric_comparison_readiness(project_id=project_id, view=target_view)
+
     return {
         "project_id": project_id,
         "count": len(data.get("metrics", [])),
         "metrics": data.get("metrics", []),
         "target_view": str(target_view or ""),
+        "readiness": readiness,
     }
 
 
@@ -561,6 +726,60 @@ async def run_metric_comparison_endpoint(
         user_id = require_request_user_id(request)
     except Exception:
         pass
+
+    # Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
+    if not is_mock:
+        readiness = get_metric_comparison_readiness(project_id=req.project_id, view=tgt_view)
+        src_info = readiness.get("source", {})
+        tgt_info = readiness.get("target", {})
+        if not src_info.get("is_deployed"):
+            return {
+                "project_id": req.project_id,
+                "metric_name": metric,
+                "verdict": "NOT_COMPARABLE",
+                "passed": False,
+                "variance_pct": None,
+                "absolute_difference": None,
+                "tolerance_pct": tol or 0.01,
+                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is not published to a live Fabric/Power BI workspace endpoint. Enable Mock Mode for baseline parity testing or configure workspace/dataset GUIDs in Settings.",
+                "source": {
+                    "platform": req.source_platform,
+                    "error": src_info.get("message"),
+                    "status": src_info.get("status"),
+                },
+                "target": {
+                    "platform": req.target_platform,
+                    "view": tgt_view or tgt_info.get("semantic_view"),
+                    "status": tgt_info.get("status"),
+                },
+                "mock_mode": False,
+                "readiness": readiness,
+                "timestamp": time.time(),
+            }
+        if not tgt_info.get("is_deployed"):
+            return {
+                "project_id": req.project_id,
+                "metric_name": metric,
+                "verdict": "NOT_COMPARABLE",
+                "passed": False,
+                "variance_pct": None,
+                "absolute_difference": None,
+                "tolerance_pct": tol or 0.01,
+                "reason": f"Deployment Gate: Target model has not been deployed to {req.target_platform}. Please deploy the semantic model before running live comparison.",
+                "source": {
+                    "platform": req.source_platform,
+                    "status": src_info.get("status"),
+                },
+                "target": {
+                    "platform": req.target_platform,
+                    "view": tgt_view,
+                    "error": tgt_info.get("message"),
+                    "status": tgt_info.get("status"),
+                },
+                "mock_mode": False,
+                "readiness": readiness,
+                "timestamp": time.time(),
+            }
 
     svc = MetricComparisonService(db_session=db)
     try:

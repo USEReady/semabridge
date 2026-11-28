@@ -97,6 +97,33 @@ export default function MetricComparatorPage() {
   // ─── Warehouse-wise Model Filtering State ─────────────────────────────
   const [warehouseFilter, setWarehouseFilter] = useState('ALL'); // 'ALL' | 'SNOWFLAKE' | 'DATABRICKS'
   const [historyWarehouseFilter, setHistoryWarehouseFilter] = useState('ALL');
+  const [deployedOnly, setDeployedOnly] = useState(true);
+  const [deployedMap, setDeployedMap] = useState({});
+  const [readiness, setReadiness] = useState(null);
+  const [readinessLoading, setReadinessLoading] = useState(false);
+
+  // Fetch deployed status of all models
+  useEffect(() => {
+    let mounted = true;
+    authFetch('/api/bi-truth/metric-comparison/models?deployed_only=false')
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (mounted && Array.isArray(data)) {
+          const map = {};
+          data.forEach((m) => {
+            const k1 = String(m.id || '').trim();
+            const k2 = String(m.project_id || '').trim();
+            if (k1) map[k1] = m;
+            if (k2) map[k2] = m;
+          });
+          setDeployedMap(map);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // Compute counts per warehouse
   const warehouseCounts = useMemo(() => {
@@ -110,11 +137,22 @@ export default function MetricComparatorPage() {
     return { ALL: projects.length, SNOWFLAKE: sf, DATABRICKS: db };
   }, [projects]);
 
-  // Filter projects/models based on active warehouse filter
+  // Filter projects/models based on active warehouse filter & deployedOnly toggle
   const filteredProjects = useMemo(() => {
-    if (warehouseFilter === 'ALL') return projects;
-    return projects.filter((p) => getProjectWarehouse(p) === warehouseFilter);
-  }, [projects, warehouseFilter]);
+    let list = projects;
+    if (warehouseFilter !== 'ALL') {
+      list = list.filter((p) => getProjectWarehouse(p) === warehouseFilter);
+    }
+    if (deployedOnly && Object.keys(deployedMap).length > 0) {
+      const deployed = list.filter((p) => {
+        const pid = String(p.id || p.project_id || p.name || '').trim();
+        const d = deployedMap[pid];
+        return d ? Boolean(d.target_deployed || d.fully_deployed) : true;
+      });
+      if (deployed.length > 0) return deployed;
+    }
+    return list;
+  }, [projects, warehouseFilter, deployedOnly, deployedMap]);
 
   const activeProjectId = selectedProjectId || (filteredProjects[0]?.id || filteredProjects[0]?.project_id || projects[0]?.id || projects[0]?.project_id || '');
 
@@ -144,6 +182,7 @@ export default function MetricComparatorPage() {
   const fetchProjectMetrics = useCallback(async (projId) => {
     if (!projId) return;
     setMetricsLoading(true);
+    setReadinessLoading(true);
     try {
       let res = await authFetch(`/api/bi-truth/metric-comparison/metrics?project_id=${encodeURIComponent(projId)}`);
       if (!res.ok) {
@@ -152,6 +191,9 @@ export default function MetricComparatorPage() {
       if (res.ok) {
         const data = await res.json();
         setProjectMetrics(data.metrics || []);
+        if (data.readiness) {
+          setReadiness(data.readiness);
+        }
         if (data.target_view) {
           const autoV = extractViewName(data.target_view);
           if (autoV) {
@@ -163,6 +205,7 @@ export default function MetricComparatorPage() {
       console.warn('Could not load project metrics', e);
     } finally {
       setMetricsLoading(false);
+      setReadinessLoading(false);
     }
   }, []);
 
@@ -405,6 +448,31 @@ export default function MetricComparatorPage() {
               })}
             </div>
 
+            {/* Deployed Only Filter Toggle */}
+            <button
+              type="button"
+              onClick={() => setDeployedOnly(!deployedOnly)}
+              style={{
+                padding: '4px 10px',
+                fontSize: 11.5,
+                fontWeight: 600,
+                borderRadius: 6,
+                border: `1px solid ${deployedOnly ? 'var(--accent-blue)' : 'var(--border-main)'}`,
+                background: deployedOnly ? 'rgba(99, 102, 241, 0.15)' : 'var(--bg-surface)',
+                color: deployedOnly ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                transition: 'all 0.15s ease',
+              }}
+              title="Filter models to only those deployed to Snowflake or Databricks"
+            >
+              <Shield size={12} />
+              Deployed Only
+              {deployedOnly && <Check size={11} />}
+            </button>
+
             {/* Model / Project Selector Filtered by Warehouse */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontSize: 12, color: 'var(--text-tertiary)', fontWeight: 600 }}>Model:</span>
@@ -414,7 +482,7 @@ export default function MetricComparatorPage() {
                 style={{
                   ...SELECT_STYLE,
                   width: 'auto',
-                  minWidth: 230,
+                  minWidth: 240,
                   fontSize: 12,
                   fontWeight: 600,
                 }}
@@ -423,9 +491,11 @@ export default function MetricComparatorPage() {
                   const pid = p.id || p.project_id || p.name;
                   const wh = getProjectWarehouse(p);
                   const tag = wh === 'SNOWFLAKE' ? '❄️ Snowflake' : wh === 'DATABRICKS' ? '🧱 Databricks' : wh;
+                  const dep = deployedMap[pid];
+                  const statusIcon = dep?.fully_deployed ? '⚡' : dep?.target_deployed ? '✅' : '📦';
                   return (
                     <option key={pid} value={pid}>
-                      {p.name || pid} ({tag})
+                      {statusIcon} {p.name || pid} ({tag})
                     </option>
                   );
                 })}
@@ -514,6 +584,93 @@ export default function MetricComparatorPage() {
             <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
               Auto-resolving connection
             </span>
+          </div>
+
+          {/* Deployment & Execution Verification Card */}
+          <div style={{
+            padding: '10px 12px',
+            borderRadius: 6,
+            background: 'var(--bg-surface-raised)',
+            border: '1px solid var(--border-main)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Deployment Verification
+              </span>
+              <span style={{
+                fontSize: 10,
+                fontWeight: 700,
+                padding: '2px 6px',
+                borderRadius: 4,
+                background: readiness?.can_run_live ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
+                color: readiness?.can_run_live ? '#22c55e' : '#eab308',
+              }}>
+                {readiness?.can_run_live ? '⚡ LIVE READY' : '🔒 DEPLOYMENT GATE'}
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 11 }}>
+              {/* Source Side */}
+              <div style={{
+                padding: 8,
+                borderRadius: 4,
+                background: 'var(--bg-surface)',
+                border: `1px solid ${readiness?.source?.is_deployed ? 'rgba(34, 197, 94, 0.4)' : 'var(--border-main)'}`,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>Source Model</span>
+                  <span style={{
+                    fontSize: 9,
+                    fontWeight: 700,
+                    padding: '1px 4px',
+                    borderRadius: 3,
+                    background: readiness?.source?.is_deployed ? 'rgba(34, 197, 94, 0.15)' : 'var(--bg-surface-raised)',
+                    color: readiness?.source?.is_deployed ? '#22c55e' : '#94a3b8',
+                  }}>
+                    {readiness?.source?.is_deployed ? 'DEPLOYED' : 'EXTRACTED'}
+                  </span>
+                </div>
+                <div style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 11, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }} title={readiness?.source?.model_name || 'Extracted PBIX'}>
+                  {readiness?.source?.model_name || 'Extracted PBIX'}
+                </div>
+                <div style={{ fontSize: 9.5, color: 'var(--text-tertiary)', marginTop: 2, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
+                  {readiness?.source?.is_deployed
+                    ? `Workspace: ${String(readiness.source.workspace_id).slice(0, 8)}…`
+                    : 'PBIX Extracted Metadata'}
+                </div>
+              </div>
+
+              {/* Target Side */}
+              <div style={{
+                padding: 8,
+                borderRadius: 4,
+                background: 'var(--bg-surface)',
+                border: `1px solid ${readiness?.target?.is_deployed ? 'rgba(34, 197, 94, 0.4)' : 'var(--border-main)'}`,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>Target View</span>
+                  <span style={{
+                    fontSize: 9,
+                    fontWeight: 700,
+                    padding: '1px 4px',
+                    borderRadius: 3,
+                    background: readiness?.target?.is_deployed ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                    color: readiness?.target?.is_deployed ? '#22c55e' : '#ef4444',
+                  }}>
+                    {readiness?.target?.is_deployed ? 'DEPLOYED' : 'NOT DEPLOYED'}
+                  </span>
+                </div>
+                <div style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 11, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }} title={targetView || readiness?.target?.semantic_view || 'None'}>
+                  {extractViewName(targetView) || readiness?.target?.semantic_view || 'Not Deployed'}
+                </div>
+                <div style={{ fontSize: 9.5, color: 'var(--text-tertiary)', marginTop: 2, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
+                  {targetPlatform} {readiness?.target?.database ? `(${readiness.target.database})` : ''}
+                </div>
+              </div>
+            </div>
           </div>
 
           <form onSubmit={handleRun} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -837,29 +994,101 @@ export default function MetricComparatorPage() {
               )}
             </div>
 
-            {/* Run Button */}
+            {/* Informational Banner if live execution is blocked by undeployed source/target */}
+            {!mockMode && !readiness?.can_run_live && (
+              <div style={{
+                padding: '9px 12px',
+                borderRadius: 6,
+                background: 'rgba(234, 179, 8, 0.08)',
+                border: '1px solid rgba(234, 179, 8, 0.25)',
+                fontSize: 11,
+                color: '#d97706',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, color: '#f59e0b', fontWeight: 600 }}>
+                  <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    {!readiness?.source?.is_deployed
+                      ? 'Source model is extracted from PBIX but not published to a live Fabric/Power BI workspace.'
+                      : !readiness?.target?.is_deployed
+                      ? 'Target model has not been deployed to the warehouse.'
+                      : 'Warehouse connection credentials not configured.'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                  Live DAX vs SQL execution requires deployed endpoints on both sides. You can switch to Mock Mode to verify baseline parity immediately.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMockMode(true)}
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: '3px 9px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    borderRadius: 4,
+                    background: '#f59e0b',
+                    color: '#000',
+                    border: 'none',
+                    cursor: 'pointer',
+                    marginTop: 2,
+                  }}
+                >
+                  Switch to Mock Mode (Baseline Parity)
+                </button>
+              </div>
+            )}
+
+            {/* Run Button with Deployment Gate */}
             <button
               type="submit"
-              disabled={running || !selectedMetric}
+              disabled={running || !selectedMetric || (!mockMode && !readiness?.can_run_live)}
+              title={
+                !mockMode && !readiness?.can_run_live
+                  ? 'Both source and target must be deployed for live execution, or switch to Mock Mode'
+                  : 'Run comparison'
+              }
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: 8,
-                padding: '9px 16px',
+                padding: '10px 16px',
                 borderRadius: 6,
-                background: 'var(--accent-blue)',
-                color: '#fff',
-                border: 'none',
+                background: (!mockMode && !readiness?.can_run_live) ? 'var(--bg-surface-raised)' : 'var(--accent-blue)',
+                color: (!mockMode && !readiness?.can_run_live) ? 'var(--text-tertiary)' : '#fff',
+                border: (!mockMode && !readiness?.can_run_live) ? '1px solid var(--border-main)' : 'none',
                 fontSize: 12.5,
                 fontWeight: 700,
-                cursor: running || !selectedMetric ? 'not-allowed' : 'pointer',
-                opacity: running || !selectedMetric ? 0.6 : 1,
+                cursor: running || !selectedMetric || (!mockMode && !readiness?.can_run_live) ? 'not-allowed' : 'pointer',
+                opacity: running ? 0.6 : 1,
                 marginTop: 4,
+                transition: 'all 0.15s ease',
               }}
             >
-              {running ? <RefreshCw size={14} className="animate-spin" /> : <Play size={14} />}
-              {running ? 'Running Concurrent Comparison…' : 'Run Comparison'}
+              {running ? (
+                <>
+                  <RefreshCw size={14} className="animate-spin" />
+                  Running Concurrent Comparison…
+                </>
+              ) : !mockMode && !readiness?.can_run_live ? (
+                <>
+                  <Shield size={14} />
+                  Deployment Required for Live Execution
+                </>
+              ) : mockMode ? (
+                <>
+                  <Play size={14} />
+                  Run Comparison (Mock Mode)
+                </>
+              ) : (
+                <>
+                  <Play size={14} />
+                  Run Comparison (Live DAX vs SQL)
+                </>
+              )}
             </button>
           </form>
         </div>
