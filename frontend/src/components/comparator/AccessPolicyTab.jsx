@@ -3,7 +3,7 @@ import { ShieldCheck, Lock, Play, RefreshCw, CheckCircle2, AlertCircle, Copy, Ch
 import { BTN_PRIMARY, BTN_SECONDARY, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE } from './comparatorUtils';
 import { authFetch } from '../../utils/api';
 
-export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE' }) {
+export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE', onVerifySuccess }) {
   const [roleName, setRoleName] = useState('APAC_Regional_Manager');
   const [tableName, setTableName] = useState('DIM_CUSTOMER');
   const [filterExpression, setFilterExpression] = useState('[Region] = USERNAME()');
@@ -24,12 +24,15 @@ export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          project_id: projectId,
           roles: [
             {
               name: roleName.trim() || 'Role_Default',
               table_permissions: [
                 {
-                  table: tableName.trim() || 'SALES_FACT',
+                  table_name: tableName.trim() || 'DIM_CUSTOMER',
+                  dax_filter_expression: filterExpression.trim() || '[Region] = USERNAME()',
+                  table: tableName.trim() || 'DIM_CUSTOMER',
                   filter_expression: filterExpression.trim() || '[Region] = USERNAME()',
                 },
               ],
@@ -42,9 +45,20 @@ export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || 'RLS translation failed.');
+        let errMsg = 'RLS translation failed.';
+        if (typeof data.detail === 'string') {
+          errMsg = data.detail;
+        } else if (Array.isArray(data.detail)) {
+          errMsg = data.detail.map((d) => `${d.loc ? d.loc.slice(1).join('.') + ': ' : ''}${d.msg}`).join('; ');
+        } else if (data.message) {
+          errMsg = data.message;
+        } else if (data.reason) {
+          errMsg = data.reason;
+        }
+        throw new Error(errMsg);
       }
       setResult(data);
+      onVerifySuccess?.(data);
     } catch (err) {
       setError(err.message || 'Error executing RLS policy verification.');
     } finally {
@@ -53,7 +67,7 @@ export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE
   };
 
   const handleCopySql = () => {
-    const text = result?.sql_ddl || (result?.policies && JSON.stringify(result.policies, null, 2)) || '';
+    const text = result?.ddl || result?.sql_ddl || (result?.policies && JSON.stringify(result.policies, null, 2)) || '';
     if (text) {
       navigator.clipboard.writeText(text);
       setCopied(true);
@@ -366,7 +380,7 @@ export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE
                   margin: 0,
                   whiteSpace: 'pre-wrap',
                 }}>
-                  {result.sql_ddl || (result.policies ? JSON.stringify(result.policies, null, 2) : '/* Policy compiled successfully */')}
+                  {result.ddl || result.sql_ddl || (result.policies ? JSON.stringify(result.policies, null, 2) : '/* Policy compiled successfully */')}
                 </pre>
               </div>
 
@@ -393,7 +407,11 @@ export default function AccessPolicyTab({ projectId, targetPlatform = 'SNOWFLAKE
                     Target Warehouse Predicate
                   </div>
                   <div style={{ fontSize: 11.5, fontFamily: 'monospace', color: '#10b981', marginTop: 4 }}>
-                    {tableName.toUpperCase()}.REGION = CURRENT_USER()
+                    {filterExpression.includes('USERNAME')
+                      ? `${tableName.toUpperCase()}.${(filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'REGION'} = CURRENT_USER()`
+                      : filterExpression.includes('USERPRINCIPALNAME')
+                      ? `${tableName.toUpperCase()}.${(filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'EMAIL'} = CURRENT_USER()`
+                      : `${tableName.toUpperCase()} -> ROW ACCESS POLICY`}
                   </div>
                 </div>
               </div>

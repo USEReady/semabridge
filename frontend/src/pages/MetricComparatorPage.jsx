@@ -357,10 +357,34 @@ export default function MetricComparatorPage() {
     };
   }, [currentResult, history, selectedMetric, sourcePlatform, targetPlatform, tolerancePct]);
 
-  const accessDetails = useMemo(() => ({
-    title: 'Row-level security not checked yet',
-    detail: `Compile a Power BI role filter into a ${targetPlatform === 'DATABRICKS' ? 'Databricks row filter' : 'Snowflake row access policy'} to keep both in sync.`,
-  }), [targetPlatform]);
+  const [accessValidationResult, setAccessValidationResult] = useState(null);
+
+  const accessStatus = useMemo(() => {
+    if (accessValidationResult?.verification_status === 'PASSED' || accessValidationResult?.status === 'translated') {
+      return 'PASSED';
+    }
+    if (accessValidationResult?.status === 'not translated') {
+      return 'FAILED';
+    }
+    return 'NOT_CHECKED';
+  }, [accessValidationResult]);
+
+  const accessDetails = useMemo(() => {
+    if (accessValidationResult) {
+      const isPass = accessValidationResult.status === 'translated';
+      const role = accessValidationResult.verification?.policy_comparison?.source_role || 'TMDL Role';
+      return {
+        title: isPass ? `Row-level security verified (${role})` : `Row-level security rejected (${role})`,
+        detail: isPass
+          ? `Compiled and verified into Snowflake ROW ACCESS POLICY with ${accessValidationResult.verification?.identity_context || 'CURRENT_USER()'}`
+          : accessValidationResult.reason || 'Translation failed.',
+      };
+    }
+    return {
+      title: 'Row-level security not checked yet',
+      detail: `Compile a Power BI role filter into a ${targetPlatform === 'DATABRICKS' ? 'Databricks row filter' : 'Snowflake row access policy'} to keep both in sync.`,
+    };
+  }, [accessValidationResult, targetPlatform]);
 
   return (
     <div style={{
@@ -510,7 +534,7 @@ export default function MetricComparatorPage() {
         parityDetails={parityDetails}
         onCheckParity={handleRun}
         parityRunning={running}
-        accessStatus="NOT_CHECKED"
+        accessStatus={accessStatus}
         accessDetails={accessDetails}
         onOpenAccessPolicy={() => setActiveTab('access_policy')}
       />
@@ -624,7 +648,11 @@ export default function MetricComparatorPage() {
         )}
 
         {activeTab === 'access_policy' && (
-          <AccessPolicyTab projectId={activeProjectId} targetPlatform={targetPlatform} />
+          <AccessPolicyTab
+            projectId={activeProjectId}
+            targetPlatform={targetPlatform}
+            onVerifySuccess={(data) => setAccessValidationResult(data)}
+          />
         )}
       </div>
 

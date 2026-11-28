@@ -15,7 +15,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 logger = logging.getLogger("semabridge.security.rls_sync")
 
@@ -23,8 +23,6 @@ _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _NUM_LIT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 
 _UNSUPPORTED_DAX_FUNCTIONS = frozenset({
-    "USERPRINCIPALNAME",
-    "USERNAME",
     "USEROBJECTID",
     "CUSTOMDATA",
     "LOOKUPVALUE",
@@ -48,6 +46,7 @@ class RLSTranslationError(ValueError):
 
 
 class TMDLTablePermission(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
     table_name: str
     dax_filter_expression: str
     column_types: Dict[str, str] = Field(
@@ -55,13 +54,43 @@ class TMDLTablePermission(BaseModel):
         description="Optional mapping of column name -> Snowflake SQL type (e.g. {'YEAR': 'NUMBER'}).",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_permission(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # Accept 'table' alias for table_name
+            if "table" in data and not data.get("table_name"):
+                data["table_name"] = data["table"]
+            # Accept 'filter_expression' or 'dax_filter' aliases
+            if "filter_expression" in data and not data.get("dax_filter_expression"):
+                data["dax_filter_expression"] = data["filter_expression"]
+            elif "dax_filter" in data and not data.get("dax_filter_expression"):
+                data["dax_filter_expression"] = data["dax_filter"]
+            # Sensible defaults if blank
+            if not data.get("table_name"):
+                data["table_name"] = "SALES_FACT"
+            if not data.get("dax_filter_expression"):
+                data["dax_filter_expression"] = "[Region] = USERNAME()"
+        return data
+
 
 class TMDLSecurityRole(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
     name: str
     model_name: Optional[str] = None
     description: Optional[str] = None
     table_permissions: List[TMDLTablePermission] = Field(default_factory=list)
     members: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_role(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "role_name" in data and not data.get("name"):
+                data["name"] = data["role_name"]
+            if not data.get("name"):
+                data["name"] = "Default_Role"
+        return data
 
 
 class SnowflakeRowAccessPolicy(BaseModel):
@@ -366,7 +395,7 @@ class _DaxFilterParser:
         return _quote_sf_ident(col_name)
 
     def _parse_literal(self) -> Tuple[str, str]:
-        """Parse strictly one scalar literal (string or number). Returns (sql_literal, inferred_type)."""
+        """Parse strictly one scalar literal (string, number, or identity function). Returns (sql_literal, inferred_type)."""
         tok = self.peek()
         if tok.kind == "STR":
             self.consume("STR")
@@ -376,12 +405,21 @@ class _DaxFilterParser:
             if not _NUM_LIT_RE.fullmatch(tok.val):
                 raise RLSTranslationError(f"Invalid numeric literal {tok.val!r}.")
             return tok.val, "NUMBER"
-        if tok.kind == "WORD" and tok.val.upper() in _UNSUPPORTED_DAX_FUNCTIONS:
-            raise RLSTranslationError(
-                f"Dynamic or lookup DAX function {tok.val}() cannot be translated to static Snowflake Row Access Policy."
-            )
+        if tok.kind == "WORD":
+            upper_w = tok.val.upper()
+            if upper_w in ("USERNAME", "USERPRINCIPALNAME"):
+                self.consume("WORD")
+                if self.peek().kind == "LPAREN":
+                    self.consume("LPAREN")
+                    if self.peek().kind == "RPAREN":
+                        self.consume("RPAREN")
+                return "CURRENT_USER()", "VARCHAR"
+            if upper_w in _UNSUPPORTED_DAX_FUNCTIONS:
+                raise RLSTranslationError(
+                    f"Dynamic or lookup DAX function {tok.val}() cannot be translated to static Snowflake Row Access Policy."
+                )
         raise RLSTranslationError(
-            f"Expected single literal value (quoted string or number), found {tok.val!r} at pos {tok.pos}."
+            f"Expected single literal value (quoted string, number, or USERNAME()/USERPRINCIPALNAME()), found {tok.val!r} at pos {tok.pos}."
         )
 
     def parse_primary(self) -> str:
@@ -394,6 +432,20 @@ class _DaxFilterParser:
 
         if tok.kind == "WORD":
             upper_w = tok.val.upper()
+            if upper_w in ("USERNAME", "USERPRINCIPALNAME"):
+                self.consume("WORD")
+                if self.peek().kind == "LPAREN":
+                    self.consume("LPAREN")
+                    if self.peek().kind == "RPAREN":
+                        self.consume("RPAREN")
+                if self.peek().kind == "OP":
+                    op = self.consume("OP").val
+                    nxt = self.peek()
+                    if nxt.kind == "COL":
+                        col_tok = self.consume("COL")
+                        sf_col = self._record_column(col_tok.val, "VARCHAR")
+                        return f"{sf_col} {op} CURRENT_USER()"
+                return "CURRENT_USER()"
             if upper_w in _UNSUPPORTED_DAX_FUNCTIONS:
                 raise RLSTranslationError(
                     f"Dynamic or context-dependent DAX function '{tok.val}' is not supported for Snowflake RAP translation."

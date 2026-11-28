@@ -539,7 +539,7 @@ def test_tc45_tmdl_username_to_current_user_mapping():
     role = TMDLSecurityRole(
         name="APAC_Role",
         table_permissions=[
-            TMDLTablePermission(table_name="SALES", dax_filter_expression='[Region] = "APAC"')
+            TMDLTablePermission(table_name="SALES", dax_filter_expression="[Region] = USERNAME()")
         ]
     )
     result = translator.translate_tmdl_roles_to_snowflake(
@@ -549,6 +549,7 @@ def test_tc45_tmdl_username_to_current_user_mapping():
     )
     sql_text = result.get("ddl") or result.get("sql_ddl") or ""
     assert "ROW ACCESS POLICY" in sql_text.upper()
+    assert "CURRENT_USER()" in sql_text.upper()
 
 
 def test_tc46_missing_target_db_raises_400():

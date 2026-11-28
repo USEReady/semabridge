@@ -218,3 +218,110 @@ def test_verify_route_flexible_payloads():
     assert res2.status_code == 200
     assert res2.json()["status"] == "PBI_VALUES_NEEDED"
 
+
+def test_rls_tmdl_username_translation_endpoint():
+    """Verify POST /api/security/rls/tmdl-to-snowflake translates USERNAME() to CURRENT_USER()."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Regional_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200, f"Expected 200, got {res.status_code}: {res.text}"
+    data = res.json()
+    assert data["status"] == "translated"
+    assert "CURRENT_USER()" in data["ddl"].upper()
+    assert "ROW ACCESS POLICY" in data["ddl"].upper()
+
+
+def test_rls_tmdl_userprincipalname_translation_endpoint():
+    """Verify USERPRINCIPALNAME() correctly translates to CURRENT_USER()."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "Employee_Self_Service",
+                "table_permissions": [
+                    {
+                        "table_name": "FACT_PAYROLL",
+                        "dax_filter_expression": "[EmployeeEmail] = USERPRINCIPALNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "HR",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "translated"
+    assert "CURRENT_USER()" in data["ddl"].upper()
+
+
+def test_rls_flexible_field_aliases_no_422():
+    """Ensure frontend field aliases ('table', 'filter_expression') and extra inputs are accepted without 422."""
+    client = TestClient(app)
+    frontend_payload = {
+        "project_id": "proj-default",
+        "target_platform": "SNOWFLAKE",
+        "roles": [
+            {
+                "name": "Regional_Role",
+                "table_permissions": [
+                    {
+                        "table": "SALES_FACT",
+                        "filter_expression": "[Country] = USERNAME()",
+                        "extra_ui_prop": "ignored",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "verify_effective_access": True,
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=frontend_payload)
+    assert res.status_code == 200, f"Got {res.status_code}: {res.text}"
+    data = res.json()
+    assert data["status"] == "translated"
+    assert data["verification_status"] == "PASSED"
+    assert "sql_ddl" in data
+
+
+def test_rls_unsupported_dax_function_returns_rejection():
+    """Ensure unsupported functions (e.g. LOOKUPVALUE) are rejected gracefully rather than generating invalid security."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "Complex_Role",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_USER",
+                        "dax_filter_expression": "[Dept] = LOOKUPVALUE(Org[Dept], Org[User], USERNAME())",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "not translated"
+    assert "LOOKUPVALUE" in data["reason"] or "Dynamic or lookup DAX function" in data["reason"]
+
+
