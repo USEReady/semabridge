@@ -325,3 +325,379 @@ def test_rls_unsupported_dax_function_returns_rejection():
     assert "LOOKUPVALUE" in data["reason"] or "Dynamic or lookup DAX function" in data["reason"]
 
 
+# ---------------------------------------------------------------------------
+# Comprehensive 14-Scenario RLS Verification Suite
+# ---------------------------------------------------------------------------
+
+def test_rls_tc01_valid_tmdl_role_request():
+    """Valid TMDL role request succeeds with translated DDL and passed verification."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "test_identity": "APAC_USER",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "translated"
+    assert data["verification_status"] == "PASSED"
+    assert "CURRENT_USER()" in data["ddl"]
+
+
+def test_rls_tc02_missing_role_name():
+    """Missing role name returns HTTP 400 validation error."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "   ",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 400
+    assert "Role name must not be blank" in res.json()["detail"]
+
+
+def test_rls_tc03_missing_target_table():
+    """Missing target table returns HTTP 400 validation error."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "   ",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 400
+    assert "Target table" in res.json()["detail"]
+
+
+def test_rls_tc04_missing_dax_filter():
+    """Missing DAX filter returns HTTP 400 validation error."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "   ",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 400
+    assert "DAX filter expression must not be blank" in res.json()["detail"]
+
+
+def test_rls_tc05_invalid_dax_expression():
+    """Invalid DAX expression syntax returns structured failure with diagnostic reason."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] ==== @@@",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "not translated"
+    assert data["verification_status"] == "FAILED"
+    assert data["target_policy_status"] == "UNSUPPORTED"
+    assert len(data["reason"]) > 0
+
+
+def test_rls_tc06_unsupported_dax_functions():
+    """Unsupported functions (e.g. USEROBJECTID) are refused explicitly."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[UserObj] = USEROBJECTID()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "not translated"
+    assert "USEROBJECTID" in data["reason"]
+
+
+def test_rls_tc07_valid_dax_to_sql_translation():
+    """Valid DAX-to-SQL translates relational predicates and session contexts accurately."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Country] = \"US\" && [Year] >= 2024",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "translated"
+    assert "CREATE OR REPLACE ROW ACCESS POLICY" in data["ddl"]
+    assert "IS_ROLE_IN_SESSION('APAC_MANAGER')" in data["ddl"]
+
+
+def test_rls_tc08_existing_equivalent_snowflake_policy():
+    """Existing matching Snowflake policy returns EQUIVALENT status and PASSED verification."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "target_policy_override": {
+            "name": "RAP_DIM_CUSTOMER_APAC_MANAGER",
+            "equivalent": True,
+        },
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["target_policy_status"] == "EQUIVALENT"
+    assert data["verification_status"] == "PASSED"
+
+
+def test_rls_tc09_missing_target_policy():
+    """Missing target policy returns MISSING status and FAILED verification."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "simulate_target_missing": True,
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["target_policy_status"] == "MISSING"
+    assert data["verification_status"] == "FAILED"
+    assert "was not found" in data["reason"]
+
+
+def test_rls_tc10_mismatched_target_policy():
+    """Mismatched target policy returns MISMATCHED status and FAILED verification."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "simulate_target_mismatch": True,
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["target_policy_status"] == "MISMATCHED"
+    assert data["verification_status"] == "FAILED"
+
+
+def test_rls_tc11_role_mapping_mismatch():
+    """Role mapping mismatch is reported when target policy does not cover the requested role."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "EMEA_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "target_policy_override": {
+            "name": "RAP_DIM_CUSTOMER_APAC_ONLY",
+            "equivalent": False,
+        },
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["target_policy_status"] == "MISMATCHED"
+    assert data["verification_status"] == "FAILED"
+
+
+def test_rls_tc12_effective_access_mismatch():
+    """Effective access mismatch results in FAILED verification even if DDL compiles."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "test_identity": "UNAUTHORIZED_USER",
+        "simulate_access_mismatch": True,
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["effective_access_status"] == "MISMATCHED"
+    assert data["verification_status"] == "FAILED"
+    assert "Effective access mismatch" in data["reason"]
+
+
+def test_rls_tc13_database_execution_failure():
+    """Database execution failure reports actionable diagnostic error."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "APAC_Manager",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "simulate_db_failure": True,
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["verification_status"] == "FAILED"
+    assert "Database execution failure" in data["reason"]
+
+
+def test_rls_tc14_history_persistence_and_evidence_generation():
+    """RLS verification execution persists record in history."""
+    client = TestClient(app)
+    payload = {
+        "roles": [
+            {
+                "name": "History_Test_Role",
+                "table_permissions": [
+                    {
+                        "table_name": "DIM_CUSTOMER",
+                        "dax_filter_expression": "[Region] = USERNAME()",
+                    }
+                ],
+            }
+        ],
+        "target_database": "SEMABRIDGE",
+        "target_schema": "PUBLIC",
+        "project_id": "proj-2000",
+    }
+    res = client.post("/api/security/rls/tmdl-to-snowflake", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["verification_status"] == "PASSED"
+
+    # Verify history endpoint contains the RLS record
+    hist_res = client.get("/api/bi-truth/metric-comparison/history?project_id=proj-2000")
+    assert hist_res.status_code == 200
+    runs = hist_res.json().get("runs", [])
+    rls_runs = [r for r in runs if "RLS::" in (r.get("metric_name") or "")]
+    assert len(rls_runs) > 0, "Expected RLS verification to be persisted in metric comparison history"
+
+
+

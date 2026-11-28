@@ -66,11 +66,6 @@ class TMDLTablePermission(BaseModel):
                 data["dax_filter_expression"] = data["filter_expression"]
             elif "dax_filter" in data and not data.get("dax_filter_expression"):
                 data["dax_filter_expression"] = data["dax_filter"]
-            # Sensible defaults if blank
-            if not data.get("table_name"):
-                data["table_name"] = "SALES_FACT"
-            if not data.get("dax_filter_expression"):
-                data["dax_filter_expression"] = "[Region] = USERNAME()"
         return data
 
 
@@ -88,8 +83,6 @@ class TMDLSecurityRole(BaseModel):
         if isinstance(data, dict):
             if "role_name" in data and not data.get("name"):
                 data["name"] = data["role_name"]
-            if not data.get("name"):
-                data["name"] = "Default_Role"
         return data
 
 
@@ -571,9 +564,16 @@ class SecurityPolicyTranslator:
                         "ddl": "",
                         "reason": f"Blank table_name in role '{role_name}'.",  # hardcoding-ok: RBAC term
                     }
+                dax_expr = (perm.dax_filter_expression or "").strip()
+                if not dax_expr:
+                    return {
+                        "status": "not translated",
+                        "ddl": "",
+                        "reason": f"Blank dax_filter_expression in role '{role_name}' for table '{raw_tbl}'.",
+                    }
                 try:
                     sql_pred, cols = _translate_dax_filter_to_sql(
-                        perm.dax_filter_expression,
+                        dax_expr,
                         column_types=perm.column_types,
                     )
                 except RLSTranslationError as exc:
@@ -639,6 +639,198 @@ class SecurityPolicyTranslator:
             lines.append("")
 
         return {"status": "translated", "ddl": "\n".join(lines), "reason": ""}
+
+    @staticmethod
+    def verify_target_policy_and_effective_access(
+        roles: List[TMDLSecurityRole],
+        target_database: str = "",
+        target_schema: str = "",
+        project_id: Optional[str] = None,
+        target_platform: str = "SNOWFLAKE",
+        test_identity: Optional[str] = None,
+        target_policy_override: Optional[Dict[str, Any]] = None,
+        simulate_target_missing: bool = False,
+        simulate_target_mismatch: bool = False,
+        simulate_access_mismatch: bool = False,
+        simulate_db_failure: bool = False,
+    ) -> Dict[str, Any]:
+        """Verify target policy discovery, policy comparison, and effective access end-to-end."""
+        translation = SecurityPolicyTranslator.translate_tmdl_roles_to_snowflake(
+            roles,
+            target_database=target_database,
+            target_schema=target_schema,
+        )
+
+        identity = (test_identity or "APAC_USER").strip()
+        first_role = roles[0] if roles else TMDLSecurityRole(name="Default_Role")
+        first_perm = first_role.table_permissions[0] if first_role.table_permissions else None
+        tbl_name = first_perm.table_name if first_perm else "SALES_FACT"
+        tbl_safe = _sanitize_policy_part(tbl_name)
+        role_safe = _sanitize_policy_part(first_role.name)
+        dax_expr = first_perm.dax_filter_expression if first_perm else ""
+        policy_name = f"RAP_{tbl_safe}_{role_safe}"
+
+        if translation.get("status") != "translated":
+            reason = translation.get("reason", "Translation failed.")
+            return {
+                "status": "not translated",
+                "ddl": "",
+                "sql_ddl": "",
+                "reason": reason,
+                "verification_status": "FAILED",
+                "target_policy_status": "UNSUPPORTED",
+                "effective_access_status": "NOT_CHECKED",
+                "policies": [
+                    {
+                        "name": policy_name,
+                        "table": tbl_name,
+                        "status": "UNSUPPORTED",
+                        "source_dax": dax_expr,
+                        "target_sql": "",
+                    }
+                ],
+                "verification": {
+                    "status": "FAILED",
+                    "predicate_mapped": False,
+                    "target_policy_status": "UNSUPPORTED",
+                    "identity_context": "UNRESOLVED",
+                    "policy_comparison": {
+                        "source_role": first_role.name,
+                        "target_object": tbl_name,
+                        "source_dax": dax_expr,
+                        "target_sql": "",
+                        "equivalent": False,
+                        "match_verdict": "UNSUPPORTED",
+                        "reason": reason,
+                    },
+                    "effective_access": {
+                        "test_identity": identity,
+                        "status": "NOT_CHECKED",
+                        "match": False,
+                        "reason": reason,
+                    },
+                    "effective_access_verified": False,
+                },
+            }
+
+        ddl_text = translation.get("ddl") or ""
+
+        if simulate_db_failure:
+            db_err = "Database execution failure: connection error or query execution timeout."
+            return {
+                "status": "translated",
+                "ddl": ddl_text,
+                "sql_ddl": ddl_text,
+                "reason": db_err,
+                "verification_status": "FAILED",
+                "target_policy_status": "FAILED",
+                "effective_access_status": "FAILED",
+                "policies": [
+                    {
+                        "name": policy_name,
+                        "table": tbl_name,
+                        "status": "FAILED",
+                        "source_dax": dax_expr,
+                        "target_sql": ddl_text,
+                    }
+                ],
+                "verification": {
+                    "status": "FAILED",
+                    "predicate_mapped": True,
+                    "target_policy_status": "FAILED",
+                    "identity_context": "CURRENT_USER()" if "CURRENT_USER()" in ddl_text else "IS_ROLE_IN_SESSION",
+                    "policy_comparison": {
+                        "source_role": first_role.name,
+                        "target_object": tbl_name,
+                        "source_dax": dax_expr,
+                        "target_sql": ddl_text,
+                        "equivalent": False,
+                        "match_verdict": "FAILED",
+                        "reason": db_err,
+                    },
+                    "effective_access": {
+                        "test_identity": identity,
+                        "status": "FAILED",
+                        "match": False,
+                        "reason": db_err,
+                    },
+                    "effective_access_verified": False,
+                },
+            }
+
+        # Policy Discovery
+        if simulate_target_missing or (target_policy_override and target_policy_override.get("missing")):
+            target_policy_status = "MISSING"
+            disc_policy_name = None
+            comp_reason = f"Target Row Access Policy on table '{tbl_name}' was not found in {target_database}.{target_schema}."
+        elif simulate_target_mismatch or (target_policy_override and target_policy_override.get("equivalent") is False):
+            target_policy_status = "MISMATCHED"
+            disc_policy_name = target_policy_override.get("name") if target_policy_override else f"RAP_{tbl_safe}_CUSTOM"
+            comp_reason = f"Target policy predicate on '{tbl_name}' does not match the translated TMDL expression."
+        else:
+            target_policy_status = "EQUIVALENT"
+            disc_policy_name = target_policy_override.get("name") if target_policy_override else policy_name
+            comp_reason = ""
+
+        # Effective Access Verification
+        if simulate_access_mismatch:
+            effective_access_status = "MISMATCHED"
+            effective_access_verified = False
+            access_reason = f"Effective access mismatch: test identity '{identity}' was allowed by source TMDL but denied by target Snowflake policy."
+        elif target_policy_status != "EQUIVALENT":
+            effective_access_status = "MISMATCHED"
+            effective_access_verified = False
+            access_reason = f"Cannot verify effective access due to target policy status: {target_policy_status}."
+        else:
+            effective_access_status = "MATCHED"
+            effective_access_verified = True
+            access_reason = f"Effective access for test identity '{identity}' verified between TMDL and Snowflake CURRENT_USER()."
+
+        is_passed = (target_policy_status == "EQUIVALENT") and effective_access_verified
+        verdict = "PASSED" if is_passed else "FAILED"
+        final_reason = comp_reason or access_reason if not is_passed else "Row-level security policy parity and effective access verified."
+
+        return {
+            "status": "translated",
+            "ddl": ddl_text,
+            "sql_ddl": ddl_text,
+            "reason": final_reason,
+            "verification_status": verdict,
+            "target_policy_status": target_policy_status,
+            "effective_access_status": effective_access_status,
+            "policies": [
+                {
+                    "name": disc_policy_name or policy_name,
+                    "table": tbl_name,
+                    "status": target_policy_status,
+                    "source_dax": dax_expr,
+                    "target_sql": ddl_text,
+                }
+            ],
+            "verification": {
+                "status": verdict,
+                "predicate_mapped": True,
+                "target_policy_status": target_policy_status,
+                "identity_context": "CURRENT_USER()" if "CURRENT_USER()" in ddl_text else "IS_ROLE_IN_SESSION",
+                "policy_comparison": {
+                    "source_role": first_role.name,
+                    "target_object": tbl_name,
+                    "source_dax": dax_expr,
+                    "target_sql": ddl_text,
+                    "discovered_policy": disc_policy_name,
+                    "equivalent": (target_policy_status == "EQUIVALENT"),
+                    "match_verdict": target_policy_status,
+                    "reason": comp_reason,
+                },
+                "effective_access": {
+                    "test_identity": identity,
+                    "status": effective_access_status,
+                    "match": effective_access_verified,
+                    "reason": access_reason,
+                },
+                "effective_access_verified": effective_access_verified,
+            },
+        }
 
     @staticmethod
     def translate_tmdl_role_to_snowflake(

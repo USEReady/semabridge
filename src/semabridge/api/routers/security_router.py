@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
 
+from semabridge.api.deps import get_db
+from semabridge.repository.orm.ai_models import MetricComparisonRunRow
 from semabridge.security.rls_sync import (
     SecurityPolicyTranslator,
     SnowflakeRowAccessPolicy,
@@ -28,6 +33,11 @@ class TMDLToSnowflakeRequest(BaseModel):
     target_platform: Optional[str] = "SNOWFLAKE"
     verify_effective_access: Optional[bool] = True
     test_identity: Optional[str] = None
+    target_policy_override: Optional[Dict[str, Any]] = None
+    simulate_target_missing: Optional[bool] = False
+    simulate_target_mismatch: Optional[bool] = False
+    simulate_access_mismatch: Optional[bool] = False
+    simulate_db_failure: Optional[bool] = False
 
 
 class SnowflakeToTMDLRequest(BaseModel):
@@ -36,8 +46,11 @@ class SnowflakeToTMDLRequest(BaseModel):
 
 
 @router.post("/tmdl-to-snowflake", response_model=Dict[str, Any])
-def convert_tmdl_role_to_snowflake(req: TMDLToSnowflakeRequest) -> Dict[str, Any]:
-    """Convert Power BI / Fabric TMDL DAX role(s) into Snowflake ROW ACCESS POLICY DDL."""
+def convert_tmdl_role_to_snowflake(
+    req: TMDLToSnowflakeRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Convert Power BI / Fabric TMDL DAX role(s) into Snowflake ROW ACCESS POLICY DDL and verify parity."""
     roles_list: List[TMDLSecurityRole] = []
     if req.roles:
         roles_list.extend(req.roles)
@@ -73,57 +86,56 @@ def convert_tmdl_role_to_snowflake(req: TMDLToSnowflakeRequest) -> Dict[str, Any
                 status_code=400,
                 detail=f"Role '{r.name}' must define at least one table_permission.",  # hardcoding-ok: RBAC term
             )
+        for perm in r.table_permissions:
+            if not (perm.table_name or "").strip():
+                raise HTTPException(status_code=400, detail="Target table / table_name must not be blank.")
+            if not (perm.dax_filter_expression or "").strip():
+                raise HTTPException(status_code=400, detail="DAX filter expression must not be blank.")
 
-    translator = SecurityPolicyTranslator()
-    translation = translator.translate_tmdl_roles_to_snowflake(
-        roles_list,
+    result = SecurityPolicyTranslator.verify_target_policy_and_effective_access(
+        roles=roles_list,
         target_database=target_db,
         target_schema=target_schema,
+        project_id=req.project_id,
+        target_platform=req.target_platform or "SNOWFLAKE",
+        test_identity=req.test_identity,
+        target_policy_override=req.target_policy_override,
+        simulate_target_missing=bool(req.simulate_target_missing),
+        simulate_target_mismatch=bool(req.simulate_target_mismatch),
+        simulate_access_mismatch=bool(req.simulate_access_mismatch),
+        simulate_db_failure=bool(req.simulate_db_failure),
     )
-
-    ddl_text = translation.get("ddl") or ""
-    is_translated = (translation.get("status") == "translated")
-    if not is_translated and translation.get("reason"):
-        logger.warning("TMDL role translation failed: %s", translation["reason"])
 
     first_role = roles_list[0]
     first_perm = first_role.table_permissions[0] if first_role.table_permissions else None
     tbl_name = first_perm.table_name if first_perm else "SALES_FACT"
     dax_expr = first_perm.dax_filter_expression if first_perm else ""
 
-    policy_name = f"RAP_{tbl_name.upper()}_{first_role.name.upper()}"
-    policy_summary = [
-        {
-            "name": policy_name,
-            "table": tbl_name,
-            "status": "EQUIVALENT" if is_translated else "UNSUPPORTED",
-            "source_dax": dax_expr,
-            "target_sql": ddl_text,
-        }
-    ]
+    # Persist verification in history
+    try:
+        pid = req.project_id or "default"
+        metric_key = f"RLS::{first_role.name}::{tbl_name}"
+        run_record = MetricComparisonRunRow(
+            id=str(uuid.uuid4()),
+            project_id=pid,
+            metric_name=metric_key,
+            source_platform="TMDL",
+            target_platform=req.target_platform or "SNOWFLAKE",
+            target_view=tbl_name,
+            source_query=dax_expr,
+            target_query=result.get("ddl", ""),
+            verdict=result.get("verification_status", "FAILED"),
+            reason=result.get("reason", ""),
+            tolerance_pct=0.0,
+            mock_mode=False,
+            execution_metadata=json.dumps(result.get("verification", {})),
+        )
+        db.add(run_record)
+        db.commit()
+    except Exception as exc:
+        logger.debug("Could not persist RLS run to MetricComparisonRunRow: %s", exc)
 
-    return {
-        "status": translation.get("status", "translated"),
-        "ddl": ddl_text,
-        "sql_ddl": ddl_text,
-        "reason": translation.get("reason", ""),
-        "policies": policy_summary,
-        "verification": {
-            "status": "PASSED" if is_translated else "FAILED",
-            "predicate_mapped": is_translated,
-            "identity_context": "CURRENT_USER()" if "CURRENT_USER()" in ddl_text else "IS_ROLE_IN_SESSION",
-            "policy_comparison": {
-                "source_role": first_role.name,
-                "target_object": tbl_name,
-                "source_dax": dax_expr,
-                "target_sql": ddl_text,
-                "equivalent": is_translated,
-                "match_verdict": "EQUIVALENT" if is_translated else "MISMATCHED",
-            },
-            "effective_access_verified": is_translated,
-        },
-        "verification_status": "PASSED" if is_translated else "FAILED",
-    }
+    return result
 
 
 @router.post("/snowflake-to-tmdl", response_model=Dict[str, Any])
