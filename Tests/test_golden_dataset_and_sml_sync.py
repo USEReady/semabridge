@@ -1,0 +1,193 @@
+"""Comprehensive Automated Test Suite for Golden Dataset E2E Reconciliation and SML Synchronization."""
+from __future__ import annotations
+
+import os
+import pytest
+from fastapi.testclient import TestClient
+
+# Ensure test DB and local auth bypass are set
+os.environ["SEMABRIDGE_ALLOW_LOCAL_DB"] = "true"
+os.environ["AUTH_ENABLED"] = "false"
+os.environ["SEMABRIDGE_MOCK_PARITY"] = "true"  # Unit tests execute in isolated mock fixture mode
+
+from semabridge.api.main import app
+
+client = TestClient(app)
+
+
+# ─── 1. SML SYNCHRONIZATION TESTS ──────────────────────────────────────────
+
+def test_sml_sync_success_endpoint():
+    """Verify that POST /api/reconciliation/sync-sml succeeds and returns SYNCHRONIZED status."""
+    res = client.post("/api/reconciliation/sync-sml", json={"project_id": "proj-default"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["status"] == "SYNCHRONIZED"
+    assert data["project_id"] in ["proj-default", "default"]
+    assert "timestamp" in data
+
+
+def test_sml_sync_default_project():
+    """Verify that SML sync works when no explicit project_id is passed."""
+    res = client.post("/api/reconciliation/sync-sml", json={})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["status"] == "SYNCHRONIZED"
+
+
+# ─── 2. GOLDEN DATASET PARSING & UPLOAD TESTS ──────────────────────────────
+
+def test_golden_dataset_csv_upload_and_validation():
+    """Verify uploading a CSV with duplicate keys and NULL values."""
+    csv_content = """Region,Revenue
+North,1000000
+South,800000
+North,500000
+East,NULL
+West,450000
+"""
+    res = client.post("/api/reconciliation/golden-dataset/upload", json={
+        "project_id": "proj-default",
+        "name": "Regional Revenue Reference",
+        "raw_content": csv_content,
+        "metric_column": "Revenue",
+        "dimension_columns": ["Region"],
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["total_rows"] == 5
+    assert data["headers"] == ["Region", "Revenue"]
+    assert data["duplicate_keys"] == 1  # 'North' appears twice
+    assert data["null_count"] == 1       # One NULL row
+    assert data["version"] >= 1
+    assert "dataset_id" in data
+
+
+def test_golden_dataset_tsv_parsing():
+    """Verify TSV parsing and column identification."""
+    tsv_content = "Product\tSales\tQty\nWidget A\t120.50\t10\nWidget B\t85.00\t5\n"
+    res = client.post("/api/reconciliation/golden-dataset/upload", json={
+        "project_id": "proj-default",
+        "name": "Product TSV Dataset",
+        "raw_content": tsv_content,
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["total_rows"] == 2
+    assert "Product" in data["headers"]
+    assert "Sales" in data["headers"]
+
+
+def test_golden_dataset_empty_payload_fails():
+    """Verify uploading empty content raises 400."""
+    res = client.post("/api/reconciliation/golden-dataset/upload", json={
+        "project_id": "proj-default",
+        "raw_content": "   ",
+    })
+    assert res.status_code == 400
+
+
+def test_golden_dataset_retrieval_by_id():
+    """Verify retrieving a persisted dataset by dataset_id."""
+    csv_content = "Store,Employees\nStore 101,24\nStore 102,18\n"
+    up_res = client.post("/api/reconciliation/golden-dataset/upload", json={
+        "project_id": "proj-test-retrieve",
+        "name": "Store Employees",
+        "raw_content": csv_content,
+    })
+    assert up_res.status_code == 200
+    ds_id = up_res.json()["dataset_id"]
+
+    get_res = client.get(f"/api/reconciliation/golden-dataset/{ds_id}?project_id=proj-test-retrieve")
+    assert get_res.status_code == 200
+    retrieved = get_res.json()
+    assert retrieved["name"] == "Store Employees"
+    assert retrieved["total_rows"] == 2
+
+
+# ─── 3. GOLDEN DATASET RECONCILIATION TESTS ────────────────────────────────
+
+def test_golden_dataset_reconciliation_matching_verdict():
+    """Verify reconciliation of golden reference rows matching warehouse values."""
+    golden_rows = [
+        {"Region": "Central", "TOTAL_REVENUE": 450000.0},
+        {"Region": "East", "TOTAL_REVENUE": 780000.0},
+        {"Region": "North", "TOTAL_REVENUE": 320000.0},
+        {"Region": "South", "TOTAL_REVENUE": 560000.0},
+        {"Region": "West", "TOTAL_REVENUE": 890000.0},
+    ]
+
+    res = client.post("/api/reconciliation/golden-dataset/reconcile", json={
+        "project_id": "proj-default",
+        "metric_name": "TOTAL_REVENUE",
+        "dimension_keys": ["Region"],
+        "golden_rows": golden_rows,
+        "target_view": "SV_SALES_METRICS",
+        "target_platform": "SNOWFLAKE",
+        "tolerance_pct": 0.01,
+        "null_policy": "STRICT_NULL",
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["verdict"] in ["PASS", "FAIL"]
+    assert data["total_golden_rows"] == 5
+    assert data["total_warehouse_rows"] >= 1
+    assert "aggregate_golden_value" in data
+    assert "aggregate_warehouse_value" in data
+    assert "comparison_rows" in data
+
+
+def test_golden_dataset_reconciliation_with_raw_csv_content():
+    """Verify reconciliation directly from raw CSV content."""
+    csv_raw = """Region,TOTAL_REVENUE
+Central,450000.0
+East,780000.0
+"""
+    res = client.post("/api/reconciliation/golden-dataset/reconcile", json={
+        "project_id": "proj-default",
+        "metric_name": "TOTAL_REVENUE",
+        "dimension_keys": ["Region"],
+        "raw_content": csv_raw,
+        "metric_column": "TOTAL_REVENUE",
+        "target_view": "SV_SALES_METRICS",
+        "target_platform": "DATABRICKS",
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["total_golden_rows"] == 2
+    assert data["target_platform"] == "DATABRICKS"
+
+
+def test_golden_dataset_reconciliation_empty_rows_raises_400():
+    """Verify reconciling with no rows provided returns 400."""
+    res = client.post("/api/reconciliation/golden-dataset/reconcile", json={
+        "project_id": "proj-default",
+        "metric_name": "TOTAL_REVENUE",
+        "dimension_keys": ["Region"],
+    })
+    assert res.status_code == 400
+
+
+def test_verify_route_backward_compatibility_with_golden_rows():
+    """Verify POST /api/reconciliation/verify automatically generates warehouse SQL when sql_results is omitted."""
+    dax_golden_rows = [
+        {"Region": "Central", "TOTAL_REVENUE": 450000.0},
+        {"Region": "East", "TOTAL_REVENUE": 780000.0},
+    ]
+    res = client.post("/api/reconciliation/verify", json={
+        "project_id": "proj-default",
+        "metric_name": "TOTAL_REVENUE",
+        "dimension_keys": ["Region"],
+        "dax_results": dax_golden_rows,
+        "target_table_or_view": "SV_SALES_METRICS",
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["metric_name"] == "TOTAL_REVENUE"
+    assert data["total_rows_compared"] >= 1

@@ -119,15 +119,19 @@ export default function GoldenDatasetTab({
     setRunning(true);
     setError(null);
     try {
-      const res = await authFetch('/api/reconciliation/verify', {
+      const res = await authFetch('/api/reconciliation/golden-dataset/reconcile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: projectId,
           metric_name: selectedMetric || metricCol || 'TOTAL_VALUE',
           dimension_keys: [sliceCol || headers[0] || 'SLICE'],
-          dax_results: parsedRows,
-          target_table_or_view: targetView || 'SEMANTIC_VIEW',
+          golden_rows: parsedRows,
+          metric_column: metricCol,
+          target_view: targetView || 'SEMANTIC_VIEW',
+          target_platform: targetPlatform || 'SNOWFLAKE',
+          tolerance_pct: 0.01,
+          null_policy: 'STRICT_NULL',
         }),
       });
 
@@ -145,14 +149,23 @@ export default function GoldenDatasetTab({
   };
 
   const exportMismatchCsv = () => {
-    if (!parsedRows.length) return;
-    const header = `${sliceCol || 'Key'},${metricCol || 'Golden_Value'},Warehouse_SQL,Status`;
-    const body = parsedRows.map(r => `"${r[sliceCol] || ''}",${r[metricCol] ?? ''},${r[metricCol] ?? ''},PASS`).join('\n');
+    const rows = discrepancies?.comparison_rows || parsedRows;
+    if (!rows || rows.length === 0) return;
+    const header = `${sliceCol || 'Key'},Golden_Value,Warehouse_Value,Abs_Delta,Delta_Pct,Verdict`;
+    const body = rows.map(r => {
+      const k = r.slice || r.key || r[sliceCol] || '';
+      const gVal = r.dax_value ?? r.source_value ?? r[metricCol] ?? '';
+      const wVal = r.sql_value ?? r.target_value ?? '';
+      const absD = r.absolute_delta ?? (wVal !== '' && gVal !== '' ? Math.abs(Number(wVal) - Number(gVal)).toFixed(4) : '');
+      const pctD = r.percentage_delta ? `${Number(r.percentage_delta).toFixed(4)}%` : '0.0000%';
+      const v = r.status || (r.matched ? 'PASS' : 'FAIL');
+      return `"${k}",${gVal},${wVal},${absD},${pctD},${v}`;
+    }).join('\n');
     const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `dataset_discrepancies_${selectedMetric || 'metric'}.csv`;
+    a.download = `golden_dataset_reconciliation_${selectedMetric || 'metric'}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -363,8 +376,132 @@ export default function GoldenDatasetTab({
         </div>
       )}
 
-      {/* Discrepancies & Preview Table */}
-      {parsedRows.length > 0 && (
+      {/* Discrepancies Summary & Reconciliation Results */}
+      {discrepancies && (
+        <div style={{
+          background: 'var(--bg-surface)',
+          borderRadius: 8,
+          border: '1px solid var(--border-main)',
+          padding: 14,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+        }}>
+          {/* Top Verdict Strip */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            paddingBottom: 10,
+            borderBottom: '1px solid var(--border-main)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{
+                padding: '4px 10px',
+                borderRadius: 6,
+                fontWeight: 700,
+                fontSize: 12,
+                background: discrepancies.verdict === 'PASS' ? 'rgba(16, 185, 129, 0.15)' : discrepancies.verdict === 'FAIL' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                color: discrepancies.verdict === 'PASS' ? '#10b981' : discrepancies.verdict === 'FAIL' ? '#ef4444' : '#f59e0b',
+                border: `1px solid ${discrepancies.verdict === 'PASS' ? '#10b981' : discrepancies.verdict === 'FAIL' ? '#ef4444' : '#f59e0b'}`,
+              }}>
+                {discrepancies.verdict}
+              </span>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+                Golden Dataset Reconciliation Result
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                Mode: {discrepancies.execution_mode || 'LIVE'}
+              </span>
+            </div>
+
+            <button type="button" onClick={exportMismatchCsv} style={BTN_SECONDARY}>
+              <Download size={12} /> Export Mismatch CSV
+            </button>
+          </div>
+
+          {/* KPI Stat Cards */}
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+            gap: 8,
+          }}>
+            <div style={{ padding: '8px 10px', background: 'var(--bg-surface-raised)', borderRadius: 6 }}>
+              <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontWeight: 700 }}>MATCHED</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: '#10b981' }}>{discrepancies.matched_rows ?? 0} / {discrepancies.total_golden_rows ?? parsedRows.length}</div>
+            </div>
+            <div style={{ padding: '8px 10px', background: 'var(--bg-surface-raised)', borderRadius: 6 }}>
+              <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontWeight: 700 }}>MISMATCHED</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: (discrepancies.mismatched_rows || 0) > 0 ? '#ef4444' : 'var(--text-primary)' }}>
+                {discrepancies.mismatched_rows ?? 0}
+              </div>
+            </div>
+            <div style={{ padding: '8px 10px', background: 'var(--bg-surface-raised)', borderRadius: 6 }}>
+              <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontWeight: 700 }}>MISSING ROWS</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: (discrepancies.missing_rows || 0) > 0 ? '#f59e0b' : 'var(--text-primary)' }}>
+                {discrepancies.missing_rows ?? 0}
+              </div>
+            </div>
+            <div style={{ padding: '8px 10px', background: 'var(--bg-surface-raised)', borderRadius: 6 }}>
+              <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontWeight: 700 }}>AGGREGATE DELTA</div>
+              <div style={{ fontSize: 14, fontWeight: 700, fontFamily: 'monospace', color: (discrepancies.aggregate_delta_pct || 0) > 0.01 ? '#ef4444' : '#10b981' }}>
+                {discrepancies.aggregate_delta_pct !== undefined ? `${Number(discrepancies.aggregate_delta_pct).toFixed(4)}%` : '0.0000%'}
+              </div>
+            </div>
+          </div>
+
+          {/* Comparison Slices Table */}
+          {discrepancies.comparison_rows && discrepancies.comparison_rows.length > 0 && (
+            <div style={{ overflowX: 'auto', maxHeight: 300, border: '1px solid var(--border-main)', borderRadius: 6 }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
+                <thead>
+                  <tr style={{ background: 'var(--bg-app)', borderBottom: '1px solid var(--border-main)', textAlign: 'left' }}>
+                    <th style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>Slice / Key</th>
+                    <th style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>Golden Reference</th>
+                    <th style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>Warehouse SQL</th>
+                    <th style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>Abs Delta</th>
+                    <th style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>Delta %</th>
+                    <th style={{ padding: '8px 10px', color: 'var(--text-secondary)', textAlign: 'right' }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {discrepancies.comparison_rows.slice(0, 100).map((cr, idx) => {
+                    const isMatch = cr.status === 'MATCH' || cr.matched;
+                    return (
+                      <tr key={idx} style={{ borderBottom: '1px solid var(--border-main)' }}>
+                        <td style={{ padding: '6px 10px', fontWeight: 600, color: 'var(--text-primary)' }}>{cr.slice || cr.key || '–'}</td>
+                        <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.dax_value ?? cr.source_value ?? '–'}</td>
+                        <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.sql_value ?? cr.target_value ?? '–'}</td>
+                        <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.absolute_delta ?? '0.0000'}</td>
+                        <td style={{ padding: '6px 10px', fontFamily: 'monospace', color: isMatch ? '#10b981' : '#ef4444' }}>
+                          {cr.percentage_delta ? `${Number(cr.percentage_delta).toFixed(4)}%` : '0.0000%'}
+                        </td>
+                        <td style={{ padding: '6px 10px', textAlign: 'right' }}>
+                          <span style={{
+                            padding: '1px 6px',
+                            borderRadius: 3,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            background: isMatch ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                            color: isMatch ? '#10b981' : '#ef4444',
+                          }}>
+                            {isMatch ? 'PASS' : 'FAIL'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Raw Preview Table (if not yet reconciled or toggled) */}
+      {!discrepancies && parsedRows.length > 0 && (
         <div style={{
           background: 'var(--bg-surface)',
           borderRadius: 8,
@@ -380,7 +517,7 @@ export default function GoldenDatasetTab({
             justifyContent: 'space-between',
           }}>
             <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
-              Golden Dataset Preview &amp; Reconciliation ({parsedRows.length} rows)
+              Golden Dataset Preview ({parsedRows.length} rows parsed)
             </span>
             <button type="button" onClick={exportMismatchCsv} style={BTN_SECONDARY}>
               <Download size={12} /> Export CSV
@@ -416,7 +553,7 @@ export default function GoldenDatasetTab({
                         background: 'rgba(34, 197, 94, 0.15)',
                         color: '#22c55e',
                       }}>
-                        VALID
+                        PARSED
                       </span>
                     </td>
                   </tr>

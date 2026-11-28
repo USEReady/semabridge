@@ -49,8 +49,8 @@ class GenerateQueriesRequest(BaseModel):
 
 class ReconcileDataRequest(BaseModel):
     metric_name: str
-    dax_results: List[Dict[str, Any]]
-    sql_results: List[Dict[str, Any]]
+    dax_results: Optional[List[Dict[str, Any]]] = None
+    sql_results: Optional[List[Dict[str, Any]]] = None
     dimension_keys: List[str] = Field(default_factory=list)
     dax_query: str = ""
     sql_query: str = ""
@@ -58,6 +58,8 @@ class ReconcileDataRequest(BaseModel):
     project_id: Optional[str] = None
     domain: Optional[str] = None
     view_metric: Optional[str] = None
+    target_table_or_view: Optional[str] = None
+    target_platform: Optional[str] = None
     certified_by: str = "semabridge_verifier"
     persist_certification: bool = True
 
@@ -403,12 +405,28 @@ def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
     """Compare DAX vs SQL result sets, compute parity metrics, and persist project certifications."""
     from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
     mock_active = is_mock_parity_enabled()
+
+    sql_rows = req.sql_results
+    if not sql_rows and req.dax_results and req.project_id:
+        from semabridge.reconciliation.golden_dataset_service import execute_warehouse_target_for_golden_dataset
+        target_v = req.target_table_or_view or req.view_metric or "SEMANTIC_VIEW"
+        wh_rows, executed_sql, _ = execute_warehouse_target_for_golden_dataset(
+            project_id=req.project_id,
+            target_platform=req.target_platform or "SNOWFLAKE",
+            target_view=target_v,
+            metric_name=req.metric_name,
+            dimensions=req.dimension_keys,
+        )
+        sql_rows = wh_rows
+        if not req.sql_query:
+            req.sql_query = executed_sql
+
     if not req.dax_results:
         return VerificationResult(
             metric_name=req.metric_name,
             dimension_keys=req.dimension_keys,
             total_rows_compared=0,
-            total_rows=len(req.sql_results or []),
+            total_rows=len(sql_rows or []),
             matched_rows=0,
             mismatched_rows=0,
             max_absolute_delta=0.0,
@@ -425,7 +443,7 @@ def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
     result = verifier.reconcile_data(
         metric_name=req.metric_name,
         dax_rows=req.dax_results,
-        sql_rows=req.sql_results,
+        sql_rows=sql_rows or [],
         dimension_keys=req.dimension_keys,
         dax_query=req.dax_query,
         sql_query=req.sql_query,
@@ -1282,4 +1300,171 @@ def get_project_reconciliation_metrics(
         "count": len(metrics_list),
         "metrics": metrics_list,
     }
+
+
+# ─── SML SYNCHRONIZATION & GOLDEN DATASET WORKFLOW ───────────────────────────
+
+class SyncSmlRequest(BaseModel):
+    project_id: Optional[str] = None
+    force: bool = False
+
+
+@router.post("/sync-sml", response_model=Dict[str, Any])
+def sync_sml_endpoint(
+    req: SyncSmlRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Synchronize Semantic Modeling Layer (SML) definitions with ontology domains and project configurations."""
+    import time
+    from semabridge.api.services.project_shared import resolve_canonical_project_id
+    from semabridge.ontology.per_model import sync_project_model_domains
+    from semabridge.ontology.store import DomainOntologyStore
+
+    canonical_pid = resolve_canonical_project_id(req.project_id) if req.project_id else None
+    if not canonical_pid:
+        canonical_pid = req.project_id or "default"
+
+    store = DomainOntologyStore()
+    try:
+        report = sync_project_model_domains(canonical_pid, store)
+    except Exception as exc:
+        logger.warning("Error syncing SML domains for %s: %s", canonical_pid, exc)
+        raise HTTPException(status_code=500, detail=f"SML synchronization failed: {str(exc)}")
+
+    # Persist last_sml_sync in project configuration metadata
+    try:
+        from semabridge.api.project_config_store import get_project_config_store
+        pstore = get_project_config_store()
+        cfg = pstore.get_project_config(canonical_pid) or {}
+        cfg["last_sml_sync"] = {
+            "timestamp": time.time(),
+            "status": "SYNCHRONIZED",
+            "domains": list(report.keys()) if isinstance(report, dict) else [],
+        }
+        pstore.save_project_config(canonical_pid, cfg, reason="sml_sync")
+    except Exception as ex:
+        logger.debug("Could not record last_sml_sync in project config: %s", ex)
+
+    return {
+        "success": True,
+        "status": "SYNCHRONIZED",
+        "project_id": canonical_pid,
+        "domains_synced": len(report) if isinstance(report, dict) else 1,
+        "report": report if isinstance(report, dict) else {},
+        "timestamp": time.time(),
+    }
+
+
+class GoldenDatasetUploadRequest(BaseModel):
+    project_id: str
+    name: Optional[str] = "Golden Dataset"
+    raw_content: str
+    metric_column: Optional[str] = None
+    dimension_columns: List[str] = Field(default_factory=list)
+
+
+@router.post("/golden-dataset/upload", response_model=Dict[str, Any])
+def upload_golden_dataset_endpoint(req: GoldenDatasetUploadRequest) -> Dict[str, Any]:
+    """Upload, parse, validate, version, and persist a reference golden dataset."""
+    from semabridge.reconciliation.golden_dataset_service import (
+        parse_and_validate_dataset,
+        save_golden_dataset,
+    )
+
+    parsed = parse_and_validate_dataset(
+        raw_content=req.raw_content,
+        metric_column=req.metric_column,
+        dimension_columns=req.dimension_columns,
+    )
+    if not parsed.get("success"):
+        raise HTTPException(status_code=400, detail=parsed.get("error", "Failed to parse dataset."))
+
+    saved = save_golden_dataset(
+        project_id=req.project_id,
+        name=req.name or "Golden Dataset",
+        parsed_data=parsed,
+        raw_content=req.raw_content,
+    )
+    return saved
+
+
+class GoldenDatasetReconcileRequest(BaseModel):
+    project_id: str
+    metric_name: str
+    dimension_keys: List[str] = Field(default_factory=list)
+    dataset_id: Optional[str] = None
+    raw_content: Optional[str] = None
+    golden_rows: Optional[List[Dict[str, Any]]] = None
+    target_view: Optional[str] = None
+    target_platform: Optional[str] = "SNOWFLAKE"
+    metric_column: Optional[str] = None
+    tolerance_pct: float = 0.01
+    null_policy: str = "STRICT_NULL"
+
+
+@router.post("/golden-dataset/reconcile", response_model=Dict[str, Any])
+def reconcile_golden_dataset_endpoint(
+    req: GoldenDatasetReconcileRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Reconcile reference golden dataset rows against live warehouse results with deployment gates."""
+    from semabridge.reconciliation.golden_dataset_service import (
+        get_golden_dataset,
+        parse_and_validate_dataset,
+        reconcile_golden_dataset_end_to_end,
+    )
+
+    rows = req.golden_rows or []
+    if not rows and req.raw_content:
+        parsed = parse_and_validate_dataset(
+            raw_content=req.raw_content,
+            metric_column=req.metric_column or req.metric_name,
+            dimension_columns=req.dimension_keys,
+        )
+        if not parsed.get("success"):
+            raise HTTPException(status_code=400, detail=parsed.get("error", "Failed to parse dataset."))
+        rows = parsed.get("rows", [])
+
+    if not rows and req.dataset_id:
+        saved = get_golden_dataset(req.project_id, req.dataset_id)
+        if saved:
+            rows = saved.get("rows", [])
+
+    if not rows:
+        raise HTTPException(
+            status_code=400,
+            detail="No golden rows provided. Provide golden_rows, raw_content, or a valid dataset_id.",
+        )
+
+    user_id = None
+    try:
+        from semabridge.api.auth import require_request_user_id
+        user_id = require_request_user_id(request)
+    except Exception:
+        pass
+
+    res = reconcile_golden_dataset_end_to_end(
+        project_id=req.project_id,
+        metric_name=req.metric_name,
+        dimension_keys=req.dimension_keys,
+        golden_rows=rows,
+        target_view=req.target_view,
+        target_platform=req.target_platform,
+        metric_column=req.metric_column,
+        tolerance_pct=req.tolerance_pct,
+        null_policy=req.null_policy,
+        owner_id=user_id,
+    )
+    return res
+
+
+@router.get("/golden-dataset/{dataset_id}", response_model=Dict[str, Any])
+def get_golden_dataset_endpoint(project_id: str, dataset_id: str) -> Dict[str, Any]:
+    """Retrieve saved golden dataset metadata and rows."""
+    from semabridge.reconciliation.golden_dataset_service import get_golden_dataset
+    dataset = get_golden_dataset(project_id, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail=f"Golden dataset '{dataset_id}' not found.")
+    return dataset
+
 
