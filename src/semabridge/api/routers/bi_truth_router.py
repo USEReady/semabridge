@@ -788,12 +788,63 @@ async def run_metric_comparison_endpoint(
     except Exception:
         pass
 
-    # Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
+    # 1. Project Existence & Warehouse Compatibility Validation
+    canonical_pid = req.project_id
+    try:
+        from semabridge.api.services.project_shared import resolve_canonical_project_id
+        c = resolve_canonical_project_id(req.project_id)
+        if c:
+            canonical_pid = c
+    except Exception:
+        pass
+
+    meta = {}
+    try:
+        from semabridge.api.services.project_shared import _compat_get_project
+        proj = _compat_get_project(canonical_pid)
+        if isinstance(proj, dict):
+            meta = proj
+    except Exception:
+        pass
+    if not meta:
+        from semabridge.ai.project_connection import _project_meta
+        meta = _project_meta(canonical_pid) if canonical_pid else {}
+
+    if not meta:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Semantic model '{req.project_id}' does not exist or has not been configured in SemaBridge.",
+        )
+
+    req_platform = (req.target_platform or "SNOWFLAKE").strip().upper()
+    readiness = get_metric_comparison_readiness(project_id=req.project_id, view=tgt_view, platform=req_platform)
+    tgt_info = readiness.get("target", {})
+    src_info = readiness.get("source", {})
+
+    # Determine model's native target platform from project configuration or deployments
+    raw_model_plat = str(meta.get("target_type") or meta.get("target_platform") or meta.get("platform") or "").strip().upper()
+    if not raw_model_plat:
+        try:
+            from semabridge.repository.model_repository import ModelRepository
+            repo = ModelRepository()
+            deps = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
+            if deps:
+                raw_model_plat = str(deps[0].get("platform") or "").strip().upper()
+        except Exception:
+            pass
+
+    model_platform = "DATABRICKS" if "DATABRICKS" in raw_model_plat else ("SNOWFLAKE" if "SNOWFLAKE" in raw_model_plat else raw_model_plat)
+
+    # Enforce warehouse compatibility: never allow Snowflake model through Databricks adapter or vice versa
+    if model_platform and req_platform and model_platform != req_platform:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incompatible Warehouse: Model '{src_info.get('model_name') or meta.get('model_name') or req.project_id}' belongs to {model_platform}, but comparison was requested for {req_platform}. Cross-platform mismatch is not permitted.",
+        )
+
+    # 2. Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
     if not is_mock:
-        readiness = get_metric_comparison_readiness(project_id=req.project_id, view=tgt_view)
-        src_info = readiness.get("source", {})
-        tgt_info = readiness.get("target", {})
-        if not src_info.get("is_deployed"):
+        if not src_info.get("is_deployed") or not src_info.get("source_connected"):
             return {
                 "project_id": req.project_id,
                 "metric_name": metric,
@@ -802,7 +853,7 @@ async def run_metric_comparison_endpoint(
                 "variance_pct": None,
                 "absolute_difference": None,
                 "tolerance_pct": tol or 0.01,
-                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not published to a live Fabric/Power BI workspace endpoint. Configure workspace_id and dataset_id or publish the semantic model to enable live execution.",
+                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not connected to a live Fabric/Power BI workspace endpoint (workspace_id={src_info.get('workspace_id') or 'not set'}, dataset_id={src_info.get('dataset_id') or 'not set'}). Configure live Fabric/Power BI credentials in Settings or Project Config to enable live execution.",
                 "source": {
                     "platform": req.source_platform,
                     "error": src_info.get("message"),
@@ -817,7 +868,7 @@ async def run_metric_comparison_endpoint(
                 "readiness": readiness,
                 "timestamp": time.time(),
             }
-        if not tgt_info.get("is_deployed"):
+        if not tgt_info.get("is_deployed") or not tgt_info.get("warehouse_connected"):
             return {
                 "project_id": req.project_id,
                 "metric_name": metric,
@@ -826,7 +877,7 @@ async def run_metric_comparison_endpoint(
                 "variance_pct": None,
                 "absolute_difference": None,
                 "tolerance_pct": tol or 0.01,
-                "reason": f"Deployment Gate: Target model has not been deployed to {req.target_platform}. Please deploy the semantic model before running live comparison.",
+                "reason": f"Deployment Gate: Target model has not been deployed to {req_platform} or warehouse endpoint is disconnected. Please deploy the semantic view to {req_platform} and verify warehouse credentials.",
                 "source": {
                     "platform": req.source_platform,
                     "status": src_info.get("status"),

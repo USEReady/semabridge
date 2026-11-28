@@ -26,13 +26,31 @@ export default function TimeWindowParityTab({
     }
   }, [projectMetrics, metricName]);
 
-  const dateDimOptions = [
-    'Date.Date',
-    'Calendar.Year',
-    'Calendar.Month',
-    'Orders.OrderDate',
-    'Fiscal.Period',
-  ];
+  const dateDimOptions = React.useMemo(() => {
+    const list = [];
+    const seen = new Set();
+    const addD = (raw) => {
+      if (!raw || seen.has(raw)) return;
+      seen.add(raw);
+      list.push(raw);
+    };
+
+    projectMetrics.forEach((m) => {
+      if (Array.isArray(m.dimensions)) {
+        m.dimensions.forEach((d) => {
+          const str = typeof d === 'string' ? d : (d.qualified_name || `${d.table}.${d.column}`);
+          if (/date|calendar|year|month|period|day|quarter/i.test(str)) {
+            addD(str);
+          }
+        });
+      }
+    });
+
+    if (list.length === 0) {
+      return ['Date.Date', 'Calendar.Year', 'Calendar.Month', 'Orders.OrderDate', 'Fiscal.Period'];
+    }
+    return list;
+  }, [projectMetrics]);
 
   const handleRunTimeParity = async () => {
     if (!metricName) return;

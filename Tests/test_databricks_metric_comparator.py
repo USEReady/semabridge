@@ -246,3 +246,75 @@ async def test_databricks_comparator_service_concurrent_execution():
         assert result["target"]["raw_value"] == "1500000.0"
         assert "MEASURE(`TOTAL_REVENUE`)" in result["target"]["query"]
         assert result["source"]["raw_value"] == "1500000.0"
+
+
+# ---------------------------------------------------------------------------
+# 7. Backend Validation & Incompatible Warehouse Rejection
+# ---------------------------------------------------------------------------
+
+def test_incompatible_warehouse_and_model_rejected():
+    """Verify backend rejects executing a Snowflake model through Databricks adapter."""
+    res_models = client.get("/api/bi-truth/metric-comparison/models?platform=SNOWFLAKE")
+    models = res_models.json() if res_models.status_code == 200 else []
+    sf_project_id = models[0]["id"] if models else "proj-sales"
+
+    payload = {
+        "project_id": sf_project_id,
+        "metric_name": "TOTAL_SALES",
+        "target_platform": "DATABRICKS",
+        "mock_mode": False,
+    }
+    # requesting DATABRICKS on a Snowflake model should be rejected
+    res = client.post("/api/bi-truth/metric-comparison/run", json=payload)
+    assert res.status_code == 400
+    assert "Incompatible Warehouse" in res.json()["detail"]
+
+
+def test_nonexistent_model_rejected():
+    """Verify backend rejects comparison on a non-existent model."""
+    payload = {
+        "project_id": "proj-completely-non-existent-xyz",
+        "metric_name": "REVENUE",
+        "target_platform": "SNOWFLAKE",
+        "mock_mode": False,
+    }
+    res = client.post("/api/bi-truth/metric-comparison/run", json=payload)
+    assert res.status_code == 404
+    assert "does not exist" in res.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 8. Metadata-Driven Dimension Resolution & Spaces/Quotes Handling
+# ---------------------------------------------------------------------------
+
+def test_dimension_resolution_with_spaces_and_quotes():
+    """Verify dimension with spaces and brackets is sanitized into valid quoted identifier."""
+    payload = {
+        "project_id": "proj-default",
+        "metric_name": "EXTRA_YEAR_VALUE",
+        "metric_sql_expression": "SUM(EXTRA_YEAR_VALUE)",
+        "target_table_or_view": "SEMANTIC_VIEW",
+        "dimensions": ['DIM_CUSTOMER.[Account Name]'],
+        "target_kind": "table",
+    }
+    res = client.post("/api/reconciliation/generate-queries", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert "dax_query" in data
+    assert "sql_query" in data
+    assert "Account Name" in data["sql_query"] or "ACCOUNT_NAME" in data["sql_query"]
+
+
+def test_invalid_dimension_free_text_rejected():
+    """Verify free text dimension without table context or matching attribute is cleanly rejected."""
+    payload = {
+        "project_id": "proj-default",
+        "metric_name": "EXTRA_YEAR_VALUE",
+        "metric_sql_expression": "SUM(EXTRA_YEAR_VALUE)",
+        "target_table_or_view": "SEMANTIC_VIEW",
+        "dimensions": ["This is random free text!@#$"],
+        "target_kind": "semantic_view",
+    }
+    res = client.post("/api/reconciliation/generate-queries", json=payload)
+    assert res.status_code == 400
+    assert "must be a valid TABLE.COLUMN identifier" in res.json()["detail"]

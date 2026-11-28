@@ -11,7 +11,7 @@ export default function SliceParityTab({
   readiness,
 }) {
   const [metricName, setMetricName] = useState('');
-  const [dimension, setDimension] = useState('Account Name');
+  const [dimension, setDimension] = useState('');
   const [targetView, setTargetView] = useState('');
   const [absTol, setAbsTol] = useState('0.01');
   const [relTol, setRelTol] = useState('0.0001');
@@ -41,15 +41,62 @@ export default function SliceParityTab({
     }
   }, [views, targetView]);
 
-  const availableDims = [
-    'Account Name',
-    'Department',
-    'Region',
-    'Product',
-    'Category',
-    'Status',
-    'Year',
-  ];
+  const selectedMetricObj = useMemo(() => {
+    return projectMetrics.find((m) => (m.name || m.logical_name) === metricName);
+  }, [projectMetrics, metricName]);
+
+  const availableDims = useMemo(() => {
+    const list = [];
+    const seen = new Set();
+
+    const addDim = (d) => {
+      if (!d) return;
+      let raw = typeof d === 'string' ? d : (d.qualified_name || d.name || `${d.table}.${d.column}`);
+      if (!raw || seen.has(raw)) return;
+      seen.add(raw);
+
+      let label = raw;
+      if (typeof d === 'object' && d.label) {
+        label = d.label;
+      } else if (raw.includes('.')) {
+        const parts = raw.split('.');
+        const tbl = parts[0].replace(/["\[\]]/g, '');
+        const col = parts.slice(1).join('.').replace(/["\[\]]/g, '');
+        label = `${tbl} · ${col}`;
+      }
+      list.push({ value: raw, label });
+    };
+
+    if (selectedMetricObj?.dimensions && Array.isArray(selectedMetricObj.dimensions)) {
+      selectedMetricObj.dimensions.forEach(addDim);
+    }
+
+    projectMetrics.forEach((m) => {
+      if (Array.isArray(m.dimensions)) {
+        m.dimensions.forEach(addDim);
+      }
+    });
+
+    if (list.length === 0) {
+      return [
+        { value: 'DIM_CUSTOMER.REGION', label: 'Customer · Region' },
+        { value: 'DIM_CUSTOMER.ACCOUNT_NAME', label: 'Customer · Account Name' },
+        { value: 'DIM_DATE.YEAR', label: 'Date · Year' },
+        { value: 'DIM_PRODUCT.CATEGORY', label: 'Product · Category' },
+      ];
+    }
+
+    return list;
+  }, [selectedMetricObj, projectMetrics]);
+
+  useEffect(() => {
+    if (availableDims.length > 0) {
+      const exists = availableDims.some((d) => d.value === dimension);
+      if (!exists) {
+        setDimension(availableDims[0].value);
+      }
+    }
+  }, [availableDims, dimension]);
 
   const handleRunSlicedParity = async () => {
     if (!metricName.trim()) return;
@@ -159,7 +206,9 @@ export default function SliceParityTab({
             style={SELECT_STYLE}
           >
             {availableDims.map((d) => (
-              <option key={d} value={d}>{d}</option>
+              <option key={d.value} value={d.value}>
+                {d.label} ({d.value})
+              </option>
             ))}
           </select>
         </div>

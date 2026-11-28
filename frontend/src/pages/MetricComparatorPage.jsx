@@ -116,27 +116,54 @@ export default function MetricComparatorPage() {
     return list;
   }, [projects, warehouseFilter, deployedOnly, deployedMap]);
 
-  const activeProjectId = selectedProjectId || (filteredProjects[0]?.id || filteredProjects[0]?.project_id || projects[0]?.id || projects[0]?.project_id || '');
+  // Active project ID: only active if explicitly selected or if there is exactly 1 valid candidate in filtered list
+  const activeProjectId = useMemo(() => {
+    if (!selectedProjectId) {
+      if (filteredProjects.length === 1) {
+        return filteredProjects[0]?.id || filteredProjects[0]?.project_id || '';
+      }
+      return '';
+    }
+    const exists = filteredProjects.some((p) => (p.id || p.project_id || p.name) === selectedProjectId);
+    if (!exists) {
+      if (filteredProjects.length === 1) {
+        return filteredProjects[0]?.id || filteredProjects[0]?.project_id || '';
+      }
+      return '';
+    }
+    return selectedProjectId;
+  }, [selectedProjectId, filteredProjects]);
 
   // Handle warehouse filter change and auto-align selected project and target platform
   const handleWarehouseFilterChange = (w) => {
     setWarehouseFilter(w);
-    if (w === 'ALL') return;
+    setTargetPlatform(w === 'ALL' ? 'SNOWFLAKE' : w);
 
-    const currentProj = projects.find((p) => (p.id || p.project_id) === activeProjectId);
-    const currentDep = deployedMap[String(activeProjectId || '').trim()];
-    const currentW = getProjectWarehouse(currentProj, currentDep);
-
-    if (currentW !== w) {
-      const firstMatching = projects.find((p) => {
-        const pid = String(p.id || p.project_id || '').trim();
-        return getProjectWarehouse(p, deployedMap[pid]) === w;
-      });
-      if (firstMatching) {
-        setSelectedProjectId?.(firstMatching.id || firstMatching.project_id || firstMatching.name);
+    // Filter projects for the new warehouse
+    const nextList = projects.filter((p) => {
+      const pid = String(p.id || p.project_id || '').trim();
+      const dep = deployedMap[pid];
+      const matchWh = (w === 'ALL') || getProjectWarehouse(p, dep) === w;
+      if (!matchWh) return false;
+      if (deployedOnly && Object.keys(deployedMap).length > 0) {
+        const d = deployedMap[pid];
+        return d ? Boolean(d.target_deployed || d.fully_deployed) : true;
       }
+      return true;
+    });
+
+    // Check if currently selected model is valid in nextList
+    const isCurrentValid = selectedProjectId && nextList.some((p) => (p.id || p.project_id || p.name) === selectedProjectId);
+
+    if (isCurrentValid) {
+      // Keep selection
+    } else if (nextList.length === 1) {
+      // Auto-select only when there is exactly one valid candidate
+      setSelectedProjectId?.(nextList[0].id || nextList[0].project_id || nextList[0].name);
+    } else {
+      // Clear incompatible selection and require explicit selection
+      setSelectedProjectId?.('');
     }
-    setTargetPlatform(w);
   };
 
   // ─── Project Views & Metrics ─────────────────────────────────────────
@@ -511,20 +538,23 @@ export default function MetricComparatorPage() {
                 style={{
                   ...SELECT_STYLE,
                   width: 'auto',
-                  minWidth: 240,
+                  minWidth: 260,
                   fontSize: 12,
                   fontWeight: 600,
+                  border: !activeProjectId ? '1px solid #eab308' : undefined,
                 }}
               >
+                <option value="">-- Choose Semantic Model ({filteredProjects.length} available) --</option>
                 {filteredProjects.map((p) => {
                   const pid = p.id || p.project_id || p.name;
-                  const wh = getProjectWarehouse(p);
-                  const tag = wh === 'SNOWFLAKE' ? '❄️ Snowflake' : wh === 'DATABRICKS' ? '🧱 Databricks' : wh;
                   const dep = deployedMap[pid];
-                  const statusIcon = dep?.fully_deployed ? '⚡' : dep?.target_deployed ? '✅' : '📦';
+                  const wh = getProjectWarehouse(p, dep);
+                  const tag = wh === 'SNOWFLAKE' ? '❄️ Snowflake' : wh === 'DATABRICKS' ? '🧱 Databricks' : wh;
+                  const depStatus = dep?.fully_deployed ? 'Live Ready' : dep?.target_deployed ? 'Deployed' : 'Extracted Only';
+                  const targetObj = dep?.target_view ? ` · View: ${extractViewName(dep.target_view)}` : '';
                   return (
                     <option key={pid} value={pid}>
-                      {statusIcon} {p.name || pid} ({tag})
+                      {p.name || pid} [{tag} · {depStatus}{targetObj}]
                     </option>
                   );
                 })}
@@ -535,6 +565,26 @@ export default function MetricComparatorPage() {
       />
 
       {/* ── 2. DEPLOYMENT & MODEL CONTEXT CARD ───────────────────────────── */}
+      {!activeProjectId && (
+        <div style={{
+          padding: '12px 16px',
+          borderRadius: 8,
+          background: 'rgba(234, 179, 8, 0.12)',
+          border: '1px solid rgba(234, 179, 8, 0.35)',
+          color: '#eab308',
+          fontSize: 12.5,
+          fontWeight: 600,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+        }}>
+          <AlertCircle size={16} />
+          <span>
+            Please select a semantic model from the <strong>Model</strong> dropdown above to inspect metadata and run cross-platform parity checks.
+          </span>
+        </div>
+      )}
+
       <DeploymentContextCard
         readiness={readiness}
         loading={readinessLoading}

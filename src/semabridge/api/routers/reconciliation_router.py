@@ -254,6 +254,61 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
                 if cand:
                     project_metrics.setdefault(m_c, set()).add(normalize_separator_ident(cand, pct_word=True))
 
+    resolved_dims: List[str] = []
+    for d in dims:
+        clean_d = d.strip()
+        # If d is a single word or label without dot, attempt to auto-resolve to TABLE.COLUMN from project ontology
+        if "." not in clean_d and concept_attrs:
+            d_norm = normalize_separator_ident(clean_d)
+            matched_pairs = []
+            for tbl, cols in concept_attrs.items():
+                for col in cols:
+                    if normalize_separator_ident(col) == d_norm:
+                        matched_pairs.append((tbl, col))
+            if len(matched_pairs) >= 1:
+                clean_d = f"{matched_pairs[0][0]}.{matched_pairs[0][1]}"
+
+        # Handle identifiers with spaces or brackets: e.g. Table.[Account Name] or Table."Account Name" or Table.Account Name
+        if "." in clean_d:
+            parts = clean_d.split(".", 1)
+            tbl_part = parts[0].strip().strip("[]").strip('"')
+            col_part = parts[1].strip().strip("[]").strip('"')
+            # Quote if contains space or special characters
+            if " " in col_part and not (col_part.startswith('"') and col_part.endswith('"')):
+                col_part = f'"{col_part}"'
+            if " " in tbl_part and not (tbl_part.startswith('"') and tbl_part.endswith('"')):
+                tbl_part = f'"{tbl_part}"'
+            clean_d = f"{tbl_part}.{col_part}"
+
+        if not _QUALIFIED_IDENT_RE.fullmatch(clean_d):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Dimension '{d}' must be a valid TABLE.COLUMN identifier (no free text).",
+            )
+        d_tbl, d_col = [p.strip('"') for p in clean_d.split(".", 1)]
+        if concept_attrs:
+            attrs = concept_attrs.get(normalize_separator_ident(d_tbl))
+            if attrs is None:
+                # Check case-insensitive match
+                for cand_tbl, cand_attrs in concept_attrs.items():
+                    if cand_tbl.casefold() == d_tbl.casefold():
+                        attrs = cand_attrs
+                        break
+            if attrs is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Dimension table '{d_tbl}' in '{clean_d}' does not exist in the selected project.",
+                )
+            d_norm = normalize_separator_ident(d_col)
+            norm_attrs = {normalize_separator_ident(a) for a in attrs}
+            if d_norm not in norm_attrs and not strip_reserved_column_prefix(d_col, attrs):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Dimension column '{clean_d}' does not exist on table '{d_tbl}' in the selected project.",
+                )
+        resolved_dims.append(clean_d)
+    req.dimensions = resolved_dims
+
     if (resolved_kind or "").strip().lower() == "semantic_view":
         sv_metric = _effective_semantic_view_metric(expr, req.metric_name.strip())
         if "." not in sv_metric and project_metrics:
@@ -280,28 +335,6 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
                     status_code=400,
                     detail=f"Metric '{sv_metric}' was not found in the selected project's semantic model.",
                 )
-
-        for d in dims:
-            if not _QUALIFIED_IDENT_RE.fullmatch(d):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Dimension '{d}' must be a valid TABLE.COLUMN identifier (no free text).",
-                )
-            d_tbl, d_col = [p.strip('"') for p in d.split(".", 1)]
-            if concept_attrs:
-                attrs = concept_attrs.get(normalize_separator_ident(d_tbl))
-                if attrs is None:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Dimension table '{d_tbl}' in '{d}' does not exist in the selected project.",
-                    )
-                d_norm = normalize_separator_ident(d_col)
-                norm_attrs = {normalize_separator_ident(a) for a in attrs}
-                if d_norm not in norm_attrs and not strip_reserved_column_prefix(d_col, attrs):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Dimension column '{d}' does not exist on table '{d_tbl}' in the selected project.",
-                    )
         return
 
     # Physical table validation: require a single valid SQL expression (reject free text or multi-statements)
@@ -359,8 +392,8 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
             detail=f"Invalid SQL formula expression '{expr}': free text is not allowed; provide a valid SQL expression.",
         )
 
-    for d in dims:
-        if not _DIM_IDENT_RE.fullmatch(d):
+    for d in (req.dimensions or []):
+        if not _DIM_IDENT_RE.fullmatch(d) and not _QUALIFIED_IDENT_RE.fullmatch(d):
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid dimension '{d}': expected COLUMN or TABLE.COLUMN identifier.",
@@ -400,6 +433,7 @@ def _validate_certify_request(req: "CertifyMetricRequest", sql_metric_token: str
     if (resolved_kind or "").strip().lower() == "semantic_view":
         probe.metric_sql_expression = _effective_semantic_view_metric(probe.metric_sql_expression, sql_metric_token)
     _validate_generate_queries_request(probe, resolved_kind)
+    req.dimensions = probe.dimensions
 
 
 @router.post("/generate-queries", response_model=Dict[str, str])
