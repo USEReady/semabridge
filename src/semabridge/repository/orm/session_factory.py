@@ -284,8 +284,9 @@ class DatabaseManager:
         except Exception:  # noqa: BLE001
             db_cfg = None  # type: ignore[assignment]
 
-        pool_size = getattr(db_cfg, "pool_size", 5)
-        max_overflow = getattr(db_cfg, "max_overflow", 10)
+        pool_size = getattr(db_cfg, "pool_size", 20)
+        max_overflow = getattr(db_cfg, "max_overflow", 40)
+        pool_timeout = getattr(db_cfg, "pool_timeout", 60)
         pool_recycle = getattr(db_cfg, "pool_recycle", 1800)
         pool_pre_ping = getattr(db_cfg, "pool_pre_ping", True)
         echo = getattr(db_cfg, "echo", False)
@@ -341,6 +342,7 @@ class DatabaseManager:
                     pool_pre_ping=pool_pre_ping,
                     pool_size=pool_size,
                     max_overflow=max_overflow,
+                    pool_timeout=pool_timeout,
                     pool_recycle=pool_recycle,
                     connect_args=connect_args,
                 )

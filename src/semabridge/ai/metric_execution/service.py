@@ -36,12 +36,22 @@ class MetricComparisonService:
         if requested_tolerance is not None:
             return float(requested_tolerance)
 
-        # Check DB config if session available
-        if self.db_session:
+        # Check DB config if session available or open scoped session
+        session = self.db_session
+        close_session = False
+        if not session:
+            try:
+                from semabridge.repository.orm.session_factory import db_manager
+                session = db_manager.get_session_factory()()
+                close_session = True
+            except Exception:
+                session = None
+
+        if session:
             try:
                 from semabridge.repository.orm.ai_models import MetricComparisonConfigRow
                 row = (
-                    self.db_session.query(MetricComparisonConfigRow)
+                    session.query(MetricComparisonConfigRow)
                     .filter(
                         MetricComparisonConfigRow.project_id == project_id,
                         MetricComparisonConfigRow.metric_name == metric_name,
@@ -52,7 +62,7 @@ class MetricComparisonService:
                     return float(row.tolerance_pct)
 
                 proj_row = (
-                    self.db_session.query(MetricComparisonConfigRow)
+                    session.query(MetricComparisonConfigRow)
                     .filter(
                         MetricComparisonConfigRow.project_id == project_id,
                         MetricComparisonConfigRow.metric_name.is_(None),
@@ -63,6 +73,9 @@ class MetricComparisonService:
                     return float(proj_row.tolerance_pct)
             except Exception as exc:
                 logger.debug("Could not resolve tolerance from DB: %s", exc)
+            finally:
+                if close_session and session:
+                    session.close()
 
         return DEFAULT_TOLERANCE_PCT
 
@@ -401,7 +414,17 @@ class MetricComparisonService:
         run_id = str(uuid.uuid4())
         result_payload["run_id"] = run_id
 
-        if self.db_session:
+        session = self.db_session
+        close_session = False
+        if not session:
+            try:
+                from semabridge.repository.orm.session_factory import db_manager
+                session = db_manager.get_session_factory()()
+                close_session = True
+            except Exception:
+                session = None
+
+        if session:
             try:
                 from datetime import datetime, timezone
                 from semabridge.repository.orm.ai_models import MetricComparisonRunRow
@@ -432,14 +455,17 @@ class MetricComparisonService:
                     mock_mode=mock_mode,
                     completed_at=now_utc,
                 )
-                self.db_session.add(run_row)
-                self.db_session.commit()
+                session.add(run_row)
+                session.commit()
             except Exception as exc:
                 logger.warning("Failed to persist MetricComparisonRunRow: %s", exc)
                 try:
-                    self.db_session.rollback()
+                    session.rollback()
                 except Exception:
                     pass
+            finally:
+                if close_session and session:
+                    session.close()
 
         return result_payload
 

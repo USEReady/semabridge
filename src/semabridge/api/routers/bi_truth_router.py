@@ -709,7 +709,6 @@ def get_metric_comparison_metrics(
 async def run_metric_comparison_endpoint(
     req: RunMetricComparisonRequest,
     request: Request,
-    db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Run real-time source DAX vs target warehouse SQL comparison."""
     metric = req.metric_name or req.metric_id
@@ -781,7 +780,7 @@ async def run_metric_comparison_endpoint(
                 "timestamp": time.time(),
             }
 
-    svc = MetricComparisonService(db_session=db)
+    svc = MetricComparisonService()
     try:
         res = await svc.run_comparison_async(
             project_id=req.project_id,

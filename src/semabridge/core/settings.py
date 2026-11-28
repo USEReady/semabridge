@@ -547,14 +547,19 @@ class DatabaseConfig(BaseSettings):
 
     # ---- Connection pool (server dialects only) -------------------------
     pool_size: int = Field(
-        default=5,
+        default=20,
         validation_alias="DB_POOL_SIZE",
         description="Number of persistent connections in the pool (PostgreSQL / MySQL).",
     )
     max_overflow: int = Field(
-        default=10,
+        default=40,
         validation_alias="DB_MAX_OVERFLOW",
         description="Extra connections allowed beyond pool_size under load.",
+    )
+    pool_timeout: int = Field(
+        default=60,
+        validation_alias="DB_POOL_TIMEOUT",
+        description="Seconds to wait before timing out when pool is exhausted.",
     )
     pool_recycle: int = Field(
         default=1800,
