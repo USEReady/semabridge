@@ -43,7 +43,7 @@ class BlastRadiusRequest(BaseModel):
 
 
 class LintOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     require_steward: bool = True
     require_description: bool = True
     enforce_snake_case_metrics: bool = True

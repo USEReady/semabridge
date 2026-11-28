@@ -542,7 +542,7 @@ def get_metric_comparison_readiness(
     # 1. Target Deployment Resolution
     deployments = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
 
-    explicit_plat = (platform or "").strip().upper()
+    explicit_plat = (str(platform).strip().upper() if isinstance(platform, str) else "")
     if explicit_plat in ("DATABRICKS", "SNOWFLAKE"):
         target_platform = explicit_plat
     else:

@@ -281,13 +281,17 @@ def execute_warehouse_target_for_golden_dataset(
         return [], sql, f"No active connection or credentials found for {norm_platform} in project '{project_id}'."
 
     try:
-        from semabridge.ai.truth_executor import TruthExecutor
-        executor = TruthExecutor(wh_cfg, max_wait_seconds=60)
-        res = executor.execute_truth_query(sql, params=None)
-        if not res.success:
-            return [], sql, res.error or "Warehouse execution returned unsuccessful status."
-        rows = [dict(zip(res.columns, r)) for r in (res.rows or [])]
-        return rows, sql, None
+        if norm_platform == "DATABRICKS":
+            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+            executor = DatabricksTruthExecutor(project_id, wh_cfg)
+        else:
+            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+            executor = SnowflakeTruthExecutor(project_id, wh_cfg)
+        with executor:
+            qres = executor.execute(sql, timeout=60)
+            if qres.error:
+                return [], sql, qres.error
+            return qres.rows or [], sql, None
     except Exception as exc:
         logger.warning("Error executing live warehouse query for golden dataset: %s", exc)
         return [], sql, str(exc)

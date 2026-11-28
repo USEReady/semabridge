@@ -248,21 +248,26 @@ def reconcile_time_window_parity_end_to_end(
                     "mock_mode": False,
                 }
 
-            from semabridge.ai.truth_executor import TruthExecutor
-            executor = TruthExecutor(wh_cfg, max_wait_seconds=60)
-            res = executor.execute_truth_query(sql_query)
-            if not res.success:
-                return {
-                    "success": False,
-                    "overall_verdict": "NOT_COMPARABLE",
-                    "reason": f"Warehouse SQL execution failed: {res.error}",
-                    "periods": [],
-                    "total_periods": 0,
-                    "dax_query_executed": dax_query,
-                    "sql_query_executed": sql_query,
-                    "mock_mode": False,
-                }
-            sql_rows = [dict(zip([c.lower() for c in res.columns], r)) for r in (res.rows or [])]
+            if norm_plat == "DATABRICKS":
+                from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+                executor = DatabricksTruthExecutor(project_id, wh_cfg)
+            else:
+                from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+                executor = SnowflakeTruthExecutor(project_id, wh_cfg)
+            with executor:
+                res = executor.execute(sql_query, timeout=60)
+                if res.error:
+                    return {
+                        "success": False,
+                        "overall_verdict": "NOT_COMPARABLE",
+                        "reason": f"Warehouse SQL execution failed: {res.error}",
+                        "periods": [],
+                        "total_periods": 0,
+                        "dax_query_executed": dax_query,
+                        "sql_query_executed": sql_query,
+                        "mock_mode": False,
+                    }
+                sql_rows = res.rows or []
         except Exception as exc:
             return {
                 "success": False,
