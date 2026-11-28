@@ -191,3 +191,30 @@ def test_verify_route_backward_compatibility_with_golden_rows():
     data = res.json()
     assert data["metric_name"] == "TOTAL_REVENUE"
     assert data["total_rows_compared"] >= 1
+
+
+def test_verify_route_flexible_payloads():
+    """Ensure /api/reconciliation/verify accepts float tolerance, null dimension_keys, and view_metric without 422."""
+    client = TestClient(app)
+    payload_float_tol = {
+        "project_id": "proj-default",
+        "view_metric": "TOTAL_REVENUE",
+        "dimension_keys": None,
+        "tolerance": 0.05,
+        "dax_results": [{"Region": "East", "TOTAL_REVENUE": 780000.0}],
+        "sql_results": [{"Region": "East", "TOTAL_REVENUE": 780000.0}],
+    }
+    res = client.post("/api/reconciliation/verify", json=payload_float_tol)
+    assert res.status_code == 200, f"Failed with {res.status_code}: {res.text}"
+    assert res.json()["metric_name"] == "TOTAL_REVENUE"
+    assert res.json()["status"] in ("CERTIFIED", "SIMULATED")
+
+    payload_dict_tol = {
+        "metric_name": "REVENUE",
+        "tolerance": {"tolerance_pct": 0.01},
+        "dax_results": [],
+    }
+    res2 = client.post("/api/reconciliation/verify", json=payload_dict_tol)
+    assert res2.status_code == 200
+    assert res2.json()["status"] == "PBI_VALUES_NEEDED"
+

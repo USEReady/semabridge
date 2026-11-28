@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -47,21 +47,50 @@ class GenerateQueriesRequest(BaseModel):
     )
 
 
+def _resolve_tolerance(
+    raw_tol: Optional[Union[VerificationTolerance, Dict[str, Any], float, int]],
+    raw_pct: Optional[float] = None,
+) -> VerificationTolerance:
+    """Safely construct VerificationTolerance from objects, dicts, floats, or percentages."""
+    if isinstance(raw_tol, VerificationTolerance):
+        return raw_tol
+    if isinstance(raw_tol, dict):
+        abs_val = raw_tol.get("absolute_tolerance", raw_tol.get("tolerance_pct", 0.01))
+        rel_val = raw_tol.get("relative_tolerance", 0.0001)
+        mismatch_val = raw_tol.get("max_mismatch_percentage", 0.0)
+        try:
+            return VerificationTolerance(
+                absolute_tolerance=max(0.0, float(abs_val if abs_val is not None else 0.01)),
+                relative_tolerance=max(0.0, float(rel_val if rel_val is not None else 0.0001)),
+                max_mismatch_percentage=max(0.0, min(100.0, float(mismatch_val if mismatch_val is not None else 0.0))),
+            )
+        except Exception:
+            return VerificationTolerance()
+    if isinstance(raw_tol, (int, float)):
+        val = max(0.0, float(raw_tol))
+        return VerificationTolerance(absolute_tolerance=val, relative_tolerance=val)
+    if raw_pct is not None:
+        val = max(0.0, float(raw_pct))
+        return VerificationTolerance(absolute_tolerance=val, relative_tolerance=val)
+    return VerificationTolerance()
+
+
 class ReconcileDataRequest(BaseModel):
-    metric_name: str
-    dax_results: Optional[List[Dict[str, Any]]] = None
-    sql_results: Optional[List[Dict[str, Any]]] = None
-    dimension_keys: List[str] = Field(default_factory=list)
-    dax_query: str = ""
-    sql_query: str = ""
-    tolerance: Optional[VerificationTolerance] = None
+    metric_name: Optional[str] = ""
+    dax_results: Optional[List[Any]] = None
+    sql_results: Optional[List[Any]] = None
+    dimension_keys: Optional[List[str]] = Field(default_factory=list)
+    dax_query: Optional[str] = ""
+    sql_query: Optional[str] = ""
+    tolerance: Optional[Union[VerificationTolerance, Dict[str, Any], float, int]] = None
+    tolerance_pct: Optional[float] = None
     project_id: Optional[str] = None
     domain: Optional[str] = None
     view_metric: Optional[str] = None
     target_table_or_view: Optional[str] = None
     target_platform: Optional[str] = None
-    certified_by: str = "semabridge_verifier"
-    persist_certification: bool = True
+    certified_by: Optional[str] = "semabridge_verifier"
+    persist_certification: Optional[bool] = True
 
 
 class RunDaxRequest(BaseModel):
@@ -76,24 +105,25 @@ class RunDaxRequest(BaseModel):
 class CertifyMetricRequest(BaseModel):
     project_id: Optional[str] = None
     domain: Optional[str] = None
-    metric_name: str
+    metric_name: Optional[str] = ""
     view_metric: Optional[str] = None
-    metric_sql_expression: str = ""
-    target_table_or_view: str
+    metric_sql_expression: Optional[str] = ""
+    target_table_or_view: Optional[str] = "SEMANTIC_VIEW"
     target_kind: Optional[str] = "semantic_view"
-    dimensions: List[str] = Field(default_factory=list)
-    pbi_dimension_columns: List[str] = Field(default_factory=list)
-    filters: List[str] = Field(default_factory=list)
+    dimensions: Optional[List[str]] = Field(default_factory=list)
+    pbi_dimension_columns: Optional[List[str]] = Field(default_factory=list)
+    filters: Optional[List[str]] = Field(default_factory=list)
     dax_backend: Optional[str] = None
     dax_port: Optional[int] = None
     dax_dataset_id: Optional[str] = None
     dax_workspace: Optional[str] = None
     dax_workspace_id: Optional[str] = None
-    dax_results: Optional[List[Dict[str, Any]]] = None
+    dax_results: Optional[List[Any]] = None
     custom_sql_query: Optional[str] = None
-    tolerance: Optional[VerificationTolerance] = None
-    certified_by: str = "semabridge_verifier"
-    register_verified_query: bool = False
+    tolerance: Optional[Union[VerificationTolerance, Dict[str, Any], float, int]] = None
+    tolerance_pct: Optional[float] = None
+    certified_by: Optional[str] = "semabridge_verifier"
+    register_verified_query: Optional[bool] = False
     verified_question: Optional[str] = None
 
 
@@ -406,65 +436,85 @@ def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
     from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
     mock_active = is_mock_parity_enabled()
 
+    metric_name = (req.metric_name or req.view_metric or "UNKNOWN_METRIC").strip()
+    dim_keys = [str(d).strip() for d in (req.dimension_keys or []) if str(d).strip()]
+    tol = _resolve_tolerance(req.tolerance, req.tolerance_pct)
+
+    raw_dax = req.dax_results or []
+    clean_dax: List[Dict[str, Any]] = []
+    for r in raw_dax:
+        if isinstance(r, dict):
+            clean_dax.append(r)
+        elif r is not None:
+            clean_dax.append({metric_name: r})
+
     sql_rows = req.sql_results
-    if not sql_rows and req.dax_results and req.project_id:
+    if not sql_rows and clean_dax and req.project_id:
         from semabridge.reconciliation.golden_dataset_service import execute_warehouse_target_for_golden_dataset
         target_v = req.target_table_or_view or req.view_metric or "SEMANTIC_VIEW"
         wh_rows, executed_sql, _ = execute_warehouse_target_for_golden_dataset(
             project_id=req.project_id,
             target_platform=req.target_platform or "SNOWFLAKE",
             target_view=target_v,
-            metric_name=req.metric_name,
-            dimensions=req.dimension_keys,
+            metric_name=metric_name,
+            dimensions=dim_keys,
         )
         sql_rows = wh_rows
         if not req.sql_query:
             req.sql_query = executed_sql
 
-    if not req.dax_results:
+    clean_sql: List[Dict[str, Any]] = []
+    for r in (sql_rows or []):
+        if isinstance(r, dict):
+            clean_sql.append(r)
+        elif r is not None:
+            clean_sql.append({metric_name: r})
+
+    if not clean_dax:
         return VerificationResult(
-            metric_name=req.metric_name,
-            dimension_keys=req.dimension_keys,
+            metric_name=metric_name,
+            dimension_keys=dim_keys,
             total_rows_compared=0,
-            total_rows=len(sql_rows or []),
+            total_rows=len(clean_sql),
             matched_rows=0,
             mismatched_rows=0,
             max_absolute_delta=0.0,
             max_percentage_delta=0.0,
             status="PBI_VALUES_NEEDED",
-            dax_query_executed=req.dax_query,
-            sql_query_executed=req.sql_query,
+            dax_query_executed=req.dax_query or "",
+            sql_query_executed=req.sql_query or "",
             certification_badge="Power BI values needed",
             sample_mismatches=[],
             comparison_rows=[],
             message="Power BI values needed: upload a Power BI CSV or connect Power BI Desktop / Fabric to compare slices.",
         )
-    verifier = GoldenQueryVerifier(default_tolerance=req.tolerance)
+
+    verifier = GoldenQueryVerifier(default_tolerance=tol)
     result = verifier.reconcile_data(
-        metric_name=req.metric_name,
-        dax_rows=req.dax_results,
-        sql_rows=sql_rows or [],
-        dimension_keys=req.dimension_keys,
-        dax_query=req.dax_query,
-        sql_query=req.sql_query,
-        custom_tolerance=req.tolerance,
+        metric_name=metric_name,
+        dax_rows=clean_dax,
+        sql_rows=clean_sql,
+        dimension_keys=dim_keys,
+        dax_query=req.dax_query or "",
+        sql_query=req.sql_query or "",
+        custom_tolerance=tol,
     )
+
     if mock_active:
         result = result.model_copy(update={"status": "SIMULATED", "certification_badge": "SIMULATED"})
     elif req.persist_certification and (req.project_id or req.domain or req.view_metric) and result.status == "CERTIFIED":
-        tol = req.tolerance or verifier.tolerance
         save_certification_record(
-            metric_name=req.metric_name,
+            metric_name=metric_name,
             status=result.status,
             certification_badge=result.certification_badge,
             project_id=req.project_id,
             domain=req.domain,
             view_metric=req.view_metric,
-            dimensions=req.dimension_keys,
-            dax_query=req.dax_query,
-            sql_query=req.sql_query,
-            dax_row_count=len(req.dax_results),
-            sql_row_count=len(req.sql_results),
+            dimensions=dim_keys,
+            dax_query=req.dax_query or "",
+            sql_query=req.sql_query or "",
+            dax_row_count=len(clean_dax),
+            sql_row_count=len(clean_sql),
             matched_rows=result.matched_rows,
             mismatched_rows=result.mismatched_rows,
             max_absolute_delta=result.max_absolute_delta,
@@ -472,7 +522,7 @@ def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
             absolute_tolerance=tol.absolute_tolerance,
             relative_tolerance=tol.relative_tolerance,
             max_mismatch_percentage=tol.max_mismatch_percentage,
-            certified_by=req.certified_by,
+            certified_by=req.certified_by or "semabridge_verifier",
         )
         if req.project_id and req.sql_query:
             try:
@@ -483,15 +533,15 @@ def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
                     success=True,
                     execution_type="reconciliation",
                     view_name=req.view_metric or "SEMANTIC_VIEW",
-                    target="SNOWFLAKE",
+                    target=req.target_platform or "SNOWFLAKE",
                 )
                 save_verified_query(
                     project_id=req.project_id,
-                    question=f"Verified {req.metric_name}",
+                    question=f"Verified {metric_name}",
                     sql=req.sql_query,
                     confirmed=True,
                     view_name=req.view_metric,
-                    target="SNOWFLAKE",
+                    target=req.target_platform or "SNOWFLAKE",
                 )
             except Exception as vq_err:
                 logger.debug("Failed registering verified query from reconciliation: %s", vq_err)
@@ -567,11 +617,14 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
     from semabridge.ai.verified_queries_service import save_verified_query_record
     from semabridge.api.routers.ai_router import ExecuteQueryRequest, execute_semantic_query
 
-    if not req.metric_name.strip() or not req.target_table_or_view.strip():
+    metric_name = (req.metric_name or req.view_metric or "").strip()
+    target_table_or_view = (req.target_table_or_view or "SEMANTIC_VIEW").strip()
+    if not metric_name or not target_table_or_view:
         raise HTTPException(status_code=400, detail="metric_name and target_table_or_view are required.")
 
-    view_metric = (req.view_metric or req.metric_name).strip()
-    verifier = GoldenQueryVerifier(default_tolerance=req.tolerance)
+    view_metric = (req.view_metric or metric_name).strip()
+    tol = _resolve_tolerance(req.tolerance, req.tolerance_pct)
+    verifier = GoldenQueryVerifier(default_tolerance=tol)
     sql_metric_token = view_metric if (req.target_kind or "").lower() == "semantic_view" else req.metric_name
 
     # Same model validation as /generate-queries before anything executes live: the metric that will
