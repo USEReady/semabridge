@@ -93,7 +93,7 @@ measures:
     hide_group_separator: true
 $$;
 
--- product_metrics  sha256=1c427fc7c2e98a27327668eb04ecfc585e5af5c223ab74cbdedb30e1d8464d16
+-- product_metrics  sha256=12733e4a69b952e5889158675f53d62218e890b0a7497c65ae572a0b72974d12
 
 CREATE VIEW `workspace`.`semabridge_dev`.`product_metrics` WITH METRICS LANGUAGE YAML AS $$
 version: 1.1
@@ -109,12 +109,12 @@ joins:
 fields:
 - name: product_manufacturer
   expr: source.`manufacturer`
-  display_name: Manufacturer
+  display_name: Manufacturer (Product)
   synonyms:
   - Manufacturer
 - name: product_category
   expr: source.`category`
-  display_name: Category
+  display_name: Category (Product)
   synonyms:
   - Category
 - name: segment
@@ -129,7 +129,7 @@ fields:
   - Product
 - name: category_category
   expr: '`category`.`category`'
-  display_name: Category
+  display_name: Category (Category)
   synonyms:
   - Category
   - Product Category
@@ -145,7 +145,7 @@ fields:
   - Sort
 - name: manufacturer_manufacturer
   expr: '`manufacturer`.`manufacturer`'
-  display_name: Manufacturer
+  display_name: Manufacturer (Manufacturer)
   synonyms:
   - Manufacturer
 measures:
@@ -156,7 +156,7 @@ measures:
   - Count of Product
 $$;
 
--- sales_fact_metrics  sha256=6544671e2196bc6aa8ca8adb5066458f25537271f7eeb47a77e96bccb2ce76d7
+-- sales_fact_metrics  sha256=c82e97201d808b150a0f604c502ed808a386d8566f1f9399cf9e65a6408166a0
 -- note: field date_date: format 'General Date' omitted: pattern not expressible exactly
 -- note: measure sales_dollars: format '\\$#,0;(\\$#,0);\\$#,0' omitted: currency symbol '$' is ambiguous (no locale tag)
 -- note: measure total_category_volume: format '\\$#,0;(\\$#,0);\\$#,0' omitted: currency symbol '$' is ambiguous (no locale tag)
@@ -237,12 +237,12 @@ fields:
   - District
 - name: product_manufacturer
   expr: '`product`.`manufacturer`'
-  display_name: Manufacturer
+  display_name: Manufacturer (Product)
   synonyms:
   - Manufacturer
 - name: product_category
   expr: '`product`.`category`'
-  display_name: Category
+  display_name: Category (Product)
   synonyms:
   - Category
 - name: segment
@@ -257,7 +257,7 @@ fields:
   - Product
 - name: category_category
   expr: '`product`.`category`.`category`'
-  display_name: Category
+  display_name: Category (Category)
   synonyms:
   - Category
   - Product Category
@@ -273,7 +273,7 @@ fields:
   - Sort
 - name: manufacturer_manufacturer
   expr: '`product`.`manufacturer`.`manufacturer`'
-  display_name: Manufacturer
+  display_name: Manufacturer (Manufacturer)
   synonyms:
   - Manufacturer
 measures:

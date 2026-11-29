@@ -237,7 +237,84 @@ def assign_names(view: ViewPlan, graph: ModelGraph, reserved: Mapping[SourceId, 
             names = ", ".join(sorted(m.name for m in ms))
             for m in ms:
                 m.notes.append(f"possible duplicate: same SQL as {names} (kept as separate measures)")
+    disambiguate_labels(view)
     return renames
+
+
+def _label_key(label: str) -> str:
+    return " ".join(str(label or "").split()).casefold()
+
+
+def _qualified(caption: str, qualifier: str) -> str:
+    """'<caption> (<qualifier>)' within MAX_LABEL; the caption is shortened, never the qualifier."""
+    caption = " ".join(str(caption).split())
+    suffix = f" ({qualifier})"
+    if len(caption) + len(suffix) > MAX_LABEL:
+        caption = caption[:max(MAX_LABEL - len(suffix), 1)].rstrip()
+    return (caption + suffix)[:MAX_LABEL]
+
+
+def disambiguate_labels(view: ViewPlan) -> None:
+    """Make display names unique within one view (case-insensitive), changing only
+    display_name. Labels used once keep their Power BI caption. Labels shared by
+    several fields/measures are all qualified, trying in order: the Power BI table
+    ('Industry (Accounts)'), then the join name for fields / 'measure' for measures,
+    then a number ('Industry (2)'). Every candidate is checked against all labels
+    in the view. The original caption stays a synonym; each change adds a view note."""
+    items: List[object] = [*view.measures, *view.fields]
+    groups: Dict[str, List[object]] = {}
+    for it in items:
+        key = _label_key(it.display_name)
+        if key:
+            groups.setdefault(key, []).append(it)
+    clashing = [it for it in items if len(groups.get(_label_key(it.display_name), ())) > 1]
+    if not clashing:
+        return
+    taken: Set[str] = {k for k, members in groups.items() if len(members) == 1}
+
+    def candidates(it: object) -> List[Optional[str]]:
+        caption = it.display_name
+        if isinstance(it, FieldPlan):
+            table = it.dataset
+            join = it.path.split(".")[-1] if it.path and it.path != "source" else ""
+            second = _qualified(caption, join) if join and _label_key(join) != _label_key(table) else None
+        else:
+            table = it.grain or view.source_dataset
+            second = _qualified(caption, "measure")
+        return [_qualified(caption, table) if table else None, second]
+
+    options = {id(it): candidates(it) for it in clashing}
+    final: Dict[int, str] = {}
+    for level in (0, 1, 0):   # the table label is offered again once others moved on
+        proposals: Dict[str, List[Tuple[object, str]]] = {}
+        for it in clashing:
+            if id(it) in final:
+                continue
+            label = options[id(it)][level]
+            if label:
+                proposals.setdefault(_label_key(label), []).append((it, label))
+        for key, offers in proposals.items():
+            if len(offers) == 1 and key not in taken:
+                final[id(offers[0][0])] = offers[0][1]
+                taken.add(key)
+    for it in clashing:
+        if id(it) in final:
+            continue
+        n = 2
+        while _label_key(_qualified(it.display_name, str(n))) in taken:
+            n += 1
+        final[id(it)] = _qualified(it.display_name, str(n))
+        taken.add(_label_key(final[id(it)]))
+
+    for it in clashing:
+        old, new = it.display_name, final[id(it)]
+        if _label_key(old) not in {_label_key(s) for s in it.synonyms} and len(it.synonyms) < MAX_SYNONYMS \
+                and len(old) <= MAX_LABEL:
+            it.synonyms.insert(0, old)
+        it.display_name = new
+        kind = "field" if isinstance(it, FieldPlan) else "measure"
+        view.notes.append(f"{kind} {it.name}: display name '{old}' is used more than once in this view; "
+                          f"shown as '{new}'")
 
 
 
