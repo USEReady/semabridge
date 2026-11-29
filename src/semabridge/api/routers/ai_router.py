@@ -944,7 +944,7 @@ def execute_semantic_query(
     if sv_match:
         target_view_in_sql = sv_match.group(1).strip()
         def _norm_v(v: str) -> str:
-            return ".".join(p.strip().strip('"').upper() for p in v.split(".") if p.strip())
+            return ".".join(p.strip().strip('"').strip("'").upper() for p in v.split(".") if p.strip())
         norm_sql_view = _norm_v(target_view_in_sql)
         norm_server_view = _norm_v(server_resolved_view) if server_resolved_view else ""
         is_match = bool(norm_server_view and norm_sql_view == norm_server_view)
