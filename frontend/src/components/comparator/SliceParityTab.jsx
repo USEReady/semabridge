@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Layers, Play, CheckCircle2, AlertTriangle, RefreshCw, Download, Edit3, CheckCheck, Sliders, RotateCcw } from 'lucide-react';
+import { Layers, Play, CheckCircle2, AlertTriangle, RefreshCw, Download, Edit3, CheckCheck, Sliders, RotateCcw, Upload, FileText } from 'lucide-react';
 import { extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
 
@@ -24,6 +24,8 @@ export default function SliceParityTab({
   const [error, setError] = useState(null);
   const [isEditingSql, setIsEditingSql] = useState(false);
   const [editableSql, setEditableSql] = useState('');
+  const [uploadedDaxFile, setUploadedDaxFile] = useState(null);
+  const [uploadedDaxRows, setUploadedDaxRows] = useState([]);
 
   // Auto-select first metric and view when available
   useEffect(() => {
@@ -103,28 +105,93 @@ export default function SliceParityTab({
     }
   }, [availableDims, dimension]);
 
-  const handleRunSlicedParity = async () => {
+  const parsePowerBiCsv = (csvText) => {
+    const lines = csvText.trim().split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) return [];
+    const delim = lines[0].includes('\t') ? '\t' : ',';
+    const splitLine = (line) => {
+      const result = [];
+      let cur = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (c === '"') inQuotes = !inQuotes;
+        else if (c === delim && !inQuotes) {
+          result.push(cur.trim());
+          cur = '';
+        } else cur += c;
+      }
+      result.push(cur.trim());
+      return result;
+    };
+    const headers = splitLine(lines[0]).map((h) => h.replace(/^["']|["']$/g, '').trim());
+    const rows = [];
+    for (let r = 1; r < lines.length; r++) {
+      const vals = splitLine(lines[r]);
+      const obj = {};
+      headers.forEach((h, idx) => {
+        let val = vals[idx] !== undefined ? vals[idx].replace(/^["']|["']$/g, '').trim() : '';
+        const num = Number(val.replace(/[$,%]/g, ''));
+        obj[h] = !isNaN(num) && val !== '' ? num : val;
+      });
+      rows.push(obj);
+    }
+    return rows;
+  };
+
+  const handleDaxFileUpload = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '').trim();
+      if (!content) return;
+      let rows = [];
+      if (file.name.toLowerCase().endsWith('.json')) {
+        try {
+          const parsed = JSON.parse(content);
+          rows = Array.isArray(parsed) ? parsed : [parsed];
+        } catch {
+          return;
+        }
+      } else {
+        rows = parsePowerBiCsv(content);
+      }
+      if (rows.length > 0) {
+        setUploadedDaxRows(rows);
+        setUploadedDaxFile({ name: file.name, rowCount: rows.length });
+        handleRunSlicedParity(rows);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleRunSlicedParity = async (overrideRows) => {
     if (!metricName.trim() || !dimension.trim()) return;
     setRunning(true);
     setError(null);
     try {
       const effectiveView = targetView || readiness?.target?.semantic_view || 'SEMANTIC_VIEW';
+      const rowsToUse = overrideRows && Array.isArray(overrideRows) ? overrideRows : uploadedDaxRows;
+      const reqPayload = {
+        project_id: projectId,
+        metric_name: metricName.trim(),
+        view_metric: metricName.trim(),
+        target_table_or_view: effectiveView,
+        target_kind: 'semantic_view',
+        dimensions: [dimension],
+        tolerance: {
+          absolute_tolerance: parseFloat(absTol) || 0.01,
+          relative_tolerance: parseFloat(relTol) || 0.0001,
+          max_mismatch_percentage: parseFloat(maxMismatchPct) || 0.01,
+        },
+      };
+      if (rowsToUse && rowsToUse.length > 0) {
+        reqPayload.dax_results = rowsToUse;
+      }
       const res = await authFetch('/api/reconciliation/certify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: projectId,
-          metric_name: metricName.trim(),
-          view_metric: metricName.trim(),
-          target_table_or_view: effectiveView,
-          target_kind: 'semantic_view',
-          dimensions: [dimension],
-          tolerance: {
-            absolute_tolerance: parseFloat(absTol) || 0.01,
-            relative_tolerance: parseFloat(relTol) || 0.0001,
-            max_mismatch_percentage: parseFloat(maxMismatchPct) || 0.01,
-          },
-        }),
+        body: JSON.stringify(reqPayload),
       });
 
       const data = await safeJson(res);
@@ -255,14 +322,14 @@ export default function SliceParityTab({
           />
         </div>
 
-        <div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button
             type="button"
-            onClick={handleRunSlicedParity}
+            onClick={() => handleRunSlicedParity()}
             disabled={running || !metricName}
             style={{
               ...BTN_PRIMARY,
-              width: '100%',
+              flex: 1,
               justifyContent: 'center',
               padding: '8px 14px',
               opacity: running || !metricName ? 0.6 : 1,
@@ -271,8 +338,71 @@ export default function SliceParityTab({
             {running ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
             {running ? 'Comparing Slices…' : 'Run Sliced Parity Check'}
           </button>
+
+          <label
+            style={{
+              ...BTN_SECONDARY,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '8px 12px',
+              fontSize: 11.5,
+              whiteSpace: 'nowrap',
+            }}
+            title="Upload CSV exported from Power BI Web or visual export to compare slices"
+          >
+            <Upload size={13} style={{ color: 'var(--accent-blue)' }} />
+            <span>Upload Power BI CSV</span>
+            <input
+              type="file"
+              accept=".csv,.tsv,.json"
+              style={{ display: 'none' }}
+              onChange={(e) => handleDaxFileUpload(e.target.files?.[0])}
+            />
+          </label>
         </div>
       </div>
+
+      {uploadedDaxFile && (
+        <div style={{
+          padding: '8px 14px',
+          borderRadius: 6,
+          background: 'rgba(59, 130, 246, 0.08)',
+          border: '1px solid rgba(59, 130, 246, 0.3)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          fontSize: 12,
+          color: 'var(--accent-blue)',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <FileText size={14} />
+            <span>
+              Manual Power BI Data Attached: <strong>{uploadedDaxFile.name}</strong> ({uploadedDaxFile.rowCount} rows parsed)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setUploadedDaxFile(null);
+              setUploadedDaxRows([]);
+            }}
+            style={{
+              background: 'transparent',
+              border: '1px solid rgba(59, 130, 246, 0.3)',
+              borderRadius: 4,
+              color: 'var(--text-secondary)',
+              cursor: 'pointer',
+              fontSize: 11,
+              padding: '2px 8px',
+            }}
+            title="Clear manual uploaded DAX data"
+          >
+            Clear (Use Live PBI)
+          </button>
+        </div>
+      )}
 
       {error && (
         <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: 'var(--color-error)', fontSize: 12 }}>
