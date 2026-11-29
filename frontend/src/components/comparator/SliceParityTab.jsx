@@ -52,9 +52,15 @@ export default function SliceParityTab({
 
     const addDim = (d) => {
       if (!d) return;
-      let raw = typeof d === 'string' ? d : (d.qualified_name || `${d.table}.${d.column}` || d.name);
+      let raw = typeof d === 'string' ? d : (d.qualified_name || (d.table && d.column ? `${d.table}.${d.column}` : '') || d.name || '');
       if (!raw || seen.has(raw)) return;
-      if (!raw.includes('.')) return;
+      if (!raw.includes('.')) {
+        if (typeof d === 'object' && d.table && d.name) {
+          raw = `${d.table}.${d.name}`;
+        } else {
+          return;
+        }
+      }
       seen.add(raw);
 
       let label = raw;

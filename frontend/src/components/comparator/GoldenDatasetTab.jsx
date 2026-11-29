@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { Upload, FileText, CheckCircle2, AlertTriangle, Download, ArrowRight, Table, Copy, Check } from 'lucide-react';
-import { SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
+import { extractMetricName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
 
 export default function GoldenDatasetTab({
   projectId,
   selectedMetric,
+  projectMetrics = [],
+  projectDimensions = [],
   targetView,
   targetPlatform,
   readiness,
@@ -16,11 +18,66 @@ export default function GoldenDatasetTab({
   const [headers, setHeaders] = useState([]);
   const [metricCol, setMetricCol] = useState('');
   const [sliceCol, setSliceCol] = useState('');
+  const [targetMetric, setTargetMetric] = useState(selectedMetric || '');
+  const [targetDimension, setTargetDimension] = useState('');
   const [running, setRunning] = useState(false);
   const [discrepancies, setDiscrepancies] = useState(null);
   const [validationReport, setValidationReport] = useState(null);
   const [error, setError] = useState(null);
   const [showWebInstructions, setShowWebInstructions] = useState(false);
+
+  const availableMetrics = React.useMemo(() => {
+    const set = new Set();
+    (projectMetrics || []).forEach(m => {
+      const name = extractMetricName(m);
+      if (name) set.add(name);
+    });
+    if (selectedMetric && !set.has(selectedMetric)) {
+      set.add(selectedMetric);
+    }
+    return Array.from(set);
+  }, [projectMetrics, selectedMetric]);
+
+  const availableDims = React.useMemo(() => {
+    const list = [{ value: '', label: '-- None (Overall / Unpartitioned) --' }];
+    const seen = new Set();
+
+    const addD = (d) => {
+      if (!d) return;
+      let raw = typeof d === 'string' ? d : (d.qualified_name || (d.table && d.column ? `${d.table}.${d.column}` : '') || d.name || '');
+      if (!raw || seen.has(raw)) return;
+      if (!raw.includes('.')) {
+        if (typeof d === 'object' && d.table && d.name) {
+          raw = `${d.table}.${d.name}`;
+        } else {
+          return;
+        }
+      }
+      seen.add(raw);
+      const parts = raw.split('.');
+      const tbl = parts[0].replace(/["\[\]]/g, '');
+      const col = parts.slice(1).join('.').replace(/["\[\]]/g, '');
+      list.push({ value: raw, label: `${tbl} → ${col}` });
+    };
+
+    (projectDimensions || []).forEach(addD);
+    (projectMetrics || []).forEach(m => {
+      if (Array.isArray(m.dimensions)) m.dimensions.forEach(addD);
+    });
+    return list;
+  }, [projectDimensions, projectMetrics]);
+
+  React.useEffect(() => {
+    if (!targetMetric && availableMetrics.length > 0) {
+      setTargetMetric(selectedMetric || availableMetrics[0]);
+    }
+  }, [availableMetrics, selectedMetric, targetMetric]);
+
+  React.useEffect(() => {
+    if (!targetDimension && availableDims.length > 1) {
+      setTargetDimension(availableDims[1].value);
+    }
+  }, [availableDims, targetDimension]);
 
   // Parse CSV / TSV text
   const parseDelimitedText = (text) => {
@@ -119,13 +176,15 @@ export default function GoldenDatasetTab({
     setRunning(true);
     setError(null);
     try {
+      const effectiveMetric = targetMetric || selectedMetric || metricCol || 'TOTAL_VALUE';
+      const effectiveDim = targetDimension || sliceCol || headers[0] || 'SLICE';
       const res = await authFetch('/api/reconciliation/golden-dataset/reconcile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: projectId,
-          metric_name: selectedMetric || metricCol || 'TOTAL_VALUE',
-          dimension_keys: [sliceCol || headers[0] || 'SLICE'],
+          metric_name: effectiveMetric,
+          dimension_keys: effectiveDim ? [effectiveDim] : [],
           golden_rows: parsedRows,
           metric_column: metricCol,
           target_view: targetView || 'SEMANTIC_VIEW',
@@ -347,11 +406,35 @@ export default function GoldenDatasetTab({
               </button>
             </div>
 
-            {/* Column Mapping Selectors */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            {/* Column & Semantic Target Mapping Bar */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
-                  Map Slicing Key Column
+                  Target Warehouse Metric
+                </label>
+                <select
+                  value={targetMetric}
+                  onChange={(e) => setTargetMetric(e.target.value)}
+                  style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
+                >
+                  {availableMetrics.map(m => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
+                  Target Warehouse Dimension
+                </label>
+                <select
+                  value={targetDimension}
+                  onChange={(e) => setTargetDimension(e.target.value)}
+                  style={SELECT_STYLE}
+                >
+                  {availableDims.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
+                  Map Slicing Key Column (CSV)
                 </label>
                 <select value={sliceCol} onChange={(e) => setSliceCol(e.target.value)} style={SELECT_STYLE}>
                   {headers.map(h => <option key={h} value={h}>{h}</option>)}
@@ -359,7 +442,7 @@ export default function GoldenDatasetTab({
               </div>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
-                  Map Metric Value Column
+                  Map Metric Value Column (CSV)
                 </label>
                 <select value={metricCol} onChange={(e) => setMetricCol(e.target.value)} style={SELECT_STYLE}>
                   {headers.map(h => <option key={h} value={h}>{h}</option>)}
@@ -421,6 +504,31 @@ export default function GoldenDatasetTab({
               <Download size={12} /> Export Mismatch CSV
             </button>
           </div>
+
+          {discrepancies.reason && (
+            <div style={{
+              padding: '10px 14px',
+              borderRadius: 6,
+              background: discrepancies.verdict === 'NOT_COMPARABLE' ? 'rgba(245, 158, 11, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+              border: `1px solid ${discrepancies.verdict === 'NOT_COMPARABLE' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
+              color: discrepancies.verdict === 'NOT_COMPARABLE' ? '#f59e0b' : '#ef4444',
+              fontSize: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}>
+              <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <AlertTriangle size={14} />
+                {discrepancies.verdict === 'NOT_COMPARABLE' ? 'Reconciliation Blocked / Incompatible' : 'Verification Issue'}
+              </div>
+              <div>{discrepancies.reason}</div>
+              {discrepancies.sql_query_executed && (
+                <div style={{ marginTop: 4, fontFamily: 'monospace', fontSize: 11, opacity: 0.85 }}>
+                  Executed Query: {discrepancies.sql_query_executed}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* KPI Stat Cards */}
           <div style={{

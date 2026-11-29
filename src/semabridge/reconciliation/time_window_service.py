@@ -31,6 +31,7 @@ class TimeWindowReconcileRequest(BaseModel):
     target_view: Optional[str] = None
     tolerance_pct: float = 0.01
     null_policy: str = "STRICT_NULL"
+    target_kind: Optional[str] = None
 
 
 def build_time_window_sql(
@@ -41,6 +42,7 @@ def build_time_window_sql(
     granularity: str,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    target_kind: Optional[str] = None,
 ) -> str:
     """Build platform-specific target warehouse SQL for time-window aggregations."""
     norm_plat = (platform or "SNOWFLAKE").upper().strip()
@@ -93,11 +95,19 @@ def build_time_window_sql(
         else:
             period_expr = f"TO_VARCHAR(DATE_TRUNC('MONTH', \"{date_col}\"), 'YYYY-MM')"
 
-        sql = (
-            f"SELECT {period_expr} AS PERIOD, {metric_expr} AS VALUE "
-            f"FROM {clean_view}{where_str} "
-            f"GROUP BY 1 ORDER BY 1 ASC;"
-        )
+        if target_kind == "semantic_view":
+            inner_sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name} DIMENSIONS {date_dim})"
+            sql = (
+                f"SELECT {period_expr} AS PERIOD, SUM({metric_name}) AS VALUE "
+                f"FROM ({inner_sql}){where_str} "
+                f"GROUP BY 1 ORDER BY 1 ASC;"
+            )
+        else:
+            sql = (
+                f"SELECT {period_expr} AS PERIOD, {metric_expr} AS VALUE "
+                f"FROM {clean_view}{where_str} "
+                f"GROUP BY 1 ORDER BY 1 ASC;"
+            )
 
     return sql
 
@@ -143,12 +153,22 @@ def reconcile_time_window_parity_end_to_end(
     tolerance_pct: float = 0.01,
     null_policy: str = "STRICT_NULL",
     owner_id: Optional[str] = None,
+    target_kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute end-to-end time-window parity between source DAX and warehouse SQL."""
     t0 = time.perf_counter()
     norm_plat = (target_platform or "SNOWFLAKE").upper().strip()
     clean_view = (target_view or "SEMANTIC_VIEW").strip()
     mock_mode = is_mock_parity_enabled()
+
+    if target_kind is None:
+        try:
+            from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
+            rd = get_metric_comparison_readiness(project_id, view=clean_view)
+            if rd.get("target", {}).get("kind") == "semantic_view":
+                target_kind = "semantic_view"
+        except Exception:
+            pass
 
     sql_query = build_time_window_sql(
         platform=norm_plat,
@@ -158,6 +178,7 @@ def reconcile_time_window_parity_end_to_end(
         granularity=granularity,
         start_date=start_date,
         end_date=end_date,
+        target_kind=target_kind,
     )
     pbi_measure_name = None
     try:

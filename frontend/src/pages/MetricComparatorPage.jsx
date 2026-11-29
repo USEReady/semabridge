@@ -847,6 +847,8 @@ export default function MetricComparatorPage() {
           <GoldenDatasetTab
             projectId={activeProjectId}
             selectedMetric={selectedMetric}
+            projectMetrics={projectMetrics}
+            projectDimensions={projectDimensions}
             targetView={targetView}
             targetPlatform={targetPlatform}
             readiness={readiness}

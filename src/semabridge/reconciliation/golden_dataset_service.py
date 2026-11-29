@@ -259,10 +259,17 @@ def execute_warehouse_target_for_golden_dataset(
         else:
             sql = f"SELECT MEASURE({metric_name}) AS {metric_name} FROM {clean_view};"
     else:
-        if dims:
-            sql = f"SELECT {dim_str}, {metric_name} FROM {clean_view} GROUP BY {dim_str};"
+        is_semantic_view = "SEMANTIC" in clean_view.upper()
+        if is_semantic_view:
+            if dims:
+                sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name} DIMENSIONS {dim_str});"
+            else:
+                sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name});"
         else:
-            sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name});"
+            if dims:
+                sql = f"SELECT {dim_str}, {metric_name} FROM {clean_view} GROUP BY {dim_str};"
+            else:
+                sql = f"SELECT {metric_name} FROM {clean_view};"
 
     # Mock mode fallback (strictly server-controlled)
     if is_mock_parity_enabled():

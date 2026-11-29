@@ -1688,6 +1688,7 @@ def reconcile_time_window_endpoint(
         tolerance_pct=req.tolerance_pct or 0.01,
         null_policy=req.null_policy or "STRICT_NULL",
         owner_id=user_id,
+        target_kind=req.target_kind,
     )
 
 
