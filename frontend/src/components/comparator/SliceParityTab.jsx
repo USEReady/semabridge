@@ -199,8 +199,13 @@ export default function SliceParityTab({
         throw new Error(data.detail || data.reason || data.message || `Sliced parity check failed (${res.status})`);
       }
 
-      if (data.verdict === 'NOT_COMPARABLE' || data.verification?.verdict === 'NOT_COMPARABLE') {
-        setError(data.reason || data.verification?.reason || 'Deployment Gate: Source model not connected.');
+      if (
+        data.verdict === 'NOT_COMPARABLE'
+        || data.verification?.verdict === 'NOT_COMPARABLE'
+        || data.status === 'PBI_VALUES_NEEDED'
+        || data.verification?.status === 'PBI_VALUES_NEEDED'
+      ) {
+        setError(data.message || data.verification?.message || data.reason || data.verification?.reason || 'Deployment Gate: Power BI source values needed. Upload a Power BI CSV or connect Power BI Desktop to compare slices.');
         setSliceRows([]);
         return;
       }

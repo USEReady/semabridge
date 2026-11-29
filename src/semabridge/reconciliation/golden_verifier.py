@@ -385,6 +385,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             bm = _bracket_leaf_re.match(s)
             if bm:
                 s = bm.group(1).strip()
+            if " -> " in s:
+                s = s.split(" -> ")[-1].strip()
             if "." in s:
                 s = s.split(".")[-1].strip()
             return s.strip('"').strip("`")

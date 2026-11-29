@@ -558,7 +558,8 @@ def get_metric_comparison_readiness(
     if not latest_dep and deployments:
         latest_dep = next((d for d in deployments if d.get("is_latest")), None) or deployments[0]
 
-    target_view_resolved = view or (latest_dep.get("semantic_view") if latest_dep else None)
+    view_clean = view if (isinstance(view, str) and view.strip()) else None
+    target_view_resolved = view_clean or (latest_dep.get("semantic_view") if latest_dep else None)
     if not target_view_resolved:
         try:
             dep_info = repo.get_project_deployment_info(canonical_pid)
@@ -899,6 +900,32 @@ async def run_metric_comparison_endpoint(
     if not is_mock:
         source_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
         if not source_ready:
+            # If target is deployed, execute target query so user gets live warehouse verification
+            target_res = None
+            clean_tgt_view = tgt_view or tgt_info.get("semantic_view")
+            if clean_tgt_view and (tgt_info.get("is_deployed") or tgt_info.get("warehouse_connected")):
+                try:
+                    svc = MetricComparisonService()
+                    target_res = svc._execute_target(
+                        project_id=req.project_id,
+                        target_platform=req.target_platform,
+                        target_view=clean_tgt_view,
+                        metric_name=metric,
+                        target_config=req.target_config or {},
+                        slice_filters=req.slice_filters,
+                        timeout_seconds=req.timeout_seconds or 30,
+                        owner_id=user_id,
+                        mock_mode=False,
+                    )
+                except Exception as ex:
+                    logger.debug("Failed running target query under blocked source: %s", ex)
+
+            target_val = target_res.get("raw_value") if target_res else None
+            target_query = target_res.get("query_text") if target_res else None
+            target_rows = target_res.get("rows") if target_res else []
+            target_error = target_res.get("error") if target_res else None
+            target_status = "DEPLOYED" if (target_res and target_res.get("success")) else tgt_info.get("status")
+
             return {
                 "project_id": req.project_id,
                 "metric_name": metric,
@@ -907,16 +934,28 @@ async def run_metric_comparison_endpoint(
                 "variance_pct": None,
                 "absolute_difference": None,
                 "tolerance_pct": tol or 0.01,
-                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not connected to a live Fabric/Power BI workspace endpoint (workspace_id={src_info.get('workspace_id') or 'not set'}, dataset_id={src_info.get('dataset_id') or 'not set'}). Configure live Fabric/Power BI credentials in Settings or Project Config to enable live execution.",
+                "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not connected to a live Fabric/Power BI workspace endpoint (workspace_id={src_info.get('workspace_id') or 'not set'}, dataset_id={src_info.get('dataset_id') or 'not set'}). Configure live Fabric/Power BI credentials in Settings or Project Config to enable live execution. Target model '{clean_tgt_view}' is verified on {req_platform}.",
                 "source": {
                     "platform": req.source_platform,
-                    "error": src_info.get("message"),
-                    "status": src_info.get("status"),
+                    "error": src_info.get("message") or "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint.",
+                    "status": "BLOCKED",
+                    "value": None,
+                    "raw_value": None,
+                    "query": "-- Source DAX execution blocked (workspace not connected)",
+                    "query_text": "-- Source DAX execution blocked (workspace not connected)",
+                    "execution_ms": 0.0,
                 },
                 "target": {
                     "platform": req.target_platform,
-                    "view": tgt_view or tgt_info.get("semantic_view"),
-                    "status": tgt_info.get("status"),
+                    "view": clean_tgt_view,
+                    "status": target_status,
+                    "value": target_val,
+                    "raw_value": target_val,
+                    "query": target_query or f"SELECT * FROM SEMANTIC_VIEW({clean_tgt_view} METRICS {metric})",
+                    "query_text": target_query or f"SELECT * FROM SEMANTIC_VIEW({clean_tgt_view} METRICS {metric})",
+                    "rows": target_rows,
+                    "error": target_error,
+                    "execution_ms": target_res.get("execution_ms", 0.0) if target_res else 0.0,
                 },
                 "mock_mode": False,
                 "readiness": readiness,

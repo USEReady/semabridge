@@ -261,8 +261,18 @@ def execute_warehouse_target_for_golden_dataset(
     else:
         is_semantic_view = "SEMANTIC" in clean_view.upper()
         if is_semantic_view:
-            if dims:
-                sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name} DIMENSIONS {dim_str});"
+            clean_dims = []
+            for d in dims:
+                if " -> " in d:
+                    parts = d.split(" -> ")
+                    clean_dims.append(f"{parts[0].strip()}.{parts[1].strip()}")
+                elif "." in d:
+                    clean_dims.append(d)
+                else:
+                    clean_dims.append(f"{d}.{d}")
+            c_dim_str = ", ".join(clean_dims) if clean_dims else ""
+            if c_dim_str:
+                sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name} DIMENSIONS {c_dim_str});"
             else:
                 sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name});"
         else:

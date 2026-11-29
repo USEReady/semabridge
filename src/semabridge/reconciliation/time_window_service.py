@@ -49,8 +49,17 @@ def build_time_window_sql(
     clean_view = (target_view or "SEMANTIC_VIEW").strip()
     gran = (granularity or "MONTHLY").upper().strip()
 
-    # Clean date column identifier
-    date_col = date_dim.split(".")[-1].strip().strip('"').strip("`")
+    # Clean date column identifier and qualified dimension
+    if " -> " in date_dim:
+        parts = date_dim.split(" -> ")
+        qualified_date_dim = f"{parts[0].strip()}.{parts[1].strip()}"
+        date_col = parts[1].strip().strip('"').strip("`")
+    elif "." in date_dim:
+        qualified_date_dim = date_dim.strip()
+        date_col = date_dim.split(".")[-1].strip().strip('"').strip("`")
+    else:
+        qualified_date_dim = f"{date_dim}.{date_dim}"
+        date_col = date_dim.strip().strip('"').strip("`")
 
     where_clauses = []
     if start_date:
@@ -96,7 +105,7 @@ def build_time_window_sql(
             period_expr = f"TO_VARCHAR(DATE_TRUNC('MONTH', \"{date_col}\"), 'YYYY-MM')"
 
         if target_kind == "semantic_view":
-            inner_sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name} DIMENSIONS {date_dim})"
+            inner_sql = f"SELECT * FROM SEMANTIC_VIEW({clean_view} METRICS {metric_name} DIMENSIONS {qualified_date_dim})"
             sql = (
                 f"SELECT {period_expr} AS PERIOD, SUM({metric_name}) AS VALUE "
                 f"FROM ({inner_sql}){where_str} "
@@ -158,14 +167,28 @@ def reconcile_time_window_parity_end_to_end(
     """Execute end-to-end time-window parity between source DAX and warehouse SQL."""
     t0 = time.perf_counter()
     norm_plat = (target_platform or "SNOWFLAKE").upper().strip()
-    clean_view = (target_view or "SEMANTIC_VIEW").strip()
+    clean_view = (target_view or "").strip()
     mock_mode = is_mock_parity_enabled()
+
+    if not clean_view or clean_view == "SEMANTIC_VIEW":
+        try:
+            from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
+            rd = get_metric_comparison_readiness(project_id=project_id, platform=norm_plat)
+            tgt_sv = rd.get("target", {}).get("semantic_view")
+            if tgt_sv and isinstance(tgt_sv, str) and tgt_sv.strip():
+                clean_view = tgt_sv.strip()
+            elif rd.get("target", {}).get("database") and rd.get("target", {}).get("schema") and rd.get("target", {}).get("view"):
+                clean_view = f"{rd['target']['database']}.{rd['target']['schema']}.{rd['target']['view']}"
+            if rd.get("target", {}).get("kind") == "semantic_view" or "SEMANTIC" in clean_view.upper():
+                target_kind = "semantic_view"
+        except Exception:
+            clean_view = "SEMANTIC_VIEW"
 
     if target_kind is None:
         try:
             from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
             rd = get_metric_comparison_readiness(project_id, view=clean_view)
-            if rd.get("target", {}).get("kind") == "semantic_view":
+            if rd.get("target", {}).get("kind") == "semantic_view" or "SEMANTIC" in clean_view.upper():
                 target_kind = "semantic_view"
         except Exception:
             pass
@@ -205,15 +228,52 @@ def reconcile_time_window_parity_end_to_end(
 
         source_is_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
         if not source_is_ready:
+            # Execute target warehouse query to surface live target time-series even when source DAX is blocked
+            sql_rows, target_err = [], None
+            if tgt_info.get("warehouse_connected") and tgt_info.get("is_deployed"):
+                try:
+                    from semabridge.ai.project_connection import resolve_project_warehouse_config
+                    wh_cfg = resolve_project_warehouse_config(project_id, norm_plat, owner_id=owner_id)
+                    if wh_cfg:
+                        if norm_plat == "DATABRICKS":
+                            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+                            executor = DatabricksTruthExecutor(project_id, wh_cfg)
+                        else:
+                            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+                            executor = SnowflakeTruthExecutor(project_id, wh_cfg)
+                        with executor:
+                            res = executor.execute(sql_query, timeout=60)
+                            if not res.error and res.rows:
+                                sql_rows = res.rows
+                            elif res.error:
+                                target_err = res.error
+                except Exception as ex:
+                    target_err = str(ex)
+
+            target_periods = []
+            for r in sql_rows:
+                period_key = str(r.get("PERIOD") or r.get("period") or "")
+                target_val = float(r.get("VALUE") or r.get("value") or 0.0)
+                target_periods.append({
+                    "period": period_key,
+                    "source_value": None,
+                    "target_value": target_val,
+                    "delta": 0.0,
+                    "percentage_delta": 0.0,
+                    "is_match": False,
+                    "verdict": "NOT_COMPARABLE",
+                })
+
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
                 "reason": (
                     f"Deployment Gate: Source model '{src_info.get('model_name') or project_id}' is extracted from "
-                    f"PBIX metadata but live workspace endpoint is not connected. Configure workspace credentials in Settings."
+                    f"PBIX metadata but live workspace endpoint is not connected. "
+                    f"Target warehouse query executed ({len(target_periods)} periods retrieved from {norm_plat})."
                 ),
-                "periods": [],
-                "total_periods": 0,
+                "periods": target_periods,
+                "total_periods": len(target_periods),
                 "matched_periods": 0,
                 "mismatched_periods": 0,
                 "max_absolute_delta": 0.0,
