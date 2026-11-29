@@ -308,11 +308,6 @@ def reconcile_time_window_parity_end_to_end(
                     "sql_query_executed": sql_query,
                     "mock_mode": False,
                 }
-                    "total_periods": 0,
-                    "dax_query_executed": dax_query,
-                    "sql_query_executed": sql_query,
-                    "mock_mode": False,
-                }
         except Exception as exc:
             return {
                 "success": False,

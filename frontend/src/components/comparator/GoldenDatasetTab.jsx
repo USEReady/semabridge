@@ -468,10 +468,10 @@ export default function GoldenDatasetTab({
                 </thead>
                 <tbody>
                   {discrepancies.comparison_rows.slice(0, 100).map((cr, idx) => {
-                    const isMatch = cr.status === 'MATCH' || cr.matched;
+                    const isMatch = cr.is_match !== undefined ? cr.is_match : (cr.status === 'MATCH' || cr.matched || Number(cr.absolute_delta || 0) <= 0.01);
                     return (
                       <tr key={idx} style={{ borderBottom: '1px solid var(--border-main)' }}>
-                        <td style={{ padding: '6px 10px', fontWeight: 600, color: 'var(--text-primary)' }}>{cr.slice || cr.key || '–'}</td>
+                        <td style={{ padding: '6px 10px', fontWeight: 600, color: 'var(--text-primary)' }}>{cr.dimension_key || cr.slice || cr.key || '–'}</td>
                         <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.dax_value ?? cr.source_value ?? '–'}</td>
                         <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.sql_value ?? cr.target_value ?? '–'}</td>
                         <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.absolute_delta ?? '0.0000'}</td>

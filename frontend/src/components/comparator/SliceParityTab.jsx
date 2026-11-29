@@ -140,14 +140,34 @@ export default function SliceParityTab({
 
       const samples = data.verification?.comparison_rows || data.verification?.sample_mismatches || [];
       if (samples.length > 0) {
-        setSliceRows(samples.map((s) => ({
-          slice: s.dimension_values?.[dimension] || s.slice || s.key || s.dimension_value || '–',
-          daxValue: s.dax_value ?? s.source_value ?? 0,
-          sqlValue: s.sql_value ?? s.target_value ?? 0,
-          absDiff: s.absolute_delta ?? (Math.abs(Number(s.sql_value || 0) - Number(s.dax_value || 0))),
-          deltaPct: s.percentage_delta ?? (s.delta_pct ?? '0.0000%'),
-          matched: s.matched ?? (s.status === 'MATCH' || s.verdict === 'PASS'),
-        })));
+        setSliceRows(samples.map((s) => {
+          const sliceKey = s.dimension_key
+            || (s.dimension_values && (s.dimension_values[dimension] || s.dimension_values[dimension.split('.').pop()] || Object.values(s.dimension_values)[0]))
+            || s.slice
+            || s.key
+            || s.dimension_value
+            || '–';
+          const daxVal = s.dax_value ?? s.source_value ?? 0;
+          const sqlVal = s.sql_value ?? s.target_value ?? 0;
+          const absDiff = s.absolute_delta !== undefined ? Number(s.absolute_delta) : Math.abs(Number(sqlVal) - Number(daxVal));
+          const deltaPct = s.percentage_delta !== undefined
+            ? `${Number(s.percentage_delta).toFixed(4)}%`
+            : (s.delta_pct !== undefined ? `${Number(s.delta_pct).toFixed(4)}%` : '0.0000%');
+          const isMatched = s.is_match !== undefined
+            ? Boolean(s.is_match)
+            : (s.matched !== undefined
+              ? Boolean(s.matched)
+              : (s.status === 'MATCH' || s.verdict === 'PASS' || absDiff <= (parseFloat(absTol) || 0.01)));
+
+          return {
+            slice: sliceKey,
+            daxValue: daxVal,
+            sqlValue: sqlVal,
+            absDiff: absDiff,
+            deltaPct: deltaPct,
+            matched: isMatched,
+          };
+        }));
       } else {
         setSliceRows([]);
       }
