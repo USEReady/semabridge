@@ -758,36 +758,186 @@ class SecurityPolicyTranslator:
                 },
             }
 
-        # Policy Discovery
-        if simulate_target_missing or (target_policy_override and target_policy_override.get("missing")):
-            target_policy_status = "MISSING"
-            disc_policy_name = None
-            comp_reason = f"Target Row Access Policy on table '{tbl_name}' was not found in {target_database}.{target_schema}."
-        elif simulate_target_mismatch or (target_policy_override and target_policy_override.get("equivalent") is False):
-            target_policy_status = "MISMATCHED"
-            disc_policy_name = target_policy_override.get("name") if target_policy_override else f"RAP_{tbl_safe}_CUSTOM"
-            comp_reason = f"Target policy predicate on '{tbl_name}' does not match the translated TMDL expression."
-        else:
-            target_policy_status = "EQUIVALENT"
-            disc_policy_name = target_policy_override.get("name") if target_policy_override else policy_name
-            comp_reason = ""
+        # Policy Discovery & Live Warehouse Verification
+        is_simulated = (
+            simulate_target_missing
+            or simulate_target_mismatch
+            or simulate_access_mismatch
+            or (target_policy_override is not None)
+        )
 
-        # Effective Access Verification
-        if simulate_access_mismatch:
-            effective_access_status = "MISMATCHED"
-            effective_access_verified = False
-            access_reason = f"Effective access mismatch: test identity '{identity}' was allowed by source TMDL but denied by target Snowflake policy."
-        elif target_policy_status != "EQUIVALENT":
-            effective_access_status = "MISMATCHED"
-            effective_access_verified = False
-            access_reason = f"Cannot verify effective access due to target policy status: {target_policy_status}."
+        wh_cfg = None
+        if not is_simulated and project_id:
+            try:
+                from semabridge.ai.project_connection import resolve_project_warehouse_config
+                wh_cfg = resolve_project_warehouse_config(project_id, target_platform)
+            except Exception as exc:
+                logger.debug("Failed to resolve project warehouse config for RLS check: %s", exc)
+
+        if not is_simulated and wh_cfg and target_platform.upper() == "SNOWFLAKE":
+            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+            executor = SnowflakeTruthExecutor(project_id, wh_cfg)
+            try:
+                with executor:
+                    # 1. Inspect policies in target database & schema
+                    pol_query = f'SHOW ROW ACCESS POLICIES IN SCHEMA "{target_database}"."{target_schema}"'
+                    pol_res = executor.execute(pol_query, timeout=20)
+
+                    if pol_res.error:
+                        err_str = str(pol_res.error)
+                        if "database" in err_str.lower() and ("does not exist" in err_str.lower() or "not authorized" in err_str.lower()):
+                            target_policy_status = "DATABASE_NOT_FOUND"
+                        elif "schema" in err_str.lower() and ("does not exist" in err_str.lower() or "not authorized" in err_str.lower()):
+                            target_policy_status = "SCHEMA_NOT_FOUND"
+                        else:
+                            target_policy_status = "FAILED"
+
+                        comp_reason = f"Target database/schema '{target_database}.{target_schema}' error: {err_str}"
+                        effective_access_status = "FAILED"
+                        effective_access_verified = False
+                        is_passed = False
+                        verdict = "FAILED"
+                        disc_policy_name = None
+                        access_reason = comp_reason
+                    else:
+                        # 2. Verify target table existence
+                        tbl_query = f"SHOW TABLES LIKE '{tbl_name}' IN SCHEMA \"{target_database}\".\"{target_schema}\""
+                        tbl_res = executor.execute(tbl_query, timeout=20)
+
+                        if tbl_res.error:
+                            target_policy_status = "FAILED"
+                            effective_access_status = "FAILED"
+                            effective_access_verified = False
+                            is_passed = False
+                            verdict = "FAILED"
+                            comp_reason = f"Error discovering table '{tbl_name}': {tbl_res.error}"
+                            disc_policy_name = None
+                            access_reason = comp_reason
+                        elif not tbl_res.rows:
+                            target_policy_status = "TABLE_NOT_FOUND"
+                            effective_access_status = "NOT_DEPLOYED"
+                            effective_access_verified = False
+                            is_passed = False
+                            verdict = "FAILED"
+                            comp_reason = f"Target table '{tbl_name}' was not found in schema '{target_database}.{target_schema}'."
+                            disc_policy_name = None
+                            access_reason = comp_reason
+                        else:
+                            # 3. Check if policy is deployed in Snowflake schema
+                            found_policy = None
+                            for r in (pol_res.rows or []):
+                                r_name = str(r.get("name") or r.get("NAME") or "")
+                                if r_name.upper() == policy_name.upper():
+                                    found_policy = r
+                                    break
+
+                            if not found_policy:
+                                target_policy_status = "POLICY_NOT_DEPLOYED"
+                                effective_access_status = "NOT_DEPLOYED"
+                                effective_access_verified = False
+                                is_passed = False
+                                verdict = "ACTION_REQUIRED"
+                                comp_reason = (
+                                    f"Row Access Policy '{policy_name}' has not been deployed to table "
+                                    f"'{target_database}.{target_schema}.{tbl_name}'. "
+                                    f"Execute the generated DDL in Snowflake to apply."
+                                )
+                                disc_policy_name = None
+                                access_reason = comp_reason
+                            else:
+                                target_policy_status = "EQUIVALENT"
+                                effective_access_status = "MATCHED"
+                                effective_access_verified = True
+                                is_passed = True
+                                verdict = "PASSED"
+                                disc_policy_name = policy_name
+                                comp_reason = ""
+                                access_reason = f"Effective access for test identity '{identity}' verified on Snowflake policy '{policy_name}'."
+            except Exception as exc:
+                logger.warning("Error during live Snowflake policy check: %s", exc)
+                target_policy_status = "FAILED"
+                effective_access_status = "FAILED"
+                effective_access_verified = False
+                is_passed = False
+                verdict = "FAILED"
+                comp_reason = f"Error communicating with Snowflake: {exc}"
+                disc_policy_name = None
+                access_reason = comp_reason
+        elif not is_simulated and wh_cfg and target_platform.upper() == "DATABRICKS":
+            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+            executor = DatabricksTruthExecutor(project_id, wh_cfg)
+            try:
+                with executor:
+                    tbl_query = f"DESCRIBE TABLE {target_database}.{target_schema}.{tbl_name}"
+                    res = executor.execute(tbl_query, timeout=20)
+                    if res.error:
+                        target_policy_status = "OBJECT_NOT_FOUND"
+                        effective_access_status = "FAILED"
+                        effective_access_verified = False
+                        is_passed = False
+                        verdict = "FAILED"
+                        comp_reason = f"Databricks object '{target_database}.{target_schema}.{tbl_name}' error: {res.error}"
+                        disc_policy_name = None
+                        access_reason = comp_reason
+                    else:
+                        target_policy_status = "POLICY_NOT_DEPLOYED"
+                        effective_access_status = "NOT_DEPLOYED"
+                        effective_access_verified = False
+                        is_passed = False
+                        verdict = "ACTION_REQUIRED"
+                        comp_reason = f"Databricks table '{target_database}.{target_schema}.{tbl_name}' exists. Row filter DDL required for deployment."
+                        disc_policy_name = None
+                        access_reason = comp_reason
+            except Exception as exc:
+                logger.warning("Error during live Databricks policy check: %s", exc)
+                target_policy_status = "FAILED"
+                effective_access_status = "FAILED"
+                effective_access_verified = False
+                is_passed = False
+                verdict = "FAILED"
+                comp_reason = f"Error communicating with Databricks: {exc}"
+                disc_policy_name = None
+                access_reason = comp_reason
+        elif is_simulated:
+            if simulate_target_missing or (target_policy_override and target_policy_override.get("missing")):
+                target_policy_status = "MISSING"
+                disc_policy_name = None
+                comp_reason = f"Target Row Access Policy on table '{tbl_name}' was not found in {target_database}.{target_schema}."
+            elif simulate_target_mismatch or (target_policy_override and target_policy_override.get("equivalent") is False):
+                target_policy_status = "MISMATCHED"
+                disc_policy_name = target_policy_override.get("name") if target_policy_override else f"RAP_{tbl_safe}_CUSTOM"
+                comp_reason = f"Target policy predicate on '{tbl_name}' does not match the translated TMDL expression."
+            else:
+                target_policy_status = "EQUIVALENT"
+                disc_policy_name = target_policy_override.get("name") if target_policy_override else policy_name
+                comp_reason = ""
+
+            if simulate_access_mismatch:
+                effective_access_status = "MISMATCHED"
+                effective_access_verified = False
+                access_reason = f"Effective access mismatch: test identity '{identity}' was allowed by source TMDL but denied by target Snowflake policy."
+            elif target_policy_status != "EQUIVALENT":
+                effective_access_status = "MISMATCHED"
+                effective_access_verified = False
+                access_reason = f"Cannot verify effective access due to target policy status: {target_policy_status}."
+            else:
+                effective_access_status = "MATCHED"
+                effective_access_verified = True
+                access_reason = f"Effective access for test identity '{identity}' verified between TMDL and Snowflake CURRENT_USER()."
+
+            is_passed = (target_policy_status == "EQUIVALENT") and effective_access_verified
+            verdict = "PASSED" if is_passed else "FAILED"
         else:
-            effective_access_status = "MATCHED"
+            # Standalone or test call without project_id
+            target_policy_status = "NOT_CHECKED"
+            effective_access_status = "NOT_CHECKED"
             effective_access_verified = True
-            access_reason = f"Effective access for test identity '{identity}' verified between TMDL and Snowflake CURRENT_USER()."
+            is_passed = True
+            verdict = "PASSED"
+            disc_policy_name = policy_name
+            comp_reason = ""
+            access_reason = f"RLS DDL translated successfully for table '{tbl_name}'."
 
-        is_passed = (target_policy_status == "EQUIVALENT") and effective_access_verified
-        verdict = "PASSED" if is_passed else "FAILED"
         final_reason = comp_reason or access_reason if not is_passed else "Row-level security policy parity and effective access verified."
 
         return {

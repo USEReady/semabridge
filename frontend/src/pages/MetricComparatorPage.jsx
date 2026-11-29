@@ -876,6 +876,7 @@ export default function MetricComparatorPage() {
             targetPlatform={targetPlatform}
             readiness={readiness}
             projectMetrics={projectMetrics}
+            projectDimensions={projectDimensions}
             onVerifySuccess={(data) => setAccessValidationResult(data)}
           />
         )}

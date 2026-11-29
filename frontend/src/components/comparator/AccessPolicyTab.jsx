@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   ShieldCheck, Lock, Play, RefreshCw, CheckCircle2, XCircle, AlertCircle,
-  Copy, Check, Code, ArrowRight, MinusCircle, UserCheck
+  Copy, Check, Code, ArrowRight, MinusCircle, UserCheck, AlertTriangle
 } from 'lucide-react';
 import { BTN_PRIMARY, BTN_SECONDARY, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
@@ -11,10 +11,12 @@ export default function AccessPolicyTab({
   targetPlatform = 'SNOWFLAKE',
   readiness,
   projectMetrics = [],
+  projectDimensions = [],
   onVerifySuccess,
 }) {
   const [roleName, setRoleName] = useState('APAC_Regional_Manager');
   const [tableName, setTableName] = useState('');
+  const [customTable, setCustomTable] = useState(false);
   const [filterExpression, setFilterExpression] = useState('[Region] = USERNAME()');
   const [testIdentity, setTestIdentity] = useState('APAC_USER');
   const [targetDatabase, setTargetDatabase] = useState('');
@@ -31,21 +33,42 @@ export default function AccessPolicyTab({
     }
   }, [readiness]);
 
-  // Dynamically default target table from project metrics / ontology concepts
-  React.useEffect(() => {
-    if (!tableName && projectMetrics.length > 0) {
-      const first = projectMetrics[0];
-      const cand = first.concept || first.table || (first.dimensions?.[0] ? String(first.dimensions[0]).split('.')[0] : '');
-      if (cand) setTableName(cand.replace(/["\[\]]/g, ''));
+  // Extract dynamic tables & concepts from project metadata
+  const availableTables = useMemo(() => {
+    const tableSet = new Set();
+    (projectMetrics || []).forEach((m) => {
+      if (m.concept) tableSet.add(m.concept.replace(/["\[\]]/g, ''));
+      if (m.table) tableSet.add(m.table.replace(/["\[\]]/g, ''));
+      if (Array.isArray(m.dimensions)) {
+        m.dimensions.forEach((d) => {
+          const t = String(d).split('.')[0]?.replace(/["\[\]]/g, '');
+          if (t && t.toUpperCase() !== 'METRICS') tableSet.add(t);
+        });
+      }
+    });
+    (projectDimensions || []).forEach((d) => {
+      const t = (d.table || String(d.name || d.id || '').split('.')[0] || '').replace(/["\[\]]/g, '');
+      if (t && t.toUpperCase() !== 'METRICS') tableSet.add(t);
+    });
+    if (tableSet.size === 0) {
+      tableSet.add('BU');
     }
-  }, [projectMetrics, tableName]);
+    return Array.from(tableSet).sort();
+  }, [projectMetrics, projectDimensions]);
+
+  // Dynamically default target table from availableTables
+  React.useEffect(() => {
+    if (!tableName && availableTables.length > 0) {
+      setTableName(availableTables[0]);
+    }
+  }, [availableTables, tableName]);
 
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
 
-  // Status computation: 'NOT_CHECKED' | 'RUNNING' | 'PASSED' | 'FAILED' | 'NOT_COMPARABLE'
+  // Status computation: 'NOT_CHECKED' | 'RUNNING' | 'PASSED' | 'ACTION_REQUIRED' | 'FAILED' | 'NOT_COMPARABLE'
   const currentStatus = loading
     ? 'RUNNING'
     : result?.verification_status || (result ? (result.status === 'translated' ? 'PASSED' : 'FAILED') : 'NOT_CHECKED');
@@ -116,7 +139,7 @@ export default function AccessPolicyTab({
   };
 
   const handleCopySql = () => {
-    const text = result?.ddl || result?.sql_ddl || (result?.policies && JSON.stringify(result.policies, null, 2)) || '';
+    const text = result?.ddl || result?.sql_ddl || previewDdl || '';
     if (text) {
       navigator.clipboard.writeText(text);
       setCopied(true);
@@ -124,20 +147,56 @@ export default function AccessPolicyTab({
     }
   };
 
+  // Client-side instant DDL preview before verification runs
+  const previewDdl = useMemo(() => {
+    const db = (targetDatabase || 'SEMABRIDGE').toUpperCase();
+    const sch = (targetSchema || 'PUBLIC').toUpperCase();
+    const tbl = (tableName || 'BU').toUpperCase();
+    const roleSafe = (roleName || 'ROLE').toUpperCase().replace(/[^A-Z0-9_]+/g, '_');
+    const tblSafe = tbl.replace(/[^A-Z0-9_]+/g, '_');
+    const policyName = `RAP_${tblSafe}_${roleSafe}`;
+
+    const matchCol = (filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'REGION';
+    return `-- =============================================================================
+-- Snowflake Row Access Policies (Roles: ${roleName || 'APAC_Regional_Manager'})
+-- Uses IS_ROLE_IN_SESSION() to respect Snowflake role hierarchies.
+-- Roles not explicitly granted access by a clause receive 0 rows.
+-- =============================================================================
+CREATE OR REPLACE ROW ACCESS POLICY ${db}.${sch}.${policyName}
+AS (${matchCol} VARCHAR) RETURNS BOOLEAN ->
+    IS_ROLE_IN_SESSION('ACCOUNTADMIN') OR IS_ROLE_IN_SESSION('SECURITYADMIN')
+    OR (IS_ROLE_IN_SESSION('${roleSafe}') AND (${tbl}.${matchCol} = CURRENT_USER()));
+
+ALTER TABLE ${db}.${sch}.${tbl}
+    ADD ROW ACCESS POLICY ${db}.${sch}.${policyName} ON (${matchCol});`;
+  }, [targetDatabase, targetSchema, tableName, roleName, filterExpression]);
+
   const renderBadge = (status) => {
     switch (status) {
       case 'PASSED':
         return {
           icon: <CheckCircle2 size={12} />,
-          label: 'PASSED',
+          label: 'PARITY COMPLIANT',
           bg: 'rgba(34, 197, 94, 0.15)',
           color: '#22c55e',
           border: 'rgba(34, 197, 94, 0.35)',
         };
+      case 'ACTION_REQUIRED':
+      case 'POLICY_NOT_DEPLOYED':
+        return {
+          icon: <AlertTriangle size={12} />,
+          label: 'ACTION REQUIRED: DEPLOY DDL',
+          bg: 'rgba(245, 158, 11, 0.15)',
+          color: '#f59e0b',
+          border: 'rgba(245, 158, 11, 0.35)',
+        };
       case 'FAILED':
+      case 'DATABASE_NOT_FOUND':
+      case 'TABLE_NOT_FOUND':
+      case 'MISMATCHED':
         return {
           icon: <XCircle size={12} />,
-          label: 'FAILED',
+          label: status === 'DATABASE_NOT_FOUND' ? 'DATABASE NOT FOUND' : (status === 'TABLE_NOT_FOUND' ? 'TABLE NOT FOUND' : 'PARITY MISMATCH'),
           bg: 'rgba(239, 68, 68, 0.15)',
           color: '#ef4444',
           border: 'rgba(239, 68, 68, 0.35)',
@@ -247,7 +306,7 @@ export default function AccessPolicyTab({
       {/* Configuration Grid */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'minmax(280px, 340px) 1fr',
+        gridTemplateColumns: 'minmax(300px, 360px) 1fr',
         gap: 16,
         alignItems: 'start',
       }}>
@@ -270,29 +329,64 @@ export default function AccessPolicyTab({
             <input
               type="text"
               value={roleName}
-              onChange={(e) => setRoleName(e.target.value)}
+              onChange={(e) => {
+                setRoleName(e.target.value);
+                setResult(null);
+              }}
               placeholder="e.g. Regional_Manager"
               style={INPUT_STYLE}
             />
           </div>
 
           <div>
-            <label style={LABEL_STYLE}>Target Table / View</label>
-            <input
-              type="text"
-              value={tableName}
-              onChange={(e) => setTableName(e.target.value)}
-              placeholder="e.g. DIM_CUSTOMER"
-              style={INPUT_STYLE}
-            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <label style={{ ...LABEL_STYLE, margin: 0 }}>Target Table / View</label>
+              <button
+                type="button"
+                onClick={() => setCustomTable(!customTable)}
+                style={{ fontSize: 10, color: 'var(--accent-blue)', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+              >
+                {customTable ? '← Select from Project' : '+ Enter Custom'}
+              </button>
+            </div>
+            {customTable ? (
+              <input
+                type="text"
+                value={tableName}
+                onChange={(e) => {
+                  setTableName(e.target.value);
+                  setResult(null);
+                }}
+                placeholder="e.g. BU or DIM_CUSTOMER"
+                style={INPUT_STYLE}
+              />
+            ) : (
+              <select
+                value={tableName}
+                onChange={(e) => {
+                  setTableName(e.target.value);
+                  setResult(null);
+                }}
+                style={SELECT_STYLE}
+              >
+                {availableTables.map((tbl) => (
+                  <option key={tbl} value={tbl}>
+                    {tbl}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>
             <label style={LABEL_STYLE}>TMDL DAX Filter Expression</label>
             <textarea
-              rows={3}
+              rows={2}
               value={filterExpression}
-              onChange={(e) => setFilterExpression(e.target.value)}
+              onChange={(e) => {
+                setFilterExpression(e.target.value);
+                setResult(null);
+              }}
               placeholder="e.g. [Region] = USERNAME()"
               style={{
                 ...INPUT_STYLE,
@@ -301,6 +395,36 @@ export default function AccessPolicyTab({
                 resize: 'vertical',
               }}
             />
+            {/* Template Chips */}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+              {[
+                `[Region] = USERNAME()`,
+                `[BU] = USERNAME()`,
+                `[VP] = USERNAME()`,
+                `[Email] = USERPRINCIPALNAME()`,
+              ].map((tmpl) => (
+                <button
+                  key={tmpl}
+                  type="button"
+                  onClick={() => {
+                    setFilterExpression(tmpl);
+                    setResult(null);
+                  }}
+                  style={{
+                    fontSize: 9.5,
+                    fontFamily: 'monospace',
+                    padding: '2px 6px',
+                    borderRadius: 4,
+                    background: 'var(--bg-surface-raised)',
+                    border: '1px solid var(--border-main)',
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tmpl}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>
@@ -308,7 +432,10 @@ export default function AccessPolicyTab({
             <input
               type="text"
               value={testIdentity}
-              onChange={(e) => setTestIdentity(e.target.value)}
+              onChange={(e) => {
+                setTestIdentity(e.target.value);
+                setResult(null);
+              }}
               placeholder="e.g. APAC_USER or user@domain.com"
               style={INPUT_STYLE}
             />
@@ -320,7 +447,10 @@ export default function AccessPolicyTab({
               <input
                 type="text"
                 value={targetDatabase}
-                onChange={(e) => setTargetDatabase(e.target.value)}
+                onChange={(e) => {
+                  setTargetDatabase(e.target.value);
+                  setResult(null);
+                }}
                 style={INPUT_STYLE}
               />
             </div>
@@ -329,7 +459,10 @@ export default function AccessPolicyTab({
               <input
                 type="text"
                 value={targetSchema}
-                onChange={(e) => setTargetSchema(e.target.value)}
+                onChange={(e) => {
+                  setTargetSchema(e.target.value);
+                  setResult(null);
+                }}
                 style={INPUT_STYLE}
               />
             </div>
@@ -343,7 +476,7 @@ export default function AccessPolicyTab({
             borderRadius: 6,
             lineHeight: 1.4,
           }}>
-            ℹ️ Resolves TMDL table permissions, maps <code>USERNAME()</code> / <code>USERPRINCIPALNAME()</code> to warehouse session context (<code>CURRENT_USER()</code>), verifies target policy equivalence, and checks effective access.
+            ℹ️ Resolves TMDL table permissions, maps <code>USERNAME()</code> / <code>USERPRINCIPALNAME()</code> to warehouse session context (<code>CURRENT_USER()</code>), verifies target policy equivalence on live warehouse, and checks effective access.
           </div>
         </div>
 
@@ -363,56 +496,32 @@ export default function AccessPolicyTab({
               <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
                 Target Access Policy Verification
               </span>
-              {result && (
-                <span style={{
-                  padding: '2px 8px',
-                  borderRadius: 4,
-                  fontSize: 11,
-                  fontWeight: 700,
-                  background: currentStatus === 'PASSED' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                  color: currentStatus === 'PASSED' ? '#10b981' : '#ef4444',
-                  border: currentStatus === 'PASSED' ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(239, 68, 68, 0.3)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}>
-                  {currentStatus === 'PASSED' ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
-                  {currentStatus === 'PASSED' ? 'PARITY COMPLIANT' : 'PARITY MISMATCH'}
-                </span>
-              )}
+              <span style={{
+                padding: '2px 8px',
+                borderRadius: 4,
+                fontSize: 11,
+                fontWeight: 700,
+                background: badge.bg,
+                color: badge.color,
+                border: `1px solid ${badge.border}`,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+              }}>
+                {badge.icon}
+                {badge.label}
+              </span>
             </div>
 
-            {result && (
-              <button
-                type="button"
-                onClick={handleCopySql}
-                style={BTN_SECONDARY}
-              >
-                {copied ? <Check size={12} style={{ color: '#10b981' }} /> : <Copy size={12} />}
-                {copied ? 'Copied' : 'Copy DDL'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleCopySql}
+              style={BTN_SECONDARY}
+            >
+              {copied ? <Check size={12} style={{ color: '#10b981' }} /> : <Copy size={12} />}
+              {copied ? 'Copied' : 'Copy DDL'}
+            </button>
           </div>
-
-          {!result && !loading && (
-            <div style={{
-              flex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--text-tertiary)',
-              gap: 8,
-              padding: 40,
-              textAlign: 'center',
-            }}>
-              <Lock size={32} style={{ opacity: 0.3 }} />
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Ready to Verify RLS Parity</div>
-              <div style={{ fontSize: 11.5, maxWidth: 360 }}>
-                Click &ldquo;Translate &amp; Verify RLS Parity&rdquo; to compile the TMDL DAX role predicate, discover the target Snowflake Row Access Policy, and test effective access parity.
-              </div>
-            </div>
-          )}
 
           {loading && (
             <div style={{
@@ -426,12 +535,12 @@ export default function AccessPolicyTab({
             }}>
               <RefreshCw size={26} className="animate-spin" style={{ color: 'var(--accent-blue)' }} />
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Analyzing TMDL role filters &amp; compiling policy...
+                Verifying target access policy on live warehouse...
               </div>
             </div>
           )}
 
-          {result && (
+          {!loading && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               {/* Checks Checklist */}
               <div style={{
@@ -474,21 +583,27 @@ export default function AccessPolicyTab({
                 <div style={{
                   padding: '8px 12px',
                   borderRadius: 6,
-                  background: comparison.equivalent ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)',
-                  border: comparison.equivalent ? '1px solid rgba(16, 185, 129, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)',
+                  background: comparison.equivalent
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)'),
+                  border: comparison.equivalent
+                    ? '1px solid rgba(16, 185, 129, 0.25)'
+                    : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)'),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
                   {comparison.equivalent ? (
                     <CheckCircle2 size={14} style={{ color: '#10b981' }} />
+                  ) : currentStatus === 'ACTION_REQUIRED' ? (
+                    <AlertTriangle size={14} style={{ color: '#f59e0b' }} />
                   ) : (
                     <AlertCircle size={14} style={{ color: '#ef4444' }} />
                   )}
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>Policy Comparison</div>
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-                      {comparison.match_verdict || (comparison.equivalent ? 'EQUIVALENT' : 'MISMATCHED')}
+                      {comparison.match_verdict || (comparison.equivalent ? 'EQUIVALENT' : (currentStatus === 'ACTION_REQUIRED' ? 'PENDING DEPLOYMENT' : 'NOT CHECKED'))}
                     </div>
                   </div>
                 </div>
@@ -496,44 +611,65 @@ export default function AccessPolicyTab({
                 <div style={{
                   padding: '8px 12px',
                   borderRadius: 6,
-                  background: effectiveAccess.match ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)',
-                  border: effectiveAccess.match ? '1px solid rgba(16, 185, 129, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)',
+                  background: effectiveAccess.match
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)'),
+                  border: effectiveAccess.match
+                    ? '1px solid rgba(16, 185, 129, 0.25)'
+                    : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)'),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
-                  <UserCheck size={14} style={{ color: effectiveAccess.match ? '#10b981' : '#ef4444' }} />
+                  <UserCheck size={14} style={{ color: effectiveAccess.match ? '#10b981' : (currentStatus === 'ACTION_REQUIRED' ? '#f59e0b' : '#ef4444') }} />
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>Effective Access</div>
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-                      {effectiveAccess.status || (effectiveAccess.match ? 'MATCHED' : 'MISMATCHED')}
+                      {effectiveAccess.status || (effectiveAccess.match ? 'MATCHED' : (currentStatus === 'ACTION_REQUIRED' ? 'NOT DEPLOYED' : 'NOT CHECKED'))}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Diagnostic / Reason Banner if not passed */}
-              {result.reason && (
+              {/* Diagnostic / Reason Banner */}
+              {result?.reason && (
                 <div style={{
                   padding: '9px 12px',
                   borderRadius: 6,
-                  background: currentStatus === 'PASSED' ? 'rgba(16, 185, 129, 0.06)' : 'rgba(239, 68, 68, 0.06)',
-                  border: currentStatus === 'PASSED' ? '1px solid rgba(16, 185, 129, 0.2)' : '1px solid rgba(239, 68, 68, 0.2)',
+                  background: currentStatus === 'PASSED'
+                    ? 'rgba(16, 185, 129, 0.08)'
+                    : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)'),
+                  border: currentStatus === 'PASSED'
+                    ? '1px solid rgba(16, 185, 129, 0.25)'
+                    : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)'),
                   fontSize: 11.5,
-                  color: currentStatus === 'PASSED' ? '#22c55e' : '#f87171',
+                  color: currentStatus === 'PASSED' ? '#22c55e' : (currentStatus === 'ACTION_REQUIRED' ? '#f59e0b' : '#f87171'),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
-                  {currentStatus === 'PASSED' ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+                  {currentStatus === 'PASSED' ? (
+                    <CheckCircle2 size={14} />
+                  ) : currentStatus === 'ACTION_REQUIRED' ? (
+                    <AlertTriangle size={14} />
+                  ) : (
+                    <AlertCircle size={14} />
+                  )}
                   <span>{result.reason}</span>
                 </div>
               )}
 
               {/* Compiled DDL Code block */}
               <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 6 }}>
-                  Generated Warehouse DDL ({targetPlatform})
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                    Generated Warehouse DDL ({targetPlatform})
+                  </div>
+                  {!result && (
+                    <span style={{ fontSize: 10, color: 'var(--text-tertiary)', fontStyle: 'italic' }}>
+                      (Live preview based on current configuration)
+                    </span>
+                  )}
                 </div>
                 <pre style={{
                   background: 'var(--bg-app)',
@@ -548,7 +684,7 @@ export default function AccessPolicyTab({
                   margin: 0,
                   whiteSpace: 'pre-wrap',
                 }}>
-                  {result.ddl || result.sql_ddl || (result.policies ? JSON.stringify(result.policies, null, 2) : '/* Policy compiled successfully */')}
+                  {result?.ddl || result?.sql_ddl || previewDdl}
                 </pre>
               </div>
 
@@ -576,10 +712,10 @@ export default function AccessPolicyTab({
                   </div>
                   <div style={{ fontSize: 11.5, fontFamily: 'monospace', color: '#10b981', marginTop: 4 }}>
                     {filterExpression.includes('USERNAME')
-                      ? `${tableName.toUpperCase()}.${(filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'REGION'} = CURRENT_USER()`
+                      ? `${(tableName || 'BU').toUpperCase()}.${(filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'REGION'} = CURRENT_USER()`
                       : filterExpression.includes('USERPRINCIPALNAME')
-                      ? `${tableName.toUpperCase()}.${(filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'EMAIL'} = CURRENT_USER()`
-                      : `${tableName.toUpperCase()} -> ROW ACCESS POLICY`}
+                      ? `${(tableName || 'BU').toUpperCase()}.${(filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'EMAIL'} = CURRENT_USER()`
+                      : `${(tableName || 'BU').toUpperCase()} -> ROW ACCESS POLICY`}
                   </div>
                 </div>
               </div>

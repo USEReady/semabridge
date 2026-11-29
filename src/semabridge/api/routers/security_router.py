@@ -133,6 +133,10 @@ def convert_tmdl_role_to_snowflake(
         db.add(run_record)
         db.commit()
     except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
         logger.debug("Could not persist RLS run to MetricComparisonRunRow: %s", exc)
 
     return result
