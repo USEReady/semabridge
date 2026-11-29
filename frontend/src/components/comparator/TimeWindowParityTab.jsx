@@ -107,11 +107,20 @@ export default function TimeWindowParityTab({
       }
 
       setTimeResult(data);
+      const rawPeriods = data.periods || [];
+      const mapped = rawPeriods.map(p => ({
+        period: p.period,
+        dax: p.dax !== undefined ? p.dax : (p.source_value !== null && p.source_value !== undefined ? p.source_value : '–'),
+        sql: p.sql !== undefined ? p.sql : (p.target_value !== null && p.target_value !== undefined ? p.target_value : '–'),
+        delta: typeof (p.delta ?? p.absolute_delta) === 'number' ? (p.delta ?? p.absolute_delta) : 0,
+        deltaPct: p.deltaPct ?? (p.percentage_delta !== undefined ? `${Number(p.percentage_delta).toFixed(4)}%` : '–'),
+        matched: Boolean(p.matched ?? p.is_match),
+        verdict: p.verdict ?? (p.is_match ? 'PASS' : (p.source_value === null ? 'NOT_COMPARABLE' : 'FAIL')),
+      }));
+
+      setTimeRows(mapped);
       if (data.overall_verdict === 'NOT_COMPARABLE') {
         setError(data.reason || 'Deployment Gate: Live connection not ready.');
-        setTimeRows([]);
-      } else {
-        setTimeRows(data.periods || []);
       }
     } catch (e) {
       setError(e.message || 'Time-window parity check failed.');
@@ -289,7 +298,7 @@ export default function TimeWindowParityTab({
                       {typeof r.sql === 'number' ? r.sql.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : r.sql}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
-                      {r.delta.toFixed(4)}
+                      {typeof r.delta === 'number' ? r.delta.toFixed(4) : r.delta}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace' }}>
                       {r.deltaPct}
@@ -300,10 +309,10 @@ export default function TimeWindowParityTab({
                         borderRadius: 4,
                         fontSize: 10.5,
                         fontWeight: 700,
-                        background: r.matched ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                        color: r.matched ? '#22c55e' : '#ef4444',
+                        background: r.matched ? 'rgba(34, 197, 94, 0.15)' : (r.verdict === 'NOT_COMPARABLE' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)'),
+                        color: r.matched ? '#22c55e' : (r.verdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
                       }}>
-                        {r.matched ? 'PASS' : 'FAIL'}
+                        {r.matched ? 'PASS' : (r.verdict || 'FAIL')}
                       </span>
                     </td>
                   </tr>

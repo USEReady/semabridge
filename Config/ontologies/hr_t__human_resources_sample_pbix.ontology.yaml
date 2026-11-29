@@ -772,6 +772,9 @@ metrics:
 - name: ACTIVES_YOY_VAR
   logical_name: ACTIVES_YOY_VAR
   label: Actives YoY Var
+  sql_expression: CASE WHEN (Employee."ACTIVES") IS NULL AND (Employee."ACTIVES_SPLY")
+    IS NULL THEN NULL ELSE COALESCE(Employee."ACTIVES", 0) - COALESCE(Employee."ACTIVES_SPLY",
+    0) END
   dax_expression: '[ACTIVES]-[ACTIVES_SPLY]'
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY''
     (not applicable: depends on non-additive metric [ACTIVES]). This metric''s own
@@ -838,6 +841,7 @@ metrics:
 - name: ACTIVES_YOY_PCT_CHANGE
   logical_name: ACTIVES_YOY_PCT_CHANGE
   label: Actives YoY % Change
+  sql_expression: Employee."ACTIVES_YOY_VAR" / NULLIF(Employee."ACTIVES_SPLY", 0)
   dax_expression: DIVIDE([ACTIVES_YOY_VAR], [ACTIVES_SPLY])
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_YOY_VAR''
     (Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY'' (not applicable:
@@ -1034,6 +1038,7 @@ metrics:
 - name: SEPPCTOFSMLYACTIVES
   logical_name: SEPPCTOFSMLYACTIVES
   label: Sep%ofSMLYActives
+  sql_expression: Employee."SEPS_SPLY" / NULLIF(Employee."ACTIVES_SPLY", 0)
   dax_expression: DIVIDE([SEPS_SPLY],[ACTIVES_SPLY])
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY''
     (not applicable: depends on non-additive metric [ACTIVES]). This metric''s own
@@ -1076,6 +1081,7 @@ metrics:
 - name: BADHIREPCTOFACTIVESPLY
   logical_name: BADHIREPCTOFACTIVESPLY
   label: BadHire%ofActiveSPLY
+  sql_expression: Employee."BAD_HIRES_SPLY" / NULLIF(Employee."ACTIVES_SPLY", 0)
   dax_expression: DIVIDE([BAD_HIRES_SPLY],[ACTIVES_SPLY])
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY''
     (not applicable: depends on non-additive metric [ACTIVES]). This metric''s own

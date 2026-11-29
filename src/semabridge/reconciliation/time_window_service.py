@@ -244,7 +244,8 @@ def reconcile_time_window_parity_end_to_end(
                         with executor:
                             res = executor.execute(sql_query, timeout=60)
                             if not res.error and res.rows:
-                                sql_rows = res.rows
+                                cols = [str(c).upper() for c in (res.columns or ["PERIOD", "VALUE"])]
+                                sql_rows = [dict(zip(cols, r)) if isinstance(r, (list, tuple)) else r for r in res.rows]
                             elif res.error:
                                 target_err = res.error
                 except Exception as ex:
@@ -253,7 +254,8 @@ def reconcile_time_window_parity_end_to_end(
             target_periods = []
             for r in sql_rows:
                 period_key = str(r.get("PERIOD") or r.get("period") or "")
-                target_val = float(r.get("VALUE") or r.get("value") or 0.0)
+                raw_v = r.get("VALUE") if r.get("VALUE") is not None else r.get("value")
+                target_val = float(raw_v) if raw_v is not None else 0.0
                 target_periods.append({
                     "period": period_key,
                     "source_value": None,
