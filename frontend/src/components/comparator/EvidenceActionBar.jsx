@@ -4,7 +4,7 @@ import {
   Database, ShieldCheck, AlertCircle, Check
 } from 'lucide-react';
 import { BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
-import { authFetch } from '../../utils/api';
+import { authFetch, safeJson } from '../../utils/api';
 
 export default function EvidenceActionBar({
   projectId,
@@ -114,9 +114,9 @@ export default function EvidenceActionBar({
         }),
       });
 
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        throw new Error(data.detail || 'Certification failed.');
+        throw new Error(data.detail || data.message || `Certification failed (${res.status})`);
       }
       setCertResult(data);
       setTimeout(() => setCertResult(null), 4000);

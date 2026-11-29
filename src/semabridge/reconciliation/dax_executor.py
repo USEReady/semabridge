@@ -10,6 +10,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import socket
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -375,6 +376,7 @@ def execute_dax(
     client_id: Optional[str] = None,
     client_secret: Optional[str] = None,
     timeout_seconds: int = 60,
+    raise_on_error: bool = False,
 ) -> DaxExecutionResult:
     """Execute a DAX query via ``pbi_desktop``, ``rest_api``, or ``xmla`` backend."""
     q_clean = (query or "").strip()
@@ -428,11 +430,26 @@ def execute_dax(
             execution_ms=elapsed,
             metadata=meta,
         )
-    except DaxExecutionError:
-        raise
+    except DaxExecutionError as exc:
+        if raise_on_error:
+            raise
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+        return DaxExecutionResult(
+            success=False,
+            backend=chosen or "unknown",
+            execution_ms=elapsed,
+            error=str(exc),
+        )
     except Exception as exc:
         elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
-        raise DaxExecutionError(f"{chosen} execution failed after {elapsed}ms: {exc}") from exc
+        if raise_on_error:
+            raise DaxExecutionError(f"{chosen} execution failed after {elapsed}ms: {exc}") from exc
+        return DaxExecutionResult(
+            success=False,
+            backend=chosen or "unknown",
+            execution_ms=elapsed,
+            error=str(exc),
+        )
 
 
 def run_dax(query: str, **kwargs: Any) -> List[Dict[str, Any]]:

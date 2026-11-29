@@ -4,7 +4,7 @@ import {
   Copy, Check, Code, ArrowRight, MinusCircle, UserCheck
 } from 'lucide-react';
 import { BTN_PRIMARY, BTN_SECONDARY, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE } from './comparatorUtils';
-import { authFetch } from '../../utils/api';
+import { authFetch, safeJson } from '../../utils/api';
 
 export default function AccessPolicyTab({
   projectId,
@@ -92,9 +92,9 @@ export default function AccessPolicyTab({
         }),
       });
 
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        let errMsg = 'RLS translation failed.';
+        let errMsg = data.detail || data.message || data.reason || `RLS translation failed (${res.status})`;
         if (typeof data.detail === 'string') {
           errMsg = data.detail;
         } else if (Array.isArray(data.detail)) {
@@ -104,7 +104,7 @@ export default function AccessPolicyTab({
         } else if (data.reason) {
           errMsg = data.reason;
         }
-        throw new Error(errMsg);
+        throw new Error(typeof errMsg === 'string' ? errMsg : JSON.stringify(errMsg));
       }
       setResult(data);
       onVerifySuccess?.(data);

@@ -59,9 +59,15 @@ def _escape_dax_string(val: str) -> str:
 def _format_dax_dim_ref(dim: str) -> str:
     """Format a dimension for DAX without fabricating table names for unqualified inputs."""
     raw = dim.strip()
+    if raw.startswith("'") and "[" in raw and raw.endswith("]"):
+        return raw
+    if raw.startswith("[") and raw.endswith("]"):
+        return raw
     if "." in raw:
         tbl, col = raw.split(".", 1)
-        return f"'{_escape_dax_table(tbl.strip())}'[{_escape_dax_col(col.strip())}]"
+        clean_tbl = tbl.strip().strip("'").strip('"')
+        clean_col = col.strip().strip("[").strip("]").strip('"')
+        return f"'{_escape_dax_table(clean_tbl)}'[{_escape_dax_col(clean_col)}]"
     return f"[{_escape_dax_col(raw)}]"
 
 
@@ -199,6 +205,7 @@ class GoldenQueryVerifier:
         metric_name: str,
         dimensions: Optional[List[str]] = None,
         filters: Optional[List[str]] = None,
+        measure_name: Optional[str] = None,
     ) -> str:
         """Construct canonical DAX query using SUMMARIZECOLUMNS for a metric."""
         dims = [d for d in (dimensions or []) if d and d.strip()]
@@ -212,19 +219,28 @@ class GoldenQueryVerifier:
                 filter_str = f", {', '.join(dax_filters)}"
 
         escaped_label = _escape_dax_string(metric_name)
-        escaped_measure = _escape_dax_col(metric_name)
+        measure_to_eval = (measure_name or metric_name).strip()
+        if measure_to_eval.startswith("[") and measure_to_eval.endswith("]"):
+            measure_to_eval = measure_to_eval[1:-1]
+        escaped_measure = _escape_dax_col(measure_to_eval)
+
+        # If measure_to_eval is an explicit expression like SUM('Date'[MonthNumber]), use it directly
+        if ("(" in measure_to_eval and ")" in measure_to_eval) or "'" in measure_to_eval:
+            measure_expr = measure_to_eval
+        else:
+            measure_expr = f"[{escaped_measure}]"
 
         if dims:
             return f"""EVALUATE
 SUMMARIZECOLUMNS(
     {dim_str}{filter_str},
-    "{escaped_label}", [{escaped_measure}]
+    "{escaped_label}", {measure_expr}
 )
 ORDER BY {dim_str}"""
         else:
             return f"""EVALUATE
 ROW(
-    "{escaped_label}", [{escaped_measure}]
+    "{escaped_label}", {measure_expr}
 )"""
 
     @staticmethod

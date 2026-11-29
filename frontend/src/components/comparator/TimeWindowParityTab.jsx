@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Clock, Play, RefreshCw, Calendar, CheckCircle2, AlertTriangle, Download } from 'lucide-react';
 import { extractMetricName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
-import { authFetch } from '../../utils/api';
+import { authFetch, safeJson } from '../../utils/api';
 
 export default function TimeWindowParityTab({
   projectId,
@@ -101,9 +101,9 @@ export default function TimeWindowParityTab({
         }),
       });
 
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        throw new Error(data.detail || data.reason || 'Time-window parity check failed.');
+        throw new Error(data.detail || data.reason || data.message || `Time-window parity check failed (${res.status})`);
       }
 
       setTimeResult(data);
@@ -169,7 +169,10 @@ export default function TimeWindowParityTab({
             onChange={(e) => setDateDim(e.target.value)}
             style={SELECT_STYLE}
           >
-            {dateDimOptions.map(d => <option key={d} value={d}>{d}</option>)}
+            {dateDimOptions.map(d => {
+              const label = d.includes('.') ? d.replace('.', ' → ') : d;
+              return <option key={d} value={d}>{label}</option>;
+            })}
           </select>
         </div>
 

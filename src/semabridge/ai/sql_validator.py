@@ -112,6 +112,7 @@ def _strip_literals(sql: str) -> str:
 def _ident(value) -> str:
     """Comparable identity of a metric name: last dotted part, quotes removed, spaces/punctuation as _."""
     v = str(value or "").strip().strip('"').split(".")[-1].strip('"')
+    v = v.replace("%", "_pct_").replace("PERCENT", "_pct_")
     return re.sub(r"[^0-9a-z]+", "_", v.lower()).strip("_")
 
 
@@ -125,10 +126,11 @@ def _metric(model, name):
         forms += list(m.get("identifiers") or [])
         if any(_ident(f) == key for f in forms if f):
             return m
-    # Last resort: ignore separators, but only when exactly one metric matches (never guess between two).
+    # Last resort: ignore separators and normalize 'of'/'o', but only when exactly one metric matches (never guess between two).
     compact = key.replace("_", "")
+    compact_norm = compact.replace("of", "o")
     hits = [m for m in model["metrics"]
-            if any(_ident(f).replace("_", "") == compact
+            if any(_ident(f).replace("_", "") == compact or _ident(f).replace("_", "").replace("of", "o") == compact_norm
                    for f in [m.get("name"), m.get("logical_name"), m.get("label"), m.get("deployed_name"),
                              *(m.get("identifiers") or [])] if f)]
     return hits[0] if len(hits) == 1 else None

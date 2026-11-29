@@ -623,6 +623,14 @@ def get_metric_comparison_readiness(
         or meta.get("source_model_id")
     )
 
+    live_ports = []
+    try:
+        from semabridge.reconciliation.dax_executor import discover_local_pbi_ports
+        live_ports = discover_local_pbi_ports()
+    except Exception:
+        pass
+    pbi_desktop_active = bool(live_ports)
+
     source_is_deployed = bool(workspace_id and dataset_id)
     source_model_name = meta.get("name") or src_cfg.get("pbix_path") or canonical_pid
 
@@ -632,7 +640,13 @@ def get_metric_comparison_readiness(
     if (fixtures_dir / f"{canonical_pid}_baseline.json").exists() or (fixtures_dir / f"{project_id}_baseline.json").exists() or (fixtures_dir / "baseline_snapshots.json").exists():
         mock_available = True
 
-    can_run_live = bool(source_is_deployed and target_is_deployed and target_connected)
+    can_run_live = bool((source_is_deployed or pbi_desktop_active) and target_is_deployed and target_connected)
+    source_status = "DEPLOYED" if source_is_deployed else ("LIVE_DESKTOP" if pbi_desktop_active else ("EXTRACTED_ONLY" if src_cfg.get("pbix_path") else "NOT_CONFIGURED"))
+    source_msg = (
+        "Fabric / Power BI deployed semantic model endpoint resolved." if source_is_deployed
+        else (f"Live Power BI Desktop Analysis Services connected on port {live_ports[0].get('port')} ({live_ports[0].get('file_name') or 'local'})." if pbi_desktop_active
+        else "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint.")
+    )
 
     return {
         "project_id": project_id,
@@ -643,11 +657,15 @@ def get_metric_comparison_readiness(
             "platform": "fabric" if source_type in ("fabric", "pbix") else "power_bi",
             "model_name": source_model_name,
             "source_type": source_type,
-            "is_deployed": source_is_deployed,
+            "is_deployed": bool(source_is_deployed or pbi_desktop_active),
+            "source_connected": bool(source_is_deployed or pbi_desktop_active),
+            "service_deployed": source_is_deployed,
+            "live_desktop_active": pbi_desktop_active,
+            "live_port": live_ports[0].get("port") if pbi_desktop_active else None,
             "workspace_id": workspace_id,
             "dataset_id": dataset_id,
-            "status": "DEPLOYED" if source_is_deployed else ("EXTRACTED_ONLY" if src_cfg.get("pbix_path") else "NOT_CONFIGURED"),
-            "message": "Fabric / Power BI deployed semantic model endpoint resolved." if source_is_deployed else "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint.",
+            "status": source_status,
+            "message": source_msg,
         },
         "target": {
             "platform": target_platform,
@@ -879,7 +897,8 @@ async def run_metric_comparison_endpoint(
 
     # 2. Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
     if not is_mock:
-        if not src_info.get("is_deployed") or not src_info.get("source_connected"):
+        source_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
+        if not source_ready:
             return {
                 "project_id": req.project_id,
                 "metric_name": metric,

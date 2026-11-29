@@ -575,7 +575,28 @@ async function handleResponse(res) {
         error.payload = parsed;
         throw error;
     }
-    return res.json();
+    try {
+        const text = await res.text();
+        return text && text.trim() ? JSON.parse(text) : {};
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Safely parse JSON from a fetch Response without throwing 'Unexpected end of JSON input'.
+ */
+export async function safeJson(res, fallback = {}) {
+    if (!res) return fallback;
+    try {
+        const text = await res.text();
+        if (!text || !text.trim()) {
+            return fallback;
+        }
+        return JSON.parse(text);
+    } catch {
+        return fallback;
+    }
 }
 
 /**

@@ -437,6 +437,78 @@ def _validate_certify_request(req: "CertifyMetricRequest", sql_metric_token: str
     req.dimensions = probe.dimensions
 
 
+def resolve_pbi_measure_and_dimensions(
+    project_id: Optional[str],
+    metric_name: str,
+    dimensions: Optional[List[str]] = None,
+) -> Tuple[str, List[str], Optional[str]]:
+    """Resolve target metric and dimensions to their corresponding Power BI DAX measure and dimension references.
+
+    Returns: (dax_measure_name, pbi_dim_references, dax_expression)
+    """
+    raw_metric = (metric_name or "").strip()
+    norm_metric = raw_metric.casefold()
+    clean_target_metric = raw_metric.split(".")[-1].strip("[]").strip('"')
+    clean_norm = clean_target_metric.casefold()
+
+    dax_measure_name = clean_target_metric
+    dax_expression: Optional[str] = None
+
+    project_domains = _get_project_domains_for_validation(project_id) if project_id else []
+
+    # 1. Search in project domain metrics
+    for dom in project_domains:
+        for m in getattr(dom, "metrics", []) or []:
+            cand_names = [
+                str(getattr(m, "name", "") or "").casefold(),
+                str(getattr(m, "logical_name", "") or "").casefold(),
+                str(getattr(m, "label", "") or "").casefold(),
+            ]
+            if clean_norm in cand_names or norm_metric in cand_names:
+                dax_measure_name = getattr(m, "label", None) or getattr(m, "name", clean_target_metric)
+                dax_expression = getattr(m, "dax_expression", None)
+                break
+        if dax_expression:
+            break
+
+    # 2. Build concept mapping for dimensions
+    concept_map: Dict[str, Any] = {}
+    attr_map: Dict[str, Dict[str, str]] = {}
+    for dom in project_domains:
+        for c in getattr(dom, "concepts", []) or []:
+            c_source_name = c.name
+            c_target_name = getattr(c, "logical_name", None) or c.name
+            concept_map[c_target_name.casefold()] = c_source_name
+            concept_map[c_source_name.casefold()] = c_source_name
+
+            col_dict = attr_map.setdefault(c_source_name.casefold(), {})
+            for a in getattr(c, "attributes", []) or []:
+                a_source_name = a.name
+                a_target_name = getattr(a, "logical_name", None) or a.name
+                col_dict[a_target_name.casefold()] = a_source_name
+                col_dict[a_source_name.casefold()] = a_source_name
+
+    pbi_dims: List[str] = []
+    for d in (dimensions or []):
+        d_clean = str(d or "").strip()
+        if not d_clean:
+            continue
+        if d_clean.startswith("'") and "[" in d_clean:
+            pbi_dims.append(d_clean)
+            continue
+        if "." in d_clean:
+            tbl_part, col_part = [p.strip().strip("'").strip('"').strip("[]") for p in d_clean.split(".", 1)]
+            src_tbl = concept_map.get(tbl_part.casefold(), tbl_part)
+            cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
+            src_col = cols_for_tbl.get(col_part.casefold(), col_part)
+            pbi_dims.append(f"'{src_tbl}'[{src_col}]")
+        else:
+            col_part = d_clean.strip("[]")
+            pbi_dims.append(f"[{col_part}]")
+
+    return dax_measure_name, pbi_dims, dax_expression
+
+
 @router.post("/generate-queries", response_model=Dict[str, str])
 def generate_reconciliation_queries(req: GenerateQueriesRequest) -> Dict[str, str]:
     """Generate side-by-side DAX and SQL queries for golden metric reconciliation."""
@@ -445,10 +517,16 @@ def generate_reconciliation_queries(req: GenerateQueriesRequest) -> Dict[str, st
     verifier = GoldenQueryVerifier()
     resolved_kind = _resolve_target_kind(req)
     _validate_generate_queries_request(req, resolved_kind)
+    dax_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
+        req.project_id,
+        req.metric_name,
+        req.dimensions,
+    )
     dax_query = verifier.generate_dax_query(
         metric_name=req.metric_name,
-        dimensions=req.dimensions,
+        dimensions=pbi_dims,
         filters=req.filters,
+        measure_name=dax_measure_name,
     )
     sql_query = verifier.generate_sql_query(
         metric_name=req.metric_name,
@@ -677,11 +755,16 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
             filters=req.filters,
             target_kind=req.target_kind,
         )
-    pbi_dims = req.pbi_dimension_columns or req.dimensions
+    dax_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
+        req.project_id,
+        req.metric_name,
+        req.pbi_dimension_columns or req.dimensions,
+    )
     dax_query = verifier.generate_dax_query(
         metric_name=req.metric_name,
         dimensions=pbi_dims,
         filters=req.filters,
+        measure_name=dax_measure_name,
     )
     from semabridge.reconciliation.mock_parity import (
         is_mock_parity_enabled,
@@ -734,10 +817,14 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
 
         raw_sf_rows = [dict(zip(exec_resp.columns, r)) for r in exec_resp.rows]
         vm_col = view_metric.split(".")[-1].upper()
+        norm_pbi_dims = [
+            (p.split("[")[-1].rstrip("]").strip() if "[" in p else p.split(".")[-1].strip())
+            for p in pbi_dims
+        ]
         for row in raw_sf_rows:
             up = {str(k).upper(): v for k, v in row.items()}
             mapped: Dict[str, Any] = {req.metric_name: up.get(vm_col)}
-            for vd, pc in zip(req.dimensions, pbi_dims):
+            for vd, pc in zip(req.dimensions, norm_pbi_dims):
                 mapped[pc] = up.get(vd.split(".")[-1].upper())
             sql_rows.append(mapped)
 
@@ -795,7 +882,7 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         metric_name=req.metric_name,
         dax_rows=dax_rows,
         sql_rows=sql_rows,
-        dimension_keys=pbi_dims,
+        dimension_keys=norm_pbi_dims if not mock_active else pbi_dims,
         dax_query=dax_query,
         sql_query=sql_query,
         custom_tolerance=req.tolerance,
@@ -1395,7 +1482,7 @@ def get_project_reconciliation_metrics(
                             "qualified_name": qname,
                             "table": c_name,
                             "column": a.logical_name or a.name,
-                            "label": f"{c_name} · {a.logical_name or a.name}",
+                            "label": f"{c_name} → {a.logical_name or a.name}",
                         })
 
     return {

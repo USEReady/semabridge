@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Layers, Play, CheckCircle2, AlertTriangle, RefreshCw, Download, Edit3, CheckCheck, Sliders, RotateCcw } from 'lucide-react';
 import { extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
-import { authFetch } from '../../utils/api';
+import { authFetch, safeJson } from '../../utils/api';
 
 export default function SliceParityTab({
   projectId,
@@ -59,12 +59,12 @@ export default function SliceParityTab({
 
       let label = raw;
       if (typeof d === 'object' && d.label) {
-        label = d.label;
+        label = d.label.replace(' · ', ' → ');
       } else {
         const parts = raw.split('.');
         const tbl = parts[0].replace(/["\[\]]/g, '');
         const col = parts.slice(1).join('.').replace(/["\[\]]/g, '');
-        label = `${tbl} · ${col}`;
+        label = `${tbl} → ${col}`;
       }
       list.push({ value: raw, label });
     };
@@ -121,9 +121,9 @@ export default function SliceParityTab({
         }),
       });
 
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        throw new Error(data.detail || data.reason || 'Sliced parity check failed.');
+        throw new Error(data.detail || data.reason || data.message || `Sliced parity check failed (${res.status})`);
       }
 
       if (data.verdict === 'NOT_COMPARABLE' || data.verification?.verdict === 'NOT_COMPARABLE') {
@@ -212,7 +212,7 @@ export default function SliceParityTab({
           >
             {availableDims.map((d) => (
               <option key={d.value} value={d.value}>
-                {d.label} ({d.value})
+                {d.label}
               </option>
             ))}
           </select>

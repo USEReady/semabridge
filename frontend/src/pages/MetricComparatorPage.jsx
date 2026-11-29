@@ -8,7 +8,7 @@ import PageHeader from '../components/common/PageHeader';
 import { useProjects } from '../hooks/useProjects';
 import { useDeployedViews } from '../hooks/useDeployedViews';
 import { useMetricComparison } from '../hooks/useMetricComparison';
-import { authFetch } from '../utils/api';
+import { authFetch, safeJson } from '../utils/api';
 import { extractViewName, extractMetricName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_SECONDARY } from '../components/comparator/comparatorUtils';
 
 import DeploymentContextCard from '../components/comparator/DeploymentContextCard';
@@ -63,7 +63,7 @@ export default function MetricComparatorPage() {
   useEffect(() => {
     let mounted = true;
     authFetch('/api/bi-truth/metric-comparison/models?deployed_only=false')
-      .then((res) => (res.ok ? res.json() : []))
+      .then((res) => (res.ok ? safeJson(res, []) : []))
       .then((data) => {
         if (mounted && Array.isArray(data)) {
           const map = {};
@@ -245,7 +245,7 @@ export default function MetricComparatorPage() {
         res = await authFetch(`/api/reconciliation/project-metrics?project_id=${encodeURIComponent(projId)}`);
       }
       if (res.ok) {
-        const data = await res.json();
+        const data = await safeJson(res, {});
         setProjectMetrics(data.metrics || []);
         setProjectDimensions(data.dimensions || []);
         if (data.readiness) {

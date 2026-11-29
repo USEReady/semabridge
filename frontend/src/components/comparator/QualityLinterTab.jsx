@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Shield, RefreshCw, AlertTriangle, AlertCircle, CheckCircle2, ChevronDown, ChevronRight } from 'lucide-react';
 import { BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
-import { authFetch } from '../../utils/api';
+import { authFetch, safeJson } from '../../utils/api';
 
 export default function QualityLinterTab({ projectId }) {
   const [running, setRunning] = useState(false);
@@ -22,9 +22,9 @@ export default function QualityLinterTab({ projectId }) {
         }),
       });
 
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        throw new Error(data.detail || 'Quality linter failed.');
+        throw new Error(data.detail || data.message || `Quality linter failed (${res.status})`);
       }
       setReport(data);
     } catch (e) {

@@ -148,19 +148,21 @@ export default function DeploymentContextCard({
               fontWeight: 700,
               padding: '1px 6px',
               borderRadius: 3,
-              background: source.is_deployed ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
-              color: source.is_deployed ? '#22c55e' : '#eab308',
+              background: source.live_desktop_active || source.service_deployed ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
+              color: source.live_desktop_active || source.service_deployed ? '#22c55e' : '#eab308',
             }}>
-              {source.is_deployed ? 'DEPLOYED' : 'EXTRACTED ONLY'}
+              {source.service_deployed ? 'DEPLOYED' : (source.live_desktop_active ? 'LIVE DESKTOP' : 'EXTRACTED ONLY')}
             </span>
           </div>
           <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {source.model_name || 'Fabric / Power BI Model'}
           </div>
           <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
-            {source.is_deployed
+            {source.service_deployed
               ? `Workspace: ${source.workspace_id?.slice(0, 8)}… · Dataset: ${source.dataset_id?.slice(0, 8)}…`
-              : 'PBIX metadata extracted. Service workspace endpoint not connected.'}
+              : (source.live_desktop_active
+                ? `Live Power BI Desktop Analysis Services connected (port ${source.live_port || 'local'}).`
+                : 'PBIX metadata extracted. Service workspace endpoint not connected.')}
           </div>
         </div>
 

@@ -108,6 +108,7 @@ def build_time_window_dax(
     granularity: str,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    measure_name: Optional[str] = None,
 ) -> str:
     """Build source DAX query for time-window aggregations."""
     gran = (granularity or "MONTHLY").upper().strip()
@@ -118,11 +119,12 @@ def build_time_window_dax(
         table_name = parts[0].strip().strip("'").strip('"')
         col_name = parts[1].strip().strip("[]").strip('"')
 
+    target_measure = (measure_name or metric_name).strip().strip("[]")
     dax = (
         f"EVALUATE\n"
         f"SUMMARIZECOLUMNS(\n"
         f"    '{table_name}'[{col_name}],\n"
-        f"    \"{metric_name}\", [{metric_name}]\n"
+        f"    \"{metric_name}\", [{target_measure}]\n"
         f")\n"
         f"ORDER BY '{table_name}'[{col_name}] ASC"
     )
@@ -157,12 +159,20 @@ def reconcile_time_window_parity_end_to_end(
         start_date=start_date,
         end_date=end_date,
     )
+    pbi_measure_name = None
+    try:
+        from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+        pbi_measure_name, _, _ = resolve_pbi_measure_and_dimensions(project_id, metric_name, [date_dimension])
+    except Exception:
+        pass
+
     dax_query = build_time_window_dax(
         metric_name=metric_name,
         date_dim=date_dimension,
         granularity=granularity,
         start_date=start_date,
         end_date=end_date,
+        measure_name=pbi_measure_name,
     )
 
     # 1. Deployment & Readiness Gate Check
@@ -172,7 +182,8 @@ def reconcile_time_window_parity_end_to_end(
         src_info = readiness.get("source", {})
         tgt_info = readiness.get("target", {})
 
-        if not src_info.get("source_connected") or not src_info.get("is_deployed"):
+        source_is_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
+        if not source_is_ready:
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
@@ -282,16 +293,21 @@ def reconcile_time_window_parity_end_to_end(
 
         # Live source DAX query execution
         try:
-            from semabridge.reconciliation.dax_execution_service import execute_dax
+            from semabridge.reconciliation.dax_executor import execute_dax
             dax_res = execute_dax(dax_query, workspace=project_id)
             if dax_res.success and dax_res.rows:
-                dax_rows = [dict(zip([c.lower() for c in dax_res.columns], r)) for r in dax_res.rows]
+                dax_rows = dax_res.rows
             else:
                 return {
                     "success": False,
                     "overall_verdict": "NOT_COMPARABLE",
-                    "reason": "Source DAX query returned no rows or failed execution.",
+                    "reason": f"Source DAX query failed or returned no rows: {dax_res.error or 'unknown'}",
                     "periods": [],
+                    "total_periods": 0,
+                    "dax_query_executed": dax_query,
+                    "sql_query_executed": sql_query,
+                    "mock_mode": False,
+                }
                     "total_periods": 0,
                     "dax_query_executed": dax_query,
                     "sql_query_executed": sql_query,

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Upload, FileText, CheckCircle2, AlertTriangle, Download, ArrowRight, Table, Copy, Check } from 'lucide-react';
 import { SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
-import { authFetch } from '../../utils/api';
+import { authFetch, safeJson } from '../../utils/api';
 
 export default function GoldenDatasetTab({
   projectId,
@@ -135,9 +135,9 @@ export default function GoldenDatasetTab({
         }),
       });
 
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        throw new Error(data.detail || 'Dataset reconciliation failed.');
+        throw new Error(data.detail || data.message || `Dataset reconciliation failed (${res.status})`);
       }
 
       setDiscrepancies(data);

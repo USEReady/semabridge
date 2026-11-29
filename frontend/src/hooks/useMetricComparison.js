@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import { authFetch } from '../utils/api';
+import { authFetch, safeJson } from '../utils/api';
 
 export function useMetricComparison(projectId) {
   const [history, setHistory] = useState([]);
@@ -21,7 +21,7 @@ export function useMetricComparison(projectId) {
       if (metricName) q.append('metric_name', metricName);
       const res = await authFetch(`/api/bi-truth/metric-comparison/history?${q.toString()}`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await safeJson(res);
         setHistory(data.runs || []);
       }
     } catch (err) {
@@ -38,7 +38,7 @@ export function useMetricComparison(projectId) {
       if (metricName) q.append('metric_name', metricName);
       const res = await authFetch(`/api/bi-truth/metric-comparison/config?${q.toString()}`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await safeJson(res);
         setConfig(data.effective || data.project_default || {
           tolerance_pct: 0.01,
           absolute_floor: 0.01,
@@ -65,7 +65,7 @@ export function useMetricComparison(projectId) {
         }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = await safeJson(res);
         setConfig(data);
       }
     } catch (err) {
@@ -85,9 +85,9 @@ export function useMetricComparison(projectId) {
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) {
-        throw new Error(data?.detail || 'Comparison execution failed');
+        throw new Error(data?.detail || data?.message || data?.reason || `Comparison execution failed (${res.status})`);
       }
       setCurrentResult(data);
       // Prepend to history
