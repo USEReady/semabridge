@@ -19,22 +19,53 @@ from semabridge.ontology.models import DomainOntology, FederatedEnterpriseOntolo
 logger = logging.getLogger("semabridge.governance.linter")
 
 
+RULE_CODES: Dict[str, str] = {
+    "RULE_MISSING_DESCRIPTION": "QL-001",
+    "RULE_EMPTY_EXPRESSION": "QL-002",
+    "RULE_METRIC_COLLISION": "QL-003",
+    "RULE_UNRESOLVED_REFERENCE": "QL-004",
+    "RULE_MISSING_STEWARD": "QL-005",
+    "RULE_CIRCULAR_JOIN": "QL-006",
+    "RULE_NAMING_CONVENTION": "QL-007",
+    "RULE_HARDCODED_LITERAL": "QL-008",
+    "RULE_RELATIONSHIP_DIRECTION": "QL-009",
+    "RULE_DATE_TABLE_NOT_MARKED": "QL-010",
+}
+
+
 class LintIssue(BaseModel):
     rule_id: str
-    severity: str  # 'ERROR', 'WARNING', 'INFO'
-    object_type: str  # 'METRIC', 'CONCEPT', 'ATTRIBUTE', 'RELATIONSHIP'
+    rule_code: str = ""
+    severity: str  # 'ERROR', 'WARNING', 'INFO', 'PASS'
+    object_type: str  # 'METRIC', 'CONCEPT', 'ATTRIBUTE', 'RELATIONSHIP', 'DIMENSION', 'MODEL'
     object_name: str
     domain: Optional[str] = None
     message: str
     remediation: str
+    suggested_fix: str = ""
+
+    def __init__(self, **data: Any):
+        super().__init__(**data)
+        if not self.suggested_fix:
+            self.suggested_fix = self.remediation
+        if not self.remediation:
+            self.remediation = self.suggested_fix
+        if not self.rule_code:
+            self.rule_code = RULE_CODES.get(self.rule_id, self.rule_id)
 
 
 class LintReport(BaseModel):
     passed: bool
-    total_issues: int
-    error_count: int
-    warning_count: int
+    total_checks: int = 0
+    passed_count: int = 0
+    warning_count: int = 0
+    error_count: int = 0
+    info_count: int = 0
+    total_issues: int = 0
+    lint_score: float = 100.0
+    status: str = "ALL CHECKS PASSED"
     issues: List[LintIssue] = Field(default_factory=list)
+    passed_checks: List[LintIssue] = Field(default_factory=list)
     summary: str
     metrics_checked: int = 0
     concepts_checked: int = 0
@@ -103,6 +134,8 @@ class SemanticLinter:
                 return True
             names = {n.casefold() for n in (dom_name, dom_id) if n}
             return bool(names & allowed_cf)
+
+        passed_checks: List[LintIssue] = []
 
         # 1. Rule: Existing Metric Collisions + Separator-Normalized Collisions (E7, E8)
         reported_collision_keys: Set[str] = set()
@@ -275,18 +308,31 @@ class SemanticLinter:
             all_metrics = [(m.domain, m) for m in ontology.metrics.values()]
 
         for dom_name, c in all_concepts:
-            if self.steward_severity != "OFF" and not getattr(c, "data_steward", None):
-                issues.append(
-                    LintIssue(
-                        rule_id="RULE_MISSING_STEWARD",
-                        severity=self.steward_severity,
-                        object_type="CONCEPT",
-                        object_name=c.name,
-                        domain=dom_name or c.domain,
-                        message=f"Concept '{c.name}' has no data steward assigned.",
-                        remediation="Add 'data_steward: \"user@enterprise.com\"' to the concept definition.",
+            if self.steward_severity != "OFF":
+                if not getattr(c, "data_steward", None):
+                    issues.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_STEWARD",
+                            severity=self.steward_severity,
+                            object_type="CONCEPT",
+                            object_name=c.name,
+                            domain=dom_name or c.domain,
+                            message=f"Concept '{c.name}' has no data steward assigned.",
+                            remediation="Add 'data_steward: \"user@enterprise.com\"' to the concept definition.",
+                        )
                     )
-                )
+                else:
+                    passed_checks.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_STEWARD",
+                            severity="PASS",
+                            object_type="CONCEPT",
+                            object_name=c.name,
+                            domain=dom_name or c.domain,
+                            message=f"Concept '{c.name}' has a data steward assigned.",
+                            remediation="",
+                        )
+                    )
 
             if self.enforce_snake_case_concepts:
                 c_ident = _governed_identifier(c)
@@ -300,6 +346,18 @@ class SemanticLinter:
                             domain=dom_name or c.domain,
                             message=f"Concept identifier '{c_ident}' is not snake_case (letters, digits, underscores; one case).",
                             remediation="Rename to snake_case (e.g. order_line) or set logical_name to the warehouse identifier.",
+                        )
+                    )
+                else:
+                    passed_checks.append(
+                        LintIssue(
+                            rule_id="RULE_NAMING_CONVENTION",
+                            severity="PASS",
+                            object_type="CONCEPT",
+                            object_name=c.name,
+                            domain=dom_name or c.domain,
+                            message=f"Concept '{c.name}' complies with snake_case naming standard.",
+                            remediation="",
                         )
                     )
                 for attr in getattr(c, "attributes", None) or []:
@@ -322,31 +380,57 @@ class SemanticLinter:
 
         for dom_name, m in all_metrics:
             eff_domain = dom_name or m.domain
-            if self.steward_severity != "OFF" and not m.data_steward:
-                issues.append(
-                    LintIssue(
-                        rule_id="RULE_MISSING_STEWARD",
-                        severity=self.steward_severity,
-                        object_type="METRIC",
-                        object_name=m.name,
-                        domain=eff_domain,
-                        message=f"Metric '{m.name}' has no data steward assigned.",
-                        remediation="Add 'data_steward: \"user@enterprise.com\"' to the metric definition.",
+            if self.steward_severity != "OFF":
+                if not m.data_steward:
+                    issues.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_STEWARD",
+                            severity=self.steward_severity,
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric '{m.name}' has no data steward assigned.",
+                            remediation="Add 'data_steward: \"user@enterprise.com\"' to the metric definition.",
+                        )
                     )
-                )
+                else:
+                    passed_checks.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_STEWARD",
+                            severity="PASS",
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric '{m.name}' has a data steward assigned.",
+                            remediation="",
+                        )
+                    )
 
-            if self.require_description and (not m.description or len(m.description.strip()) < 5):
-                issues.append(
-                    LintIssue(
-                        rule_id="RULE_MISSING_DESCRIPTION",
-                        severity="WARNING",
-                        object_type="METRIC",
-                        object_name=m.name,
-                        domain=eff_domain,
-                        message=f"Metric '{m.name}' lacks a comprehensive business description.",
-                        remediation="Provide an unambiguous description explaining the business logic.",
+            if self.require_description:
+                if not m.description or len(m.description.strip()) < 5:
+                    issues.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_DESCRIPTION",
+                            severity="WARNING",
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric '{m.name}' lacks a comprehensive business description.",
+                            remediation="Provide an unambiguous description explaining the business logic.",
+                        )
                     )
-                )
+                else:
+                    passed_checks.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_DESCRIPTION",
+                            severity="PASS",
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric '{m.name}' has a comprehensive business description.",
+                            remediation="",
+                        )
+                    )
 
             has_sql = bool(m.sql_expression and m.sql_expression.strip())
             has_binding = bool(getattr(m, "maps_to", None))
@@ -376,6 +460,18 @@ class SemanticLinter:
                             remediation="Define a valid calculation expression or bind it with maps_to.",
                         )
                     )
+            else:
+                passed_checks.append(
+                    LintIssue(
+                        rule_id="RULE_EMPTY_EXPRESSION",
+                        severity="PASS",
+                        object_type="METRIC",
+                        object_name=m.name,
+                        domain=eff_domain,
+                        message=f"Metric '{m.name}' has a valid calculation formula.",
+                        remediation="",
+                    )
+                )
 
             if self.enforce_snake_case_metrics:
                 if " " in m.name or not re.match(r"^[a-z][a-z0-9_]*$", m.name):
@@ -388,6 +484,18 @@ class SemanticLinter:
                             domain=eff_domain,
                             message=f"Metric name '{m.name}' is not strict snake_case (lowercase letters, digits, underscores).",
                             remediation="Use strict snake_case identifiers matching ^[a-z][a-z0-9_]*$.",
+                        )
+                    )
+                else:
+                    passed_checks.append(
+                        LintIssue(
+                            rule_id="RULE_NAMING_CONVENTION",
+                            severity="PASS",
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric name '{m.name}' complies with snake_case naming standard.",
+                            remediation="",
                         )
                     )
 
@@ -472,6 +580,18 @@ class SemanticLinter:
         concepts_checked = len(all_concepts)
         error_count = sum(1 for i in issues if i.severity == "ERROR")
         warning_count = sum(1 for i in issues if i.severity == "WARNING")
+        info_count = sum(1 for i in issues if i.severity == "INFO")
+        passed_count = len(passed_checks)
+        total_checks = len(issues) + passed_count
+        lint_score = round((passed_count / max(total_checks, 1)) * 100.0, 1)
+
+        if error_count > 0:
+            status = "ERRORS FOUND"
+        elif warning_count > 0:
+            status = "WARNINGS FOUND"
+        else:
+            status = "ALL CHECKS PASSED"
+
         passed = error_count == 0 and (metrics_checked > 0 or concepts_checked > 0)
 
         summary = (
@@ -481,10 +601,16 @@ class SemanticLinter:
 
         return LintReport(
             passed=passed,
-            total_issues=len(issues),
-            error_count=error_count,
+            total_checks=total_checks,
+            passed_count=passed_count,
             warning_count=warning_count,
+            error_count=error_count,
+            info_count=info_count,
+            total_issues=len(issues),
+            lint_score=lint_score,
+            status=status,
             issues=issues,
+            passed_checks=passed_checks,
             summary=summary,
             metrics_checked=metrics_checked,
             concepts_checked=concepts_checked,
