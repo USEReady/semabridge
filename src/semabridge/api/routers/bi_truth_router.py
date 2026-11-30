@@ -741,6 +741,16 @@ def get_metric_comparison_readiness(
         or meta.get("source_dataset_id")
     )
 
+    if not (workspace_id and dataset_id):
+        try:
+            from semabridge.connectors.fabric_discovery import discover_and_bind_fabric_model
+            disc = discover_and_bind_fabric_model(canonical_pid)
+            if disc.get("success"):
+                workspace_id = disc.get("workspace_id")
+                dataset_id = disc.get("dataset_id")
+        except Exception:
+            pass
+
     live_ports = []
     try:
         from semabridge.reconciliation.dax_executor import discover_local_pbi_ports
