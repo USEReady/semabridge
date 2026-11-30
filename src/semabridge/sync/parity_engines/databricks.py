@@ -1,0 +1,159 @@
+"""Databricks Parity Engine Adapter wrapping DatabricksMetricSQLBuilder and get_executor."""
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, Optional, Tuple
+
+from semabridge.ai.executors.base import get_executor
+from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
+from semabridge.ai.metric_execution.sql_builders.databricks import DatabricksMetricSQLBuilder
+from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter
+from semabridge.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class DatabricksParityEngine(ParityEngineAdapter):
+    """Compiles via DatabricksMetricSQLBuilder and executes via DatabricksTruthExecutor."""
+
+    platform = "databricks"
+
+    def __init__(self) -> None:
+        self._builder = DatabricksMetricSQLBuilder()
+
+    def compile(
+        self,
+        view: str,
+        metric: str,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        clean_view = str(view or "").strip()
+        return self._builder.build_metric_query(clean_view, metric, slice_filters=filters)
+
+    def is_configured(
+        self,
+        project_id: str,
+        owner_id: Optional[str] = None,
+        config: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        if config:
+            return True, ""
+        if not project_id:
+            return False, "No project_id provided"
+        try:
+            from semabridge.ai.project_connection import resolve_project_warehouse_config
+            wh_cfg = resolve_project_warehouse_config(project_id, "DATABRICKS", owner_id=owner_id)
+            if not wh_cfg:
+                return False, f"No Databricks warehouse connection configured for project '{project_id}'."
+            return True, ""
+        except Exception as exc:
+            return False, f"Error checking Databricks configuration: {exc}"
+
+    def run(
+        self,
+        project_id: str,
+        view: str,
+        metric: str,
+        filters: Optional[Dict[str, Any]] = None,
+        timeout: int = 60,
+        owner_id: Optional[str] = None,
+        config: Optional[Dict[str, Any]] = None,
+    ) -> EngineResult:
+        t0 = time.perf_counter()
+
+        # Check configuration first
+        is_ok, reason = self.is_configured(project_id, owner_id=owner_id, config=config)
+        if not is_ok:
+            query = self.compile(view, metric, filters)
+            return EngineResult(
+                platform=self.platform,
+                query_text=query,
+                status="NOT_CONFIGURED",
+                value=None,
+                execution_ms=(time.perf_counter() - t0) * 1000,
+                error=f"NOT_CONFIGURED: {reason}",
+            )
+
+        # Resolve view qualification (catalog.schema.view) if needed
+        clean_view = str(view or "").strip()
+        if clean_view and clean_view != "[object Object]":
+            parts = [p.strip().strip('"`') for p in clean_view.split(".") if p.strip()]
+            if len(parts) < 3 and project_id:
+                try:
+                    from semabridge.repository.model_repository import ModelRepository
+                    repo = ModelRepository()
+                    resolved = repo.validate_project_view(project_id, clean_view)
+                    if resolved:
+                        clean_view = resolved
+                except Exception as exc:
+                    logger.debug("Could not resolve fully-qualified view for %s: %s", clean_view, exc)
+        elif not clean_view and project_id:
+            try:
+                from semabridge.repository.model_repository import ModelRepository
+                repo = ModelRepository()
+                deps = repo.list_project_deployments(project_id, include_unmanaged=True)
+                latest = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
+                if latest and latest.get("semantic_view"):
+                    clean_view = latest["semantic_view"]
+            except Exception as exc:
+                logger.debug("Could not resolve default deployment view for %s: %s", project_id, exc)
+
+        query = self.compile(clean_view, metric, filters)
+
+        try:
+            executor = get_executor(project_id, owner_id=owner_id, platform="DATABRICKS", config=config)
+            if not executor:
+                return EngineResult(
+                    platform=self.platform,
+                    query_text=query,
+                    status="NOT_CONFIGURED",
+                    value=None,
+                    execution_ms=(time.perf_counter() - t0) * 1000,
+                    error=f"No Databricks executor available for project '{project_id}'.",
+                )
+
+            with executor:
+                qres = executor.execute(query, timeout=timeout)
+                duration_ms = (time.perf_counter() - t0) * 1000
+
+                if qres.error:
+                    return EngineResult(
+                        platform=self.platform,
+                        query_text=query,
+                        status="EXECUTION_FAILED",
+                        value=None,
+                        execution_ms=duration_ms,
+                        error=qres.error,
+                        columns=qres.columns,
+                        rows=qres.rows,
+                    )
+
+                raw_val = None
+                if qres.rows:
+                    first_row = qres.rows[0]
+                    if isinstance(first_row, dict):
+                        raw_val = next(iter(first_row.values())) if first_row else None
+                    elif isinstance(first_row, (list, tuple)):
+                        raw_val = first_row[0] if len(first_row) > 0 else None
+
+                norm_val = normalize_metric_value(raw_val)
+                return EngineResult(
+                    platform=self.platform,
+                    query_text=query,
+                    status="SUCCESS",
+                    value=norm_val,
+                    raw_value=raw_val,
+                    execution_ms=duration_ms,
+                    error=None,
+                    columns=qres.columns,
+                    rows=qres.rows,
+                )
+        except Exception as exc:
+            return EngineResult(
+                platform=self.platform,
+                query_text=query,
+                status="EXECUTION_FAILED",
+                value=None,
+                execution_ms=(time.perf_counter() - t0) * 1000,
+                error=str(exc),
+            )
