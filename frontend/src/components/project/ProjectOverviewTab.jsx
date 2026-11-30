@@ -4,8 +4,9 @@
  * Data: GET /api/projects/{id}/runs + /runs/{run_id}/report-summary and
  * GET /api/ontology/projects/{id}/health (loaded by useProjectPageData).
  */
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { authFetch } from '../../utils/api';
 import { ConversionBar, ConversionLegend, OntologyScore } from '../projects/projectHealth';
 import {
   runId, isOk, conversionPct, measureTotal, durationLabel, relTime, shortDate, statusLabel,
@@ -222,6 +223,39 @@ function AboutCard({ project, health, folderName }) {
   const domainOwner = (health?.domains || []).map(d => d.owner).filter(Boolean)[0];
   const owner = project.owner_name || project.owner || project.owner_user_id || project.user_id || domainOwner;
   const tags = Array.isArray(project.tags) ? project.tags : [];
+  const [modelPointer, setModelPointer] = useState({
+    workspace_id: project.workspace_id,
+    dataset_id: project.dataset_id,
+  });
+  const [detecting, setDetecting] = useState(false);
+  const [detectMsg, setDetectMsg] = useState(null);
+
+  const handleAutoDetect = async () => {
+    setDetecting(true);
+    setDetectMsg(null);
+    try {
+      const res = await authFetch('/api/fabric/auto-discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: project.id }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setModelPointer({
+          workspace_id: data.workspace_id,
+          dataset_id: data.dataset_id,
+        });
+        setDetectMsg({ ok: true, text: `Linked: ${data.model_name}` });
+      } else {
+        setDetectMsg({ ok: false, text: data.error || 'No matching model found' });
+      }
+    } catch (err) {
+      setDetectMsg({ ok: false, text: String(err?.message || err) });
+    } finally {
+      setDetecting(false);
+    }
+  };
+
   return (
     <div style={card}>
       <span style={lbl}>About</span>
@@ -236,12 +270,35 @@ function AboutCard({ project, health, folderName }) {
         <span style={{ fontSize: 12 }}>{ontologyText(health)}</span>
       </AboutRow>
       <AboutRow label="Model Pointer">
-        {project.workspace_id && project.dataset_id ? (
+        {modelPointer.workspace_id && modelPointer.dataset_id ? (
           <span style={{ fontSize: 12 }}>
-            Workspace: {String(project.workspace_id).slice(0, 8)}… · Dataset: {String(project.dataset_id).slice(0, 8)}…
+            Workspace: {String(modelPointer.workspace_id).slice(0, 8)}… · Dataset: {String(modelPointer.dataset_id).slice(0, 8)}…
           </span>
         ) : (
-          <span style={faint}>Not deployed to cloud / Local PBIX</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, flexWrap: 'wrap' }}>
+            <span style={faint}>Not linked</span>
+            <button
+              type="button"
+              disabled={detecting}
+              onClick={handleAutoDetect}
+              style={{
+                background: 'rgba(56, 189, 248, 0.1)',
+                border: '1px solid rgba(56, 189, 248, 0.3)',
+                borderRadius: 4,
+                padding: '1px 7px',
+                fontSize: 10.5,
+                cursor: 'pointer',
+                color: 'var(--accent-color, #38bdf8)',
+              }}
+            >
+              {detecting ? 'Detecting…' : '⚡ Auto-Detect'}
+            </button>
+            {detectMsg && (
+              <span style={{ fontSize: 11, color: detectMsg.ok ? 'var(--color-success, #4ade80)' : 'var(--color-warning, #f87171)' }}>
+                {detectMsg.text}
+              </span>
+            )}
+          </span>
         )}
       </AboutRow>
       <AboutRow label="Created">{shortDate(project.created_at)}</AboutRow>

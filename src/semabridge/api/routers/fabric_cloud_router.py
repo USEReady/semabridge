@@ -33,6 +33,27 @@ def deploy_to_fabric_cloud(config: FabricDeploymentConfig) -> FabricDeploymentRe
     return receipt
 
 
+from pydantic import BaseModel
+from semabridge.connectors.fabric_discovery import discover_and_bind_fabric_model
+
+
+class FabricAutoDiscoverRequest(BaseModel):
+    project_id: str
+    workspace_id: Optional[str] = None
+    candidate_names: Optional[list[str]] = None
+
+
+@router.post("/auto-discover", response_model=Dict[str, Any])
+def auto_discover_fabric_model(req: FabricAutoDiscoverRequest) -> Dict[str, Any]:
+    """Auto-discover a deployed semantic model in Fabric matching project metadata and bind its IDs."""
+    result = discover_and_bind_fabric_model(
+        project_id=req.project_id,
+        candidate_names=req.candidate_names,
+        workspace_id=req.workspace_id,
+    )
+    return result
+
+
 @router.post("/refresh/{dataset_id}", response_model=Dict[str, Any])
 def refresh_fabric_dataset(workspace_id: str, dataset_id: str) -> Dict[str, Any]:
     """Trigger a refresh on a deployed Microsoft Fabric dataset."""
