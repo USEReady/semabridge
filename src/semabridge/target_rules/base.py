@@ -300,7 +300,9 @@ class TargetFeatures:
     Only target-wide yes/no product flags and their UI wording belong here:
     no logic, no state."""
 
-    # Run measure SQL live against the target (Run Live SQL / AI query execution).
+    # Run measure SQL live against the target (Run Live SQL / AI query execution);
+    # on Databricks: Ask AI through Genie. Implementation support only, never
+    # project-level enablement.
     live_query: bool = False
     # Reconciliation "update metric SQL" (edit a measure's target SQL).
     edit_metric_sql: bool = False

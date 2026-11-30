@@ -317,6 +317,36 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
                   onChange={e => updateField('target_deployers', e.target.value)}
                   placeholder="optional; owners and admins can always deploy" />
               </div>
+              <div style={{ gridColumn: 'span 2', borderTop: '1px solid var(--border-main)', paddingTop: 12, marginTop: 4 }}>
+                <FormLabel>Ask AI (Genie)</FormLabel>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
+                  <input type="checkbox" checked={configForm.target_ask_ai_enabled === true}
+                    onChange={e => updateField('target_ask_ai_enabled', e.target.checked)} />
+                  Enable Ask AI for this project
+                </label>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Off by default. Questions are answered by Databricks Genie in each model's Genie space.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Ask AI allowed users (SemaBridge user ids)</FormLabel>
+                <FormInput value={configForm.target_ask_ai_users || ''}
+                  onChange={e => updateField('target_ask_ai_users', e.target.value)}
+                  placeholder="comma-separated; empty = nobody, owners included" />
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Separate from project ownership: owners and admins must be listed too. Genie runs with this
+                  project's Databricks connection.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Manual Genie space id (optional, for testing)</FormLabel>
+                <FormInput value={configForm.target_genie_space_ids || ''}
+                  onChange={e => updateField('target_genie_space_ids', e.target.value)}
+                  placeholder="space id, or model=space id, model2=space id" />
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Wins over the space created on the deploy screen. Leave empty normally.
+                </div>
+              </div>
             </div>
           )}
 

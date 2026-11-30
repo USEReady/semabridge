@@ -200,3 +200,75 @@ export function answerTitle(plan, question) {
   if (year) title += `, ${year[1]}`;
   return title;
 }
+
+// ---------------------------------------------------------------------------
+// Registered Ask AI platforms (Databricks: Genie). Snowflake projects never use
+// these: /api/ai/ask/capabilities answers `registered: false` for them and the
+// page keeps today's behaviour.
+// ---------------------------------------------------------------------------
+
+/** {registered, platform, capabilities} or null when unknown (then: today's behaviour). */
+export async function fetchAskCapabilities(projectId) {
+  if (!projectId) return null;
+  try {
+    const res = await authFetch(`/api/ai/ask/capabilities?project_id=${encodeURIComponent(projectId)}`);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function platformCall(url, body, fallback) {
+  const res = await postJson(url, body);
+  if (!res.ok) {
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    const detail = data?.detail;
+    const message = typeof detail === 'string' ? detail : detail?.message || data?.message;
+    const err = new Error(message || `${fallback} (HTTP ${res.status})`);
+    err.status = res.status;
+    err.code = typeof detail === 'object' ? detail?.code : undefined;
+    throw err;
+  }
+  return res.json();
+}
+
+/** Ask a new question. Returns {status: pending|completed|needs_choice|refused, token?, ...}. */
+export function askPlatform({ projectId, question, modelKey = null }) {
+  return platformCall('/api/ai/ask', {
+    project_id: projectId,
+    question,
+    model_key: modelKey ?? undefined,
+  }, 'Could not ask the question');
+}
+
+export function pollPlatform({ projectId, token }) {
+  return platformCall('/api/ai/ask/poll', { project_id: projectId, token }, 'Could not check the answer');
+}
+
+export function followUpPlatform({ projectId, token, question }) {
+  return platformCall('/api/ai/ask/follow-up', { project_id: projectId, token, question }, 'Could not ask the follow-up');
+}
+
+/** Poll until the answer is no longer pending (or `signal` aborts). */
+export async function waitForAnswer({ projectId, answer, onUpdate, signal, intervalMs = 2000, maxPolls = 150 }) {
+  let current = answer;
+  for (let i = 0; current?.status === 'pending' && i < maxPolls; i += 1) {
+    if (signal?.aborted) return current;
+    await new Promise((r) => setTimeout(r, Math.min(intervalMs * (1 + i / 10), 6000)));
+    if (signal?.aborted) return current;
+    current = await pollPlatform({ projectId, token: current.token });
+    onUpdate?.(current);
+  }
+  if (current?.status === 'pending') {
+    const err = new Error('Genie is still working after several minutes. Try asking again later.');
+    err.code = 'poll_timeout';
+    throw err;
+  }
+  return current;
+}

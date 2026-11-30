@@ -26,9 +26,12 @@ DATABRICKS_RULES = TargetRules(
     capabilities=DATABRICKS_CAPABILITIES,
     dialect=DatabricksDialect(),
     naming=DatabricksNaming(),
-    # Snowflake's live features (live SQL, parity, RLS, reverse sync, knowledge
+    # live_query: Ask AI is implemented for Databricks (through Genie). This is
+    # implementation support only -- each project still has to switch Ask AI on
+    # and list its allowed users (semabridge.ai.access).
+    # Snowflake's other live features (parity, RLS, reverse sync, knowledge
     # graph) have no Databricks version yet: each is switched on when it exists.
-    features=TargetFeatures(sql_label="Databricks SQL"),
+    features=TargetFeatures(live_query=True, sql_label="Databricks SQL"),
 )
 
 register_target_rules(DATABRICKS_RULES)

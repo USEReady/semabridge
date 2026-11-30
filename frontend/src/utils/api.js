@@ -1886,6 +1886,31 @@ export const api = {
         return handleResponse(res);
     },
 
+    // Genie space per Power BI model (deploy screen)
+    async listGenieSpaces(projectId, includeIncomplete = false) {
+        const q = includeIncomplete ? '?include_incomplete=true' : '';
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces${q}`);
+        return handleResponse(res);
+    },
+
+    async previewGenieSpace(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces/preview`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async syncGenieSpace(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces/sync`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
     async reconcileDatabricksDeploy(projectId, body) {
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/reconcile`, {
             method: 'POST',

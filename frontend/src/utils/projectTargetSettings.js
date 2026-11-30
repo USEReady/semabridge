@@ -32,6 +32,38 @@ function toList(text) {
   return String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
 }
 
+/** Genie space ids per model ({model: id}; '' = single-model project) as text. */
+function spaceIdsText(value) {
+  if (isObj(value)) {
+    return Object.entries(value)
+      .filter(([, id]) => String(id || '').trim())
+      .map(([model, id]) => (model ? `${model}=${String(id).trim()}` : String(id).trim()))
+      .join(', ');
+  }
+  return String(value || '').trim();
+}
+
+/** "id" or "model=id, model2=id" -> {model: id}; '' is the single-model key. */
+export function parseSpaceIds(text) {
+  const out = {};
+  for (const part of String(text || '').split(',')) {
+    const p = part.trim();
+    if (!p) continue;
+    const eq = p.indexOf('=');
+    if (eq >= 0) {
+      const id = p.slice(eq + 1).trim();
+      if (id) out[p.slice(0, eq).trim()] = id;
+    } else {
+      out[''] = p;
+    }
+  }
+  return out;
+}
+
+function asBool(value) {
+  return value === true || ['1', 'true', 'yes', 'on'].includes(String(value || '').trim().toLowerCase());
+}
+
 /** Form fields for a Databricks target. */
 export function databricksFields(tree) {
   const t = effectiveTarget(tree);
@@ -42,6 +74,10 @@ export function databricksFields(tree) {
     target_staging_schema: String(t.staging_schema || ''),
     target_deploy_principals: listText(t.deploy_principals),
     target_deployers: listText(t.deployers),
+    // Ask AI (Genie): off unless switched on; an empty allowed-users list means nobody.
+    target_ask_ai_enabled: asBool(t.ask_ai_enabled),
+    target_ask_ai_users: listText(t.ask_ai_users),
+    target_genie_space_ids: spaceIdsText(t.genie_space_ids),
   };
 }
 
@@ -65,6 +101,18 @@ function applyFields(entry, form) {
   for (const key of LIST_KEYS) {
     const items = toList(lists[key]);
     if (items.length) next[key] = items; else delete next[key];
+  }
+  // Ask AI settings: only touched when the form carries them (missing = off).
+  if ('target_ask_ai_enabled' in form) {
+    if (form.target_ask_ai_enabled === true) next.ask_ai_enabled = true; else delete next.ask_ai_enabled;
+  }
+  if ('target_ask_ai_users' in form) {
+    const users = toList(form.target_ask_ai_users);
+    if (users.length) next.ask_ai_users = users; else delete next.ask_ai_users;
+  }
+  if ('target_genie_space_ids' in form) {
+    const ids = parseSpaceIds(form.target_genie_space_ids);
+    if (Object.keys(ids).length) next.genie_space_ids = ids; else delete next.genie_space_ids;
   }
   // Snowflake / Fabric-only keys never belong on a Databricks target.
   delete next.database;

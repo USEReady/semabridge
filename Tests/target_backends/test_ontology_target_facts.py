@@ -28,7 +28,8 @@ def test_snowflake_features_are_all_on_and_databricks_all_off() -> None:
     sf = asdict(SNOWFLAKE_RULES.features)
     assert sf.pop("sql_label") == "Snowflake SQL" and all(sf.values())
     db = asdict(DATABRICKS_RULES.features)
-    assert db.pop("sql_label") == "Databricks SQL" and not any(db.values())
+    # live_query: Ask AI through Genie is implemented (support only; projects still opt in)
+    assert db.pop("sql_label") == "Databricks SQL" and db.pop("live_query") is True and not any(db.values())
 
 
 def test_expressiveness_capabilities_are_unchanged() -> None:
@@ -258,11 +259,11 @@ def test_require_target_feature(monkeypatch, target, refused) -> None:
     _target(monkeypatch, target)
     if refused:
         with pytest.raises(HTTPException) as e:
-            require_target_feature("p", "live_query")
+            require_target_feature("p", "parity_check")
         assert e.value.status_code == 409 and e.value.detail["code"] == "feature_not_available_for_target"
     else:
-        require_target_feature("p", "live_query")
-    require_target_feature(None, "live_query")       # no project: never refused
+        require_target_feature("p", "parity_check")
+    require_target_feature(None, "parity_check")     # no project: never refused
 
 
 def test_target_features_for(monkeypatch) -> None:
@@ -271,7 +272,8 @@ def test_target_features_for(monkeypatch) -> None:
     _target(monkeypatch, "databricks")
     out = target_features_for("p")
     assert out["target"] == "databricks" and out["features"]["sql_label"] == "Databricks SQL"
-    assert out["features"]["live_query"] is False
+    assert out["features"]["live_query"] is True        # Ask AI through Genie is implemented
+    assert out["features"]["parity_check"] is False
     _target(monkeypatch, "fabric")
     assert target_features_for("p")["features"]["live_query"] is False
     _target(monkeypatch, None)

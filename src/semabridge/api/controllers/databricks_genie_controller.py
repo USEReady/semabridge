@@ -1,0 +1,159 @@
+"""Genie spaces on the Databricks deploy screen: one space per Power BI model.
+
+* GET  .../databricks/genie/spaces          -- per model: state, contents, left-out views (reads Genie)
+* POST .../databricks/genie/spaces/preview  -- the exact definition that would be sent (reads Genie)
+* POST .../databricks/genie/spaces/sync     -- create or update; needs ``confirm`` AND the
+  previewed checksum, so only what the user saw is ever written
+
+Same authority as deploying (owner, admin or designated deployer). Spaces are
+built only from verified deployed views. A space edited in Genie is skipped.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+class SpaceRequest(BaseModel):
+    model_key: str = ""
+    include_incomplete: bool = False
+
+
+class SyncRequest(SpaceRequest):
+    confirm: bool = False
+    expected_checksum: str
+
+
+def _context(project_id: str, request: Request) -> Dict[str, Any]:
+    from semabridge.api.controllers.databricks_deploy_controller import _project
+
+    return _project(project_id, request)
+
+
+def _spec(project_id: str, model_key: str, include_incomplete: bool):
+    from semabridge.target_backends.databricks.deploy import store
+    from semabridge.target_backends.databricks.deployed_views import deployed_model
+    from semabridge.target_backends.databricks.genie.space_builder import BuildOptions, build_space
+
+    try:
+        model = deployed_model(project_id, model_key, store=store)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"the deploy history cannot be read: {exc}") from None
+    spec = build_space(model, BuildOptions(model_label=model.display_name, include_incomplete=include_incomplete))
+    revision = max((v.plan_revision for v in model.views), default=0)
+    return model, spec, revision
+
+
+def _sync_for(project_id: str, model_key: str, target: Dict[str, Any], *, need_warehouse: bool = False):
+    """(GenieSpaceSync or None, problem message or None). None when no usable connection."""
+    from semabridge.api.controllers.databricks_deploy_controller import _connection
+    from semabridge.target_backends.databricks.ai_platform import execution_identity
+    from semabridge.target_backends.databricks.deploy import store
+    from semabridge.target_backends.databricks.genie.client import GenieClient
+    from semabridge.target_backends.databricks.genie.space_sync import GenieSpaceSync
+
+    try:
+        info = _connection(target)
+    except HTTPException as exc:
+        return None, str(exc.detail)
+    warehouse_id = info.warehouse_id
+    if need_warehouse and not warehouse_id:
+        from semabridge.target_backends.databricks.client import DatabricksSqlClient
+        from semabridge.target_backends.databricks.warehouses import resolve_warehouse
+
+        try:
+            choice = resolve_warehouse(DatabricksSqlClient(info, deadline_seconds=60))
+            warehouse_id = choice["warehouse"].id if choice.get("warehouse") is not None else None
+        except Exception as exc:
+            return None, f"no SQL warehouse could be found: {type(exc).__name__}"
+    # short timeouts: the deploy screen lists every model; a write is never retried blindly anyway
+    sync = GenieSpaceSync(GenieClient(info, max_attempts=2, timeout=20), store, project_id=project_id,
+                          model_key=model_key,
+                          catalog=str(target.get("catalog") or ""),
+                          schema=str(target.get("schema") or target.get("schema_name") or ""),
+                          warehouse_id=warehouse_id, workspace_host=info.host, identity=execution_identity(info),
+                          parent_path=str(target.get("genie_parent_path") or "").strip() or None)
+    return sync, None
+
+
+def _summary(model, spec, status: Dict[str, Any]) -> Dict[str, Any]:
+    return {"model_key": model.model_key, "display_name": model.display_name, "status": status,
+            "title": spec.title, "checksum": spec.checksum, "included": list(spec.included),
+            "left_out": [dict(x) for x in spec.left_out], "approximate": list(spec.approximate),
+            "labels_unknown": list(spec.labels_unknown)}
+
+
+def _status(sync, spec, problem: Optional[str]) -> Dict[str, Any]:
+    if sync is None:
+        return {"state": "unreachable", "message": problem or "no Databricks connection"}
+    try:
+        return sync.status(spec)
+    except Exception as exc:
+        return {"state": "unreachable", "message": f"the Genie space record cannot be read: {exc}"}
+
+
+@router.get('/api/projects/{project_id}/databricks/genie/spaces')
+def list_genie_spaces(project_id: str, request: Request, include_incomplete: bool = False) -> Dict[str, Any]:
+    from semabridge.api.ai_wiring import ask_ai_settings_from_target
+    from semabridge.target_backends.databricks.deploy import store
+
+    ctx = _context(project_id, request)
+    try:
+        model_keys = store.deployed_model_keys(project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"the deploy history cannot be read: {exc}") from None
+    models = []
+    for mk in model_keys:
+        model, spec, _rev = _spec(project_id, mk, include_incomplete)
+        sync, problem = _sync_for(project_id, mk, ctx["target"])
+        models.append(_summary(model, spec, _status(sync, spec, problem)))
+    settings = ask_ai_settings_from_target(ctx["target"])
+    return {"project_id": project_id, "models": models,
+            "ask_ai": {"enabled": settings.enabled, "allowed_users": len(settings.users),
+                       "manual_space_ids": sorted(settings.space_overrides)}}
+
+
+@router.post('/api/projects/{project_id}/databricks/genie/spaces/preview')
+def preview_genie_space(project_id: str, body: SpaceRequest, request: Request) -> Dict[str, Any]:
+    ctx = _context(project_id, request)
+    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete)
+    sync, problem = _sync_for(project_id, body.model_key, ctx["target"])
+    out = _summary(model, spec, _status(sync, spec, problem))
+    out["definition"] = spec.as_dict()
+    out["plan_revision"] = revision
+    return out
+
+
+@router.post('/api/projects/{project_id}/databricks/genie/spaces/sync')
+def sync_genie_space(project_id: str, body: SyncRequest, request: Request) -> Dict[str, Any]:
+    from semabridge.target_backends.databricks.genie.space_sync import SpaceSyncError
+
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Creating or updating a Genie space needs an explicit confirmation.")
+    ctx = _context(project_id, request)
+    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete)
+    if spec.checksum != body.expected_checksum:
+        raise HTTPException(status_code=409, detail={
+            "code": "preview_outdated",
+            "message": "The space definition changed since the preview (e.g. a new deploy). Preview again."})
+    sync, problem = _sync_for(project_id, body.model_key, ctx["target"], need_warehouse=True)
+    if sync is None:
+        raise HTTPException(status_code=400, detail=problem or "no Databricks connection")
+    try:
+        result = sync.sync(spec, plan_revision=revision, user_id=ctx["user_id"])
+    except SpaceSyncError as exc:
+        status = 409 if exc.code in ("genie_space_title_exists", "nothing_to_sync", "genie_uncertain") else 502
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc),
+                                                        "uncertain": exc.uncertain}) from None
+    logger.info("Genie space %s for project %s model %r: %s", result.get("space_id"), project_id, body.model_key,
+                result.get("outcome"))
+    return {**_summary(model, spec, {"state": result.get("state"), "space_id": result.get("space_id"),
+                                     "url": result.get("url"), "message": result.get("message")}),
+            "outcome": result.get("outcome")}

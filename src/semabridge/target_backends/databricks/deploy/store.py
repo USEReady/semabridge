@@ -533,3 +533,52 @@ def release_lease(key: str, run_id: str) -> None:
     _ensure_tables()
     with _db().get_session() as s:
         s.execute(delete(L).where(L.lease_key == key, L.holder_run_id == run_id))
+
+
+# --- read-only lookups for Genie / Ask AI (no writes; deploy logic does not use them) ---------------
+
+#: model keys of Genie space records start with this, so the metric view deploy
+#: (owned objects, runs, leases, reconcile) never sees them
+GENIE_MODEL_PREFIX = "genie::"
+
+
+def deployed_model_keys(project_id: str) -> List[str]:
+    """Model keys ("" = single-model project) with at least one successful
+    metric view deploy, sorted. Genie space records are excluded."""
+    from sqlalchemy import select
+
+    m = _models()
+    D = m.DatabricksDeployment
+    _ensure_tables()
+    with _db().get_session() as s:
+        rows = s.execute(select(D.model_key).where(D.project_id == str(project_id),
+                                                   D.status.in_(("succeeded", "partial", "no_op")))
+                         .distinct()).all()
+    return sorted({str(r[0] or "") for r in rows if not str(r[0] or "").startswith(GENIE_MODEL_PREFIX)})
+
+
+def bundle_dirs(project_id: str, model_key: str) -> Dict[int, str]:
+    """{plan_revision: bundle folder (out_dir)} from the used deploy intents of one
+    project/model, newest intent first wins. A deploy run's views were written
+    from this folder's ``views/<plan_revision>`` bundle."""
+    from sqlalchemy import select
+
+    m = _models()
+    I = m.DatabricksDeployIntent
+    _ensure_tables()
+    out: Dict[int, str] = {}
+    with _db().get_session() as s:
+        rows = s.execute(select(I.plan_revision, I.intent_json)
+                         .where(I.project_id == str(project_id), I.model_key == str(model_key or ""),
+                                I.status == "used")
+                         .order_by(I.created_at.desc())).all()
+    for revision, body in rows:
+        if revision is None or int(revision) in out:
+            continue
+        try:
+            folder = ((json.loads(body or "{}").get("request") or {}).get("out_dir"))
+        except ValueError:
+            folder = None
+        if folder:
+            out[int(revision)] = str(folder)
+    return out

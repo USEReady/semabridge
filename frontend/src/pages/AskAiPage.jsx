@@ -3,13 +3,18 @@ import { useSearchParams } from 'react-router-dom';
 import { ArrowUp, Sparkles } from 'lucide-react';
 import AnswerCard from '../components/ask/AnswerCard';
 import AskRail from '../components/ask/AskRail';
+import GenieAnswerCard from '../components/ask/GenieAnswerCard';
 import {
+  askPlatform,
   askQuestion,
   certifyAnswer,
   ENGINES,
+  fetchAskCapabilities,
   fetchDynamicSuggestedQuestions,
   fetchProjects,
   fetchVerifiedQueries,
+  followUpPlatform,
+  waitForAnswer,
 } from '../components/ask/askApi';
 import { BTN_PRIMARY } from '../components/ask/askStyles';
 
@@ -20,6 +25,11 @@ import { BTN_PRIMARY } from '../components/ask/askStyles';
  * (/api/ai/nl-query) and runs it (/api/ai/execute-query); the matched
  * metrics, applied policies and SQL sit behind "How this was answered".
  * /ask?q=… prefills the question and asks it once.
+ *
+ * Databricks projects (a registered Ask AI platform, /api/ai/ask/capabilities)
+ * ask Genie instead: Genie only, answers polled until ready, follow-ups continue
+ * the conversation, and no Run / Certify / offline draft. Every other project
+ * keeps the flow above unchanged.
  */
 
 const THREAD_KEY = 'semabridge.ask.thread';
@@ -73,15 +83,22 @@ export default function AskAiPage() {
   // Entries that were mid-flight when the page was left come back as errors.
   const [thread, setThread] = useState(() =>
     readStore(window.sessionStorage, THREAD_KEY, []).map((e) =>
-      e.status === 'loading' ? { ...e, status: 'error', errorStage: 'run', error: 'Interrupted before it finished.' } : e,
+      e.status === 'loading' || e.status === 'pending'
+        ? { ...e, status: 'error', errorStage: 'run', error: 'Interrupted before it finished.' }
+        : e,
     ),
   );
+  // Registered Ask AI platform of the selected project (Databricks: Genie); null = today's behaviour.
+  const [capsState, setCapsState] = useState({ project: null, caps: null });
+  const askCaps = capsState.project === projectId ? capsState.caps : null;
+  const genie = Boolean(askCaps?.registered);
+  const pollers = useRef(new Map());
   const [certified, setCertified] = useState(() => readStore(window.sessionStorage, CERTIFIED_KEY, []));
 
   const threadEndRef = useRef(null);
   const autoAskedRef = useRef('');
   const narrow = useNarrow();
-  const busy = thread.some((e) => e.status === 'loading');
+  const busy = thread.some((e) => e.status === 'loading' || e.status === 'pending');
 
   useEffect(() => writeStore(window.sessionStorage, THREAD_KEY, thread), [thread]);
   useEffect(() => writeStore(window.sessionStorage, CERTIFIED_KEY, certified), [certified]);
@@ -124,6 +141,20 @@ export default function AskAiPage() {
   }, [projectId]);
 
   useEffect(() => {
+    let alive = true;
+    fetchAskCapabilities(projectId).then((caps) => alive && setCapsState({ project: projectId, caps }));
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
+  // Stop polling when the page is left.
+  useEffect(() => {
+    const running = pollers.current;
+    return () => running.forEach((c) => c.abort());
+  }, []);
+
+  useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [thread.length, thread[thread.length - 1]?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -152,16 +183,60 @@ export default function AskAiPage() {
     }
   }, []);
 
+  // --- Genie (registered platform) ------------------------------------------------------------
+  const runGenie = useCallback(async (id, project, start) => {
+    const ctrl = new AbortController();
+    pollers.current.set(id, ctrl);
+    try {
+      const first = await start();
+      patch(id, { status: first.status, answer: first, token: first.token || null, error: null });
+      if (first.status === 'pending') {
+        const done = await waitForAnswer({
+          projectId: project,
+          answer: first,
+          signal: ctrl.signal,
+          onUpdate: (a) => patch(id, { status: a.status, answer: a, token: a.token || null }),
+        });
+        patch(id, { status: done.status, answer: done, token: done.token || null });
+      }
+    } catch (err) {
+      if (!ctrl.signal.aborted) patch(id, { status: 'error', error: err?.message || String(err) });
+    } finally {
+      pollers.current.delete(id);
+    }
+  }, []);
+
+  const askGenie = useCallback(
+    (question, project, modelKey = null, existingId = null) => {
+      const id = existingId || `q${nextId++}`;
+      if (existingId) patch(id, { status: 'loading', answer: null, error: null, token: null });
+      else setThread((t) => [...t, { id, kind: 'genie', question, projectId: project, status: 'loading' }]);
+      runGenie(id, project, () => askPlatform({ projectId: project, question, modelKey }));
+    },
+    [runGenie],
+  );
+
+  const followUpGenie = (entry, question) => {
+    const id = `q${nextId++}`;
+    patch(entry.id, { followedUp: true });
+    setThread((t) => [...t, { id, kind: 'genie', question, projectId: entry.projectId, status: 'loading', isFollowUp: true }]);
+    runGenie(id, entry.projectId, () => followUpPlatform({ projectId: entry.projectId, token: entry.token, question }));
+  };
+
   const ask = useCallback(
     (text) => {
       const question = String(text ?? '').trim();
       if (!question) return;
+      setDraft('');
+      if (genie) {
+        askGenie(question, projectId);
+        return;
+      }
       const id = `q${nextId++}`;
       setThread((t) => [...t, { id, question, target, projectId, status: 'loading' }]);
-      setDraft('');
       runEntry(id, question, target, projectId);
     },
-    [target, projectId, runEntry],
+    [target, projectId, runEntry, genie, askGenie],
   );
 
   // /ask?q=… → prefill and ask once, then drop q so a reload does not re-ask.
@@ -233,6 +308,11 @@ export default function AskAiPage() {
           </label>
         )}
         <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Run on</span>
+        {genie ? (
+          <span title="Databricks projects answer through Genie" style={{ padding: '5px 10px', borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-surface)', fontSize: 12, fontWeight: 600 }}>
+            Databricks Genie
+          </span>
+        ) : (
         <div className="ask-seg" role="radiogroup" aria-label="Run on" style={{ display: 'inline-flex', padding: 2, borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}>
           {ENGINES.map((e) => {
             const on = e.id === target;
@@ -260,6 +340,7 @@ export default function AskAiPage() {
             );
           })}
         </div>
+        )}
         {thread.length > 0 && (
           <button
             type="button"
@@ -323,13 +404,24 @@ export default function AskAiPage() {
                     >
                       {entry.question}
                     </div>
-                    <AnswerCard
-                      entry={entry}
-                      onCertify={() => certify(entry)}
-                      onRetry={() => retry(entry, false)}
-                      onOfflineDraft={() => retry(entry, true)}
-                      onPickView={(view) => retry(entry, false, view)}
-                    />
+                    {entry.kind === 'genie' ? (
+                      <GenieAnswerCard
+                        entry={entry}
+                        busy={busy}
+                        canFollowUp={Boolean(askCaps?.capabilities?.follow_ups && entry.token && !entry.followedUp)}
+                        onFollowUp={(q) => followUpGenie(entry, q)}
+                        onPickModel={(modelKey) => askGenie(entry.question, entry.projectId, modelKey, entry.id)}
+                        onRetry={entry.isFollowUp ? null : () => askGenie(entry.question, entry.projectId, null, entry.id)}
+                      />
+                    ) : (
+                      <AnswerCard
+                        entry={entry}
+                        onCertify={() => certify(entry)}
+                        onRetry={() => retry(entry, false)}
+                        onOfflineDraft={() => retry(entry, true)}
+                        onPickView={(view) => retry(entry, false, view)}
+                      />
+                    )}
                   </React.Fragment>
                 ))
               )}

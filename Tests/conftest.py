@@ -95,6 +95,36 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # Database environment — force in-memory SQLite for all tests
 # -----------------------------------------------------------------------------
 
+_TEST_DB_DEFAULT = "sqlite:///file::memory:?cache=shared&uri=true"
+_ORIGINAL_DB_ENV: dict = {}
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Set the test database BEFORE test modules are imported.
+
+    Some test modules import the whole app at load time (``semabridge.api.main``),
+    which builds a repository and resolves the database during collection --
+    before the session fixture below runs. Without this they fail with
+    DatabaseNotConfiguredError whenever the shell has no SEMABRIDGE_DATABASE_URL
+    (``.env`` is deliberately not loaded). Same URL as the fixture (``--db-url``
+    or in-memory SQLite); the original values are restored at the end."""
+    import os
+
+    for key in ("SEMABRIDGE_DATABASE_URL", "SEMABRIDGE_DB_BACKEND"):
+        _ORIGINAL_DB_ENV[key] = os.environ.get(key)
+    os.environ["SEMABRIDGE_DATABASE_URL"] = config.getoption("--db-url", default=None) or _TEST_DB_DEFAULT
+    os.environ["SEMABRIDGE_DB_BACKEND"] = "orm"
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    import os
+
+    for key, value in _ORIGINAL_DB_ENV.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
 @pytest.fixture(autouse=True, scope="session")
 def _set_test_database_env(request: pytest.FixtureRequest):
     """Override SEMABRIDGE_DATABASE_URL to in-memory SQLite for the test session.
@@ -105,7 +135,7 @@ def _set_test_database_env(request: pytest.FixtureRequest):
     import os
 
     cli_url: str | None = request.config.getoption("--db-url", default=None)
-    test_url = cli_url or "sqlite:///file::memory:?cache=shared&uri=true"
+    test_url = cli_url or _TEST_DB_DEFAULT
 
     _old_url = os.environ.get("SEMABRIDGE_DATABASE_URL")
     _old_backend = os.environ.get("SEMABRIDGE_DB_BACKEND")
