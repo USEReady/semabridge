@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
+import uuid
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
@@ -587,8 +591,8 @@ def get_metric_comparison_readiness(
             or (latest_dep.get("schema") if latest_dep else None)
             or "default"
         )
-        raw_view = view or (latest_dep.get("metric_view") if latest_dep else None) or (latest_dep.get("view") if latest_dep else None) or target_view_resolved or "metric_view"
-        if raw_view and "." in raw_view:
+        raw_view = view_clean or (latest_dep.get("metric_view") if latest_dep else None) or (latest_dep.get("view") if latest_dep else None) or target_view_resolved or "metric_view"
+        if isinstance(raw_view, str) and "." in raw_view:
             parts = [p.strip().strip("`") for p in raw_view.split(".") if p.strip()]
             if len(parts) == 3:
                 catalog, schema, metric_view = parts
@@ -897,19 +901,20 @@ async def run_metric_comparison_endpoint(
         tgt_info = readiness.get("target", {})
         src_info = readiness.get("source", {})
 
-        # Determine model's native target platform from project configuration or deployments
-        raw_model_plat = str(meta.get("target_type") or meta.get("target_platform") or meta.get("platform") or "").strip().upper()
-        if not raw_model_plat:
-            try:
-                from semabridge.repository.model_repository import ModelRepository
-                repo = ModelRepository()
-                deps = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
-                if deps:
-                    raw_model_plat = str(deps[0].get("platform") or "").strip().upper()
-            except Exception:
-                pass
+        # Determine model's native target platform from deployment readiness or project configuration
+        target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+        plat_cands = [
+            str(tgt_info.get("platform") or "").strip().upper(),
+            str(meta.get("target_type") or "").strip().upper(),
+            str(meta.get("target_platform") or "").strip().upper(),
+        ]
+        if isinstance(target_dict, dict):
+            plat_cands.append(str(target_dict.get("platform") or target_dict.get("type") or "").strip().upper())
 
-        model_platform = "DATABRICKS" if "DATABRICKS" in raw_model_plat else ("SNOWFLAKE" if "SNOWFLAKE" in raw_model_plat else raw_model_plat)
+        if req_platform in plat_cands or (req_platform == "DATABRICKS" and any("DATABRICKS" in p for p in plat_cands)):
+            model_platform = req_platform
+        else:
+            model_platform = next((p for p in plat_cands if p in ("SNOWFLAKE", "DATABRICKS")), req_platform)
 
         # Enforce warehouse compatibility: never allow Snowflake model through Databricks adapter or vice versa
         if model_platform and req_platform and model_platform != req_platform:
@@ -951,8 +956,8 @@ async def run_metric_comparison_endpoint(
             # Persist deployment-gated run in history table with accurate statuses
             try:
                 from datetime import datetime, timezone
-                from semabridge.repository.orm.session_factory import get_session
-                with get_session() as s:
+                from semabridge.repository.orm.session_factory import db_manager
+                with db_manager.get_session() as s:
                     gate_run = MetricComparisonRunRow(
                         id=str(uuid.uuid4()),
                         project_id=req.project_id,
