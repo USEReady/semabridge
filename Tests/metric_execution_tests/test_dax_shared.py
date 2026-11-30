@@ -27,8 +27,8 @@ def test_build_dax_query_sliced():
     q = build_dax_query("CLE", filters)
     assert 'EVALUATE CALCULATETABLE(' in q
     assert 'ROW("Value", [CLE])' in q
-    assert '[Accounts.Account] = "Corporate"' in q
-    assert '[Date.Year] = 2024' in q
+    assert "'Accounts'[Account] = \"Corporate\"" in q
+    assert "'Date'[Year] = 2024" in q
 
 
 def test_normalize_dax_columns():
@@ -37,19 +37,25 @@ def test_normalize_dax_columns():
     assert norm == ["Value", "Metric", "ColA"]
 
 
-def test_build_dax_query_with_dax_expression_and_concept_table():
+def test_build_dax_query_invokes_deployed_measure_never_defines():
+    # Never emits DEFINE MEASURE even if dax_expression is passed
     q = build_dax_query("COUNT_OF_BU", dax_expression="COUNTA('BU'[BU])", concept_table="BU")
-    assert "DEFINE" in q
-    assert "MEASURE 'BU'[COUNT_OF_BU] = COUNTA('BU'[BU])" in q
-    assert 'EVALUATE ROW("Value", [COUNT_OF_BU])' in q
+    assert "DEFINE" not in q
+    assert "MEASURE" not in q
+    assert q == 'EVALUATE ROW("Value", [COUNT_OF_BU])'
 
-    # Sliced with dax_expression
+    # Sliced never defines local measure
     filters = {"BU.REGION": "APAC"}
     q_sliced = build_dax_query("COUNT_OF_BU", slice_filters=filters, dax_expression="COUNTA('BU'[BU])", concept_table="BU")
-    assert "DEFINE" in q_sliced
-    assert "MEASURE 'BU'[COUNT_OF_BU] = COUNTA('BU'[BU])" in q_sliced
+    assert "DEFINE" not in q_sliced
+    assert "MEASURE" not in q_sliced
     assert 'EVALUATE CALCULATETABLE(' in q_sliced
-    assert '[BU.REGION] = "APAC"' in q_sliced
+    assert 'ROW("Value", [COUNT_OF_BU])' in q_sliced
+    assert "'BU'[REGION] = \"APAC\"" in q_sliced
+
+    # Dimensions generate SUMMARIZECOLUMNS
+    q_dim = build_dax_query("COUNT_OF_BU", dimensions=["BU.REGION"])
+    assert q_dim == 'EVALUATE SUMMARIZECOLUMNS(\'BU\'[REGION], "Value", [COUNT_OF_BU])'
 
 
 def test_extract_single_value():

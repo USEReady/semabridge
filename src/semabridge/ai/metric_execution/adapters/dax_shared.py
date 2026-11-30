@@ -32,74 +32,80 @@ def clean_measure_name(measure_name: str) -> str:
 def build_dax_query(
     measure_name: str,
     slice_filters: Optional[Dict[str, Any]] = None,
+    dimensions: Optional[List[str]] = None,
     dax_expression: Optional[str] = None,
     concept_table: Optional[str] = None,
 ) -> str:
-    """Build a DAX query to evaluate a single metric or sliced metric.
+    """Build a DAX query to evaluate a single metric or sliced metric against the deployed model.
     
-    Generates:
-        EVALUATE ROW("Value", [MeasureName])
-    or with DEFINE MEASURE when dax_expression is provided to resolve measure context:
-        DEFINE MEASURE 'Table'[MeasureName] = <dax_expression>
-        EVALUATE ROW("Value", [MeasureName])
-    or with filter slices:
-        EVALUATE CALCULATETABLE(
-            ROW("Value", [MeasureName]),
-            'Table'[Column] = "Value"
-        )
+    Invokes the deployed measure by name without local redefinition:
+        no dimensions:   EVALUATE ROW("<metric>", [<metric>])
+        with dimensions: EVALUATE SUMMARIZECOLUMNS('<table>'[<col>], "<metric>", [<metric>])
+        with filters:    EVALUATE CALCULATETABLE(ROW("<metric>", [<metric>]), 'Table'[Column] = "Value")
     """
-    clean_name = normalize_measure_name(measure_name)
-    if not clean_name:
+    clean_target = normalize_measure_name(measure_name)
+    if not clean_target:
         raise ValueError("measure_name cannot be empty")
+    inner_name = clean_measure_name(measure_name)
 
-    def_prefix = ""
-    eval_target = clean_name
-
-    # If dax_expression is provided, define the measure explicitly to resolve context
-    if dax_expression and dax_expression.strip():
-        expr = dax_expression.strip()
-        tbl_name = None
-        if concept_table and str(concept_table).strip():
-            tbl_name = str(concept_table).strip().strip("'")
-        else:
-            m_tbl = re.search(r"['\"]?([A-Za-z0-9_ ]+)['\"]?\[", expr)
-            if m_tbl:
-                tbl_name = m_tbl.group(1).strip()
-
-        inner_name = clean_measure_name(measure_name)
-        if tbl_name:
-            qualified_measure = f"'{tbl_name}'[{inner_name}]"
-            def_prefix = f"DEFINE\n    MEASURE {qualified_measure} = {expr}\n"
-            eval_target = f"[{inner_name}]"
-        else:
-            eval_target = expr
-
-    if not slice_filters:
-        return f'{def_prefix}EVALUATE ROW("Value", {eval_target})'
+    dim_cols: List[str] = []
+    if dimensions:
+        for d in dimensions:
+            clean_dim = str(d).strip()
+            if not clean_dim:
+                continue
+            if "." in clean_dim and not clean_dim.startswith("'"):
+                tbl, col = clean_dim.split(".", 1)
+                tbl_clean = tbl.strip().strip("'\"")
+                col_clean = col.strip().strip("[]\"'")
+                dim_cols.append(f"'{tbl_clean}'[{col_clean}]")
+            elif "[" in clean_dim and clean_dim.endswith("]"):
+                tbl, col = clean_dim[:-1].split("[", 1)
+                tbl_clean = tbl.strip().strip("'\"")
+                col_clean = col.strip()
+                dim_cols.append(f"'{tbl_clean}'[{col_clean}]")
+            else:
+                dim_cols.append(f"[{clean_dim}]")
 
     filter_conditions: List[str] = []
-    for col, val in slice_filters.items():
-        col_expr = col.strip()
-        if not (col_expr.startswith("[") or "'" in col_expr):
-            col_expr = f"[{col_expr}]"
-        
-        if val is None:
-            filter_conditions.append(f"ISBLANK({col_expr})")
-        elif isinstance(val, (int, float)):
-            filter_conditions.append(f"{col_expr} = {val}")
-        elif isinstance(val, bool):
-            filter_conditions.append(f"{col_expr} = {str(val).upper()}")
-        else:
-            escaped_val = str(val).replace('"', '""')
-            filter_conditions.append(f'{col_expr} = "{escaped_val}"')
+    if slice_filters:
+        for col, val in slice_filters.items():
+            col_expr = col.strip()
+            if "." in col_expr and not col_expr.startswith("'"):
+                tbl, c_name = col_expr.split(".", 1)
+                tbl_clean = tbl.strip().strip("'\"")
+                c_clean = c_name.strip().strip("[]\"'")
+                col_expr = f"'{tbl_clean}'[{c_clean}]"
+            elif not (col_expr.startswith("[") or "'" in col_expr):
+                col_expr = f"[{col_expr}]"
+            
+            if val is None:
+                filter_conditions.append(f"ISBLANK({col_expr})")
+            elif isinstance(val, (int, float)):
+                filter_conditions.append(f"{col_expr} = {val}")
+            elif isinstance(val, bool):
+                filter_conditions.append(f"{col_expr} = {str(val).upper()}")
+            else:
+                escaped_val = str(val).replace('"', '""')
+                filter_conditions.append(f'{col_expr} = "{escaped_val}"')
 
-    filters_clause = ", ".join(filter_conditions)
-    return (
-        f'{def_prefix}EVALUATE CALCULATETABLE(\n'
-        f'    ROW("Value", {eval_target}),\n'
-        f'    {filters_clause}\n'
-        f')'
-    )
+    if dim_cols:
+        dim_part = ", ".join(dim_cols)
+        if filter_conditions:
+            filter_part = ", ".join(filter_conditions)
+            return f'EVALUATE SUMMARIZECOLUMNS({dim_part}, {filter_part}, "Value", {clean_target})'
+        return f'EVALUATE SUMMARIZECOLUMNS({dim_part}, "Value", {clean_target})'
+
+    if filter_conditions:
+        filters_clause = ", ".join(filter_conditions)
+        return (
+            f'EVALUATE CALCULATETABLE(\n'
+            f'    ROW("Value", {clean_target}),\n'
+            f'    {filters_clause}\n'
+            f')'
+        )
+
+    return f'EVALUATE ROW("Value", {clean_target})'
 
 
 def normalize_dax_columns(raw_columns: List[str]) -> List[str]:

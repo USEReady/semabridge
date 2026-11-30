@@ -340,8 +340,6 @@ class MetricComparisonService:
                 metric_name=metric_name,
                 slice_filters=slice_filters,
                 timeout_seconds=timeout_seconds,
-                dax_expression=dax_expr,
-                concept_table=concept_table,
             )
 
         def run_target():
