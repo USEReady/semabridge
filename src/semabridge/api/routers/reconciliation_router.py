@@ -1607,6 +1607,8 @@ class GoldenDatasetReconcileRequest(BaseModel):
     metric_column: Optional[str] = None
     tolerance_pct: float = 0.01
     null_policy: str = "STRICT_NULL"
+    filename: Optional[str] = None
+    upload_timestamp: Optional[str] = None
 
 
 @router.post("/golden-dataset/reconcile", response_model=Dict[str, Any])
@@ -1661,6 +1663,8 @@ def reconcile_golden_dataset_endpoint(
         tolerance_pct=req.tolerance_pct,
         null_policy=req.null_policy,
         owner_id=user_id,
+        filename=req.filename,
+        upload_timestamp=req.upload_timestamp,
     )
     return res
 

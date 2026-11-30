@@ -172,6 +172,7 @@ class QueryComparisonRow(BaseModel):
     absolute_delta: float
     percentage_delta: float
     is_match: bool
+    status: Optional[str] = None
 
 
 class VerificationResult(BaseModel):
@@ -318,6 +319,7 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
         dax_query: str = "",
         sql_query: str = "",
         custom_tolerance: Optional[VerificationTolerance] = None,
+        null_policy: Optional[str] = "STRICT_NULL",
     ) -> VerificationResult:
         """Mathematically compare row-by-row results between DAX and SQL."""
         tol = custom_tolerance or self.tolerance
@@ -507,20 +509,30 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             d_val = dax_map.get(k)
             s_val = sql_map.get(k)
 
+            # Apply null handling policy
+            if null_policy in ("NULL_AS_ZERO", "NULL=0", "COALESCE_ZERO"):
+                if in_dax and d_val is None:
+                    d_val = 0.0
+                if in_sql and s_val is None:
+                    s_val = 0.0
+
             if not in_dax or not in_sql:
                 # Row present on only one side is a mismatch even if its metric value is NULL
                 is_match = False
                 abs_delta = abs((d_val or 0.0) - (s_val or 0.0))
                 pct_delta = 100.0
+                row_status = "EXTRA_IN_SOURCE" if (in_dax and not in_sql) else "EXTRA_IN_TARGET"
             elif d_val is None and s_val is None:
                 # Genuine blank/NULL on both sides for the same present dimension key
                 is_match = True
                 abs_delta = 0.0
                 pct_delta = 0.0
+                row_status = "MATCH"
             elif d_val is None or s_val is None:
                 is_match = False
                 abs_delta = abs((d_val or 0.0) - (s_val or 0.0))
                 pct_delta = 100.0
+                row_status = "MISMATCH"
             else:
                 abs_delta = abs(d_val - s_val)
                 denom = max(abs(d_val), abs(s_val), 1e-9)
@@ -528,6 +540,7 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 is_match = (abs_delta <= tol.absolute_tolerance) or (
                     (pct_delta / 100.0) <= tol.relative_tolerance
                 )
+                row_status = "MATCH" if is_match else "MISMATCH"
 
             max_abs_delta = max(max_abs_delta, abs_delta)
             max_pct_delta = max(max_pct_delta, pct_delta)
@@ -539,6 +552,7 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 absolute_delta=round(abs_delta, 6),
                 percentage_delta=round(pct_delta, 4),
                 is_match=is_match,
+                status=row_status,
             )
 
             if len(all_comparison_rows) < 100:

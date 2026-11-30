@@ -113,6 +113,13 @@ export default function AccessPolicyTab({
       return;
     }
 
+    const isSourceReady = Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active);
+    const isMock = Boolean(readiness?.mock_mode);
+    if (readiness && !isMock && !isSourceReady) {
+      setError('Deployment Gate: Source model is extracted only; live access policy verification requires a connected Fabric endpoint.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -302,8 +309,15 @@ ALTER TABLE ${db}.${sch}.${tbl}
           <button
             type="button"
             onClick={handleVerifyPolicy}
-            disabled={loading}
-            style={BTN_PRIMARY}
+            disabled={loading || (readiness && !Boolean(readiness?.mock_mode) && !Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active))}
+            title={readiness && !Boolean(readiness?.mock_mode) && !Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active)
+              ? "Deployment Gate: Source model is extracted only; live access policy verification requires a connected Fabric endpoint."
+              : "Translate & Verify RLS Parity"}
+            style={{
+              ...BTN_PRIMARY,
+              opacity: loading || (readiness && !Boolean(readiness?.mock_mode) && !Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active)) ? 0.6 : 1,
+              cursor: (readiness && !Boolean(readiness?.mock_mode) && !Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active)) ? 'not-allowed' : 'pointer',
+            }}
           >
             {loading ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
             {loading ? 'Compiling & Verifying…' : 'Translate & Verify RLS Parity'}
@@ -598,49 +612,55 @@ ALTER TABLE ${db}.${sch}.${tbl}
                 <div style={{
                   padding: '8px 12px',
                   borderRadius: 6,
-                  background: 'rgba(16, 185, 129, 0.08)',
-                  border: '1px solid rgba(16, 185, 129, 0.25)',
+                  background: result ? 'rgba(16, 185, 129, 0.08)' : 'var(--bg-surface-raised)',
+                  border: `1px solid ${result ? 'rgba(16, 185, 129, 0.25)' : 'var(--border-main)'}`,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
-                  <CheckCircle2 size={14} style={{ color: '#10b981' }} />
+                  {result ? <CheckCircle2 size={14} style={{ color: '#10b981' }} /> : <MinusCircle size={14} style={{ color: 'var(--text-tertiary)' }} />}
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>Predicate Mapping</div>
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>DAX expression mapped to SQL</div>
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>{result ? 'DAX expression mapped to SQL' : 'NOT CHECKED'}</div>
                   </div>
                 </div>
 
                 <div style={{
                   padding: '8px 12px',
                   borderRadius: 6,
-                  background: 'rgba(16, 185, 129, 0.08)',
-                  border: '1px solid rgba(16, 185, 129, 0.25)',
+                  background: result ? 'rgba(16, 185, 129, 0.08)' : 'var(--bg-surface-raised)',
+                  border: `1px solid ${result ? 'rgba(16, 185, 129, 0.25)' : 'var(--border-main)'}`,
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
-                  <CheckCircle2 size={14} style={{ color: '#10b981' }} />
+                  {result ? <CheckCircle2 size={14} style={{ color: '#10b981' }} /> : <MinusCircle size={14} style={{ color: 'var(--text-tertiary)' }} />}
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>Identity Context</div>
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>CURRENT_USER() bound</div>
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>{result ? 'CURRENT_USER() bound' : 'NOT CHECKED'}</div>
                   </div>
                 </div>
 
                 <div style={{
                   padding: '8px 12px',
                   borderRadius: 6,
-                  background: comparison.equivalent
-                    ? 'rgba(16, 185, 129, 0.08)'
-                    : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)'),
-                  border: comparison.equivalent
-                    ? '1px solid rgba(16, 185, 129, 0.25)'
-                    : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)'),
+                  background: !result
+                    ? 'var(--bg-surface-raised)'
+                    : (comparison.equivalent
+                      ? 'rgba(16, 185, 129, 0.08)'
+                      : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)')),
+                  border: !result
+                    ? '1px solid var(--border-main)'
+                    : (comparison.equivalent
+                      ? '1px solid rgba(16, 185, 129, 0.25)'
+                      : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)')),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
-                  {comparison.equivalent ? (
+                  {!result ? (
+                    <MinusCircle size={14} style={{ color: 'var(--text-tertiary)' }} />
+                  ) : comparison.equivalent ? (
                     <CheckCircle2 size={14} style={{ color: '#10b981' }} />
                   ) : currentStatus === 'ACTION_REQUIRED' ? (
                     <AlertTriangle size={14} style={{ color: '#f59e0b' }} />
@@ -650,7 +670,7 @@ ALTER TABLE ${db}.${sch}.${tbl}
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>Policy Comparison</div>
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-                      {comparison.match_verdict || (comparison.equivalent ? 'EQUIVALENT' : (currentStatus === 'ACTION_REQUIRED' ? 'PENDING DEPLOYMENT' : 'NOT CHECKED'))}
+                      {!result ? 'NOT CHECKED' : (comparison.match_verdict || (comparison.equivalent ? 'EQUIVALENT' : (currentStatus === 'ACTION_REQUIRED' ? 'PENDING DEPLOYMENT' : 'NOT EQUIVALENT')))}
                     </div>
                   </div>
                 </div>
@@ -658,21 +678,29 @@ ALTER TABLE ${db}.${sch}.${tbl}
                 <div style={{
                   padding: '8px 12px',
                   borderRadius: 6,
-                  background: effectiveAccess.match
-                    ? 'rgba(16, 185, 129, 0.08)'
-                    : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)'),
-                  border: effectiveAccess.match
-                    ? '1px solid rgba(16, 185, 129, 0.25)'
-                    : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)'),
+                  background: !result
+                    ? 'var(--bg-surface-raised)'
+                    : (effectiveAccess.match
+                      ? 'rgba(16, 185, 129, 0.08)'
+                      : (currentStatus === 'ACTION_REQUIRED' ? 'rgba(245, 158, 11, 0.08)' : 'rgba(239, 68, 68, 0.08)')),
+                  border: !result
+                    ? '1px solid var(--border-main)'
+                    : (effectiveAccess.match
+                      ? '1px solid rgba(16, 185, 129, 0.25)'
+                      : (currentStatus === 'ACTION_REQUIRED' ? '1px solid rgba(245, 158, 11, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)')),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}>
-                  <UserCheck size={14} style={{ color: effectiveAccess.match ? '#10b981' : (currentStatus === 'ACTION_REQUIRED' ? '#f59e0b' : '#ef4444') }} />
+                  {!result ? (
+                    <MinusCircle size={14} style={{ color: 'var(--text-tertiary)' }} />
+                  ) : (
+                    <UserCheck size={14} style={{ color: effectiveAccess.match ? '#10b981' : (currentStatus === 'ACTION_REQUIRED' ? '#f59e0b' : '#ef4444') }} />
+                  )}
                   <div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>Effective Access</div>
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-                      {effectiveAccess.status || (effectiveAccess.match ? 'MATCHED' : (currentStatus === 'ACTION_REQUIRED' ? 'NOT DEPLOYED' : 'NOT CHECKED'))}
+                      {!result ? 'NOT CHECKED' : (effectiveAccess.status || (effectiveAccess.match ? 'MATCHED' : (currentStatus === 'ACTION_REQUIRED' ? 'NOT DEPLOYED' : 'FAILED')))}
                     </div>
                   </div>
                 </div>
@@ -709,12 +737,21 @@ ALTER TABLE ${db}.${sch}.${tbl}
               {/* Compiled DDL Code block */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
-                    Generated Warehouse DDL ({targetPlatform})
+                  <div style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    color: result ? 'var(--text-tertiary)' : '#f59e0b',
+                    textTransform: 'uppercase',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}>
+                    {!result && <AlertTriangle size={13} style={{ color: '#f59e0b' }} />}
+                    {result ? `Verified Warehouse DDL (${targetPlatform})` : `Generated DDL Preview (unverified)`}
                   </div>
                   {!result && (
                     <span style={{ fontSize: 10, color: 'var(--text-tertiary)', fontStyle: 'italic' }}>
-                      (Live preview based on current configuration)
+                      (Policy that WOULD be applied • Access unverified)
                     </span>
                   )}
                 </div>
@@ -722,7 +759,7 @@ ALTER TABLE ${db}.${sch}.${tbl}
                   background: 'var(--bg-app)',
                   padding: '12px 14px',
                   borderRadius: 6,
-                  border: '1px solid var(--border-main)',
+                  border: `1px solid ${!result ? 'rgba(245, 158, 11, 0.25)' : 'var(--border-main)'}`,
                   fontFamily: 'Consolas, Monaco, monospace',
                   fontSize: 11.5,
                   lineHeight: 1.5,

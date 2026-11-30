@@ -107,9 +107,9 @@ export default function SliceParityTab({
 
   const parsePowerBiCsv = (csvText) => {
     const lines = csvText.trim().split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length < 2) return [];
+    if (lines.length < 2) throw new Error('File must contain at least a header row and one data row.');
     const delim = lines[0].includes('\t') ? '\t' : ',';
-    const splitLine = (line) => {
+    const splitLine = (line, lineIdx) => {
       const result = [];
       let cur = '';
       let inQuotes = false;
@@ -121,13 +121,19 @@ export default function SliceParityTab({
           cur = '';
         } else cur += c;
       }
+      if (inQuotes) {
+        throw new Error(`Line ${lineIdx}: Unclosed quote detected.`);
+      }
       result.push(cur.trim());
       return result;
     };
-    const headers = splitLine(lines[0]).map((h) => h.replace(/^["']|["']$/g, '').trim());
+    const headers = splitLine(lines[0], 1).map((h) => h.replace(/^["']|["']$/g, '').trim());
     const rows = [];
     for (let r = 1; r < lines.length; r++) {
-      const vals = splitLine(lines[r]);
+      const vals = splitLine(lines[r], r + 1);
+      if (vals.length !== headers.length) {
+        throw new Error(`Line ${r + 1}: expected ${headers.length} columns (${headers.join(', ')}), but found ${vals.length} columns.`);
+      }
       const obj = {};
       headers.forEach((h, idx) => {
         let val = vals[idx] !== undefined ? vals[idx].replace(/^["']|["']$/g, '').trim() : '';
@@ -141,25 +147,26 @@ export default function SliceParityTab({
 
   const handleDaxFileUpload = (file) => {
     if (!file) return;
+    setError(null);
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result || '').trim();
       if (!content) return;
       let rows = [];
-      if (file.name.toLowerCase().endsWith('.json')) {
-        try {
+      try {
+        if (file.name.toLowerCase().endsWith('.json')) {
           const parsed = JSON.parse(content);
           rows = Array.isArray(parsed) ? parsed : [parsed];
-        } catch {
-          return;
+        } else {
+          rows = parsePowerBiCsv(content);
         }
-      } else {
-        rows = parsePowerBiCsv(content);
-      }
-      if (rows.length > 0) {
-        setUploadedDaxRows(rows);
-        setUploadedDaxFile({ name: file.name, rowCount: rows.length });
-        handleRunSlicedParity(rows);
+        if (rows.length > 0) {
+          setUploadedDaxRows(rows);
+          setUploadedDaxFile({ name: file.name, rowCount: rows.length, timestamp: new Date().toLocaleTimeString() });
+          handleRunSlicedParity(rows);
+        }
+      } catch (err) {
+        setError(`Failed to parse file "${file.name}": ${err.message}`);
       }
     };
     reader.readAsText(file);
@@ -236,6 +243,7 @@ export default function SliceParityTab({
             : (s.matched !== undefined
               ? Boolean(s.matched)
               : (s.status === 'MATCH' || s.verdict === 'PASS' || absDiff <= (parseFloat(absTol) || 0.01)));
+          const status = s.status || (isMatched ? 'MATCH' : 'MISMATCH');
 
           return {
             slice: sliceKey,
@@ -244,6 +252,7 @@ export default function SliceParityTab({
             absDiff: absDiff,
             deltaPct: deltaPct,
             matched: isMatched,
+            status: status,
           };
         }));
       } else {
@@ -468,6 +477,42 @@ export default function SliceParityTab({
           </span>
         </div>
 
+        {uploadedDaxFile && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '8px 14px',
+            background: 'rgba(59, 130, 246, 0.08)',
+            borderBottom: '1px solid rgba(59, 130, 246, 0.25)',
+            fontSize: 11.5,
+            color: '#60a5fa',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Upload size={13} />
+              <span><strong>Source Mode:</strong> Offline Upload ({uploadedDaxFile.name} &bull; {uploadedDaxFile.rowCount} rows &bull; Uploaded {uploadedDaxFile.timestamp || 'Just now'})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setUploadedDaxFile(null);
+                setUploadedDaxRows([]);
+                setSliceRows([]);
+              }}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-tertiary)',
+                fontSize: 11,
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+            >
+              Clear upload
+            </button>
+          </div>
+        )}
+
         {sliceRows.length > 0 ? (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
@@ -498,16 +543,34 @@ export default function SliceParityTab({
                       {r.deltaPct}
                     </td>
                     <td style={{ padding: '8px 12px', textAlign: 'right' }}>
-                      <span style={{
-                        padding: '2px 8px',
-                        borderRadius: 4,
-                        fontSize: 10.5,
-                        fontWeight: 700,
-                        background: r.matched ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                        color: r.matched ? '#22c55e' : '#ef4444',
-                      }}>
-                        {r.matched ? 'PASS' : 'FAIL'}
-                      </span>
+                      {(() => {
+                        const status = r.status || (r.matched ? 'MATCH' : 'FAIL');
+                        let badgeBg = r.matched ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+                        let badgeColor = r.matched ? '#22c55e' : '#ef4444';
+                        let badgeLabel = r.matched ? 'PASS' : 'FAIL';
+                        if (status === 'EXTRA_IN_SOURCE') {
+                          badgeBg = 'rgba(245, 158, 11, 0.15)';
+                          badgeColor = '#f59e0b';
+                          badgeLabel = 'EXTRA IN SOURCE';
+                        } else if (status === 'EXTRA_IN_TARGET') {
+                          badgeBg = 'rgba(168, 85, 247, 0.15)';
+                          badgeColor = '#a855f7';
+                          badgeLabel = 'EXTRA IN TARGET';
+                        }
+                        return (
+                          <span style={{
+                            padding: '2px 8px',
+                            borderRadius: 4,
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            background: badgeBg,
+                            color: badgeColor,
+                            border: `1px solid ${badgeColor}33`,
+                          }}>
+                            {badgeLabel}
+                          </span>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}

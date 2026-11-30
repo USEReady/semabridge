@@ -81,11 +81,14 @@ export default function GoldenDatasetTab({
     }
   }, [availableDims, targetDimension]);
 
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [uploadTimestamp, setUploadTimestamp] = useState(null);
+
   // Parse CSV / TSV text
   const parseDelimitedText = (text) => {
     if (!text || !text.trim()) return { headers: [], rows: [] };
     const lines = text.trim().split(/\r?\n/).filter(l => l.trim());
-    if (lines.length < 2) return { headers: [], rows: [] };
+    if (lines.length < 2) throw new Error('Dataset must contain at least a header row and one data row.');
     const delim = lines[0].includes('\t') ? '\t' : ',';
 
     const parseLine = (line) => {
@@ -103,18 +106,35 @@ export default function GoldenDatasetTab({
           cur += c;
         }
       }
+      if (inQuotes) {
+        throw new Error('Unclosed quote detected in line.');
+      }
       res.push(cur.trim());
       return res;
     };
 
-    const hdrs = parseLine(lines[0]).map(h => h.replace(/^["']|["']$/g, '').trim());
+    let hdrs;
+    try {
+      hdrs = parseLine(lines[0]).map(h => h.replace(/^["']|["']$/g, '').trim());
+    } catch (e) {
+      throw new Error(`Parse error in header row (line 1): ${e.message}`);
+    }
+
     const rws = [];
     const seenKeys = new Set();
     let dupCount = 0;
     let nullCount = 0;
 
     for (let r = 1; r < lines.length; r++) {
-      const vals = parseLine(lines[r]);
+      let vals;
+      try {
+        vals = parseLine(lines[r]);
+      } catch (e) {
+        throw new Error(`Parse error at line ${r + 1}: ${e.message}`);
+      }
+      if (vals.length !== hdrs.length) {
+        throw new Error(`Parse error at line ${r + 1}: expected ${hdrs.length} columns (${hdrs.join(', ')}), but found ${vals.length} columns.`);
+      }
       const obj = {};
       hdrs.forEach((h, idx) => {
         let val = vals[idx] !== undefined ? vals[idx].replace(/^["']|["']$/g, '').trim() : '';
@@ -145,17 +165,26 @@ export default function GoldenDatasetTab({
 
   const handleFileUpload = (file) => {
     if (!file) return;
+    setError(null);
+    setUploadedFileName(file.name);
+    setUploadTimestamp(new Date().toISOString());
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result || '');
       setRawText(content);
-      const parsed = parseDelimitedText(content);
-      setHeaders(parsed.headers);
-      setParsedRows(parsed.rows);
-      setValidationReport(parsed.stats);
-      if (parsed.headers.length >= 2) {
-        setSliceCol(parsed.headers[0]);
-        setMetricCol(parsed.headers[1]);
+      try {
+        const parsed = parseDelimitedText(content);
+        setHeaders(parsed.headers);
+        setParsedRows(parsed.rows);
+        setValidationReport(parsed.stats);
+        if (parsed.headers.length >= 2) {
+          setSliceCol(parsed.headers[0]);
+          setMetricCol(parsed.headers[1]);
+        }
+      } catch (err) {
+        setError(err.message || 'Failed to parse file.');
+        setParsedRows([]);
+        setHeaders([]);
       }
     };
     reader.readAsText(file);
@@ -163,13 +192,27 @@ export default function GoldenDatasetTab({
 
   const handlePasteChange = (text) => {
     setRawText(text);
-    const parsed = parseDelimitedText(text);
-    setHeaders(parsed.headers);
-    setParsedRows(parsed.rows);
-    setValidationReport(parsed.stats);
-    if (parsed.headers.length >= 2) {
-      setSliceCol(parsed.headers[0]);
-      setMetricCol(parsed.headers[1]);
+    setError(null);
+    if (!text.trim()) {
+      setParsedRows([]);
+      setHeaders([]);
+      return;
+    }
+    setUploadedFileName('pasted_data.tsv');
+    setUploadTimestamp(new Date().toISOString());
+    try {
+      const parsed = parseDelimitedText(text);
+      setHeaders(parsed.headers);
+      setParsedRows(parsed.rows);
+      setValidationReport(parsed.stats);
+      if (parsed.headers.length >= 2) {
+        setSliceCol(parsed.headers[0]);
+        setMetricCol(parsed.headers[1]);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to parse pasted data.');
+      setParsedRows([]);
+      setHeaders([]);
     }
   };
 
@@ -207,6 +250,8 @@ export default function GoldenDatasetTab({
           target_platform: targetPlatform || 'SNOWFLAKE',
           tolerance_pct: !isNaN(parseFloat(tolerancePct)) ? parseFloat(tolerancePct) : 0.01,
           null_policy: nullPolicy,
+          filename: uploadedFileName || (ingestMode === 'paste' ? 'pasted_data.tsv' : 'uploaded_dataset.csv'),
+          upload_timestamp: uploadTimestamp || new Date().toISOString(),
         }),
       });
 
@@ -545,6 +590,25 @@ export default function GoldenDatasetTab({
             </button>
           </div>
 
+          {/* Audit Badge for Upload Source */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '8px 12px',
+            borderRadius: 6,
+            background: 'rgba(59, 130, 246, 0.08)',
+            border: '1px solid rgba(59, 130, 246, 0.25)',
+            fontSize: 11.5,
+            color: '#60a5fa',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Upload size={13} />
+              <span><strong>Source Mode:</strong> Offline Upload ({discrepancies.upload_filename || uploadedFileName || 'dataset.csv'} &bull; Uploaded {discrepancies.upload_timestamp ? new Date(discrepancies.upload_timestamp).toLocaleTimeString() : 'Just now'})</span>
+            </div>
+            <span style={{ color: 'var(--text-tertiary)', fontSize: 11 }}>Reconciled via bi_truth_comparison engine</span>
+          </div>
+
           {discrepancies.reason && (
             <div style={{
               padding: '10px 14px',
@@ -617,6 +681,23 @@ export default function GoldenDatasetTab({
                 <tbody>
                   {discrepancies.comparison_rows.slice(0, 100).map((cr, idx) => {
                     const isMatch = cr.is_match !== undefined ? cr.is_match : (cr.status === 'MATCH' || cr.matched || Number(cr.absolute_delta || 0) <= 0.01);
+                    const status = cr.status || (isMatch ? 'PASS' : 'FAIL');
+                    let badgeBg = 'rgba(16, 185, 129, 0.15)';
+                    let badgeColor = '#10b981';
+                    let label = 'PASS';
+                    if (status === 'EXTRA_IN_SOURCE') {
+                      badgeBg = 'rgba(245, 158, 11, 0.15)';
+                      badgeColor = '#f59e0b';
+                      label = 'EXTRA IN SOURCE';
+                    } else if (status === 'EXTRA_IN_TARGET') {
+                      badgeBg = 'rgba(168, 85, 247, 0.15)';
+                      badgeColor = '#a855f7';
+                      label = 'EXTRA IN TARGET';
+                    } else if (!isMatch || status === 'MISMATCH' || status === 'FAIL') {
+                      badgeBg = 'rgba(239, 68, 68, 0.15)';
+                      badgeColor = '#ef4444';
+                      label = 'FAIL';
+                    }
                     return (
                       <tr key={idx} style={{ borderBottom: '1px solid var(--border-main)' }}>
                         <td style={{ padding: '6px 10px', fontWeight: 600, color: 'var(--text-primary)' }}>{cr.dimension_key || cr.slice || cr.key || '–'}</td>
@@ -628,14 +709,15 @@ export default function GoldenDatasetTab({
                         </td>
                         <td style={{ padding: '6px 10px', textAlign: 'right' }}>
                           <span style={{
-                            padding: '1px 6px',
-                            borderRadius: 3,
+                            padding: '2px 8px',
+                            borderRadius: 4,
                             fontSize: 10,
                             fontWeight: 700,
-                            background: isMatch ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                            color: isMatch ? '#10b981' : '#ef4444',
+                            background: badgeBg,
+                            color: badgeColor,
+                            border: `1px solid ${badgeColor}33`,
                           }}>
-                            {isMatch ? 'PASS' : 'FAIL'}
+                            {label}
                           </span>
                         </td>
                       </tr>

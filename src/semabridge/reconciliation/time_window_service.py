@@ -247,54 +247,15 @@ def reconcile_time_window_parity_end_to_end(
 
         source_is_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
         if not source_is_ready:
-            # Execute target warehouse query to surface live target time-series even when source DAX is blocked
-            sql_rows, target_err = [], None
-            if tgt_info.get("warehouse_connected") and tgt_info.get("is_deployed"):
-                try:
-                    from semabridge.ai.project_connection import resolve_project_warehouse_config
-                    wh_cfg = resolve_project_warehouse_config(project_id, norm_plat, owner_id=owner_id)
-                    if wh_cfg:
-                        if norm_plat == "DATABRICKS":
-                            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
-                            executor = DatabricksTruthExecutor(project_id, wh_cfg)
-                        else:
-                            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
-                            executor = SnowflakeTruthExecutor(project_id, wh_cfg)
-                        with executor:
-                            res = executor.execute(sql_query, timeout=60)
-                            if not res.error and res.rows:
-                                cols = [str(c).upper() for c in (res.columns or ["PERIOD", "VALUE"])]
-                                sql_rows = [dict(zip(cols, r)) if isinstance(r, (list, tuple)) else r for r in res.rows]
-                            elif res.error:
-                                target_err = res.error
-                except Exception as ex:
-                    target_err = str(ex)
-
-            target_periods = []
-            for r in sql_rows:
-                period_key = str(r.get("PERIOD") or r.get("period") or "")
-                raw_v = r.get("VALUE") if r.get("VALUE") is not None else r.get("value")
-                target_val = float(raw_v) if raw_v is not None else 0.0
-                target_periods.append({
-                    "period": period_key,
-                    "source_value": None,
-                    "target_value": target_val,
-                    "delta": 0.0,
-                    "percentage_delta": 0.0,
-                    "is_match": False,
-                    "verdict": "NOT_COMPARABLE",
-                })
-
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
                 "reason": (
-                    f"Deployment Gate: Source model '{src_info.get('model_name') or project_id}' is extracted from "
-                    f"PBIX metadata but live workspace endpoint is not connected. "
-                    f"Target warehouse query executed ({len(target_periods)} periods retrieved from {norm_plat})."
+                    f"Deployment Gate: Source model '{src_info.get('model_name') or project_id}' is extracted only; "
+                    f"time-window reconciliation requires a live Fabric connection."
                 ),
-                "periods": target_periods,
-                "total_periods": len(target_periods),
+                "periods": [],
+                "total_periods": 0,
                 "matched_periods": 0,
                 "mismatched_periods": 0,
                 "max_absolute_delta": 0.0,

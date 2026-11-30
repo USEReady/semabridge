@@ -838,6 +838,7 @@ export default function MetricComparatorPage() {
       <div style={{ width: '100%' }}>
         {activeTab === 'metric_parity' && (
           <MetricParityTab
+            key={activeProjectId}
             projectMetrics={projectMetrics}
             filteredMetrics={filteredMetrics}
             metricSearch={metricSearch}
@@ -867,6 +868,7 @@ export default function MetricComparatorPage() {
 
         {activeTab === 'slice_parity' && (
           <SliceParityTab
+            key={activeProjectId}
             projectId={activeProjectId}
             projectMetrics={projectMetrics}
             projectDimensions={projectDimensions}
@@ -878,6 +880,7 @@ export default function MetricComparatorPage() {
 
         {activeTab === 'golden_dataset' && (
           <GoldenDatasetTab
+            key={activeProjectId}
             projectId={activeProjectId}
             selectedMetric={selectedMetric}
             projectMetrics={projectMetrics}
@@ -890,6 +893,7 @@ export default function MetricComparatorPage() {
 
         {activeTab === 'time_window' && (
           <TimeWindowParityTab
+            key={activeProjectId}
             projectId={activeProjectId}
             projectMetrics={projectMetrics}
             projectDimensions={projectDimensions}
@@ -900,11 +904,12 @@ export default function MetricComparatorPage() {
         )}
 
         {activeTab === 'quality_linter' && (
-          <QualityLinterTab projectId={activeProjectId} />
+          <QualityLinterTab key={activeProjectId} projectId={activeProjectId} />
         )}
 
         {activeTab === 'access_policy' && (
           <AccessPolicyTab
+            key={activeProjectId}
             projectId={activeProjectId}
             targetPlatform={targetPlatform}
             readiness={readiness}

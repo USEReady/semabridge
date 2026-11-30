@@ -81,8 +81,16 @@ export default function TimeWindowParityTab({
 
   const [timeResult, setTimeResult] = useState(null);
 
+  const isSourceReady = Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active);
+  const isMockActive = Boolean(readiness?.mock_mode);
+  const isGateBlocked = readiness && !isMockActive && !isSourceReady;
+
   const handleRunTimeParity = async () => {
     if (!metricName) return;
+    if (isGateBlocked) {
+      setError('Deployment Gate: Source model is extracted only; time-window reconciliation requires a live Fabric connection.');
+      return;
+    }
     const effectiveView = targetView || readiness?.target?.semantic_view;
     if (!effectiveView) {
       setError('Please select a target semantic view or model before running time-window parity.');
@@ -90,10 +98,13 @@ export default function TimeWindowParityTab({
     }
     setRunning(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
     try {
       const res = await authFetch('/api/reconciliation/time-window/reconcile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           project_id: projectId,
           metric_name: metricName,
@@ -130,9 +141,11 @@ export default function TimeWindowParityTab({
         setError(data.reason || 'Deployment Gate: Live connection not ready.');
       }
     } catch (e) {
-      setError(e.message || 'Time-window parity check failed.');
+      const msg = e.name === 'AbortError' ? 'Time-window reconciliation timed out after 20 seconds.' : (e.message || 'Time-window parity check failed.');
+      setError(msg);
       setTimeRows([]);
     } finally {
+      clearTimeout(timeoutId);
       setRunning(false);
     }
   };
@@ -266,13 +279,15 @@ export default function TimeWindowParityTab({
           <button
             type="button"
             onClick={handleRunTimeParity}
-            disabled={running || !metricName}
+            disabled={running || !metricName || isGateBlocked}
+            title={isGateBlocked ? "Deployment Gate: Source model is extracted only; time-window reconciliation requires a live Fabric connection." : (!metricName ? "Please select a metric first." : "Run Time-Window Parity")}
             style={{
               ...BTN_PRIMARY,
               width: '100%',
               justifyContent: 'center',
               padding: '8px 14px',
-              opacity: running || !metricName ? 0.6 : 1,
+              opacity: running || !metricName || isGateBlocked ? 0.6 : 1,
+              cursor: isGateBlocked ? 'not-allowed' : 'pointer',
             }}
           >
             {running ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}

@@ -87,40 +87,63 @@ def parse_and_validate_dataset(
             }
 
         delim = "\t" if "\t" in lines[0] else ","
-        reader = csv.reader(lines, delimiter=delim)
-        raw_headers = next(reader, None)
-        if not raw_headers:
+        try:
+            reader = csv.reader(lines, delimiter=delim)
+            raw_headers = next(reader, None)
+            if not raw_headers:
+                return {
+                    "success": False,
+                    "error": "Could not parse header columns.",
+                    "headers": [],
+                    "rows": [],
+                    "total_rows": 0,
+                    "duplicate_keys": 0,
+                    "null_count": 0,
+                }
+
+            headers = [h.strip().strip('"').strip("'") for h in raw_headers if h.strip()]
+
+            for r_idx, vals in enumerate(reader, start=2):
+                if not vals or not any(str(v).strip() for v in vals):
+                    continue
+                if len(vals) != len(headers):
+                    return {
+                        "success": False,
+                        "error": f"Parse error at line {r_idx}: expected {len(headers)} columns, but found {len(vals)} columns.",
+                        "line_number": r_idx,
+                        "column_number": len(vals) + 1,
+                        "headers": headers,
+                        "rows": [],
+                        "total_rows": 0,
+                        "duplicate_keys": 0,
+                        "null_count": 0,
+                    }
+                row_dict: Dict[str, Any] = {}
+                for col_idx, col_name in enumerate(headers):
+                    raw_val = vals[col_idx].strip() if col_idx < len(vals) else ""
+                    if raw_val == "" or raw_val.upper() in ("NULL", "NONE", "NAN"):
+                        row_dict[col_name] = None
+                    else:
+                        # Clean currency/commas and attempt numeric conversion
+                        cleaned = raw_val.replace("$", "").replace(",", "").replace("%", "").strip()
+                        try:
+                            if "." in cleaned or "e" in cleaned.lower():
+                                row_dict[col_name] = float(cleaned)
+                            else:
+                                row_dict[col_name] = int(cleaned)
+                        except ValueError:
+                            row_dict[col_name] = raw_val
+                rows.append(row_dict)
+        except csv.Error as csv_err:
             return {
                 "success": False,
-                "error": "Could not parse header columns.",
+                "error": f"CSV parse error: {str(csv_err)}",
                 "headers": [],
                 "rows": [],
                 "total_rows": 0,
                 "duplicate_keys": 0,
                 "null_count": 0,
             }
-
-        headers = [h.strip().strip('"').strip("'") for h in raw_headers if h.strip()]
-
-        for r_idx, vals in enumerate(reader):
-            if not vals:
-                continue
-            row_dict: Dict[str, Any] = {}
-            for col_idx, col_name in enumerate(headers):
-                raw_val = vals[col_idx].strip() if col_idx < len(vals) else ""
-                if raw_val == "" or raw_val.upper() in ("NULL", "NONE", "NAN"):
-                    row_dict[col_name] = None
-                else:
-                    # Clean currency/commas and attempt numeric conversion
-                    cleaned = raw_val.replace("$", "").replace(",", "").replace("%", "").strip()
-                    try:
-                        if "." in cleaned or "e" in cleaned.lower():
-                            row_dict[col_name] = float(cleaned)
-                        else:
-                            row_dict[col_name] = int(cleaned)
-                    except ValueError:
-                        row_dict[col_name] = raw_val
-            rows.append(row_dict)
 
     # Statistical validation
     dim_col = (dimension_columns[0] if dimension_columns else None) or (headers[0] if headers else None)
@@ -329,6 +352,8 @@ def reconcile_golden_dataset_end_to_end(
     tolerance_pct: float = 0.01,
     null_policy: str = "STRICT_NULL",
     owner_id: Optional[str] = None,
+    filename: Optional[str] = None,
+    upload_timestamp: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute end-to-end reconciliation of reference golden dataset rows against warehouse SQL results."""
     t0 = time.perf_counter()
@@ -458,6 +483,7 @@ def reconcile_golden_dataset_end_to_end(
         dax_query="-- Reference Golden Dataset Uploaded",
         sql_query=executed_sql,
         custom_tolerance=custom_tol,
+        null_policy=null_policy,
     )
 
     # Compute aggregate values and overall delta
@@ -548,6 +574,9 @@ def reconcile_golden_dataset_end_to_end(
         "comparison_rows": reconciled.comparison_rows,
         "execution_mode": "MOCK" if mock_mode else "LIVE",
         "can_certify": can_certify,
+        "source_kind": "UPLOAD",
+        "upload_filename": filename or "uploaded_dataset.csv",
+        "upload_timestamp": upload_timestamp or datetime.now(timezone.utc).isoformat(),
         "execution_ms": round(duration_ms, 2),
         "timestamp": time.time(),
     }
