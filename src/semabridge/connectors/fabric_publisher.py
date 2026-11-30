@@ -329,7 +329,7 @@ class FabricPublisher:
     
     def publish(
         self,
-        sml_model: SMLModel,
+        sml_model: Optional[SMLModel] = None,
         model_name: Optional[str] = None,
         description: Optional[str] = None,
         snowflake_server: str = "",
@@ -337,9 +337,12 @@ class FabricPublisher:
         snowflake_database: str = "",
         snowflake_schema: str = "",
         overwrite: bool = True,
+        workspace_id: Optional[str] = None,
+        tmsl_payload: Optional[dict] = None,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         """
-        Publish an SML model to Fabric.
+        Publish an SML model or TMSL payload to Fabric.
         
         Args:
             sml_model: SML model to publish
@@ -350,12 +353,16 @@ class FabricPublisher:
             snowflake_database: Snowflake database
             snowflake_schema: Snowflake schema
             overwrite: Whether to overwrite existing model
+            workspace_id: Target Fabric workspace ID
+            tmsl_payload: Direct TMSL model dictionary (optional)
             
         Returns:
-            API response with model details
+            API response with model details (including id, dataset_id, and workspace_id)
         """
-        display_name = model_name or sml_model.label or sml_model.unique_name
-        model_description = description or sml_model.description
+        if workspace_id:
+            self._resolved_workspace_id = str(workspace_id).strip()
+        display_name = model_name or (sml_model.label if sml_model else None) or (sml_model.unique_name if sml_model else None) or "SemanticModel"
+        model_description = description or (sml_model.description if sml_model else None) or ""
         
         logger.info(f"Publishing semantic model: {display_name}")
         
@@ -365,18 +372,24 @@ class FabricPublisher:
         if existing_model and not overwrite:
             raise PublishError(f"Model '{display_name}' already exists and overwrite=False")
         
-        # Generate TMSL
-        generator = TMSLGenerator(
-            sml_model,
-            snowflake_server=snowflake_server,
-            snowflake_warehouse=snowflake_warehouse,
-            snowflake_database=snowflake_database,
-            snowflake_schema=snowflake_schema,
-        )
-        
-        model_bim = generator.generate()
-        definition_pbism = generator.generate_definition_pbism()
-        platform_file = generator.generate_platform_file()
+        # Generate TMSL or use provided payload
+        if tmsl_payload:
+            model_bim = tmsl_payload
+            definition_pbism = {"version": "1.0", "settings": {}}
+            platform_file = {"$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json", "metadata": {"type": "SemanticModel", "displayName": display_name}}
+        else:
+            if not sml_model:
+                raise PublishError("Either sml_model or tmsl_payload must be provided to publish.")
+            generator = TMSLGenerator(
+                sml_model,
+                snowflake_server=snowflake_server,
+                snowflake_warehouse=snowflake_warehouse,
+                snowflake_database=snowflake_database,
+                snowflake_schema=snowflake_schema,
+            )
+            model_bim = generator.generate()
+            definition_pbism = generator.generate_definition_pbism()
+            platform_file = generator.generate_platform_file()
         
         # Encode as base64
         model_bim_b64 = base64.b64encode(
@@ -434,7 +447,9 @@ class FabricPublisher:
             
         # Trigger refresh to ensure changes are visible
         if "id" in result:
-             self.refresh_model(result["id"])
+            self.refresh_model(result["id"])
+            result["dataset_id"] = result["id"]
+        result["workspace_id"] = self._workspace_id()
              
         return result
     

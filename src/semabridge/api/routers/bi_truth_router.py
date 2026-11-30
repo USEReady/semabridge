@@ -731,14 +731,14 @@ def get_metric_comparison_readiness(
     workspace_id = (
         meta.get("workspace_id")
         or src_cfg.get("workspace_id")
-        or (fab.workspace_id if fab else None)
-        or (fab.default_workspace_id if fab else None)
+        or meta.get("source_workspace_id")
     )
     dataset_id = (
         meta.get("dataset_id")
         or src_cfg.get("dataset_id")
-        or meta.get("model_id")
-        or meta.get("source_model_id")
+        or src_cfg.get("semantic_model_id")
+        or meta.get("semantic_model_id")
+        or meta.get("source_dataset_id")
     )
 
     live_ports = []

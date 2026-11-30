@@ -235,6 +235,15 @@ function AboutCard({ project, health, folderName }) {
         <OntologyScore health={health} size={22} />
         <span style={{ fontSize: 12 }}>{ontologyText(health)}</span>
       </AboutRow>
+      <AboutRow label="Model Pointer">
+        {project.workspace_id && project.dataset_id ? (
+          <span style={{ fontSize: 12 }}>
+            Workspace: {String(project.workspace_id).slice(0, 8)}… · Dataset: {String(project.dataset_id).slice(0, 8)}…
+          </span>
+        ) : (
+          <span style={faint}>Not deployed to cloud / Local PBIX</span>
+        )}
+      </AboutRow>
       <AboutRow label="Created">{shortDate(project.created_at)}</AboutRow>
     </div>
   );
