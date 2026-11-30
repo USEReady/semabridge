@@ -40,7 +40,7 @@ def test_cross_platform_parity_two_matching_engines_passes():
     mock_db_adapter = MagicMock()
     mock_db_adapter.run.return_value = db_res
 
-    def mock_get_adapter(plat):
+    def mock_get_adapter(plat, **kwargs):
         if plat == "snowflake":
             return mock_sf_adapter
         elif plat == "databricks":
@@ -87,7 +87,7 @@ def test_cross_platform_parity_differing_values_fails():
     mock_db_adapter = MagicMock()
     mock_db_adapter.run.return_value = db_res
 
-    def mock_get_adapter(plat):
+    def mock_get_adapter(plat, **kwargs):
         if plat == "snowflake":
             return mock_sf_adapter
         elif plat == "databricks":
@@ -130,7 +130,7 @@ def test_cross_platform_parity_tolerance_override_passes():
     mock_db_adapter = MagicMock()
     mock_db_adapter.run.return_value = db_res
 
-    def mock_get_adapter(plat):
+    def mock_get_adapter(plat, **kwargs):
         if plat == "snowflake":
             return mock_sf_adapter
         elif plat == "databricks":
@@ -170,7 +170,7 @@ def test_cross_platform_parity_fewer_than_two_engines_not_comparable():
     mock_db_adapter = MagicMock()
     mock_db_adapter.run.return_value = db_res
 
-    def mock_get_adapter(plat):
+    def mock_get_adapter(plat, **kwargs):
         if plat == "snowflake":
             return mock_sf_adapter
         elif plat == "databricks":
@@ -187,3 +187,69 @@ def test_cross_platform_parity_fewer_than_two_engines_not_comparable():
         assert res["verdict"] == "NOT_COMPARABLE"
         assert res["compared_count"] == 1
         assert "NOT_CONFIGURED" in res["error"]
+
+
+def test_cross_platform_parity_three_way_success():
+    sf_res = EngineResult(
+        platform="snowflake",
+        query_text="SELECT * FROM SEMANTIC_VIEW(...) METRICS Revenue;",
+        status="SUCCESS",
+        value=Decimal("100.0000"),
+        raw_value=100.0,
+        columns=["Revenue"],
+        rows=[[100.0]],
+    )
+    db_res = EngineResult(
+        platform="databricks",
+        query_text="SELECT MEASURE(`Revenue`) FROM ...;",
+        status="SUCCESS",
+        value=Decimal("100.0000"),
+        raw_value=100.0,
+        columns=["Revenue"],
+        rows=[[100.0]],
+    )
+    fab_res = EngineResult(
+        platform="fabric",
+        query_text='EVALUATE ROW("Value", [Revenue])',
+        status="SUCCESS",
+        value=Decimal("100.0000"),
+        raw_value=100.0,
+        columns=["Revenue"],
+        rows=[[100.0]],
+    )
+
+    adapters = {
+        "snowflake": MagicMock(run=MagicMock(return_value=sf_res)),
+        "databricks": MagicMock(run=MagicMock(return_value=db_res)),
+        "fabric": MagicMock(run=MagicMock(return_value=fab_res)),
+    }
+
+    with patch("semabridge.sync.parity_engines.get_engine_adapter", side_effect=lambda plat, **kwargs: adapters.get(plat)):
+        res = check_cross_platform_parity(
+            metric_name="Revenue",
+            project_id="test_proj",
+            engines=["snowflake", "databricks", "fabric"],
+        )
+        assert res["parity_passed"] is True
+        assert res["verdict"] == "PASS"
+        assert res["compared_count"] == 3
+        assert res["fabric"]["success"] is True
+        assert res["snowflake"]["success"] is True
+        assert res["databricks"]["success"] is True
+
+
+def test_mock_parity_engine_execution():
+    from semabridge.sync.parity_engines import get_engine_adapter
+    mock_engine = get_engine_adapter("snowflake", mode="mock")
+    assert mock_engine is not None
+
+    res = mock_engine.run(
+        project_id="proj_test",
+        view="cat.sch.view",
+        metric="CustomMetric",
+        config={"fixtures": {"CustomMetric": {"value": 50.0}}},
+    )
+    assert res.status == "SUCCESS"
+    assert res.raw_value == 50.0
+    assert str(res.value) == "50.0000"
+

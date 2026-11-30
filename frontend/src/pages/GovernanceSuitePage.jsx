@@ -390,6 +390,8 @@ function CrossPlatformView({ projectId }) {
   const [metrics, setMetrics] = useState([]);
   const [selectedMetric, setSelectedMetric] = useState('');
   const [loadingMetrics, setLoadingMetrics] = useState(false);
+  const [parityMode, setParityMode] = useState('live');
+  const [tolerancePct, setTolerancePct] = useState('0.01');
 
   useEffect(() => {
     authFetch('/api/accounts')
@@ -498,7 +500,11 @@ function CrossPlatformView({ projectId }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: projectId || undefined,
-          sql_snowflake: querySf,
+          metric_name: selectedMetric || undefined,
+          engines: ['snowflake', 'databricks', 'fabric'],
+          mode: parityMode,
+          tolerance_pct: tolerancePct !== '' ? parseFloat(tolerancePct) : undefined,
+          sql_snowflake: querySf || undefined,
           sql_databricks: queryDb || undefined,
           snowflake_account_id: sfAccountId || undefined,
           databricks_account_id: dbAccountId || undefined,
@@ -561,6 +567,24 @@ function CrossPlatformView({ projectId }) {
             </select>
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+            Execution Mode
+            <select style={INPUT} value={parityMode} onChange={(e) => setParityMode(e.target.value)}>
+              <option value="live">Live Engine</option>
+              <option value="mock">Mock / Baseline</option>
+            </select>
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+            Tolerance %
+            <input
+              style={INPUT}
+              type="number"
+              step="0.01"
+              value={tolerancePct}
+              onChange={(e) => setTolerancePct(e.target.value)}
+              placeholder="0.01"
+            />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
             Version Tag
             <input style={INPUT} value={versionTag} onChange={(e) => setVersionTag(e.target.value)} placeholder="Version tag" />
           </label>
@@ -570,7 +594,7 @@ function CrossPlatformView({ projectId }) {
             <Layers size={13} /> {loadingPreview ? 'Compiling…' : 'Preview Snowflake · Databricks · Fabric'}
           </button>
           <button type="button" style={BTN} disabled={checking} onClick={runParity}>
-            <Play size={13} /> {checking ? 'Running Parity…' : 'Run Side-by-Side Parity'}
+            <Play size={13} /> {checking ? 'Running Parity…' : 'Run Cross-Platform Parity'}
           </button>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }}>
@@ -595,18 +619,28 @@ function CrossPlatformView({ projectId }) {
         </div>
         {parity && (
           <div style={{ fontSize: 12, padding: 12, borderRadius: 8, background: 'var(--bg-app)', border: '1px solid var(--border-main)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {parity.parity_passed ? <CheckCircle2 size={15} color="var(--color-success)" /> : <AlertTriangle size={15} color="var(--color-warning)" />}
-              <strong style={{ color: parity.parity_passed ? 'var(--color-success)' : 'var(--color-warning)' }}>
-                {parity.parity_passed ? 'PARITY PASSED — RESULTS MATCH' : 'PARITY MISMATCH / NOT EXECUTED'}
-              </strong>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {parity.parity_passed ? <CheckCircle2 size={15} color="var(--color-success)" /> : <AlertTriangle size={15} color="var(--color-warning)" />}
+                <strong style={{ color: parity.parity_passed ? 'var(--color-success)' : 'var(--color-warning)' }}>
+                  {parity.parity_passed ? 'PARITY PASSED — RESULTS MATCH' : (parity.verdict === 'NOT_COMPARABLE' ? 'NOT COMPARABLE' : 'PARITY MISMATCH')}
+                </strong>
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                Applied Tolerance: {parity.tolerance_pct ?? 0.01}% · Mode: {parity.mode || 'live'} · Compared Engines: {parity.compared_count ?? 0}
+              </div>
             </div>
             {parity.error && <div style={{ color: 'var(--color-warning)', fontSize: 11.5 }}>{parity.error}</div>}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+            {parity.diverging_pairs?.length > 0 && (
+              <div style={{ fontSize: 11, color: 'var(--color-warning)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
+                <strong>Diverging Pairs:</strong> {parity.diverging_pairs.join(' · ')}
+              </div>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
               <div style={{ padding: 10, borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
-                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>Snowflake Result</div>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>Snowflake</div>
                 <div style={{ fontSize: 11, color: parity.snowflake?.success ? 'var(--color-success)' : 'var(--text-secondary)' }}>
-                  {parity.snowflake?.success ? `${parity.snowflake.row_count} row(s) returned` : (parity.snowflake?.error || 'Execution failed')}
+                  {parity.snowflake?.success ? `${parity.snowflake.row_count} row(s) returned` : (parity.snowflake?.error || 'Not executed')}
                 </div>
                 {parity.snowflake?.success && parity.snowflake.rows?.length > 0 && (
                   <pre style={{ margin: '6px 0 0', fontSize: 10.5, maxHeight: 110, overflow: 'auto', color: 'var(--text-secondary)' }}>
@@ -615,13 +649,24 @@ function CrossPlatformView({ projectId }) {
                 )}
               </div>
               <div style={{ padding: 10, borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
-                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>Databricks Result</div>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>Databricks</div>
                 <div style={{ fontSize: 11, color: parity.databricks?.success ? 'var(--color-success)' : 'var(--text-secondary)' }}>
-                  {parity.databricks?.success ? `${parity.databricks.row_count} row(s) returned` : (parity.databricks?.error || 'Execution failed')}
+                  {parity.databricks?.success ? `${parity.databricks.row_count} row(s) returned` : (parity.databricks?.error || 'Not executed')}
                 </div>
                 {parity.databricks?.success && parity.databricks.rows?.length > 0 && (
                   <pre style={{ margin: '6px 0 0', fontSize: 10.5, maxHeight: 110, overflow: 'auto', color: 'var(--text-secondary)' }}>
                     {JSON.stringify(parity.databricks.rows.slice(0, 5), null, 2)}
+                  </pre>
+                )}
+              </div>
+              <div style={{ padding: 10, borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>Fabric</div>
+                <div style={{ fontSize: 11, color: parity.fabric?.success ? 'var(--color-success)' : 'var(--text-secondary)' }}>
+                  {parity.fabric?.success ? `${parity.fabric.row_count} row(s) returned` : (parity.fabric?.error || 'Not executed')}
+                </div>
+                {parity.fabric?.success && parity.fabric.rows?.length > 0 && (
+                  <pre style={{ margin: '6px 0 0', fontSize: 10.5, maxHeight: 110, overflow: 'auto', color: 'var(--text-secondary)' }}>
+                    {JSON.stringify(parity.fabric.rows.slice(0, 5), null, 2)}
                   </pre>
                 )}
               </div>

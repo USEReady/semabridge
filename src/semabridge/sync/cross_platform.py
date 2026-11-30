@@ -182,7 +182,7 @@ def check_cross_platform_parity(
     # 2. Execute on each engine through its adapter
     results: List[EngineResult] = []
     for eng in target_engines:
-        adapter = get_engine_adapter(eng)
+        adapter = get_engine_adapter(eng, mode=mode)
         if not adapter:
             results.append(
                 EngineResult(
@@ -276,6 +276,7 @@ def check_cross_platform_parity(
         "diverging_pairs": diverging,
         "snowflake": _to_legacy_dict("snowflake"),
         "databricks": _to_legacy_dict("databricks"),
+        "fabric": _to_legacy_dict("fabric"),
     }
 
     errors = [r.error for r in results if r.error]

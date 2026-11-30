@@ -6,6 +6,7 @@ from semabridge.sync.parity_engines import (
     get_engine_adapter,
     SnowflakeParityEngine,
     DatabricksParityEngine,
+    FabricParityEngine,
     EngineResult,
     ParityResult,
 )
@@ -22,6 +23,10 @@ def test_get_engine_adapter_returns_correct_adapters():
 
     spark = get_engine_adapter("SPARK")
     assert isinstance(spark, DatabricksParityEngine)
+
+    fab = get_engine_adapter("fabric")
+    assert isinstance(fab, FabricParityEngine)
+    assert fab.platform == "fabric"
 
 
 def test_get_engine_adapter_unknown_platform_returns_none():
@@ -53,6 +58,25 @@ def test_databricks_parity_engine_compile():
     q2 = adapter.compile("cat.sch.sales_view", "Total_Revenue", filters={"Region": "EMEA"})
     assert "SELECT MEASURE(`Total_Revenue`)" in q2
     assert "WHERE" in q2
+
+
+def test_fabric_parity_engine_compile():
+    adapter = FabricParityEngine()
+    q = adapter.compile("ignored_view", "Total_Revenue")
+    assert "DEFINE" not in q
+    assert 'EVALUATE ROW("Value", [Total_Revenue])' in q
+
+    # Filtered
+    q2 = adapter.compile("ignored_view", "Total_Revenue", filters={"Region": "EMEA"})
+    assert "CALCULATETABLE" in q2
+    assert "DEFINE" not in q2
+
+
+def test_fabric_parity_engine_is_configured():
+    adapter = FabricParityEngine()
+    ok, reason = adapter.is_configured("empty_project", config={"tenant_id": "test"})
+    assert not ok
+    assert "missing required fields" in reason
 
 
 def test_unconfigured_engine_returns_not_configured():
