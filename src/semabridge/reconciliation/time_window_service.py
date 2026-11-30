@@ -46,7 +46,9 @@ def build_time_window_sql(
 ) -> str:
     """Build platform-specific target warehouse SQL for time-window aggregations."""
     norm_plat = (platform or "SNOWFLAKE").upper().strip()
-    clean_view = (target_view or "SEMANTIC_VIEW").strip()
+    clean_view = (target_view or "").strip()
+    if not clean_view:
+        raise ValueError("target_view must be specified for time window query.")
     gran = (granularity or "MONTHLY").upper().strip()
 
     # Clean date column identifier and qualified dimension
@@ -170,7 +172,7 @@ def reconcile_time_window_parity_end_to_end(
     clean_view = (target_view or "").strip()
     mock_mode = is_mock_parity_enabled()
 
-    if not clean_view or clean_view == "SEMANTIC_VIEW":
+    if not clean_view:
         try:
             from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
             rd = get_metric_comparison_readiness(project_id=project_id, platform=norm_plat)
@@ -182,7 +184,24 @@ def reconcile_time_window_parity_end_to_end(
             if rd.get("target", {}).get("kind") == "semantic_view" or "SEMANTIC" in clean_view.upper():
                 target_kind = "semantic_view"
         except Exception:
-            clean_view = "SEMANTIC_VIEW"
+            clean_view = ""
+
+    if not clean_view:
+        return {
+            "project_id": project_id,
+            "metric_name": metric_name,
+            "date_dimension": date_dimension,
+            "granularity": granularity,
+            "overall_verdict": "NOT_COMPARABLE",
+            "passed": False,
+            "reason": f"Deployment Gate: Target view could not be resolved for project '{project_id}'. Deploy target semantic view first.",
+            "total_periods": 0,
+            "matched_periods": 0,
+            "mismatched_periods": 0,
+            "periods": [],
+            "can_certify": False,
+            "execution_ms": (time.perf_counter() - t0) * 1000,
+        }
 
     if target_kind is None:
         try:

@@ -328,9 +328,36 @@ def reconcile_golden_dataset_end_to_end(
 ) -> Dict[str, Any]:
     """Execute end-to-end reconciliation of reference golden dataset rows against warehouse SQL results."""
     t0 = time.perf_counter()
-    clean_view = (target_view or "SEMANTIC_VIEW").strip()
+    clean_view = (target_view or "").strip()
     norm_plat = str(target_platform or "SNOWFLAKE").upper().strip()
     mock_mode = is_mock_parity_enabled()
+
+    if not clean_view:
+        try:
+            from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
+            rd = get_metric_comparison_readiness(project_id=project_id, platform=norm_plat)
+            tgt_sv = rd.get("target", {}).get("semantic_view")
+            if tgt_sv and isinstance(tgt_sv, str) and tgt_sv.strip():
+                clean_view = tgt_sv.strip()
+            elif rd.get("target", {}).get("database") and rd.get("target", {}).get("schema") and rd.get("target", {}).get("view"):
+                clean_view = f"{rd['target']['database']}.{rd['target']['schema']}.{rd['target']['view']}"
+        except Exception:
+            clean_view = ""
+
+    if not clean_view:
+        return {
+            "success": False,
+            "verdict": "NOT_COMPARABLE",
+            "passed": False,
+            "reason": f"Deployment Gate: Target view could not be resolved for project '{project_id}'. Deploy target semantic view first.",
+            "total_golden_rows": len(golden_rows),
+            "total_warehouse_rows": 0,
+            "matched_rows": 0,
+            "mismatched_rows": 0,
+            "missing_rows": len(golden_rows),
+            "extra_rows": 0,
+            "can_certify": False,
+        }
 
     if not golden_rows:
         return {

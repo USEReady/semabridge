@@ -478,8 +478,10 @@ def _serialize_run_row(r: MetricComparisonRunRow) -> Dict[str, Any]:
         "tolerance_pct": r.tolerance_pct,
         "tolerance_percentage": r.tolerance_pct,
         "verdict": r.verdict,
-        "source_execution_status": getattr(r, "source_execution_status", "SUCCESS"),
-        "target_execution_status": getattr(r, "target_execution_status", "SUCCESS"),
+        "source_execution_status": getattr(r, "source_execution_status", None) or ("SUCCESS" if r.source_value is not None else "BLOCKED"),
+        "target_execution_status": getattr(r, "target_execution_status", None) or ("SUCCESS" if r.target_value is not None else "FAILED"),
+        "source_status": getattr(r, "source_execution_status", None) or ("SUCCESS" if r.source_value is not None else "BLOCKED"),
+        "target_status": getattr(r, "target_execution_status", None) or ("SUCCESS" if r.target_value is not None else "FAILED"),
         "source_execution_duration_ms": getattr(r, "source_execution_duration_ms", 0.0),
         "target_execution_duration_ms": getattr(r, "target_execution_duration_ms", 0.0),
         "reason": r.reason,
@@ -938,6 +940,41 @@ async def run_metric_comparison_endpoint(
             target_rows = target_res.get("rows") if target_res else []
             target_error = target_res.get("error") if target_res else None
             target_status = "DEPLOYED" if (target_res and target_res.get("success")) else tgt_info.get("status")
+
+            # Persist deployment-gated run in history table with accurate statuses
+            try:
+                from datetime import datetime, timezone
+                from semabridge.repository.orm.session_factory import get_session
+                with get_session() as s:
+                    gate_run = MetricComparisonRunRow(
+                        id=str(uuid.uuid4()),
+                        project_id=req.project_id,
+                        metric_name=metric,
+                        source_platform=req.source_platform,
+                        target_platform=req.target_platform,
+                        target_view=clean_tgt_view,
+                        execution_mode="LIVE",
+                        source_query="-- Source DAX execution blocked (workspace not connected)",
+                        target_query=target_query or f"SELECT * FROM SEMANTIC_VIEW({clean_tgt_view} METRICS {metric})",
+                        source_value=None,
+                        target_value=str(target_val) if target_val is not None else None,
+                        variance_pct=None,
+                        absolute_difference=None,
+                        tolerance_pct=tol or 0.01,
+                        verdict="NOT_COMPARABLE",
+                        source_execution_status="BLOCKED",
+                        target_execution_status="SUCCESS" if (target_res and target_res.get("success")) else "FAILED",
+                        source_execution_duration_ms=0.0,
+                        target_execution_duration_ms=target_res.get("execution_ms", 0.0) if target_res else 0.0,
+                        reason=f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not connected to a live Fabric/Power BI workspace endpoint.",
+                        execution_ms=target_res.get("execution_ms", 0.0) if target_res else 0.0,
+                        mock_mode=False,
+                        completed_at=datetime.now(timezone.utc),
+                    )
+                    s.add(gate_run)
+                    s.commit()
+            except Exception as persist_err:
+                logger.debug("Could not persist deployment-gated run to MetricComparisonRunRow: %s", persist_err)
 
             return {
                 "project_id": req.project_id,
