@@ -14,13 +14,31 @@ export default function AccessPolicyTab({
   projectDimensions = [],
   onVerifySuccess,
 }) {
-  const [roleName, setRoleName] = useState('APAC_Regional_Manager');
+  const [roleName, setRoleName] = useState('');
   const [tableName, setTableName] = useState('');
   const [customTable, setCustomTable] = useState(false);
-  const [filterExpression, setFilterExpression] = useState('[Region] = USERNAME()');
-  const [testIdentity, setTestIdentity] = useState('APAC_USER');
+  const [filterExpression, setFilterExpression] = useState('');
+  const [testIdentity, setTestIdentity] = useState('');
   const [targetDatabase, setTargetDatabase] = useState('');
   const [targetSchema, setTargetSchema] = useState('');
+
+  // Discover actual source TMDL roles from project metadata if available
+  const discoveredRoles = useMemo(() => {
+    const roles = [];
+    if (Array.isArray(readiness?.source?.roles)) {
+      readiness.source.roles.forEach((r) => {
+        const name = typeof r === 'string' ? r : r.name;
+        if (name && !roles.includes(name)) roles.push(name);
+      });
+    }
+    return roles;
+  }, [readiness]);
+
+  React.useEffect(() => {
+    if (!roleName && discoveredRoles.length > 0) {
+      setRoleName(discoveredRoles[0]);
+    }
+  }, [discoveredRoles, roleName]);
 
   // Dynamically sync target database and schema from project deployment context
   React.useEffect(() => {
@@ -88,6 +106,13 @@ export default function AccessPolicyTab({
       return;
     }
 
+    const effDb = targetDatabase.trim() || readiness?.target?.database || readiness?.target?.catalog;
+    const effSchema = targetSchema.trim() || readiness?.target?.schema;
+    if (!effDb || !effSchema) {
+      setError('Target warehouse database and schema must be provided or configured in project settings.');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -107,10 +132,10 @@ export default function AccessPolicyTab({
               ],
             },
           ],
-          target_database: targetDatabase.trim() || 'SEMABRIDGE',
-          target_schema: targetSchema.trim() || 'PUBLIC',
+          target_database: effDb,
+          target_schema: effSchema,
           target_platform: targetPlatform || 'SNOWFLAKE',
-          test_identity: testIdentity.trim() || 'APAC_USER',
+          test_identity: testIdentity.trim() || undefined,
           verify_effective_access: true,
         }),
       });
@@ -149,16 +174,16 @@ export default function AccessPolicyTab({
 
   // Client-side instant DDL preview before verification runs
   const previewDdl = useMemo(() => {
-    const db = (targetDatabase || 'SEMABRIDGE').toUpperCase();
-    const sch = (targetSchema || 'PUBLIC').toUpperCase();
-    const tbl = (tableName || 'BU').toUpperCase();
-    const roleSafe = (roleName || 'ROLE').toUpperCase().replace(/[^A-Z0-9_]+/g, '_');
+    const db = (targetDatabase || readiness?.target?.database || readiness?.target?.catalog || 'DATABASE').toUpperCase();
+    const sch = (targetSchema || readiness?.target?.schema || 'SCHEMA').toUpperCase();
+    const tbl = (tableName || 'TABLE_NAME').toUpperCase();
+    const roleSafe = (roleName || 'ROLE_NAME').toUpperCase().replace(/[^A-Z0-9_]+/g, '_');
     const tblSafe = tbl.replace(/[^A-Z0-9_]+/g, '_');
     const policyName = `RAP_${tblSafe}_${roleSafe}`;
 
-    const matchCol = (filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'REGION';
+    const matchCol = (filterExpression.match(/\[([A-Za-z0-9_]+)\]/) || [])[1]?.toUpperCase() || 'COLUMN_NAME';
     return `-- =============================================================================
--- Snowflake Row Access Policies (Roles: ${roleName || 'APAC_Regional_Manager'})
+-- Snowflake Row Access Policies (Role: ${roleName || 'ROLE_NAME'})
 -- Uses IS_ROLE_IN_SESSION() to respect Snowflake role hierarchies.
 -- Roles not explicitly granted access by a clause receive 0 rows.
 -- =============================================================================
@@ -169,7 +194,7 @@ AS (${matchCol} VARCHAR) RETURNS BOOLEAN ->
 
 ALTER TABLE ${db}.${sch}.${tbl}
     ADD ROW ACCESS POLICY ${db}.${sch}.${policyName} ON (${matchCol});`;
-  }, [targetDatabase, targetSchema, tableName, roleName, filterExpression]);
+  }, [targetDatabase, targetSchema, tableName, roleName, filterExpression, readiness]);
 
   const renderBadge = (status) => {
     switch (status) {
@@ -325,17 +350,39 @@ ALTER TABLE ${db}.${sch}.${tbl}
           </div>
 
           <div>
-            <label style={LABEL_STYLE}>Role Name</label>
-            <input
-              type="text"
-              value={roleName}
-              onChange={(e) => {
-                setRoleName(e.target.value);
-                setResult(null);
-              }}
-              placeholder="e.g. Regional_Manager"
-              style={INPUT_STYLE}
-            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <label style={{ ...LABEL_STYLE, margin: 0 }}>Role Name</label>
+              {discoveredRoles.length > 0 && (
+                <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                  {discoveredRoles.length} role(s) discovered from TMDL
+                </span>
+              )}
+            </div>
+            {discoveredRoles.length > 0 ? (
+              <select
+                value={roleName}
+                onChange={(e) => {
+                  setRoleName(e.target.value);
+                  setResult(null);
+                }}
+                style={SELECT_STYLE}
+              >
+                {discoveredRoles.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={roleName}
+                onChange={(e) => {
+                  setRoleName(e.target.value);
+                  setResult(null);
+                }}
+                placeholder="e.g. Regional_Manager or Executive"
+                style={INPUT_STYLE}
+              />
+            )}
           </div>
 
           <div>

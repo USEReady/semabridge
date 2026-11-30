@@ -14,8 +14,10 @@ export default function TimeWindowParityTab({
   const [metricName, setMetricName] = useState('');
   const [dateDim, setDateDim] = useState('');
   const [granularity, setGranularity] = useState('MONTHLY'); // 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY'
-  const [startDate, setStartDate] = useState('2024-01-01');
-  const [endDate, setEndDate] = useState('2024-12-31');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [tolerancePct, setTolerancePct] = useState(0.01);
+  const [nullPolicy, setNullPolicy] = useState('STRICT_NULL'); // 'STRICT_NULL' | 'NULL_AS_ZERO'
   const [running, setRunning] = useState(false);
   const [timeRows, setTimeRows] = useState([]);
   const [error, setError] = useState(null);
@@ -81,6 +83,11 @@ export default function TimeWindowParityTab({
 
   const handleRunTimeParity = async () => {
     if (!metricName) return;
+    const effectiveView = targetView || readiness?.target?.semantic_view;
+    if (!effectiveView) {
+      setError('Please select a target semantic view or model before running time-window parity.');
+      return;
+    }
     setRunning(true);
     setError(null);
     try {
@@ -92,12 +99,12 @@ export default function TimeWindowParityTab({
           metric_name: metricName,
           date_dimension: dateDim,
           granularity: granularity,
-          start_date: startDate || null,
-          end_date: endDate || null,
+          start_date: startDate.trim() || null,
+          end_date: endDate.trim() || null,
           target_platform: targetPlatform || 'SNOWFLAKE',
-          target_view: targetView || 'SEMANTIC_VIEW',
-          tolerance_pct: 0.01,
-          null_policy: 'STRICT_NULL',
+          target_view: effectiveView,
+          tolerance_pct: parseFloat(tolerancePct) || 0.01,
+          null_policy: nullPolicy,
         }),
       });
 
@@ -207,6 +214,51 @@ export default function TimeWindowParityTab({
                 {g.slice(0, 4)}
               </button>
             ))}
+          </div>
+        </div>
+
+        <div>
+          <label style={LABEL_STYLE}>Date Range (Optional)</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="text"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              placeholder="Auto / Start"
+              style={{ ...INPUT_STYLE, flex: 1, fontSize: 11, padding: '6px 8px', fontFamily: 'monospace' }}
+              title="Start date filter (e.g. 2011-01-01). Leave blank to auto-detect."
+            />
+            <input
+              type="text"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              placeholder="Auto / End"
+              style={{ ...INPUT_STYLE, flex: 1, fontSize: 11, padding: '6px 8px', fontFamily: 'monospace' }}
+              title="End date filter (e.g. 2014-12-31). Leave blank to auto-detect."
+            />
+          </div>
+        </div>
+
+        <div>
+          <label style={LABEL_STYLE}>Tolerance & Null Policy</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="number"
+              step="0.001"
+              min="0"
+              value={tolerancePct}
+              onChange={(e) => setTolerancePct(e.target.value)}
+              style={{ ...INPUT_STYLE, width: 70, fontSize: 11, padding: '6px 8px', fontFamily: 'monospace' }}
+              title="Relative tolerance percentage (e.g. 0.01%)"
+            />
+            <select
+              value={nullPolicy}
+              onChange={(e) => setNullPolicy(e.target.value)}
+              style={{ ...SELECT_STYLE, flex: 1, fontSize: 11, padding: '6px 8px' }}
+            >
+              <option value="STRICT_NULL">STRICT_NULL (NULL ≠ 0)</option>
+              <option value="NULL_AS_ZERO">NULL_AS_ZERO (NULL = 0)</option>
+            </select>
           </div>
         </div>
 

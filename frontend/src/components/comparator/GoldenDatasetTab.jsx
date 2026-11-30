@@ -20,6 +20,8 @@ export default function GoldenDatasetTab({
   const [sliceCol, setSliceCol] = useState('');
   const [targetMetric, setTargetMetric] = useState(selectedMetric || '');
   const [targetDimension, setTargetDimension] = useState('');
+  const [tolerancePct, setTolerancePct] = useState(0.01);
+  const [nullPolicy, setNullPolicy] = useState('STRICT_NULL');
   const [running, setRunning] = useState(false);
   const [discrepancies, setDiscrepancies] = useState(null);
   const [validationReport, setValidationReport] = useState(null);
@@ -176,8 +178,21 @@ export default function GoldenDatasetTab({
     setRunning(true);
     setError(null);
     try {
-      const effectiveMetric = targetMetric || selectedMetric || metricCol || 'TOTAL_VALUE';
-      const effectiveDim = targetDimension || sliceCol || headers[0] || 'SLICE';
+      const effectiveMetric = targetMetric || selectedMetric;
+      if (!effectiveMetric) {
+        throw new Error('Please select a target warehouse metric to reconcile.');
+      }
+      const effectiveDim = targetDimension;
+      const effectiveView = targetView || readiness?.target?.semantic_view;
+      if (!effectiveView) {
+        throw new Error('Please select a target semantic model or view before running dataset reconciliation.');
+      }
+      if (!metricCol) {
+        throw new Error('Please map the CSV Metric Value column.');
+      }
+      if (!sliceCol && effectiveDim) {
+        throw new Error('Please map the CSV Slicing Key column for the selected dimension.');
+      }
       const res = await authFetch('/api/reconciliation/golden-dataset/reconcile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -187,10 +202,11 @@ export default function GoldenDatasetTab({
           dimension_keys: effectiveDim ? [effectiveDim] : [],
           golden_rows: parsedRows,
           metric_column: metricCol,
-          target_view: targetView || 'SEMANTIC_VIEW',
+          slice_column: sliceCol || undefined,
+          target_view: effectiveView,
           target_platform: targetPlatform || 'SNOWFLAKE',
-          tolerance_pct: 0.01,
-          null_policy: 'STRICT_NULL',
+          tolerance_pct: parseFloat(tolerancePct) || 0.01,
+          null_policy: nullPolicy,
         }),
       });
 
@@ -447,6 +463,30 @@ export default function GoldenDatasetTab({
                 <select value={metricCol} onChange={(e) => setMetricCol(e.target.value)} style={SELECT_STYLE}>
                   {headers.map(h => <option key={h} value={h}>{h}</option>)}
                 </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', marginBottom: 2, display: 'block' }}>
+                  Tolerance & Null Policy
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={tolerancePct}
+                    onChange={(e) => setTolerancePct(e.target.value)}
+                    style={{ ...INPUT_STYLE, width: 70, fontSize: 11, padding: '6px 8px', fontFamily: 'monospace' }}
+                    title="Tolerance percentage"
+                  />
+                  <select
+                    value={nullPolicy}
+                    onChange={(e) => setNullPolicy(e.target.value)}
+                    style={{ ...SELECT_STYLE, flex: 1, fontSize: 11, padding: '6px 8px' }}
+                  >
+                    <option value="STRICT_NULL">STRICT_NULL</option>
+                    <option value="NULL_AS_ZERO">NULL_AS_ZERO</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>

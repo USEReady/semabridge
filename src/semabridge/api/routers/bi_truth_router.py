@@ -832,8 +832,21 @@ async def run_metric_comparison_endpoint(
     tgt_view = req.target_view or req.target_semantic_view or ""
     tol = req.tolerance_pct if req.tolerance_pct is not None else req.tolerance_percentage
     from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
-    # Server environment variable strictly controls mock mode; test requests may explicitly pass mock_mode
-    is_mock = is_mock_parity_enabled() or bool(req.mock_mode)
+    # Server environment variable strictly controls mock mode in production.
+    # Request-level mock_mode is only honored if SEMABRIDGE_MOCK_PARITY is enabled or in test environments.
+    server_mock_enabled = is_mock_parity_enabled()
+    if req.mock_mode and not server_mock_enabled:
+        in_test = bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("SEMABRIDGE_TESTING"))
+        if in_test:
+            is_mock = True
+        else:
+            logger.warning(
+                "Request attempted to enable mock_mode on project %s, but SEMABRIDGE_MOCK_PARITY is disabled on server. Ignoring client mock override.",
+                req.project_id,
+            )
+            is_mock = False
+    else:
+        is_mock = server_mock_enabled
 
     user_id = None
     try:

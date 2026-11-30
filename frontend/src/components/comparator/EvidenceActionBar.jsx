@@ -10,6 +10,8 @@ export default function EvidenceActionBar({
   projectId,
   selectedMetric,
   currentResult,
+  targetView,
+  readiness,
   onOpenHistory,
   historyCount = 0,
 }) {
@@ -98,6 +100,15 @@ export default function EvidenceActionBar({
       setError('Please select a project first to certify.');
       return;
     }
+    const effectiveView = targetView || readiness?.target?.semantic_view || currentResult?.target_view;
+    if (!effectiveView) {
+      setError('Please select a target semantic view or model before certifying.');
+      return;
+    }
+    const metricLabel = currentResult?.metric_label || selectedMetric;
+    const verifiedQuestion = currentResult?.verified_question
+      || `What is the certified total for ${metricLabel} in ${projectId}?`;
+
     setCertifying(true);
     setError(null);
     try {
@@ -107,10 +118,10 @@ export default function EvidenceActionBar({
         body: JSON.stringify({
           project_id: projectId,
           metric_name: selectedMetric,
-          target_table_or_view: 'SEMANTIC_VIEW',
+          target_table_or_view: effectiveView,
           register_verified_query: true,
           certified_by: 'SemaBridge Parity Verifier',
-          verified_question: `What is the certified total for ${selectedMetric}?`,
+          verified_question: verifiedQuestion,
         }),
       });
 

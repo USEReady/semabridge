@@ -392,16 +392,26 @@ export default function MetricComparatorPage() {
         raw_value: run.source_value,
         normalized_value: run.source_value !== null ? run.source_value : null,
         query: run.source_query,
-        execution_ms: run.execution_ms ? Math.floor(run.execution_ms / 2) : 0,
-        success: run.source_value !== null,
+        execution_ms: typeof run.source_execution_duration_ms === 'number' && run.source_execution_duration_ms > 0
+          ? run.source_execution_duration_ms
+          : (run.source?.execution_ms || 0),
+        success: run.source_status
+          ? (run.source_status === 'SUCCESS' || run.source_status === 'PASS')
+          : (run.source_value !== null && run.source_value !== undefined),
+        status: run.source_status || (run.source_value !== null ? 'SUCCESS' : 'BLOCKED'),
       },
       target: {
         platform: run.target_platform,
         raw_value: run.target_value,
         normalized_value: run.target_value !== null ? run.target_value : null,
         query: run.target_query,
-        execution_ms: run.execution_ms ? Math.ceil(run.execution_ms / 2) : 0,
-        success: run.target_value !== null,
+        execution_ms: typeof run.target_execution_duration_ms === 'number' && run.target_execution_duration_ms > 0
+          ? run.target_execution_duration_ms
+          : (run.target?.execution_ms || run.execution_ms || 0),
+        success: run.target_status
+          ? (run.target_status === 'SUCCESS' || run.target_status === 'PASS')
+          : (run.target_value !== null && run.target_value !== undefined),
+        status: run.target_status || (run.target_value !== null ? 'SUCCESS' : 'FAILED'),
       },
     };
     if (setCurrentResult) {
@@ -888,6 +898,8 @@ export default function MetricComparatorPage() {
           projectId={activeProjectId}
           selectedMetric={selectedMetric}
           currentResult={currentResult}
+          targetView={effectiveTargetView}
+          readiness={readiness}
           historyCount={history.length}
           onOpenHistory={() => setShowHistoryModal(true)}
         />
