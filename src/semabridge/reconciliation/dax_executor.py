@@ -395,7 +395,7 @@ def execute_dax(
             chosen = "pbi_desktop"
         elif workspace and not workspace_id:
             chosen = "xmla"
-        elif dataset_id or os.getenv("PBI_DATASET_ID"):
+        elif dataset_id:
             chosen = "rest_api"
         else:
             chosen = "pbi_desktop"
@@ -491,13 +491,13 @@ def list_available_backends() -> Dict[str, Any]:
         },
         "rest_api": {
             "service_principal_configured": has_sp,
-            "default_dataset_configured": bool(os.getenv("PBI_DATASET_ID")),
-            "ready": has_sp,
+            "default_dataset_configured": bool(dataset_id),
+            "ready": bool(has_sp and dataset_id),
         },
         "xmla": {
             "adomd_driver_installed": has_adomd,
             "service_principal_configured": has_sp,
-            "ready": bool(has_adomd and os.getenv("PBI_WORKSPACE_NAME")),
+            "ready": bool(has_adomd and (workspace or workspace_id)),
         },
     }
 

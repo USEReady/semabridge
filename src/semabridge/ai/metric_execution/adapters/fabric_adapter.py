@@ -61,6 +61,8 @@ class FabricSourceAdapter(SourceAdapter):
         timeout_seconds: int,
     ) -> SourceResult:
         missing = []
+        if not self.workspace_id:
+            missing.append("workspace_id")
         if not self.dataset_id:
             missing.append("dataset_id")
         if not self.tenant_id:
@@ -75,7 +77,7 @@ class FabricSourceAdapter(SourceAdapter):
                 success=False,
                 platform=self.platform,
                 query_text=query,
-                error=f"MISSING_SOURCE_CONFIG: Missing required Fabric connection field(s): {', '.join(missing)}. Please configure Fabric credentials in project configuration.",
+                error=f"NOT_CONFIGURED: Missing required Fabric model pointer/credentials: {', '.join(missing)}. Please configure Fabric model pointer (workspace_id, dataset_id) and credentials in project configuration.",
                 execution_ms=(time.perf_counter() - t0) * 1000,
             )
 
