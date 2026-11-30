@@ -167,10 +167,10 @@ class VerificationTolerance(BaseModel):
 class QueryComparisonRow(BaseModel):
     """Comparison result for a single dimension slice."""
     dimension_key: str
-    dax_value: Optional[float]
-    sql_value: Optional[float]
-    absolute_delta: float
-    percentage_delta: float
+    dax_value: Optional[float] = None
+    sql_value: Optional[float] = None
+    absolute_delta: Optional[float] = None
+    percentage_delta: Optional[float] = None
     is_match: bool
     status: Optional[str] = None
 
@@ -183,8 +183,8 @@ class VerificationResult(BaseModel):
     total_rows: Optional[int] = None
     matched_rows: int
     mismatched_rows: int
-    max_absolute_delta: float
-    max_percentage_delta: float
+    max_absolute_delta: Optional[float] = None
+    max_percentage_delta: Optional[float] = None
     status: Literal["CERTIFIED", "FAILED", "WARNING", "ERROR", "SIMULATED", "PBI_VALUES_NEEDED"]
     dax_query_executed: str
     sql_query_executed: str
@@ -332,8 +332,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 total_rows=0,
                 matched_rows=0,
                 mismatched_rows=0,
-                max_absolute_delta=0.0,
-                max_percentage_delta=0.0,
+                max_absolute_delta=None,
+                max_percentage_delta=None,
                 status="ERROR",
                 dax_query_executed=dax_query,
                 sql_query_executed=sql_query,
@@ -352,8 +352,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 total_rows=0,
                 matched_rows=0,
                 mismatched_rows=0,
-                max_absolute_delta=0.0,
-                max_percentage_delta=0.0,
+                max_absolute_delta=None,
+                max_percentage_delta=None,
                 status="PBI_VALUES_NEEDED",
                 dax_query_executed=dax_query,
                 sql_query_executed=sql_query,
@@ -370,8 +370,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 total_rows=len(sql_rows),
                 matched_rows=0,
                 mismatched_rows=0,
-                max_absolute_delta=0.0,
-                max_percentage_delta=0.0,
+                max_absolute_delta=None,
+                max_percentage_delta=None,
                 status="PBI_VALUES_NEEDED",
                 dax_query_executed=dax_query,
                 sql_query_executed=sql_query,
@@ -498,8 +498,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
 
         matched_count = 0
         mismatched_count = 0
-        max_abs_delta = 0.0
-        max_pct_delta = 0.0
+        max_abs_delta: Optional[float] = None
+        max_pct_delta: Optional[float] = None
         sample_mismatches: List[QueryComparisonRow] = []
         all_comparison_rows: List[QueryComparisonRow] = []
 
@@ -517,10 +517,10 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                     s_val = 0.0
 
             if not in_dax or not in_sql:
-                # Row present on only one side is a mismatch even if its metric value is NULL
+                # Row present on only one side: delta and variance are undefined (None)
                 is_match = False
-                abs_delta = abs((d_val or 0.0) - (s_val or 0.0))
-                pct_delta = 100.0
+                abs_delta = None
+                pct_delta = None
                 row_status = "EXTRA_IN_SOURCE" if (in_dax and not in_sql) else "EXTRA_IN_TARGET"
             elif d_val is None and s_val is None:
                 # Genuine blank/NULL on both sides for the same present dimension key
@@ -529,9 +529,10 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 pct_delta = 0.0
                 row_status = "MATCH"
             elif d_val is None or s_val is None:
+                # Value missing on one side: delta and variance are undefined (None)
                 is_match = False
-                abs_delta = abs((d_val or 0.0) - (s_val or 0.0))
-                pct_delta = 100.0
+                abs_delta = None
+                pct_delta = None
                 row_status = "MISMATCH"
             else:
                 abs_delta = abs(d_val - s_val)
@@ -542,15 +543,17 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 )
                 row_status = "MATCH" if is_match else "MISMATCH"
 
-            max_abs_delta = max(max_abs_delta, abs_delta)
-            max_pct_delta = max(max_pct_delta, pct_delta)
+            if abs_delta is not None:
+                max_abs_delta = max(max_abs_delta, abs_delta) if max_abs_delta is not None else abs_delta
+            if pct_delta is not None:
+                max_pct_delta = max(max_pct_delta, pct_delta) if max_pct_delta is not None else pct_delta
 
             comp_row = QueryComparisonRow(
                 dimension_key=k,
                 dax_value=d_val,
                 sql_value=s_val,
-                absolute_delta=round(abs_delta, 6),
-                percentage_delta=round(pct_delta, 4),
+                absolute_delta=round(abs_delta, 6) if abs_delta is not None else None,
+                percentage_delta=round(pct_delta, 4) if pct_delta is not None else None,
                 is_match=is_match,
                 status=row_status,
             )
@@ -575,7 +578,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             badge = f"⚠️ Warning ({mismatch_pct:.2f}% mismatch within threshold)"
         else:
             status = "FAILED"
-            badge = f"❌ Reconciliation Failed ({mismatched_count}/{total_rows} mismatches, max delta: {max_abs_delta:.4f})"
+            delta_str = f", max delta: {max_abs_delta:.4f}" if max_abs_delta is not None else ""
+            badge = f"❌ Reconciliation Failed ({mismatched_count}/{total_rows} mismatches{delta_str})"
 
         return VerificationResult(
             metric_name=metric_name,
@@ -584,8 +588,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             total_rows=total_rows,
             matched_rows=matched_count,
             mismatched_rows=mismatched_count,
-            max_absolute_delta=round(max_abs_delta, 6),
-            max_percentage_delta=round(max_pct_delta, 4),
+            max_absolute_delta=round(max_abs_delta, 6) if max_abs_delta is not None else None,
+            max_percentage_delta=round(max_pct_delta, 4) if max_pct_delta is not None else None,
             status=status,
             dax_query_executed=dax_query,
             sql_query_executed=sql_query,

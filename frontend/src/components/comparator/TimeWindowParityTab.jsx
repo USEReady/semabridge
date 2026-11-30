@@ -31,12 +31,7 @@ export default function TimeWindowParityTab({
   const [error, setError] = useState(null);
   const [warningNotice, setWarningNotice] = useState(null);
 
-  // Auto-select metric
-  React.useEffect(() => {
-    if (projectMetrics.length > 0 && !metricName) {
-      setMetricName(extractMetricName(projectMetrics[0]));
-    }
-  }, [projectMetrics, metricName]);
+  const effectiveMetricName = metricName || (projectMetrics.length > 0 ? extractMetricName(projectMetrics[0]) : '');
 
   const dateDimOptions = React.useMemo(() => {
     const list = [];
@@ -78,15 +73,7 @@ export default function TimeWindowParityTab({
     return list;
   }, [projectMetrics, projectDimensions]);
 
-  React.useEffect(() => {
-    if (dateDimOptions.length > 0) {
-      if (!dateDimOptions.includes(dateDim)) {
-        setDateDim(dateDimOptions[0]);
-      }
-    } else {
-      setDateDim('');
-    }
-  }, [dateDimOptions, dateDim]);
+  const effectiveDateDim = (dateDim && dateDimOptions.includes(dateDim)) ? dateDim : (dateDimOptions[0] || '');
 
   const [timeResult, setTimeResult] = useState(null);
 
@@ -94,7 +81,9 @@ export default function TimeWindowParityTab({
   const isTargetReady = Boolean(readiness?.target?.is_deployed || readiness?.target?.semantic_view || targetView);
 
   const handleRunTimeParity = async () => {
-    if (!metricName) return;
+    const activeMetric = metricName || effectiveMetricName;
+    const activeDim = dateDim || effectiveDateDim;
+    if (!activeMetric) return;
     const effectiveView = targetView || readiness?.target?.semantic_view;
     if (!effectiveView) {
       setError('Please select a target semantic view or model before running time-window parity.');
@@ -112,8 +101,8 @@ export default function TimeWindowParityTab({
         signal: controller.signal,
         body: JSON.stringify({
           project_id: projectId,
-          metric_name: metricName,
-          date_dimension: dateDim,
+          metric_name: activeMetric,
+          date_dimension: activeDim,
           granularity: granularity,
           start_date: startDate.trim() || null,
           end_date: endDate.trim() || null,
@@ -210,7 +199,7 @@ export default function TimeWindowParityTab({
         <div>
           <label style={LABEL_STYLE}>Metric to Reconcile</label>
           <select
-            value={metricName}
+            value={metricName || effectiveMetricName}
             onChange={(e) => setMetricName(e.target.value)}
             style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
           >
@@ -225,7 +214,7 @@ export default function TimeWindowParityTab({
         <div>
           <label style={LABEL_STYLE}>Date Dimension</label>
           <select
-            value={dateDim}
+            value={dateDim || effectiveDateDim}
             onChange={(e) => setDateDim(e.target.value)}
             style={SELECT_STYLE}
           >

@@ -274,13 +274,14 @@ def reconcile_time_window_parity_end_to_end(
             for r in sql_rows:
                 period_key = str(r.get("PERIOD") or r.get("period") or "")
                 raw_v = r.get("VALUE") if r.get("VALUE") is not None else r.get("value")
-                target_val = float(raw_v) if raw_v is not None else 0.0
+                target_val = float(raw_v) if raw_v is not None else None
+                formatted_target = round(target_val, 4) if target_val is not None else None
                 target_periods.append({
                     "period": period_key,
                     "dax": None,
-                    "sql": round(target_val, 4),
+                    "sql": formatted_target,
                     "source_value": None,
-                    "target_value": round(target_val, 4),
+                    "target_value": formatted_target,
                     "delta": None,
                     "absolute_delta": None,
                     "percentage_delta": None,

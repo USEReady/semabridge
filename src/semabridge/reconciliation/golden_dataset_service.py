@@ -487,20 +487,28 @@ def reconcile_golden_dataset_end_to_end(
     )
 
     # Compute aggregate values and overall delta
+    has_golden = False
     golden_sum = 0.0
-    wh_sum = 0.0
     for r in normalized_golden_rows:
         v = r.get(metric_name) or r.get(src_col)
         if isinstance(v, (int, float)):
             golden_sum += float(v)
+            has_golden = True
 
+    has_wh = False
+    wh_sum = 0.0
     for r in wh_rows:
         v = r.get(metric_name)
         if isinstance(v, (int, float)):
             wh_sum += float(v)
+            has_wh = True
 
-    agg_delta = abs(wh_sum - golden_sum)
-    agg_delta_pct = (agg_delta / abs(golden_sum) * 100.0) if golden_sum != 0.0 else (0.0 if agg_delta == 0.0 else 100.0)
+    if has_golden and has_wh:
+        agg_delta = abs(wh_sum - golden_sum)
+        agg_delta_pct = (agg_delta / abs(golden_sum) * 100.0) if golden_sum != 0.0 else (0.0 if agg_delta == 0.0 else 100.0)
+    else:
+        agg_delta = None
+        agg_delta_pct = None
 
     verdict = "PASS" if reconciled.status == "CERTIFIED" and reconciled.mismatched_rows == 0 else "FAIL"
     can_certify = bool(verdict == "PASS" and not mock_mode)

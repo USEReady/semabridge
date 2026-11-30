@@ -281,32 +281,40 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
                 tbl_part = f'"{tbl_part}"'
             clean_d = f"{tbl_part}.{col_part}"
 
-        if not _QUALIFIED_IDENT_RE.fullmatch(clean_d):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Dimension '{d}' must be a valid TABLE.COLUMN identifier (no free text).",
-            )
-        d_tbl, d_col = [p.strip('"') for p in clean_d.split(".", 1)]
-        if concept_attrs:
-            attrs = concept_attrs.get(normalize_separator_ident(d_tbl))
-            if attrs is None:
-                # Check case-insensitive match
-                for cand_tbl, cand_attrs in concept_attrs.items():
-                    if cand_tbl.casefold() == d_tbl.casefold():
-                        attrs = cand_attrs
-                        break
-            if attrs is None:
+        if resolved_kind == "semantic_view":
+            if not _QUALIFIED_IDENT_RE.fullmatch(clean_d):
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Dimension table '{d_tbl}' in '{clean_d}' does not exist in the selected project.",
+                    detail=f"Dimension '{d}' must be a valid TABLE.COLUMN identifier (no free text).",
                 )
-            d_norm = normalize_separator_ident(d_col)
-            norm_attrs = {normalize_separator_ident(a) for a in attrs}
-            if d_norm not in norm_attrs and not strip_reserved_column_prefix(d_col, attrs):
+        else:
+            if not (_QUALIFIED_IDENT_RE.fullmatch(clean_d) or _DIM_IDENT_RE.fullmatch(clean_d)):
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Dimension column '{clean_d}' does not exist on table '{d_tbl}' in the selected project.",
+                    detail=f"Dimension '{d}' must be a valid identifier (no free text).",
                 )
+        if "." in clean_d:
+            d_tbl, d_col = [p.strip('"') for p in clean_d.split(".", 1)]
+            if concept_attrs:
+                attrs = concept_attrs.get(normalize_separator_ident(d_tbl))
+                if attrs is None:
+                    # Check case-insensitive match
+                    for cand_tbl, cand_attrs in concept_attrs.items():
+                        if cand_tbl.casefold() == d_tbl.casefold():
+                            attrs = cand_attrs
+                            break
+                if attrs is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dimension table '{d_tbl}' in '{clean_d}' does not exist in the selected project.",
+                    )
+                d_norm = normalize_separator_ident(d_col)
+                norm_attrs = {normalize_separator_ident(a) for a in attrs}
+                if d_norm not in norm_attrs and not strip_reserved_column_prefix(d_col, attrs):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dimension column '{clean_d}' does not exist on table '{d_tbl}' in the selected project.",
+                    )
         resolved_dims.append(clean_d)
     req.dimensions = resolved_dims
 
