@@ -24,8 +24,11 @@ class MockSourceAdapter(SourceAdapter):
 
     def __init__(self, config: Dict[str, Any]) -> None:
         super().__init__(config)
-        self.fixtures_dir = Path(config.get("fixtures_dir") or "Tests/fixtures/baselines")
-        self.project_id = config.get("project_id") or "default"
+        f_dir = Path(config.get("fixtures_dir") or "Tests/fixtures/baselines")
+        if not f_dir.exists() and Path("semabridge/Tests/fixtures/baselines").exists():
+            f_dir = Path("semabridge/Tests/fixtures/baselines")
+        self.fixtures_dir = f_dir
+        self.project_id = config.get("project_id") or ""
         self._fixtures_cache: Optional[Dict[str, Any]] = None
 
     def _load_fixtures(self) -> Dict[str, Any]:
@@ -33,12 +36,10 @@ class MockSourceAdapter(SourceAdapter):
             return self._fixtures_cache
 
         fixtures: Dict[str, Any] = {}
-        # Try direct file paths or project fixtures
-        paths = [
-            self.fixtures_dir / f"{self.project_id}_baseline.json",
-            self.fixtures_dir / "baseline_snapshots.json",
-            Path("Tests/fixtures/drift/corp_sales_baseline.json"),
-        ]
+        paths = []
+        if self.project_id:
+            paths.append(self.fixtures_dir / f"{self.project_id}_baseline.json")
+        paths.append(self.fixtures_dir / "baseline_snapshots.json")
         # Also check custom fixtures map passed directly in config (useful for testing)
         if "fixtures" in self.config and isinstance(self.config["fixtures"], dict):
             fixtures.update(self.config["fixtures"])

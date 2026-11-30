@@ -113,7 +113,8 @@ def convert_tmdl_role_to_snowflake(
 
     # Persist verification in history
     try:
-        pid = req.project_id or "default"
+        from semabridge.api.services.project_shared import resolve_canonical_project_id
+        pid = (resolve_canonical_project_id(req.project_id) if req.project_id else None) or req.project_id or "global"
         metric_key = f"RLS::{first_role.name}::{tbl_name}"
         run_record = MetricComparisonRunRow(
             id=str(uuid.uuid4()),

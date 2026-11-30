@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Play, RefreshCw, ChevronDown, ChevronRight, Sliders, CheckCircle2,
   XCircle, AlertCircle, Eye, Layers, Database, Search, ArrowRight,
@@ -201,11 +201,18 @@ export default function MetricComparatorPage() {
     }
   }, [filteredProjectModels, selectedModelId]);
 
+  const metricsRequestIdRef = useRef(0);
+
   const handleProjectChange = (newPid) => {
+    metricsRequestIdRef.current++;
     setSelectedProjectId?.(newPid);
     setSelectedModelId('');
     setTargetView('');
     setSelectedMetric('');
+    setReadiness(null);
+    setProjectMetrics([]);
+    setProjectDimensions([]);
+    setCurrentResult?.(null);
   };
 
   const handleModelSelect = (mId) => {
@@ -238,6 +245,7 @@ export default function MetricComparatorPage() {
 
   const fetchProjectMetrics = useCallback(async (projId, platform) => {
     if (!projId) return;
+    const reqId = ++metricsRequestIdRef.current;
     setMetricsLoading(true);
     setReadinessLoading(true);
     try {
@@ -246,8 +254,10 @@ export default function MetricComparatorPage() {
       if (!res.ok) {
         res = await authFetch(`/api/reconciliation/project-metrics?project_id=${encodeURIComponent(projId)}`);
       }
+      if (metricsRequestIdRef.current !== reqId) return;
       if (res.ok) {
         const data = await safeJson(res, {});
+        if (metricsRequestIdRef.current !== reqId) return;
         setProjectMetrics(data.metrics || []);
         setProjectDimensions(data.dimensions || []);
         if (data.readiness) {
@@ -262,10 +272,14 @@ export default function MetricComparatorPage() {
         }
       }
     } catch (e) {
-      console.warn('Could not load project metrics', e);
+      if (metricsRequestIdRef.current === reqId) {
+        console.warn('Could not load project metrics', e);
+      }
     } finally {
-      setMetricsLoading(false);
-      setReadinessLoading(false);
+      if (metricsRequestIdRef.current === reqId) {
+        setMetricsLoading(false);
+        setReadinessLoading(false);
+      }
     }
   }, []);
 
@@ -361,13 +375,20 @@ export default function MetricComparatorPage() {
     e?.preventDefault();
     if (!selectedMetric) return;
 
+    const trimmedTol = String(tolerancePct ?? '').trim();
+    const parsedTol = parseFloat(trimmedTol);
+    if (trimmedTol === '' || isNaN(parsedTol) || parsedTol < 0 || parsedTol > 100) {
+      alert('Tolerance percentage must be a valid number between 0.0 and 100.0%');
+      return;
+    }
+
     try {
       await runComparison({
         metric_name: selectedMetric,
         source_platform: sourcePlatform,
         target_platform: targetPlatform,
         target_view: extractViewName(targetView) || undefined,
-        tolerance_pct: parseFloat(tolerancePct) || 0.01,
+        tolerance_pct: parsedTol,
         null_policy: nullPolicy,
         timeout_seconds: timeoutSeconds || 60,
       });

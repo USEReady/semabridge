@@ -48,38 +48,54 @@ class TruthExecutor(ABC):
         self.close()
 
 
-def get_executor(project_id: Optional[str], owner_id: Optional[str] = None) -> Optional[TruthExecutor]:
+def get_executor(
+    project_id: Optional[str],
+    owner_id: Optional[str] = None,
+    platform: Optional[str] = None,
+    config: Any = None,
+) -> Optional[TruthExecutor]:
     """Resolve the platform from the project's stored warehouse config and return the handler.
 
+    If platform is explicitly provided, it takes precedence.
+    If config is explicitly provided, it is used directly; otherwise config is resolved from project storage.
     Returns None for a platform with no handler; the caller reports not comparable with
     'no executor for platform X', never an empty result.
     """
     if not project_id:
         return None
 
-    from semabridge.ai.project_connection import _project_meta, resolve_project_warehouse_config
-    from semabridge.governance.drift.adapters.registry import resolve_project_platform
+    resolved_platform = str(platform).strip().upper() if platform else ""
 
-    meta = _project_meta(project_id)
-    platform = resolve_project_platform(meta)
+    if not resolved_platform:
+        from semabridge.ai.project_connection import _project_meta
+        from semabridge.governance.drift.adapters.registry import resolve_project_platform
 
-    if platform in ("UNKNOWN", "NOT_SET", ""):
-        tt = str(meta.get("target_type") or "").upper().strip()
-        if tt in ("SNOWFLAKE", "DATABRICKS"):
-            platform = tt
-        else:
-            return None
+        meta = _project_meta(project_id)
+        resolved_platform = resolve_project_platform(meta)
 
-    if platform == "SNOWFLAKE":
+        if resolved_platform in ("UNKNOWN", "NOT_SET", ""):
+            tt = str(meta.get("target_type") or "").upper().strip()
+            if tt in ("SNOWFLAKE", "DATABRICKS"):
+                resolved_platform = tt
+            else:
+                return None
+
+    if resolved_platform == "SNOWFLAKE":
         from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
-        cfg = resolve_project_warehouse_config(project_id, "SNOWFLAKE", owner_id=owner_id)
+        cfg = config
+        if not cfg:
+            from semabridge.ai.project_connection import resolve_project_warehouse_config
+            cfg = resolve_project_warehouse_config(project_id, "SNOWFLAKE", owner_id=owner_id)
         if not cfg:
             return None
         return SnowflakeTruthExecutor(project_id, cfg)
 
-    elif platform == "DATABRICKS":
+    elif resolved_platform == "DATABRICKS":
         from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
-        cfg = resolve_project_warehouse_config(project_id, "DATABRICKS", owner_id=owner_id)
+        cfg = config
+        if not cfg:
+            from semabridge.ai.project_connection import resolve_project_warehouse_config
+            cfg = resolve_project_warehouse_config(project_id, "DATABRICKS", owner_id=owner_id)
         if not cfg:
             return None
         return DatabricksTruthExecutor(project_id, cfg)

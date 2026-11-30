@@ -197,6 +197,77 @@ def resolve_project_warehouse_config(
     return base
 
 
+def resolve_project_source_config(
+    project_id: Optional[str],
+    connector: str = "FABRIC",
+    owner_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return the source connection configuration for the project from its stored configuration.
+
+    Order: the project's linked source account / credentials stored in project metadata,
+    or the authenticated owner's connected source account of that type.
+    Never falls back to os.getenv or global ambient environment variables.
+    """
+    meta = _project_meta(project_id) if project_id else {}
+    src_cfg = dict(meta.get("source_config") or meta.get("source") or {})
+
+    # Check for linked account in DB
+    account_ids = []
+    for k in ("source_account_id", "fabric_account_id", "powerbi_account_id", "account_id"):
+        v = str(meta.get(k) or src_cfg.get(k) or "").strip()
+        if v and v not in account_ids:
+            account_ids.append(v)
+
+    norm_conn = connector.upper()
+    conn_type = "FABRIC" if "FABRIC" in norm_conn or "PBI" in norm_conn or "POWER" in norm_conn else norm_conn
+
+    from semabridge.repository.orm.session_factory import db_manager
+    from semabridge.repository.account_repository import AccountRepository
+    from semabridge.repository.orm.models import Account
+    from semabridge.auth.credential_builder import _load_credential_env_map
+
+    account_env: Dict[str, str] = {}
+    try:
+        with db_manager.get_session() as session:
+            account = None
+            for acc_id in account_ids:
+                account = AccountRepository(session).get_account_by_id(acc_id)
+                if account:
+                    break
+            if not account and owner_id:
+                try:
+                    uid = int(str(owner_id).strip())
+                    from sqlalchemy import select
+                    account = session.execute(
+                        select(Account).where(
+                            Account.owner_id == uid,
+                            Account.connector_type == conn_type,
+                            Account.status == "Active",
+                        )
+                    ).scalars().first()
+                except Exception:
+                    pass
+
+            if account and str(account.connector_type or "").upper() == conn_type:
+                account_env = _load_credential_env_map(account, session)
+    except Exception as exc:
+        logger.debug("Could not resolve source account from repository: %s", exc)
+
+    # Stored project configuration / account bundle values
+    res = {
+        "tenant_id": src_cfg.get("tenant_id") or meta.get("tenant_id") or account_env.get("FABRIC_TENANT_ID") or account_env.get("PBI_TENANT_ID"),
+        "client_id": src_cfg.get("client_id") or meta.get("client_id") or account_env.get("FABRIC_CLIENT_ID") or account_env.get("PBI_CLIENT_ID"),
+        "client_secret": src_cfg.get("client_secret") or meta.get("client_secret") or account_env.get("FABRIC_CLIENT_SECRET") or account_env.get("PBI_CLIENT_SECRET"),
+        "workspace_id": src_cfg.get("workspace_id") or meta.get("workspace_id") or account_env.get("FABRIC_WORKSPACE_ID") or account_env.get("PBI_WORKSPACE_ID"),
+        "dataset_id": src_cfg.get("dataset_id") or meta.get("dataset_id") or meta.get("model_id") or meta.get("source_model_id") or account_env.get("FABRIC_DATASET_ID") or account_env.get("PBI_DATASET_ID"),
+        "xmla_endpoint": src_cfg.get("xmla_endpoint") or meta.get("xmla_endpoint"),
+        "backend": src_cfg.get("backend") or meta.get("backend"),
+        "port": src_cfg.get("port") or meta.get("port"),
+        "pbix_path": src_cfg.get("pbix_path") or meta.get("pbix_path"),
+    }
+    return {k: v for k, v in res.items() if v is not None}
+
+
 def _build_from_account(account_id: Optional[str], connector: str, base, meta: Dict[str, Any]):
     try:
         from semabridge.repository.account_repository import AccountRepository

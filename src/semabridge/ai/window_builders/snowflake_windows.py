@@ -41,6 +41,31 @@ def _strip_leading_comments(sql: str) -> str:
     return cleaned.strip()
 
 
+def insert_semantic_view_filter(text: str, filter_clause: str) -> Optional[str]:
+    """Insert a filter clause inside SEMANTIC_VIEW(...) before the closing bracket."""
+    m = _SEMANTIC_VIEW_RE.search(text)
+    if not m:
+        return None
+    start_paren = m.end() - 1
+    depth = 0
+    end_paren = -1
+    for i in range(start_paren, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                end_paren = i
+                break
+    if end_paren == -1:
+        return None
+
+    args = text[start_paren + 1 : end_paren].strip()
+    joiner = "AND" if _WHERE_RE.search(args) else "WHERE"
+    new_args = f"{args} {joiner} {filter_clause.strip()}"
+    return f"{text[:start_paren + 1]}{new_args}{text[end_paren:]}".strip()
+
+
 class SnowflakeWindowBuilder(WindowBuilder):
     platform: str = "SNOWFLAKE"
 
@@ -73,28 +98,7 @@ class SnowflakeWindowBuilder(WindowBuilder):
         if bool(_SEMANTIC_VIEW_RE.search(text)):
             if not _QUALIFIED_FILTER_RE.match(clause_str):
                 return None
-
-            m = _SEMANTIC_VIEW_RE.search(text)
-            if not m:
-                return None
-            start_paren = m.end() - 1
-            depth = 0
-            end_paren = -1
-            for i in range(start_paren, len(text)):
-                if text[i] == "(":
-                    depth += 1
-                elif text[i] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        end_paren = i
-                        break
-            if end_paren == -1:
-                return None
-
-            args = text[start_paren + 1 : end_paren].strip()
-            joiner = "AND" if _WHERE_RE.search(args) else "WHERE"
-            new_args = f"{args} {joiner} {clause_str}"
-            return f"{text[:start_paren + 1]}{new_args}{text[end_paren:]}".strip()
+            return insert_semantic_view_filter(text, clause_str)
 
         # Plain SELECT query fallback
         if not _PLAIN_FILTER_RE.match(clause_str):

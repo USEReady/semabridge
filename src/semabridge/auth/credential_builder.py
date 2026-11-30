@@ -258,7 +258,7 @@ def build_fabric_config(
 def build_databricks_config(
     account: Account,
     db: Session,
-    base_config: DatabricksConfig,
+    base_config: Optional[DatabricksConfig] = None,
 ) -> DatabricksConfig:
     """Build a thread-safe DatabricksConfig from Account bundle.
 
@@ -270,28 +270,35 @@ def build_databricks_config(
     Returns:
         A new DatabricksConfig instance.
     """
+    if base_config is None:
+        try:
+            from semabridge.core.settings import get_settings
+            base_config = get_settings().databricks
+        except Exception:
+            pass
+
     env_map = _load_credential_env_map(account, db)
 
     # Resolve base_config token (SecretStr → str)
     base_token: Optional[str] = None
-    if base_config.token:
+    if base_config and base_config.token:
         base_token = base_config.token.get_secret_value()
 
     # Resolve base_config client_secret (SecretStr → str)
     base_client_secret: Optional[str] = None
-    if base_config.client_secret:
+    if base_config and base_config.client_secret:
         base_client_secret = base_config.client_secret.get_secret_value()
 
     config = DatabricksConfig(
-        host=env_map.get("DATABRICKS_HOST") or base_config.host,
+        host=env_map.get("DATABRICKS_HOST") or (base_config.host if base_config else None),
         token=env_map.get("DATABRICKS_TOKEN") or base_token,
-        auth_type=env_map.get("DATABRICKS_AUTH_TYPE") or base_config.auth_type,
-        client_id=env_map.get("DATABRICKS_CLIENT_ID") or base_config.client_id,
+        auth_type=env_map.get("DATABRICKS_AUTH_TYPE") or (base_config.auth_type if base_config else "pat"),
+        client_id=env_map.get("DATABRICKS_CLIENT_ID") or (base_config.client_id if base_config else None),
         client_secret=env_map.get("DATABRICKS_CLIENT_SECRET") or base_client_secret,
-        warehouse_id=env_map.get("DATABRICKS_WAREHOUSE_ID") or base_config.warehouse_id,
+        warehouse_id=env_map.get("DATABRICKS_WAREHOUSE_ID") or (base_config.warehouse_id if base_config else None),
         # Structural — from base config
-        catalog=base_config.catalog,
-        schema_name=base_config.schema_name,
+        catalog=base_config.catalog if base_config else None,
+        schema_name=base_config.schema_name if base_config else None,
     )
 
     logger.info(

@@ -423,11 +423,11 @@ def get_bi_truth_injection_history(project_id: Optional[str] = None) -> Dict[str
 # =====================================================================
 
 class RunMetricComparisonRequest(BaseModel):
-    project_id: str = "default"
+    project_id: str
     metric_name: Optional[str] = None
     metric_id: Optional[str] = None
-    source_platform: str = "fabric"  # fabric | power_bi | mock
-    target_platform: str = "snowflake"  # snowflake | databricks
+    source_platform: Optional[str] = None  # fabric | power_bi | mock
+    target_platform: Optional[str] = None  # snowflake | databricks
     target_view: Optional[str] = ""
     target_semantic_view: Optional[str] = None
     source_config: Dict[str, Any] = {}
@@ -483,10 +483,10 @@ def _serialize_run_row(r: MetricComparisonRunRow) -> Dict[str, Any]:
         "tolerance_pct": r.tolerance_pct,
         "tolerance_percentage": r.tolerance_pct,
         "verdict": r.verdict,
-        "source_execution_status": getattr(r, "source_execution_status", None) or ("SUCCESS" if r.source_value is not None else "BLOCKED"),
-        "target_execution_status": getattr(r, "target_execution_status", None) or ("SUCCESS" if r.target_value is not None else "FAILED"),
-        "source_status": getattr(r, "source_execution_status", None) or ("SUCCESS" if r.source_value is not None else "BLOCKED"),
-        "target_status": getattr(r, "target_execution_status", None) or ("SUCCESS" if r.target_value is not None else "FAILED"),
+        "source_execution_status": getattr(r, "source_execution_status", None) or ("NOT_EXECUTED" if not r.source_query else "UNKNOWN"),
+        "target_execution_status": getattr(r, "target_execution_status", None) or ("NOT_EXECUTED" if not r.target_query else "UNKNOWN"),
+        "source_status": getattr(r, "source_execution_status", None) or ("NOT_EXECUTED" if not r.source_query else "UNKNOWN"),
+        "target_status": getattr(r, "target_execution_status", None) or ("NOT_EXECUTED" if not r.target_query else "UNKNOWN"),
         "source_execution_duration_ms": getattr(r, "source_execution_duration_ms", 0.0),
         "target_execution_duration_ms": getattr(r, "target_execution_duration_ms", 0.0),
         "reason": r.reason,
@@ -511,16 +511,121 @@ def get_metric_comparison_health(
     except Exception as ex:
         db_status = f"unhealthy: {str(ex)}"
 
+    # 1. Mock adapter - always available
+    mock_status = "CONNECTED"
+
+    # 2. Power BI Local Desktop Analysis Services
+    pbi_status = "DISCONNECTED"
+    try:
+        from semabridge.reconciliation.dax_executor import discover_local_pbi_ports
+        ports = discover_local_pbi_ports()
+        if ports:
+            pbi_status = "CONNECTED"
+    except Exception:
+        pbi_status = "ERROR"
+
+    # 3. Fabric REST API
+    fabric_status = "NOT_CONFIGURED"
+    try:
+        from semabridge.core.settings import get_settings
+        settings = get_settings()
+        fab = getattr(settings, "fabric", None)
+        if fab and getattr(fab, "client_id", None) and getattr(fab, "tenant_id", None):
+            secret = (
+                fab.client_secret.get_secret_value()
+                if hasattr(fab.client_secret, "get_secret_value")
+                else str(fab.client_secret or "")
+            )
+            if not secret:
+                fabric_status = "NOT_CONFIGURED"
+            else:
+                from semabridge.ai.metric_execution.adapters.fabric_source_adapter import FabricSourceAdapter
+                adapter = FabricSourceAdapter({
+                    "tenant_id": fab.tenant_id,
+                    "client_id": fab.client_id,
+                    "client_secret": secret,
+                    "workspace_id": fab.workspace_id or fab.default_workspace_id,
+                })
+                tok = adapter._acquire_token()
+                fabric_status = "CONNECTED" if tok else "ERROR"
+    except Exception:
+        fabric_status = "ERROR"
+
+    # 4. Snowflake Target Warehouse
+    snowflake_status = "NOT_CONFIGURED"
+    try:
+        from semabridge.ai.project_connection import resolve_project_warehouse_config
+        wh_cfg = resolve_project_warehouse_config(None, "SNOWFLAKE")
+        if not wh_cfg or not wh_cfg.get("account") or not wh_cfg.get("user"):
+            snowflake_status = "NOT_CONFIGURED"
+        else:
+            try:
+                import snowflake.connector
+                conn = snowflake.connector.connect(
+                    account=wh_cfg.get("account"),
+                    user=wh_cfg.get("user"),
+                    password=wh_cfg.get("password"),
+                    warehouse=wh_cfg.get("warehouse"),
+                    database=wh_cfg.get("database"),
+                    schema=wh_cfg.get("schema"),
+                    role=wh_cfg.get("role"),
+                    login_timeout=3,
+                    network_timeout=3,
+                )
+                conn.close()
+                snowflake_status = "CONNECTED"
+            except Exception as ex:
+                ex_str = str(ex).lower()
+                if "login" in ex_str or "auth" in ex_str or "password" in ex_str or "user" in ex_str:
+                    snowflake_status = "ERROR"
+                elif "timeout" in ex_str or "unreachable" in ex_str or "network" in ex_str:
+                    snowflake_status = "DISCONNECTED"
+                else:
+                    snowflake_status = "ERROR"
+    except Exception:
+        snowflake_status = "ERROR"
+
+    # 5. Databricks Target Warehouse
+    databricks_status = "NOT_CONFIGURED"
+    try:
+        from semabridge.ai.project_connection import resolve_project_warehouse_config
+        wh_cfg_db = resolve_project_warehouse_config(None, "DATABRICKS")
+        if not wh_cfg_db or not wh_cfg_db.get("server_hostname") or not wh_cfg_db.get("access_token"):
+            databricks_status = "NOT_CONFIGURED"
+        else:
+            import urllib.request
+            import urllib.error
+            host = wh_cfg_db["server_hostname"]
+            tok = wh_cfg_db["access_token"]
+            wh_id = wh_cfg_db.get("http_path", "").split("/")[-1] if wh_cfg_db.get("http_path") else ""
+            url = f"https://{host}/api/2.0/sql/warehouses/{wh_id}" if wh_id else f"https://{host}/api/2.0/clusters/spark-versions"
+            req_obj = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
+            try:
+                with urllib.request.urlopen(req_obj, timeout=3) as resp:
+                    if resp.status == 200:
+                        databricks_status = "CONNECTED"
+                    else:
+                        databricks_status = "ERROR"
+            except urllib.error.HTTPError as he:
+                if he.code in (401, 403):
+                    databricks_status = "ERROR"
+                else:
+                    databricks_status = "CONNECTED" if he.code == 404 else "ERROR"
+            except Exception:
+                databricks_status = "DISCONNECTED"
+    except Exception:
+        databricks_status = "ERROR"
+
     return {
         "status": "healthy" if db_status == "connected" else "degraded",
         "service": "metric-comparator",
         "database": db_status,
         "adapters": {
-            "fabric": True,
-            "power_bi": True,
-            "snowflake": True,
-            "databricks": True,
-            "mock": True,
+            "fabric": fabric_status,
+            "power_bi": pbi_status,
+            "snowflake": snowflake_status,
+            "databricks": databricks_status,
+            "mock": mock_status,
         },
         "supported_null_policies": ["STRICT_NULL", "NULL_EQUALS_ZERO"],
         "timestamp": time.time(),
@@ -579,19 +684,21 @@ def get_metric_comparison_readiness(
     metric_view = None
 
     if target_platform == "DATABRICKS":
+        target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
         catalog = (
             meta.get("catalog")
             or (latest_dep.get("catalog") if latest_dep else None)
             or (latest_dep.get("database") if latest_dep else None)
             or meta.get("database")
-            or "main"
+            or (target_dict.get("catalog") if isinstance(target_dict, dict) else None)
+            or (target_dict.get("database") if isinstance(target_dict, dict) else None)
         )
         schema = (
             meta.get("schema")
             or (latest_dep.get("schema") if latest_dep else None)
-            or "default"
+            or (target_dict.get("schema") if isinstance(target_dict, dict) else None)
         )
-        raw_view = view_clean or (latest_dep.get("metric_view") if latest_dep else None) or (latest_dep.get("view") if latest_dep else None) or target_view_resolved or "metric_view"
+        raw_view = view_clean or (latest_dep.get("metric_view") if latest_dep else None) or (latest_dep.get("view") if latest_dep else None) or (target_dict.get("view") if isinstance(target_dict, dict) else None) or target_view_resolved
         if isinstance(raw_view, str) and "." in raw_view:
             parts = [p.strip().strip("`") for p in raw_view.split(".") if p.strip()]
             if len(parts) == 3:
@@ -603,7 +710,10 @@ def get_metric_comparison_readiness(
         else:
             metric_view = raw_view
 
-        target_view_resolved = f"{catalog}.{schema}.{metric_view}"
+        if catalog and schema and metric_view:
+            target_view_resolved = f"{catalog}.{schema}.{metric_view}"
+        elif metric_view and (not catalog or not schema):
+            target_view_resolved = None
 
     wh_cfg = None
     try:
@@ -612,7 +722,7 @@ def get_metric_comparison_readiness(
         pass
 
     target_connected = wh_cfg is not None
-    target_is_deployed = bool(target_view_resolved and (latest_dep or wh_cfg or target_platform == "DATABRICKS"))
+    target_is_deployed = bool(target_view_resolved and (latest_dep or deployments))
 
     # 2. Source Deployment Resolution (Fabric / Power BI)
     src_cfg = meta.get("source_config") or {}
@@ -832,12 +942,18 @@ async def run_metric_comparison_endpoint(
     request: Request,
 ) -> Dict[str, Any]:
     """Run real-time source DAX vs target warehouse SQL comparison."""
+    if not req.project_id or not str(req.project_id).strip() or str(req.project_id).strip().lower() == "default":
+        raise HTTPException(status_code=422, detail="A valid project_id is required; implicit 'default' is not allowed.")
+
     metric = req.metric_name or req.metric_id
     if not metric:
         raise HTTPException(status_code=422, detail="metric_name or metric_id is required")
 
     tgt_view = req.target_view or req.target_semantic_view or ""
     tol = req.tolerance_pct if req.tolerance_pct is not None else req.tolerance_percentage
+    if tol is not None:
+        if tol < 0.0 or tol > 100.0:
+            raise HTTPException(status_code=422, detail=f"Tolerance percentage must be between 0.0 and 100.0% (received {tol}).")
     from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
     # Server environment variable strictly controls mock mode in production.
     # Request-level mock_mode is only honored if SEMABRIDGE_MOCK_PARITY is enabled or in test environments.
@@ -870,8 +986,8 @@ async def run_metric_comparison_endpoint(
         c = resolve_canonical_project_id(req.project_id)
         if c:
             canonical_pid = c
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to resolve canonical project ID for %s: %s", req.project_id, exc, exc_info=True)
 
     meta = {}
     try:
@@ -885,7 +1001,43 @@ async def run_metric_comparison_endpoint(
         from semabridge.ai.project_connection import _project_meta
         meta = _project_meta(canonical_pid) if canonical_pid else {}
 
-    req_platform = (req.target_platform or "SNOWFLAKE").strip().upper()
+    req_platform = (req.target_platform or "").strip().upper()
+    if not req_platform and meta:
+        plat_cands = [
+            str(meta.get("target_type") or "").strip().upper(),
+            str(meta.get("target_platform") or "").strip().upper(),
+        ]
+        target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+        if isinstance(target_dict, dict):
+            plat_cands.append(str(target_dict.get("platform") or target_dict.get("type") or "").strip().upper())
+        resolved_plat = next((p for p in plat_cands if p in ("SNOWFLAKE", "DATABRICKS")), None)
+        if resolved_plat:
+            req_platform = resolved_plat
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Target warehouse platform is not configured for project '{req.project_id}' and was not specified in the request.",
+            )
+    elif not req_platform:
+        req_platform = "SNOWFLAKE" if is_mock else ""
+        if not req_platform:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Target warehouse platform is not configured for project '{req.project_id}' and was not specified in the request.",
+            )
+
+    req_source_platform = (req.source_platform or "").strip().lower()
+    if not req_source_platform and meta:
+        src_cfg = meta.get("source_config") or {}
+        source_type = str(meta.get("source") or src_cfg.get("type") or "").lower()
+        if "fabric" in source_type:
+            req_source_platform = "fabric"
+        elif "power_bi" in source_type:
+            req_source_platform = "power_bi"
+        else:
+            req_source_platform = "fabric"
+    elif not req_source_platform:
+        req_source_platform = "mock" if is_mock else "fabric"
 
     if not meta:
         if not is_mock:
@@ -923,19 +1075,20 @@ async def run_metric_comparison_endpoint(
                 detail=f"Incompatible Warehouse: Model '{src_info.get('model_name') or meta.get('model_name') or req.project_id}' belongs to {model_platform}, but comparison was requested for {req_platform}. Cross-platform mismatch is not permitted.",
             )
 
+    clean_tgt_view = (tgt_info.get("semantic_view") if tgt_info else None) or tgt_view
+
     # 2. Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
     if not is_mock:
         source_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
         if not source_ready:
             # If target is deployed, execute target query so user gets live warehouse verification
             target_res = None
-            clean_tgt_view = tgt_view or tgt_info.get("semantic_view")
             if clean_tgt_view and (tgt_info.get("is_deployed") or tgt_info.get("warehouse_connected")):
                 try:
                     svc = MetricComparisonService()
                     target_res = svc._execute_target(
                         project_id=req.project_id,
-                        target_platform=req.target_platform,
+                        target_platform=req_platform,
                         target_view=clean_tgt_view,
                         metric_name=metric,
                         target_config=req.target_config or {},
@@ -962,17 +1115,17 @@ async def run_metric_comparison_endpoint(
                         id=str(uuid.uuid4()),
                         project_id=req.project_id,
                         metric_name=metric,
-                        source_platform=req.source_platform,
-                        target_platform=req.target_platform,
+                        source_platform=req_source_platform,
+                        target_platform=req_platform,
                         target_view=clean_tgt_view,
                         execution_mode="LIVE",
                         source_query="-- Source DAX execution blocked (workspace not connected)",
-                        target_query=target_query or f"SELECT * FROM SEMANTIC_VIEW({clean_tgt_view} METRICS {metric})",
+                        target_query=target_query,
                         source_value=None,
                         target_value=str(target_val) if target_val is not None else None,
                         variance_pct=None,
                         absolute_difference=None,
-                        tolerance_pct=tol or 0.01,
+                        tolerance_pct=tol if tol is not None else 0.01,
                         verdict="NOT_COMPARABLE",
                         source_execution_status="BLOCKED",
                         target_execution_status="SUCCESS" if (target_res and target_res.get("success")) else "FAILED",
@@ -995,10 +1148,10 @@ async def run_metric_comparison_endpoint(
                 "passed": False,
                 "variance_pct": None,
                 "absolute_difference": None,
-                "tolerance_pct": tol or 0.01,
+                "tolerance_pct": tol if tol is not None else 0.01,
                 "reason": f"Deployment Gate: Source model '{src_info.get('model_name')}' is extracted from PBIX but not connected to a live Fabric/Power BI workspace endpoint (workspace_id={src_info.get('workspace_id') or 'not set'}, dataset_id={src_info.get('dataset_id') or 'not set'}). Configure live Fabric/Power BI credentials in Settings or Project Config to enable live execution. Target model '{clean_tgt_view}' is verified on {req_platform}.",
                 "source": {
-                    "platform": req.source_platform,
+                    "platform": req_source_platform,
                     "error": src_info.get("message") or "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint.",
                     "status": "BLOCKED",
                     "value": None,
@@ -1008,13 +1161,13 @@ async def run_metric_comparison_endpoint(
                     "execution_ms": 0.0,
                 },
                 "target": {
-                    "platform": req.target_platform,
+                    "platform": req_platform,
                     "view": clean_tgt_view,
                     "status": target_status,
                     "value": target_val,
                     "raw_value": target_val,
-                    "query": target_query or f"SELECT * FROM SEMANTIC_VIEW({clean_tgt_view} METRICS {metric})",
-                    "query_text": target_query or f"SELECT * FROM SEMANTIC_VIEW({clean_tgt_view} METRICS {metric})",
+                    "query": target_query,
+                    "query_text": target_query,
                     "rows": target_rows,
                     "error": target_error,
                     "execution_ms": target_res.get("execution_ms", 0.0) if target_res else 0.0,
@@ -1031,14 +1184,14 @@ async def run_metric_comparison_endpoint(
                 "passed": False,
                 "variance_pct": None,
                 "absolute_difference": None,
-                "tolerance_pct": tol or 0.01,
+                "tolerance_pct": tol if tol is not None else 0.01,
                 "reason": f"Deployment Gate: Target model has not been deployed to {req_platform} or warehouse endpoint is disconnected. Please deploy the semantic view to {req_platform} and verify warehouse credentials.",
                 "source": {
-                    "platform": req.source_platform,
+                    "platform": req_source_platform,
                     "status": src_info.get("status"),
                 },
                 "target": {
-                    "platform": req.target_platform,
+                    "platform": req_platform,
                     "view": tgt_view,
                     "error": tgt_info.get("message"),
                     "status": tgt_info.get("status"),
@@ -1053,9 +1206,9 @@ async def run_metric_comparison_endpoint(
         res = await svc.run_comparison_async(
             project_id=req.project_id,
             metric_name=metric,
-            source_platform=req.source_platform,
-            target_platform=req.target_platform,
-            target_view=tgt_view,
+            source_platform=req_source_platform,
+            target_platform=req_platform,
+            target_view=clean_tgt_view or tgt_info.get("semantic_view") or tgt_view,
             source_config=req.source_config or {},
             target_config=req.target_config or {},
             slice_filters=req.slice_filters,

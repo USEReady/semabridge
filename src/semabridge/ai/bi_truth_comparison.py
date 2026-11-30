@@ -480,7 +480,7 @@ def compare_metric_execution(
             "unavailable", "endpoint", "connection", "connect", "unreachable",
             "not deployed", "not configured", "credentials", "timeout", "timed out",
             "network", "401", "403", "404", "refused", "no active connection",
-            "no databricks", "no snowflake", "warehouse connection"
+            "no warehouse", "warehouse connection"
         )
         if any(kw in err_lower for kw in unavail_keywords):
             return Comparison(

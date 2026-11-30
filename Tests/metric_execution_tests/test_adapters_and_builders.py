@@ -27,8 +27,11 @@ def test_snowflake_sql_builder():
     query = builder.build_metric_query("DB.SCHEMA.SEM_VIEW", "Total_Sales")
     assert query == "SELECT * FROM SEMANTIC_VIEW(DB.SCHEMA.SEM_VIEW METRICS Total_Sales);"
 
-    sliced = builder.build_metric_query("DB.SCHEMA.SEM_VIEW", "Total_Sales", {"YEAR": 2024})
-    assert "WHERE YEAR = 2024" in sliced
+    # Old test assertion expected invalid trailing WHERE with unqualified column, which fails live with 000904
+    sliced = builder.build_metric_query("DB.SCHEMA.SEM_VIEW", "Total_Sales", {"D_DATE.YEAR": 2024})
+    assert "WHERE D_DATE.YEAR = 2024" in sliced
+    with pytest.raises(ValueError):
+        builder.build_metric_query("DB.SCHEMA.SEM_VIEW", "Total_Sales", {"YEAR": 2024})
 
 
 def test_databricks_sql_builder():

@@ -26,11 +26,11 @@ class FabricSourceAdapter(SourceAdapter):
 
     def __init__(self, config: Dict[str, Any]) -> None:
         super().__init__(config)
-        self.workspace_id = config.get("workspace_id") or os.getenv("FABRIC_WORKSPACE_ID") or os.getenv("PBI_WORKSPACE_ID")
-        self.dataset_id = config.get("dataset_id") or config.get("semantic_model_id") or os.getenv("FABRIC_DATASET_ID") or os.getenv("PBI_DATASET_ID")
-        self.tenant_id = config.get("tenant_id") or os.getenv("FABRIC_TENANT_ID")
-        self.client_id = config.get("client_id") or os.getenv("FABRIC_CLIENT_ID")
-        self.client_secret = config.get("client_secret") or os.getenv("FABRIC_CLIENT_SECRET")
+        self.workspace_id = config.get("workspace_id")
+        self.dataset_id = config.get("dataset_id") or config.get("semantic_model_id")
+        self.tenant_id = config.get("tenant_id")
+        self.client_id = config.get("client_id")
+        self.client_secret = config.get("client_secret")
         self.xmla_endpoint = config.get("xmla_endpoint")
 
     def execute_metric(
@@ -63,12 +63,22 @@ class FabricSourceAdapter(SourceAdapter):
         t0: float,
         timeout_seconds: int,
     ) -> SourceResult:
+        missing = []
         if not self.dataset_id:
+            missing.append("dataset_id")
+        if not self.tenant_id:
+            missing.append("tenant_id")
+        if not self.client_id:
+            missing.append("client_id")
+        if not self.client_secret:
+            missing.append("client_secret")
+
+        if missing:
             return SourceResult(
                 success=False,
                 platform=self.platform,
                 query_text=query,
-                error="No deployed Fabric semantic model endpoint (dataset_id / XMLA endpoint) is configured for this model. Please configure your deployed workspace and dataset ID in Settings or Project Configuration.",
+                error=f"MISSING_SOURCE_CONFIG: Missing required Fabric connection field(s): {', '.join(missing)}. Please configure Fabric credentials in project configuration.",
                 execution_ms=(time.perf_counter() - t0) * 1000,
             )
 

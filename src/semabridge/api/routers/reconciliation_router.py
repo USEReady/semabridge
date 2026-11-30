@@ -1527,9 +1527,9 @@ def sync_sml_endpoint(
     from semabridge.ontology.per_model import sync_project_model_domains
     from semabridge.ontology.store import DomainOntologyStore
 
-    canonical_pid = resolve_canonical_project_id(req.project_id) if req.project_id else None
-    if not canonical_pid:
-        canonical_pid = req.project_id or "default"
+    if not req.project_id or not str(req.project_id).strip() or str(req.project_id).strip().lower() == "default":
+        raise HTTPException(status_code=422, detail="A valid project_id is required; implicit 'default' is not allowed.")
+    canonical_pid = resolve_canonical_project_id(req.project_id) or req.project_id
 
     store = DomainOntologyStore()
     try:
@@ -1690,6 +1690,29 @@ def reconcile_time_window_endpoint(
     except Exception:
         pass
 
+    tgt_plat = (req.target_platform or "").strip().upper()
+    if not tgt_plat:
+        from semabridge.ai.project_connection import _project_meta
+        meta = _project_meta(req.project_id) if req.project_id else {}
+        plat_cands = [
+            str(meta.get("target_type") or "").strip().upper(),
+            str(meta.get("target_platform") or "").strip().upper(),
+        ]
+        target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+        if isinstance(target_dict, dict):
+            plat_cands.append(str(target_dict.get("platform") or target_dict.get("type") or "").strip().upper())
+        resolved_plat = next((p for p in plat_cands if p in ("SNOWFLAKE", "DATABRICKS")), None)
+        if not resolved_plat:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Target warehouse platform is not configured for project '{req.project_id}' and was not specified in the request.",
+            )
+        tgt_plat = resolved_plat
+
+    tol = req.tolerance_pct if req.tolerance_pct is not None else 0.01
+    if tol < 0.0 or tol > 100.0:
+        raise HTTPException(status_code=422, detail=f"Tolerance percentage must be between 0.0 and 100.0% (received {tol}).")
+
     return reconcile_time_window_parity_end_to_end(
         project_id=req.project_id,
         metric_name=req.metric_name,
@@ -1697,9 +1720,9 @@ def reconcile_time_window_endpoint(
         granularity=req.granularity,
         start_date=req.start_date,
         end_date=req.end_date,
-        target_platform=req.target_platform or "SNOWFLAKE",
+        target_platform=tgt_plat,
         target_view=req.target_view,
-        tolerance_pct=req.tolerance_pct or 0.01,
+        tolerance_pct=tol,
         null_policy=req.null_policy or "STRICT_NULL",
         owner_id=user_id,
         target_kind=req.target_kind,

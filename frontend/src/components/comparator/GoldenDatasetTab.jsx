@@ -205,7 +205,7 @@ export default function GoldenDatasetTab({
           slice_column: sliceCol || undefined,
           target_view: effectiveView,
           target_platform: targetPlatform || 'SNOWFLAKE',
-          tolerance_pct: parseFloat(tolerancePct) || 0.01,
+          tolerance_pct: !isNaN(parseFloat(tolerancePct)) ? parseFloat(tolerancePct) : 0.01,
           null_policy: nullPolicy,
         }),
       });

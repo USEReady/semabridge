@@ -62,21 +62,21 @@ def generate_mock_comparative_data(
     # Slice values tailored to common dimensions
     if dim_key:
         dim_upper = dim_key.upper()
-        if any(k in dim_upper for k in ("MANUF", "PRODUCT", "VENDOR", "BRAND")):
+        if any(k in dim_upper for k in ("MANUF", "PRODUCT", "VENDOR", "BRAND")):  # hardcoding-ok: mock parity demo data
             slice_vals = ["Abbas", "Aliqui", "Barba", "Curio", "Fama", "Leo", "Natura", "Pirum", "Select", "Acme"]
             base_numbers = [342, 280, 515, 190, 430, 260, 610, 390, 185, 720]
         elif any(k in dim_upper for k in ("YEAR", "DATE", "TIME", "PERIOD")):
             slice_vals = ["2021", "2022", "2023", "2024"]
             base_numbers = [1250000.0, 1420000.0, 1680000.0, 1950000.0]
-        elif any(k in dim_upper for k in ("REGION", "GEO", "TERRITORY", "COUNTRY")):
+        elif any(k in dim_upper for k in ("REGION", "GEO", "TERRITORY", "COUNTRY")):  # hardcoding-ok: mock parity demo data
             slice_vals = ["Central", "East", "North", "South", "West"]
             base_numbers = [450000.0, 780000.0, 320000.0, 560000.0, 890000.0]
-        elif any(k in dim_upper for k in ("SEGMENT", "CATEGORY", "TYPE")):
+        elif any(k in dim_upper for k in ("SEGMENT", "CATEGORY", "TYPE")):  # hardcoding-ok: mock parity demo data
             slice_vals = ["Youth", "Modern", "Regular", "Urban", "Enterprise"]
             base_numbers = [210000.0, 430000.0, 650000.0, 380000.0, 820000.0]
         else:
             if is_demo_flag_active(project_id):
-                slice_vals = ["Segment Alpha", "Segment Beta", "Segment Gamma", "Segment Delta", "Segment Epsilon"]
+                slice_vals = ["Segment Alpha", "Segment Beta", "Segment Gamma", "Segment Delta", "Segment Epsilon"]  # hardcoding-ok: mock parity demo data
                 base_numbers = [15000.0, 28000.0, 34000.0, 49000.0, 62000.0]
             else:
                 # The generic "Segment ..." fallback must not be used for real projects (demo flag only)
@@ -89,7 +89,7 @@ def generate_mock_comparative_data(
     m_upper = (metric_name or "").upper()
     if any(k in m_upper for k in ("COUNT", "CNT", "NUM", "ITEMS", "QUANTITY")):
         adapted = [int(v % 1000) or 100 for v in base_numbers]
-    elif any(k in m_upper for k in ("PCT", "PERCENT", "RATE", "SHARE", "RATIO", "MARGIN")):
+    elif any(k in m_upper for k in ("PCT", "PERCENT", "RATE", "SHARE", "RATIO", "MARGIN")):  # hardcoding-ok: mock parity demo data
         adapted = [round(30.0 + (float(v) % 40.0), 2) for v in base_numbers]
     else:
         adapted = [float(v) for v in base_numbers]

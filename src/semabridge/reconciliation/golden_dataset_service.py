@@ -161,7 +161,9 @@ def save_golden_dataset(
     raw_content: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Persist a versioned golden dataset for a project."""
-    pid = project_id or "default"
+    if not project_id or not str(project_id).strip() or str(project_id).strip().lower() == "default":
+        raise ValueError("A valid non-default project_id is required to save a golden dataset.")
+    pid = str(project_id).strip()
     proj_dir = _STORAGE_DIR / pid
     proj_dir.mkdir(parents=True, exist_ok=True)
 
@@ -213,7 +215,9 @@ def save_golden_dataset(
 
 def get_golden_dataset(project_id: str, dataset_name_or_id: str) -> Optional[Dict[str, Any]]:
     """Retrieve saved golden dataset by slug or dataset_id."""
-    pid = project_id or "default"
+    if not project_id or not str(project_id).strip() or str(project_id).strip().lower() == "default":
+        raise ValueError("A valid non-default project_id is required to retrieve a golden dataset.")
+    pid = str(project_id).strip()
     proj_dir = _STORAGE_DIR / pid
     if not proj_dir.exists():
         return None
@@ -329,7 +333,15 @@ def reconcile_golden_dataset_end_to_end(
     """Execute end-to-end reconciliation of reference golden dataset rows against warehouse SQL results."""
     t0 = time.perf_counter()
     clean_view = (target_view or "").strip()
-    norm_plat = str(target_platform or "SNOWFLAKE").upper().strip()
+    if not target_platform:
+        from semabridge.ai.project_connection import _project_meta
+        meta = _project_meta(project_id) if project_id else {}
+        target_platform = meta.get("target_type") or meta.get("target_platform")
+        if isinstance(meta.get("target"), dict):
+            target_platform = target_platform or meta["target"].get("platform") or meta["target"].get("type")
+        if not target_platform:
+            target_platform = "SNOWFLAKE"
+    norm_plat = str(target_platform).upper().strip()
     mock_mode = is_mock_parity_enabled()
 
     if not clean_view:
@@ -432,9 +444,9 @@ def reconcile_golden_dataset_end_to_end(
         normalized_golden_rows.append(mapped_row)
 
     custom_tol = VerificationTolerance(
-        absolute_tolerance=0.01,
-        relative_tolerance=tolerance_pct / 100.0,
-        max_mismatch_percentage=tolerance_pct,
+        absolute_tolerance=0.0 if float(tolerance_pct) == 0.0 else 0.01,
+        relative_tolerance=float(tolerance_pct) / 100.0,
+        max_mismatch_percentage=float(tolerance_pct),
     )
 
     verifier = GoldenQueryVerifier(default_tolerance=custom_tol)

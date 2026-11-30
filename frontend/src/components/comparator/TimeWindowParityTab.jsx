@@ -103,7 +103,7 @@ export default function TimeWindowParityTab({
           end_date: endDate.trim() || null,
           target_platform: targetPlatform || 'SNOWFLAKE',
           target_view: effectiveView,
-          tolerance_pct: parseFloat(tolerancePct) || 0.01,
+          tolerance_pct: !isNaN(parseFloat(tolerancePct)) ? parseFloat(tolerancePct) : 0.01,
           null_policy: nullPolicy,
         }),
       });

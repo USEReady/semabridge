@@ -253,13 +253,19 @@ def _acquire_powerbi_token(
     client_id: Optional[str],
     client_secret: Optional[str],
 ) -> str:
-    tid = tenant_id or os.getenv("PBI_TENANT_ID") or os.getenv("FABRIC_TENANT_ID")
-    cid = client_id or os.getenv("PBI_CLIENT_ID") or os.getenv("FABRIC_CLIENT_ID")
-    csec = client_secret or os.getenv("PBI_CLIENT_SECRET") or os.getenv("FABRIC_CLIENT_SECRET")
-    if not (tid and cid and csec):
+    tid = (tenant_id or "").strip()
+    cid = (client_id or "").strip()
+    csec = (client_secret or "").strip()
+    missing = []
+    if not tid:
+        missing.append("tenant_id")
+    if not cid:
+        missing.append("client_id")
+    if not csec:
+        missing.append("client_secret")
+    if missing:
         raise DaxExecutionError(
-            "Service principal credentials missing (tenant_id, client_id, client_secret "
-            "or PBI_*/FABRIC_* environment variables)."
+            f"MISSING_SOURCE_CONFIG: Service principal credentials missing: {', '.join(missing)}."
         )
     try:
         import msal
@@ -288,10 +294,10 @@ def _execute_rest_api(
     client_secret: Optional[str],
     timeout_seconds: int = 60,
 ) -> tuple[List[str], List[Dict[str, Any]], Dict[str, Any]]:
-    ds_id = (dataset_id or os.getenv("PBI_DATASET_ID") or "").strip()
-    ws_id = (workspace_id or os.getenv("PBI_WORKSPACE_ID") or os.getenv("FABRIC_WORKSPACE_ID") or "").strip()
+    ds_id = (dataset_id or "").strip()
+    ws_id = (workspace_id or "").strip()
     if not ds_id:
-        raise DaxExecutionError("dataset_id (or PBI_DATASET_ID) is required for the rest_api backend.")
+        raise DaxExecutionError("MISSING_SOURCE_CONFIG: dataset_id is required for REST API execution.")
 
     token = _acquire_powerbi_token(tenant_id, client_id, client_secret)
     if ws_id:
@@ -345,13 +351,13 @@ def _execute_xmla(
     client_id: Optional[str],
     client_secret: Optional[str],
 ) -> tuple[List[str], List[Dict[str, Any]], Dict[str, Any]]:
-    ws = (workspace or os.getenv("PBI_WORKSPACE_NAME") or "").strip()
-    ds = (dataset or os.getenv("PBI_DATASET_NAME") or os.getenv("PBI_DATASET_ID") or "").strip()
+    ws = (workspace or "").strip()
+    ds = (dataset or "").strip()
     if not ws:
-        raise DaxExecutionError("workspace name is required for the xmla backend.")
-    tid = tenant_id or os.getenv("PBI_TENANT_ID") or os.getenv("FABRIC_TENANT_ID")
-    cid = client_id or os.getenv("PBI_CLIENT_ID") or os.getenv("FABRIC_CLIENT_ID")
-    csec = client_secret or os.getenv("PBI_CLIENT_SECRET") or os.getenv("FABRIC_CLIENT_SECRET")
+        raise DaxExecutionError("MISSING_SOURCE_CONFIG: workspace name is required for the xmla backend.")
+    tid = (tenant_id or "").strip()
+    cid = (client_id or "").strip()
+    csec = (client_secret or "").strip()
 
     parts = [f"Data Source=powerbi://api.powerbi.com/v1.0/myorg/{ws}"]
     if ds:

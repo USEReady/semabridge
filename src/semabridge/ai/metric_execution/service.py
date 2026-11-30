@@ -96,24 +96,56 @@ class MetricComparisonService:
         t0 = time.perf_counter()
         norm_platform = str(target_platform or "").upper().strip()
         builder = get_target_sql_builder(norm_platform)
-        query = builder.build_metric_query(target_view, metric_name, slice_filters)
 
-        # Handle Mock Mode fallback using baseline snapshot fixtures
+        # Trace and ensure qualification (catalog.schema.view) from project deployment records
+        clean_view = str(target_view or "").strip()
+        if clean_view and clean_view != "[object Object]":
+            parts = [p.strip().strip('"`') for p in clean_view.split(".") if p.strip()]
+            if len(parts) < 3 and project_id:
+                try:
+                    from semabridge.repository.model_repository import ModelRepository
+                    canonical_pid = project_id
+                    try:
+                        from semabridge.api.services.project_shared import resolve_canonical_project_id
+                        c = resolve_canonical_project_id(project_id)
+                        if c:
+                            canonical_pid = c
+                    except Exception as c_exc:
+                        logger.warning("Failed to resolve canonical project ID for %s: %s", project_id, c_exc)
+                    repo = ModelRepository()
+                    resolved = repo.validate_project_view(canonical_pid, clean_view)
+                    if resolved:
+                        clean_view = resolved
+                except Exception as exc:
+                    logger.debug("Could not resolve fully-qualified view from deployment for %s: %s", clean_view, exc)
+        elif not clean_view and project_id:
+            try:
+                from semabridge.repository.model_repository import ModelRepository
+                repo = ModelRepository()
+                deps = repo.list_project_deployments(project_id, include_unmanaged=True)
+                latest = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
+                if latest and latest.get("semantic_view"):
+                    clean_view = latest["semantic_view"]
+            except Exception as exc:
+                logger.debug("Could not resolve default deployment view for %s: %s", project_id, exc)
+
+        query = builder.build_metric_query(clean_view, metric_name, slice_filters)
+
+        # Handle Mock Mode using independent target baseline snapshot fixtures
         if mock_mode:
-            from semabridge.ai.metric_execution.adapters.mock_source_adapter import MockSourceAdapter
-            mock_src = MockSourceAdapter({"project_id": project_id})
-            mock_res = mock_src.execute_metric(metric_name, slice_filters)
-            if mock_res.success:
-                return {
-                    "success": True,
-                    "platform": norm_platform,
-                    "query_text": query,
-                    "raw_value": mock_res.raw_value,
-                    "columns": mock_res.columns,
-                    "rows": mock_res.rows,
-                    "execution_ms": mock_res.execution_ms,
-                    "error": None,
-                }
+            from semabridge.ai.metric_execution.adapters.mock_target_adapter import MockTargetAdapter
+            target_mock = MockTargetAdapter({
+                "project_id": project_id,
+                "platform": norm_platform,
+                "fixtures": target_config.get("fixtures") if target_config else None,
+                "target_fixtures": target_config.get("target_fixtures") if target_config else None,
+            })
+            return target_mock.execute_metric(
+                metric_name=metric_name,
+                target_view=clean_view,
+                slice_filters=slice_filters,
+                query_text=query,
+            )
 
         # Resolve warehouse configuration from SemaBridge settings / accounts
         resolved_tgt_cfg = dict(target_config or {})
@@ -136,15 +168,10 @@ class MetricComparisonService:
                 "error": f"No {norm_platform} warehouse connection configured for project '{project_id}'. Please configure warehouse credentials in Settings.",
             }
 
-        # Initialize TruthExecutor
+        # Initialize TruthExecutor via unified get_executor
         try:
-            if norm_platform == "SNOWFLAKE":
-                from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
-                executor = SnowflakeTruthExecutor(project_id, wh_cfg or resolved_tgt_cfg)
-            elif norm_platform == "DATABRICKS":
-                from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
-                executor = DatabricksTruthExecutor(project_id, wh_cfg or resolved_tgt_cfg)
-            else:
+            executor = get_executor(project_id, owner_id=owner_id, platform=norm_platform, config=wh_cfg or resolved_tgt_cfg)
+            if not executor:
                 return {
                     "success": False,
                     "platform": norm_platform,
@@ -153,7 +180,7 @@ class MetricComparisonService:
                     "columns": [],
                     "rows": [],
                     "execution_ms": (time.perf_counter() - t0) * 1000,
-                    "error": f"Unsupported target warehouse platform: '{norm_platform}'",
+                    "error": f"No executor available for platform '{norm_platform}' on project '{project_id}'.",
                 }
         except Exception as exc:
             return {
@@ -170,15 +197,6 @@ class MetricComparisonService:
         try:
             with executor:
                 qres = executor.execute(query, timeout=timeout_seconds)
-
-                # Fallback to direct SQL expression query if primary metric query failed
-                if qres.error and sql_expression:
-                    fallback_query = f"SELECT {sql_expression} AS {builder.quote_identifier(metric_name)} FROM {builder.quote_identifier(target_view)};"
-                    logger.info("Target metric query failed; attempting fallback SQL expression: %s", fallback_query)
-                    qres_fb = executor.execute(fallback_query, timeout=timeout_seconds)
-                    if not qres_fb.error:
-                        qres = qres_fb
-                        query = fallback_query
 
                 if qres.error:
                     return {
@@ -249,8 +267,8 @@ class MetricComparisonService:
             c = resolve_canonical_project_id(project_id)
             if c:
                 canonical_pid = c
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to resolve canonical project ID for %s: %s", project_id, exc, exc_info=True)
 
         from semabridge.ai.project_connection import _project_meta
         meta = _project_meta(canonical_pid) if canonical_pid else {}
@@ -284,50 +302,32 @@ class MetricComparisonService:
             if isinstance(tgt, dict) and tgt.get("database") and tgt.get("schema") and tgt.get("view"):
                 clean_target_view = f"{tgt['database']}.{tgt['schema']}.{tgt['view']}"
 
+        # Ensure qualification (catalog.schema.view) from deployment records if clean_target_view is unqualified
+        if clean_target_view and canonical_pid:
+            parts = [p.strip().strip('"`') for p in clean_target_view.split(".") if p.strip()]
+            if len(parts) < 3:
+                try:
+                    from semabridge.repository.model_repository import ModelRepository
+                    repo = ModelRepository()
+                    resolved = repo.validate_project_view(canonical_pid, clean_target_view)
+                    if resolved:
+                        clean_target_view = resolved
+                except Exception as exc:
+                    logger.debug("Could not resolve fully-qualified view from deployment for %s: %s", clean_target_view, exc)
+
         # 1. Resolve tolerance (metric-level wins > project-level > default)
         effective_tol = self.resolve_tolerance(project_id, metric_name, tolerance_pct)
         effective_floor = floor if floor is not None else DEFAULT_FLOOR
 
-        # 2. Merge and auto-resolve source_config from project metadata + settings.fabric
-        resolved_src_cfg = dict(source_config or {})
-        proj_src_cfg = meta.get("source_config") or {}
-        if isinstance(proj_src_cfg, dict):
-            for k, v in proj_src_cfg.items():
-                if k not in resolved_src_cfg or not resolved_src_cfg[k]:
+        # 2. Resolve source_config from project's stored configuration (no os.getenv / global settings fallback)
+        from semabridge.ai.project_connection import resolve_project_source_config
+        norm_src_plat = str(source_platform or "FABRIC").upper()
+        stored_src_cfg = resolve_project_source_config(canonical_pid or project_id, norm_src_plat, owner_id=owner_id)
+        resolved_src_cfg = dict(stored_src_cfg or {})
+        if source_config:
+            for k, v in source_config.items():
+                if v is not None:
                     resolved_src_cfg[k] = v
-
-        if not resolved_src_cfg.get("workspace_id"):
-            resolved_src_cfg["workspace_id"] = (
-                meta.get("workspace_id")
-                or (proj_src_cfg.get("workspace_id") if isinstance(proj_src_cfg, dict) else None)
-            )
-        if not resolved_src_cfg.get("dataset_id"):
-            resolved_src_cfg["dataset_id"] = (
-                meta.get("dataset_id")
-                or (proj_src_cfg.get("dataset_id") if isinstance(proj_src_cfg, dict) else None)
-                or meta.get("model_id")
-                or meta.get("source_model_id")
-            )
-
-        try:
-            from semabridge.core.settings import get_settings
-            app_settings = get_settings()
-            fab = getattr(app_settings, "fabric", None)
-            if fab:
-                if not resolved_src_cfg.get("workspace_id"):
-                    resolved_src_cfg["workspace_id"] = fab.workspace_id or fab.default_workspace_id
-                if not resolved_src_cfg.get("tenant_id") and fab.tenant_id:
-                    resolved_src_cfg["tenant_id"] = fab.tenant_id
-                if not resolved_src_cfg.get("client_id") and fab.client_id:
-                    resolved_src_cfg["client_id"] = fab.client_id
-                if not resolved_src_cfg.get("client_secret") and fab.client_secret:
-                    resolved_src_cfg["client_secret"] = (
-                        fab.client_secret.get_secret_value()
-                        if hasattr(fab.client_secret, "get_secret_value")
-                        else str(fab.client_secret)
-                    )
-        except Exception as exc:
-            logger.debug("Could not resolve Fabric settings for comparator: %s", exc)
 
         resolved_src_cfg["project_id"] = canonical_pid or project_id
 
