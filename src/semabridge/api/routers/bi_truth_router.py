@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, Dict, List, Optional
 
@@ -837,7 +838,8 @@ async def run_metric_comparison_endpoint(
     # Server environment variable strictly controls mock mode in production.
     # Request-level mock_mode is only honored if SEMABRIDGE_MOCK_PARITY is enabled or in test environments.
     server_mock_enabled = is_mock_parity_enabled()
-    if req.mock_mode and not server_mock_enabled:
+    client_mock_req = bool(req.mock_mode or req.source_platform == "mock" or getattr(req, "execution_mode", None) == "MOCK")
+    if client_mock_req and not server_mock_enabled:
         in_test = bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("SEMABRIDGE_TESTING"))
         if in_test:
             is_mock = True
@@ -848,7 +850,7 @@ async def run_metric_comparison_endpoint(
             )
             is_mock = False
     else:
-        is_mock = server_mock_enabled
+        is_mock = server_mock_enabled or (client_mock_req and bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("SEMABRIDGE_TESTING")))
 
     user_id = None
     try:
@@ -879,37 +881,42 @@ async def run_metric_comparison_endpoint(
         from semabridge.ai.project_connection import _project_meta
         meta = _project_meta(canonical_pid) if canonical_pid else {}
 
-    if not meta:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Semantic model '{req.project_id}' does not exist or has not been configured in SemaBridge.",
-        )
-
     req_platform = (req.target_platform or "SNOWFLAKE").strip().upper()
-    readiness = get_metric_comparison_readiness(project_id=req.project_id, view=tgt_view, platform=req_platform)
-    tgt_info = readiness.get("target", {})
-    src_info = readiness.get("source", {})
 
-    # Determine model's native target platform from project configuration or deployments
-    raw_model_plat = str(meta.get("target_type") or meta.get("target_platform") or meta.get("platform") or "").strip().upper()
-    if not raw_model_plat:
-        try:
-            from semabridge.repository.model_repository import ModelRepository
-            repo = ModelRepository()
-            deps = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
-            if deps:
-                raw_model_plat = str(deps[0].get("platform") or "").strip().upper()
-        except Exception:
-            pass
+    if not meta:
+        if not is_mock:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Semantic model '{req.project_id}' does not exist or has not been configured in SemaBridge.",
+            )
+        model_platform = req_platform
+        tgt_info = {}
+        src_info = {}
+    else:
+        readiness = get_metric_comparison_readiness(project_id=req.project_id, view=tgt_view, platform=req_platform)
+        tgt_info = readiness.get("target", {})
+        src_info = readiness.get("source", {})
 
-    model_platform = "DATABRICKS" if "DATABRICKS" in raw_model_plat else ("SNOWFLAKE" if "SNOWFLAKE" in raw_model_plat else raw_model_plat)
+        # Determine model's native target platform from project configuration or deployments
+        raw_model_plat = str(meta.get("target_type") or meta.get("target_platform") or meta.get("platform") or "").strip().upper()
+        if not raw_model_plat:
+            try:
+                from semabridge.repository.model_repository import ModelRepository
+                repo = ModelRepository()
+                deps = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
+                if deps:
+                    raw_model_plat = str(deps[0].get("platform") or "").strip().upper()
+            except Exception:
+                pass
 
-    # Enforce warehouse compatibility: never allow Snowflake model through Databricks adapter or vice versa
-    if model_platform and req_platform and model_platform != req_platform:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Incompatible Warehouse: Model '{src_info.get('model_name') or meta.get('model_name') or req.project_id}' belongs to {model_platform}, but comparison was requested for {req_platform}. Cross-platform mismatch is not permitted.",
-        )
+        model_platform = "DATABRICKS" if "DATABRICKS" in raw_model_plat else ("SNOWFLAKE" if "SNOWFLAKE" in raw_model_plat else raw_model_plat)
+
+        # Enforce warehouse compatibility: never allow Snowflake model through Databricks adapter or vice versa
+        if model_platform and req_platform and model_platform != req_platform:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Incompatible Warehouse: Model '{src_info.get('model_name') or meta.get('model_name') or req.project_id}' belongs to {model_platform}, but comparison was requested for {req_platform}. Cross-platform mismatch is not permitted.",
+            )
 
     # 2. Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
     if not is_mock:

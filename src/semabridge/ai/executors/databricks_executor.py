@@ -58,15 +58,32 @@ class DatabricksTruthExecutor(TruthExecutor):
 
     def open(self) -> None:
         cfg = self.config
-        host = getattr(cfg, "host", None) or getattr(cfg, "server_hostname", None)
-        token = getattr(cfg, "token", None) or getattr(cfg, "access_token", None)
+
+        def _get_field(key: str, alt: Optional[str] = None) -> Any:
+            val = None
+            if isinstance(cfg, dict):
+                val = cfg.get(key)
+                if val is None and alt:
+                    val = cfg.get(alt)
+            else:
+                val = getattr(cfg, key, None)
+                if callable(val):
+                    val = None
+                if val is None and alt:
+                    val = getattr(cfg, alt, None)
+                    if callable(val):
+                        val = None
+            return val
+
+        host = _get_field("host", "server_hostname")
+        token = _get_field("token", "access_token")
         if hasattr(token, "get_secret_value"):
             token = token.get_secret_value()
-        warehouse_id = getattr(cfg, "warehouse_id", None) or getattr(cfg, "http_path", None)
+        warehouse_id = _get_field("warehouse_id", "http_path")
         if warehouse_id and "/" in str(warehouse_id):
             warehouse_id = str(warehouse_id).split("/")[-1]
-        catalog = getattr(cfg, "catalog", None)
-        schema = getattr(cfg, "schema_name", None) or getattr(cfg, "schema", None)
+        catalog = _get_field("catalog")
+        schema = _get_field("schema_name", "schema")
 
         missing = []
         if not host:

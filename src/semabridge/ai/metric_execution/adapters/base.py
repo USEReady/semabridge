@@ -40,6 +40,8 @@ class SourceAdapter(ABC):
         metric_name: str,
         slice_filters: Optional[Dict[str, Any]] = None,
         timeout_seconds: int = 60,
+        dax_expression: Optional[str] = None,
+        concept_table: Optional[str] = None,
     ) -> SourceResult:
         """Execute a DAX metric evaluation on the source platform."""
         raise NotImplementedError

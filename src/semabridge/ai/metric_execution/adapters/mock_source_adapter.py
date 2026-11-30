@@ -60,9 +60,16 @@ class MockSourceAdapter(SourceAdapter):
         metric_name: str,
         slice_filters: Optional[Dict[str, Any]] = None,
         timeout_seconds: int = 60,
+        dax_expression: Optional[str] = None,
+        concept_table: Optional[str] = None,
     ) -> SourceResult:
         t0 = time.perf_counter()
-        query_text = build_dax_query(metric_name, slice_filters)
+        query_text = build_dax_query(
+            metric_name,
+            slice_filters,
+            dax_expression=dax_expression,
+            concept_table=concept_table,
+        )
         fixtures = self._load_fixtures()
 
         clean_name = clean_measure_name(metric_name)

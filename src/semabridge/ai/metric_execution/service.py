@@ -255,8 +255,10 @@ class MetricComparisonService:
         from semabridge.ai.project_connection import _project_meta
         meta = _project_meta(canonical_pid) if canonical_pid else {}
 
-        # Resolve metric's sql_expression and target_view from project reconciliation metrics
+        # Resolve metric's sql_expression, dax_expression, and target_view from project reconciliation metrics
         sql_expr = None
+        dax_expr = None
+        concept_table = None
         clean_target_view = str(target_view or "").strip()
         if clean_target_view == "[object Object]":
             clean_target_view = ""
@@ -269,6 +271,8 @@ class MetricComparisonService:
             for m in p_metrics_data.get("metrics", []):
                 if (m.get("name") or m.get("logical_name")) == metric_name:
                     sql_expr = m.get("sql_expression")
+                    dax_expr = m.get("dax_expression")
+                    concept_table = m.get("concept")
                     if not clean_target_view:
                         clean_target_view = str(m.get("target_table_or_view") or "").strip()
                     break
@@ -336,6 +340,8 @@ class MetricComparisonService:
                 metric_name=metric_name,
                 slice_filters=slice_filters,
                 timeout_seconds=timeout_seconds,
+                dax_expression=dax_expr,
+                concept_table=concept_table,
             )
 
         def run_target():

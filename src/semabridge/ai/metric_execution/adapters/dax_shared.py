@@ -32,10 +32,15 @@ def clean_measure_name(measure_name: str) -> str:
 def build_dax_query(
     measure_name: str,
     slice_filters: Optional[Dict[str, Any]] = None,
+    dax_expression: Optional[str] = None,
+    concept_table: Optional[str] = None,
 ) -> str:
     """Build a DAX query to evaluate a single metric or sliced metric.
     
     Generates:
+        EVALUATE ROW("Value", [MeasureName])
+    or with DEFINE MEASURE when dax_expression is provided to resolve measure context:
+        DEFINE MEASURE 'Table'[MeasureName] = <dax_expression>
         EVALUATE ROW("Value", [MeasureName])
     or with filter slices:
         EVALUATE CALCULATETABLE(
@@ -47,8 +52,30 @@ def build_dax_query(
     if not clean_name:
         raise ValueError("measure_name cannot be empty")
 
+    def_prefix = ""
+    eval_target = clean_name
+
+    # If dax_expression is provided, define the measure explicitly to resolve context
+    if dax_expression and dax_expression.strip():
+        expr = dax_expression.strip()
+        tbl_name = None
+        if concept_table and str(concept_table).strip():
+            tbl_name = str(concept_table).strip().strip("'")
+        else:
+            m_tbl = re.search(r"['\"]?([A-Za-z0-9_ ]+)['\"]?\[", expr)
+            if m_tbl:
+                tbl_name = m_tbl.group(1).strip()
+
+        inner_name = clean_measure_name(measure_name)
+        if tbl_name:
+            qualified_measure = f"'{tbl_name}'[{inner_name}]"
+            def_prefix = f"DEFINE\n    MEASURE {qualified_measure} = {expr}\n"
+            eval_target = f"[{inner_name}]"
+        else:
+            eval_target = expr
+
     if not slice_filters:
-        return f'EVALUATE ROW("Value", {clean_name})'
+        return f'{def_prefix}EVALUATE ROW("Value", {eval_target})'
 
     filter_conditions: List[str] = []
     for col, val in slice_filters.items():
@@ -68,8 +95,8 @@ def build_dax_query(
 
     filters_clause = ", ".join(filter_conditions)
     return (
-        f'EVALUATE CALCULATETABLE(\n'
-        f'    ROW("Value", {clean_name}),\n'
+        f'{def_prefix}EVALUATE CALCULATETABLE(\n'
+        f'    ROW("Value", {eval_target}),\n'
         f'    {filters_clause}\n'
         f')'
     )

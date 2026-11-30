@@ -37,6 +37,21 @@ def test_normalize_dax_columns():
     assert norm == ["Value", "Metric", "ColA"]
 
 
+def test_build_dax_query_with_dax_expression_and_concept_table():
+    q = build_dax_query("COUNT_OF_BU", dax_expression="COUNTA('BU'[BU])", concept_table="BU")
+    assert "DEFINE" in q
+    assert "MEASURE 'BU'[COUNT_OF_BU] = COUNTA('BU'[BU])" in q
+    assert 'EVALUATE ROW("Value", [COUNT_OF_BU])' in q
+
+    # Sliced with dax_expression
+    filters = {"BU.REGION": "APAC"}
+    q_sliced = build_dax_query("COUNT_OF_BU", slice_filters=filters, dax_expression="COUNTA('BU'[BU])", concept_table="BU")
+    assert "DEFINE" in q_sliced
+    assert "MEASURE 'BU'[COUNT_OF_BU] = COUNTA('BU'[BU])" in q_sliced
+    assert 'EVALUATE CALCULATETABLE(' in q_sliced
+    assert '[BU.REGION] = "APAC"' in q_sliced
+
+
 def test_extract_single_value():
     rows = [{"Value": 125000.50}]
     assert extract_single_value(rows, "Total Sales") == 125000.50
