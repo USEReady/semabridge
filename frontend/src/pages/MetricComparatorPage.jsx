@@ -59,6 +59,8 @@ export default function MetricComparatorPage() {
   const [nullPolicy, setNullPolicy] = useState('STRICT_NULL'); // 'STRICT_NULL' | 'NULL_EQUALS_ZERO'
   const [timeoutSeconds, setTimeoutSeconds] = useState(60);
 
+  const effectiveTargetView = extractViewName(targetView) || readiness?.target?.semantic_view || '';
+
   // Fetch deployed status of all models
   useEffect(() => {
     let mounted = true;
@@ -859,7 +861,7 @@ export default function MetricComparatorPage() {
             selectedMetric={selectedMetric}
             projectMetrics={projectMetrics}
             projectDimensions={projectDimensions}
-            targetView={targetView}
+            targetView={effectiveTargetView}
             targetPlatform={targetPlatform}
             readiness={readiness}
           />
@@ -870,7 +872,7 @@ export default function MetricComparatorPage() {
             projectId={activeProjectId}
             projectMetrics={projectMetrics}
             projectDimensions={projectDimensions}
-            targetView={targetView}
+            targetView={effectiveTargetView}
             targetPlatform={targetPlatform}
             readiness={readiness}
           />
