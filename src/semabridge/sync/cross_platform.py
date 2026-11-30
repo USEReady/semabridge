@@ -114,191 +114,173 @@ def preview_cross_platform_definitions(
 
 def check_cross_platform_parity(
     *,
-    sql_snowflake: str,
-    sql_databricks: Optional[str] = None,
+    metric_name: Optional[str] = None,
+    engines: Optional[List[str]] = None,
     project_id: Optional[str] = None,
+    view: Optional[str] = None,
+    tolerance_pct: Optional[float] = None,
+    mode: str = "live",
+    filters: Optional[Dict[str, Any]] = None,
     owner_id: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
+    sql_snowflake: Optional[str] = None,
+    sql_databricks: Optional[str] = None,
     snowflake_account_id: Optional[str] = None,
     databricks_account_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run the query across configured Snowflake & Databricks targets and compare results side by side."""
-    from semabridge.api.routers.ai_router import ExecuteQueryRequest, _execute_databricks, _execute_snowflake
-    from semabridge.ai.project_connection import _build_from_account
-    from semabridge.core.settings import reload_settings
+    """Run metric query across configured engine targets and compare results via bi_truth_comparison."""
+    from semabridge.ai.bi_truth_comparison import (
+        DEFAULT_FLOOR,
+        DEFAULT_TOLERANCE_PCT,
+        Verdict,
+        compare_metric_execution,
+    )
+    from semabridge.sync.parity_engines import EngineResult, get_engine_adapter
+
+    # 1. Resolve tolerance
+    eff_tol = tolerance_pct
+    if eff_tol is None and config and "tolerance_pct" in config:
+        try:
+            eff_tol = float(config["tolerance_pct"])
+        except (ValueError, TypeError):
+            pass
+    if eff_tol is None:
+        eff_tol = DEFAULT_TOLERANCE_PCT
+
+    target_engines = [e.lower().strip() for e in (engines or ["snowflake", "databricks"])]
 
     sf_sql = (sql_snowflake or "").strip().rstrip(";")
     db_sql = ((sql_databricks or sql_snowflake) or "").strip().rstrip(";")
 
-    if not sf_sql:
+    if not metric_name and not sf_sql and not db_sql:
         return {
             "parity_passed": False,
+            "verdict": Verdict.NOT_COMPARABLE.value,
+            "status": "not compared",
+            "mode": mode,
+            "metric_name": "",
+            "tolerance_pct": eff_tol,
+            "compared_count": 0,
+            "error": "No metric or SQL statement provided. Please select a metric or enter a query.",
+            "results": [],
             "snowflake": {
                 "success": False,
                 "target": "SNOWFLAKE",
-                "error": "No SQL statement provided for Snowflake. Please select a metric or enter a query.",
+                "error": "No query or metric provided",
                 "rows": [],
                 "row_count": 0,
             },
             "databricks": {
                 "success": False,
                 "target": "DATABRICKS",
-                "error": "No SQL statement provided for Databricks. Please select a metric or enter a query.",
+                "error": "No query or metric provided",
                 "rows": [],
                 "row_count": 0,
             },
         }
 
-    if snowflake_account_id:
-        sf_cfg = _build_from_account(snowflake_account_id, "SNOWFLAKE", reload_settings().snowflake, {})
-        if sf_cfg is not None:
-            import snowflake.connector
-            from semabridge.connectors.snowflake_connection import get_snowflake_connect_kwargs
+    # 2. Execute on each engine through its adapter
+    results: List[EngineResult] = []
+    for eng in target_engines:
+        adapter = get_engine_adapter(eng)
+        if not adapter:
+            results.append(
+                EngineResult(
+                    platform=eng,
+                    query_text="",
+                    status="NOT_CONFIGURED",
+                    error=f"Unsupported parity engine: {eng}",
+                )
+            )
+            continue
 
-            try:
-                kw = get_snowflake_connect_kwargs(sf_cfg)
-                conn = snowflake.connector.connect(**kw)
-                try:
-                    cur = conn.cursor()
-                    cur.execute(sf_sql)
-                    cols = [d[0] for d in cur.description] if cur.description else []
-                    raw_rows = cur.fetchall() if cur.description else []
-                    rows = [
-                        [v if v is None or isinstance(v, (int, float, bool, str)) else str(v) for v in r]
-                        for r in (raw_rows or [])
-                    ]
-                    sf_data = {
-                        "success": True,
-                        "target": "SNOWFLAKE",
-                        "columns": cols,
-                        "rows": rows,
-                        "row_count": len(rows),
-                    }
-                finally:
-                    conn.close()
-            except Exception as exc:
-                sf_data = {"success": False, "target": "SNOWFLAKE", "error": str(exc), "rows": [], "row_count": 0}
+        custom_q = None
+        if eng == "snowflake" and sf_sql:
+            custom_q = sf_sql
+        elif eng == "databricks" and db_sql:
+            custom_q = db_sql
+
+        eng_res = adapter.run(
+            project_id=project_id or "",
+            view=view or "",
+            metric=metric_name or "metric",
+            filters=filters,
+            owner_id=owner_id,
+            config=config,
+            custom_query=custom_q,
+        )
+        results.append(eng_res)
+
+    # 3. Compare successful results pairwise via bi_truth_comparison
+    successful = [r for r in results if r.status == "SUCCESS" and r.value is not None]
+    compared_count = len(successful)
+    diverging: List[str] = []
+
+    if compared_count < 2:
+        verdict = Verdict.NOT_COMPARABLE.value
+        is_pass = False
+        status_str = "not compared"
+    else:
+        all_passed = True
+        for i in range(len(successful)):
+            for j in range(i + 1, len(successful)):
+                r1, r2 = successful[i], successful[j]
+                cmp_res = compare_metric_execution(
+                    source_val=r1.raw_value,
+                    target_val=r2.raw_value,
+                    tolerance_pct=eff_tol,
+                    floor=DEFAULT_FLOOR,
+                )
+                if cmp_res.verdict != Verdict.PASS:
+                    all_passed = False
+                    diverging.append(f"{r1.platform} vs {r2.platform}: {cmp_res.reason}")
+
+        if all_passed:
+            verdict = Verdict.PASS.value
+            is_pass = True
+            status_str = "passed"
         else:
-            sf_data = _execute_snowflake(ExecuteQueryRequest(sql=sf_sql, target="SNOWFLAKE", project_id=project_id, limit=100), sf_sql, sf_sql, None, owner_id=owner_id).model_dump()
-    else:
-        sf_data = _execute_snowflake(ExecuteQueryRequest(sql=sf_sql, target="SNOWFLAKE", project_id=project_id, limit=100), sf_sql, sf_sql, None, owner_id=owner_id).model_dump()
+            verdict = Verdict.FAIL.value
+            is_pass = False
+            status_str = "failed"
 
-    if databricks_account_id:
-        db_cfg = _build_from_account(databricks_account_id, "DATABRICKS", reload_settings().databricks, {})
-        if db_cfg is not None and getattr(db_cfg, "host", None) and getattr(db_cfg, "warehouse_id", None):
-            import requests as _requests
-            from semabridge.connectors.factory import make_target_emitter
+    # 4. Standardized legacy dicts for backward compatibility with frontend
+    def _to_legacy_dict(eng_name: str) -> Dict[str, Any]:
+        match = next((r for r in results if r.platform == eng_name), None)
+        if not match:
+            return {
+                "success": False,
+                "target": eng_name.upper(),
+                "error": f"{eng_name} was not executed",
+                "rows": [],
+                "row_count": 0,
+            }
+        return {
+            "success": match.status == "SUCCESS",
+            "target": eng_name.upper(),
+            "columns": match.columns,
+            "rows": match.rows,
+            "row_count": len(match.rows),
+            "error": match.error,
+        }
 
-            try:
-                try:
-                    token = make_target_emitter("databricks", db_cfg)._resolve_token()
-                except Exception as tok_err:
-                    token = None
-                    tok_msg = str(tok_err)
-
-                if token and isinstance(token, str) and token.strip().startswith("{"):
-                    try:
-                        import json as _json
-                        _b = _json.loads(token)
-                        if isinstance(_b, dict):
-                            token = _b.get("token") or _b.get("access_token") or token
-                    except Exception:
-                        pass
-
-                if not token:
-                    db_data = {
-                        "success": False,
-                        "target": "DATABRICKS",
-                        "error": f"Databricks token unavailable: {locals().get('tok_msg', 'No valid token found in account credentials.')}",
-                        "rows": [],
-                        "row_count": 0,
-                    }
-                else:
-                    clean_host = str(db_cfg.host).replace("https://", "").replace("http://", "").rstrip("/")
-                    db_payload = {"statement": db_sql, "warehouse_id": db_cfg.warehouse_id, "wait_timeout": "15s"}
-                    if getattr(db_cfg, "catalog", None):
-                        db_payload["catalog"] = db_cfg.catalog
-                    if getattr(db_cfg, "schema_name", None):
-                        db_payload["schema"] = db_cfg.schema_name
-
-                    resp = _requests.post(
-                        f"https://{clean_host}/api/2.0/sql/statements",
-                        json=db_payload,
-                        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                        timeout=20,
-                    )
-                    try:
-                        body = resp.json()
-                    except Exception:
-                        body = {}
-                    ok = resp.status_code == 200 and (body.get("status") or {}).get("state") == "SUCCEEDED"
-                    cols = [c.get("name") for c in (body.get("manifest") or {}).get("schema", {}).get("columns", [])]
-                    rows = (body.get("result") or {}).get("data_array", []) or []
-                    err_msg = None
-                    if not ok:
-                        if resp.status_code == 401:
-                            err_msg = "Databricks authentication failed (401): Credential missing or invalid for this account. Please update credentials in Connections."
-                        else:
-                            err_msg = body.get("message") or (body.get("status") or {}).get("error", {}).get("message") or resp.text[:200]
-                    db_data = {
-                        "success": ok,
-                        "target": "DATABRICKS",
-                        "columns": cols,
-                        "rows": rows,
-                        "row_count": len(rows),
-                        "error": err_msg,
-                    }
-            except Exception as exc:
-                db_data = {"success": False, "target": "DATABRICKS", "error": str(exc), "rows": [], "row_count": 0}
-        else:
-            db_data = _execute_databricks(ExecuteQueryRequest(sql=db_sql, target="DATABRICKS", project_id=project_id, limit=100), db_sql, db_sql, None, owner_id=owner_id).model_dump()
-    else:
-        db_data = _execute_databricks(ExecuteQueryRequest(sql=db_sql, target="DATABRICKS", project_id=project_id, limit=100), db_sql, db_sql, None, owner_id=owner_id).model_dump()
-
-    def _val_eq(v1: Any, v2: Any) -> bool:
-        if v1 is None and v2 is None:
-            return True
-        if v1 is None or v2 is None:
-            return False
-        if v1 == v2:
-            return True
-        try:
-            return float(v1) == float(v2)
-        except (ValueError, TypeError):
-            pass
-        return str(v1).strip().casefold() == str(v2).strip().casefold()
-
-    def _rows_eq(r1: List[List[Any]], r2: List[List[Any]]) -> bool:
-        if len(r1) != len(r2):
-            return False
-        for row1, row2 in zip(r1, r2):
-            if len(row1) != len(row2):
-                return False
-            if not all(_val_eq(a, b) for a, b in zip(row1, row2)):
-                return False
-        return True
-
-    sf_rows = sf_data.get("rows") or []
-    db_rows = db_data.get("rows") or []
-    sf_cnt = sf_data.get("row_count", len(sf_rows))
-    db_cnt = db_data.get("row_count", len(db_rows))
-
-    if not sf_data.get("success") or not db_data.get("success"):
-        parity_status = "failed"
-        parity_ok = False
-    elif sf_cnt == 0 or db_cnt == 0 or not sf_rows or not db_rows:
-        parity_status = "not compared"
-        parity_ok = False
-    elif sf_cnt != db_cnt or not _rows_eq(sf_rows, db_rows):
-        parity_status = "failed"
-        parity_ok = False
-    else:
-        parity_status = "passed"
-        parity_ok = True
-
-    return {
-        "parity_passed": parity_ok,
-        "status": parity_status,
-        "snowflake": sf_data,
-        "databricks": db_data,
+    res_dict: Dict[str, Any] = {
+        "parity_passed": is_pass,
+        "verdict": verdict,
+        "status": status_str,
+        "mode": mode,
+        "metric_name": metric_name or "",
+        "tolerance_pct": eff_tol,
+        "compared_count": compared_count,
+        "results": [r.to_dict() for r in results],
+        "diverging_pairs": diverging,
+        "snowflake": _to_legacy_dict("snowflake"),
+        "databricks": _to_legacy_dict("databricks"),
     }
+
+    errors = [r.error for r in results if r.error]
+    if errors and not is_pass:
+        res_dict["error"] = "; ".join(errors)
+
+    return res_dict
 

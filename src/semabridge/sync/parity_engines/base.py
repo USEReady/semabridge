@@ -82,6 +82,7 @@ class ParityEngineAdapter(ABC):
         timeout: int = 60,
         owner_id: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
+        custom_query: Optional[str] = None,
     ) -> EngineResult:
         """Execute the metric query against the platform and return standardized EngineResult."""
         ...

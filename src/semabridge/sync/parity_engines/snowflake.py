@@ -58,13 +58,14 @@ class SnowflakeParityEngine(ParityEngineAdapter):
         timeout: int = 60,
         owner_id: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
+        custom_query: Optional[str] = None,
     ) -> EngineResult:
         t0 = time.perf_counter()
 
         # Check configuration first
         is_ok, reason = self.is_configured(project_id, owner_id=owner_id, config=config)
         if not is_ok:
-            query = self.compile(view, metric, filters)
+            query = (custom_query or "").strip() or self.compile(view, metric, filters)
             return EngineResult(
                 platform=self.platform,
                 query_text=query,
@@ -98,7 +99,7 @@ class SnowflakeParityEngine(ParityEngineAdapter):
             except Exception as exc:
                 logger.debug("Could not resolve default deployment view for %s: %s", project_id, exc)
 
-        query = self.compile(clean_view, metric, filters)
+        query = (custom_query or "").strip() or self.compile(clean_view, metric, filters)
 
         try:
             executor = get_executor(project_id, owner_id=owner_id, platform="SNOWFLAKE", config=config)

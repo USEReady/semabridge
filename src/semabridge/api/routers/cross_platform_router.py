@@ -25,7 +25,12 @@ class CrossPlatformPreviewRequest(BaseModel):
 
 class CrossPlatformParityRequest(BaseModel):
     project_id: Optional[str] = None
-    sql_snowflake: str
+    metric_name: Optional[str] = None
+    engines: Optional[List[str]] = Field(default_factory=lambda: ["snowflake", "databricks"])
+    view: Optional[str] = None
+    tolerance_pct: Optional[float] = None
+    mode: str = "live"
+    sql_snowflake: Optional[str] = None
     sql_databricks: Optional[str] = None
     snowflake_account_id: Optional[str] = None
     databricks_account_id: Optional[str] = None
@@ -46,9 +51,14 @@ def preview_targets(req: CrossPlatformPreviewRequest) -> Dict[str, Any]:
 def parity_check(req: CrossPlatformParityRequest, request: Request) -> Dict[str, Any]:
     uid = getattr(request.state, "user_id", None)
     return check_cross_platform_parity(
+        metric_name=req.metric_name,
+        engines=req.engines,
+        project_id=req.project_id,
+        view=req.view,
+        tolerance_pct=req.tolerance_pct,
+        mode=req.mode,
         sql_snowflake=req.sql_snowflake,
         sql_databricks=req.sql_databricks,
-        project_id=req.project_id,
         owner_id=str(uid) if uid else None,
         snowflake_account_id=req.snowflake_account_id,
         databricks_account_id=req.databricks_account_id,
