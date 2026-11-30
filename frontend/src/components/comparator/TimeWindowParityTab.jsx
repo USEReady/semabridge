@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
-import { Clock, Play, RefreshCw, Calendar, CheckCircle2, AlertTriangle, Download } from 'lucide-react';
-import { extractMetricName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
+import { Clock, Play, RefreshCw, Calendar, CheckCircle2, AlertTriangle, AlertCircle, Download } from 'lucide-react';
+import {
+  extractMetricName,
+  DEPLOYMENT_GATE_SOURCE_MESSAGE,
+  SELECT_STYLE,
+  INPUT_STYLE,
+  LABEL_STYLE,
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+} from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
 
 export default function TimeWindowParityTab({
@@ -21,6 +29,7 @@ export default function TimeWindowParityTab({
   const [running, setRunning] = useState(false);
   const [timeRows, setTimeRows] = useState([]);
   const [error, setError] = useState(null);
+  const [warningNotice, setWarningNotice] = useState(null);
 
   // Auto-select metric
   React.useEffect(() => {
@@ -82,15 +91,10 @@ export default function TimeWindowParityTab({
   const [timeResult, setTimeResult] = useState(null);
 
   const isSourceReady = Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active);
-  const isMockActive = Boolean(readiness?.mock_mode);
-  const isGateBlocked = readiness && !isMockActive && !isSourceReady;
+  const isTargetReady = Boolean(readiness?.target?.is_deployed || readiness?.target?.semantic_view || targetView);
 
   const handleRunTimeParity = async () => {
     if (!metricName) return;
-    if (isGateBlocked) {
-      setError('Deployment Gate: Source model is extracted only; time-window reconciliation requires a live Fabric connection.');
-      return;
-    }
     const effectiveView = targetView || readiness?.target?.semantic_view;
     if (!effectiveView) {
       setError('Please select a target semantic view or model before running time-window parity.');
@@ -98,6 +102,7 @@ export default function TimeWindowParityTab({
     }
     setRunning(true);
     setError(null);
+    setWarningNotice(null);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 20000);
     try {
@@ -126,19 +131,45 @@ export default function TimeWindowParityTab({
 
       setTimeResult(data);
       const rawPeriods = data.periods || [];
-      const mapped = rawPeriods.map(p => ({
-        period: p.period,
-        dax: p.dax !== undefined ? p.dax : (p.source_value !== null && p.source_value !== undefined ? p.source_value : '–'),
-        sql: p.sql !== undefined ? p.sql : (p.target_value !== null && p.target_value !== undefined ? p.target_value : '–'),
-        delta: typeof (p.delta ?? p.absolute_delta) === 'number' ? (p.delta ?? p.absolute_delta) : 0,
-        deltaPct: p.deltaPct ?? (p.percentage_delta !== undefined ? `${Number(p.percentage_delta).toFixed(4)}%` : '–'),
-        matched: Boolean(p.matched ?? p.is_match),
-        verdict: p.verdict ?? (p.is_match ? 'PASS' : (p.source_value === null ? 'NOT_COMPARABLE' : 'FAIL')),
-      }));
+      const mapped = rawPeriods.map(p => {
+        const daxVal = (p.dax !== undefined && p.dax !== null)
+          ? p.dax
+          : ((p.source_value !== undefined && p.source_value !== null) ? p.source_value : null);
+        const sqlVal = (p.sql !== undefined && p.sql !== null)
+          ? p.sql
+          : ((p.target_value !== undefined && p.target_value !== null) ? p.target_value : null);
+
+        const hasBoth = daxVal !== null && sqlVal !== null;
+        const delta = (hasBoth && typeof (p.delta ?? p.absolute_delta) === 'number')
+          ? (p.delta ?? p.absolute_delta)
+          : null;
+
+        let deltaPct = '–';
+        if (hasBoth) {
+          if (p.deltaPct !== undefined && p.deltaPct !== null) {
+            deltaPct = p.deltaPct;
+          } else if (p.percentage_delta !== undefined && p.percentage_delta !== null) {
+            deltaPct = `${Number(p.percentage_delta).toFixed(4)}%`;
+          }
+        }
+
+        const isMatch = Boolean(p.matched ?? p.is_match);
+        const verdict = p.verdict ?? (isMatch ? 'PASS' : (!hasBoth ? 'NOT_COMPARABLE' : 'FAIL'));
+
+        return {
+          period: p.period,
+          dax: daxVal !== null ? daxVal : '–',
+          sql: sqlVal !== null ? sqlVal : '–',
+          delta: delta !== null ? delta : '–',
+          deltaPct,
+          matched: isMatch,
+          verdict,
+        };
+      });
 
       setTimeRows(mapped);
       if (data.overall_verdict === 'NOT_COMPARABLE') {
-        setError(data.reason || 'Deployment Gate: Live connection not ready.');
+        setWarningNotice(data.reason || DEPLOYMENT_GATE_SOURCE_MESSAGE);
       }
     } catch (e) {
       const msg = e.name === 'AbortError' ? 'Time-window reconciliation timed out after 20 seconds.' : (e.message || 'Time-window parity check failed.');
@@ -153,7 +184,7 @@ export default function TimeWindowParityTab({
   const exportTimeCsv = () => {
     if (!timeRows.length) return;
     const header = 'Period,PowerBI_DAX,Warehouse_SQL,Abs_Delta,Delta_Pct,Verdict';
-    const body = timeRows.map(r => `"${r.period}",${r.dax},${r.sql},${r.delta},${r.deltaPct},${r.matched ? 'PASS' : 'FAIL'}`).join('\n');
+    const body = timeRows.map(r => `"${r.period}",${r.dax},${r.sql},${r.delta},${r.deltaPct},${r.verdict || (r.matched ? 'PASS' : 'FAIL')}`).join('\n');
     const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -279,15 +310,17 @@ export default function TimeWindowParityTab({
           <button
             type="button"
             onClick={handleRunTimeParity}
-            disabled={running || !metricName || isGateBlocked}
-            title={isGateBlocked ? "Deployment Gate: Source model is extracted only; time-window reconciliation requires a live Fabric connection." : (!metricName ? "Please select a metric first." : "Run Time-Window Parity")}
+            disabled={running || !metricName || (!isSourceReady && !isTargetReady)}
+            title={!isSourceReady && isTargetReady
+              ? "Run live time-window parity (source endpoint is blocked; warehouse periods will be evaluated honestly)"
+              : (!metricName ? "Please select a metric first." : "Run Time-Window Parity")}
             style={{
               ...BTN_PRIMARY,
               width: '100%',
               justifyContent: 'center',
               padding: '8px 14px',
-              opacity: running || !metricName || isGateBlocked ? 0.6 : 1,
-              cursor: isGateBlocked ? 'not-allowed' : 'pointer',
+              opacity: running || !metricName || (!isSourceReady && !isTargetReady) ? 0.6 : 1,
+              cursor: (!isSourceReady && !isTargetReady) ? 'not-allowed' : 'pointer',
             }}
           >
             {running ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
@@ -295,6 +328,23 @@ export default function TimeWindowParityTab({
           </button>
         </div>
       </div>
+
+      {warningNotice && (
+        <div style={{
+          padding: '10px 14px',
+          borderRadius: 6,
+          background: 'rgba(234, 179, 8, 0.08)',
+          border: '1px solid rgba(234, 179, 8, 0.25)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          fontSize: 11.5,
+          color: '#d97706',
+        }}>
+          <AlertCircle size={14} style={{ flexShrink: 0 }} />
+          <span>{warningNotice}</span>
+        </div>
+      )}
 
       {error && (
         <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: 'var(--color-error)', fontSize: 12 }}>
@@ -327,10 +377,16 @@ export default function TimeWindowParityTab({
                 borderRadius: 4,
                 fontSize: 10.5,
                 fontWeight: 700,
-                background: timeResult.overall_verdict === 'PASS' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                color: timeResult.overall_verdict === 'PASS' ? '#22c55e' : '#ef4444',
+                background: timeResult.overall_verdict === 'PASS'
+                  ? 'rgba(34, 197, 94, 0.15)'
+                  : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)'),
+                color: timeResult.overall_verdict === 'PASS'
+                  ? '#22c55e'
+                  : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
               }}>
-                {timeResult.overall_verdict} ({timeResult.matched_periods}/{timeResult.total_periods} periods matched)
+                {timeResult.overall_verdict === 'NOT_COMPARABLE'
+                  ? `NOT COMPARABLE (Source endpoint blocked • ${timeResult.total_periods} target periods retrieved)`
+                  : `${timeResult.overall_verdict} (${timeResult.matched_periods}/${timeResult.total_periods} periods matched)`}
               </span>
             )}
           </div>

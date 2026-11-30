@@ -74,6 +74,9 @@ class LintReport(BaseModel):
 # Concept/attribute identifiers: snake_case in either warehouse case (order_line / ORDER_LINE).
 _SNAKE_IDENT_RE = re.compile(r"^(?:[a-z][a-z0-9_]*|[A-Z][A-Z0-9_]*)$")
 
+# Metric identifiers: warehouse UPPER_SNAKE_CASE (COUNT_OF_BU), standard lower_snake_case (count_of_bu), or PascalCase (CountOfBU).
+_METRIC_IDENT_RE = re.compile(r"^(?:[a-z][a-z0-9_]*|[A-Z][A-Z0-9_]*|[A-Z][a-zA-Z0-9]*)$")
+
 
 def _governed_identifier(obj: Any) -> str:
     """Identifier a concept/attribute is deployed under.
@@ -106,6 +109,7 @@ class SemanticLinter:
         enforce_snake_case_metrics: bool = True,
         steward_severity: Optional[str] = None,
         enforce_snake_case_concepts: Optional[bool] = None,
+        systemic_threshold: float = 0.4,
     ):
         self.require_steward = require_steward
         self.require_description = require_description
@@ -114,6 +118,7 @@ class SemanticLinter:
         self.enforce_snake_case_concepts = (
             enforce_snake_case_metrics if enforce_snake_case_concepts is None else bool(enforce_snake_case_concepts)
         )
+        self.systemic_threshold = max(0.01, min(1.0, float(systemic_threshold)))
         if steward_severity is not None and str(steward_severity).strip():
             sev = str(steward_severity).strip().upper()
             self.steward_severity = sev if sev in ("ERROR", "WARNING", "OFF") else ("ERROR" if require_steward else "OFF")
@@ -307,10 +312,14 @@ class SemanticLinter:
             all_concepts = [(c.domain, c) for c in ontology.concepts.values()]
             all_metrics = [(m.domain, m) for m in ontology.metrics.values()]
 
-        for dom_name, c in all_concepts:
-            if self.steward_severity != "OFF":
+        # 3a. Data Stewardship Checks (RULE_MISSING_STEWARD)
+        steward_issues: List[LintIssue] = []
+        steward_passed: List[LintIssue] = []
+
+        if self.steward_severity != "OFF":
+            for dom_name, c in all_concepts:
                 if not getattr(c, "data_steward", None):
-                    issues.append(
+                    steward_issues.append(
                         LintIssue(
                             rule_id="RULE_MISSING_STEWARD",
                             severity=self.steward_severity,
@@ -322,7 +331,7 @@ class SemanticLinter:
                         )
                     )
                 else:
-                    passed_checks.append(
+                    steward_passed.append(
                         LintIssue(
                             rule_id="RULE_MISSING_STEWARD",
                             severity="PASS",
@@ -334,10 +343,62 @@ class SemanticLinter:
                         )
                     )
 
-            if self.enforce_snake_case_concepts:
+            for dom_name, m in all_metrics:
+                eff_domain = dom_name or m.domain
+                if not m.data_steward:
+                    steward_issues.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_STEWARD",
+                            severity=self.steward_severity,
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric '{m.name}' has no data steward assigned.",
+                            remediation="Add 'data_steward: \"user@enterprise.com\"' to the metric definition.",
+                        )
+                    )
+                else:
+                    steward_passed.append(
+                        LintIssue(
+                            rule_id="RULE_MISSING_STEWARD",
+                            severity="PASS",
+                            object_type="METRIC",
+                            object_name=m.name,
+                            domain=eff_domain,
+                            message=f"Metric '{m.name}' has a data steward assigned.",
+                            remediation="",
+                        )
+                    )
+
+            total_steward_checks = len(steward_issues) + len(steward_passed)
+            passed_checks.extend(steward_passed)
+            if total_steward_checks > 0 and (len(steward_issues) / total_steward_checks) > self.systemic_threshold:
+                # Systemic: If no project has set a steward or missing share exceeds threshold, report once on MODEL
+                issues.append(
+                    LintIssue(
+                        rule_id="RULE_MISSING_STEWARD",
+                        severity=self.steward_severity,
+                        object_type="MODEL",
+                        object_name="MODEL",
+                        domain=None,
+                        message=(
+                            f"Model-level data stewardship unassigned: {len(steward_issues)} of {total_steward_checks} "
+                            f"({round((len(steward_issues) / total_steward_checks) * 100, 1)}%) objects have no data steward designated."
+                        ),
+                        remediation="Assign a default data steward in model configuration or project settings to cover unassigned metrics and concepts.",
+                    )
+                )
+            else:
+                issues.extend(steward_issues)
+
+        # 3b. Concept & Attribute Naming Checks (RULE_NAMING_CONVENTION)
+        if self.enforce_snake_case_concepts:
+            concept_naming_issues: List[LintIssue] = []
+            concept_naming_passed: List[LintIssue] = []
+            for dom_name, c in all_concepts:
                 c_ident = _governed_identifier(c)
                 if c_ident and not _SNAKE_IDENT_RE.match(c_ident):
-                    issues.append(
+                    concept_naming_issues.append(
                         LintIssue(
                             rule_id="RULE_NAMING_CONVENTION",
                             severity="WARNING",
@@ -349,7 +410,7 @@ class SemanticLinter:
                         )
                     )
                 else:
-                    passed_checks.append(
+                    concept_naming_passed.append(
                         LintIssue(
                             rule_id="RULE_NAMING_CONVENTION",
                             severity="PASS",
@@ -363,7 +424,7 @@ class SemanticLinter:
                 for attr in getattr(c, "attributes", None) or []:
                     a_ident = _governed_identifier(attr)
                     if a_ident and not _SNAKE_IDENT_RE.match(a_ident):
-                        issues.append(
+                        concept_naming_issues.append(
                             LintIssue(
                                 rule_id="RULE_NAMING_CONVENTION",
                                 severity="WARNING",
@@ -377,35 +438,12 @@ class SemanticLinter:
                                 remediation="Rename to snake_case (e.g. order_amount) or set logical_name to the warehouse identifier.",
                             )
                         )
+            passed_checks.extend(concept_naming_passed)
+            issues.extend(concept_naming_issues)
 
+        # 3c. Metric Description & SQL Expression Checks
         for dom_name, m in all_metrics:
             eff_domain = dom_name or m.domain
-            if self.steward_severity != "OFF":
-                if not m.data_steward:
-                    issues.append(
-                        LintIssue(
-                            rule_id="RULE_MISSING_STEWARD",
-                            severity=self.steward_severity,
-                            object_type="METRIC",
-                            object_name=m.name,
-                            domain=eff_domain,
-                            message=f"Metric '{m.name}' has no data steward assigned.",
-                            remediation="Add 'data_steward: \"user@enterprise.com\"' to the metric definition.",
-                        )
-                    )
-                else:
-                    passed_checks.append(
-                        LintIssue(
-                            rule_id="RULE_MISSING_STEWARD",
-                            severity="PASS",
-                            object_type="METRIC",
-                            object_name=m.name,
-                            domain=eff_domain,
-                            message=f"Metric '{m.name}' has a data steward assigned.",
-                            remediation="",
-                        )
-                    )
-
             if self.require_description:
                 if not m.description or len(m.description.strip()) < 5:
                     issues.append(
@@ -473,31 +511,58 @@ class SemanticLinter:
                     )
                 )
 
-            if self.enforce_snake_case_metrics:
-                if " " in m.name or not re.match(r"^[a-z][a-z0-9_]*$", m.name):
-                    issues.append(
+        # 3d. Metric Naming Convention Checks (RULE_NAMING_CONVENTION)
+        if self.enforce_snake_case_metrics:
+            metric_naming_issues: List[LintIssue] = []
+            metric_naming_passed: List[LintIssue] = []
+            for dom_name, m in all_metrics:
+                eff_domain = dom_name or m.domain
+                # Accept warehouse UPPER_SNAKE_CASE (COUNT_OF_BU), lower_snake_case (count_of_bu), or PascalCase (CountOfBU)
+                if not _METRIC_IDENT_RE.match(m.name) or " " in m.name:
+                    metric_naming_issues.append(
                         LintIssue(
                             rule_id="RULE_NAMING_CONVENTION",
                             severity="WARNING",
                             object_type="METRIC",
                             object_name=m.name,
                             domain=eff_domain,
-                            message=f"Metric name '{m.name}' is not strict snake_case (lowercase letters, digits, underscores).",
-                            remediation="Use strict snake_case identifiers matching ^[a-z][a-z0-9_]*$.",
+                            message=f"Metric name '{m.name}' does not match standard identifier casing (UPPER_SNAKE_CASE, lower_snake_case, or PascalCase).",
+                            remediation="Use standard identifier casing without spaces or special symbols (e.g. COUNT_OF_BU, count_of_bu, or CountOfBU).",
                         )
                     )
                 else:
-                    passed_checks.append(
+                    metric_naming_passed.append(
                         LintIssue(
                             rule_id="RULE_NAMING_CONVENTION",
                             severity="PASS",
                             object_type="METRIC",
                             object_name=m.name,
                             domain=eff_domain,
-                            message=f"Metric name '{m.name}' complies with snake_case naming standard.",
+                            message=f"Metric name '{m.name}' complies with governed identifier naming standards.",
                             remediation="",
                         )
                     )
+
+            total_metric_naming = len(metric_naming_issues) + len(metric_naming_passed)
+            passed_checks.extend(metric_naming_passed)
+            if total_metric_naming > 0 and (len(metric_naming_issues) / total_metric_naming) > self.systemic_threshold:
+                # Systemic convention mismatch reported once at MODEL level rather than flooding per object
+                issues.append(
+                    LintIssue(
+                        rule_id="RULE_NAMING_CONVENTION",
+                        severity="WARNING",
+                        object_type="MODEL",
+                        object_name="MODEL",
+                        domain=None,
+                        message=(
+                            f"Naming convention mismatch across model: {len(metric_naming_issues)} of {total_metric_naming} "
+                            f"({round((len(metric_naming_issues) / total_metric_naming) * 100, 1)}%) metrics do not match expected identifier convention."
+                        ),
+                        remediation="Align project naming convention configuration with the model's identifier style (e.g. UPPER_SNAKE_CASE for warehouse deployments).",
+                    )
+                )
+            else:
+                issues.extend(metric_naming_issues)
 
         # 4. Rule: Circular Joins & Self-Referencing Hierarchies per domain (E10, E11, E12)
         domain_rel_groups: List[Tuple[Optional[str], List[Any]]] = (

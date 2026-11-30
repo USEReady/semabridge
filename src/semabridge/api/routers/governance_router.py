@@ -51,6 +51,7 @@ class LintOptions(BaseModel):
     enforce_snake_case_concepts: Optional[bool] = None
     steward_severity: Optional[str] = None  # 'ERROR' | 'WARNING' | 'OFF'
     project_id: Optional[str] = None
+    systemic_threshold: Optional[float] = 0.4
 
 
 def _resolve_project_allowed_domains(project_id: Optional[str]) -> Optional[List[str]]:
@@ -179,6 +180,7 @@ def lint_enterprise_semantics(opts: Optional[LintOptions] = None) -> LintReport:
         enforce_snake_case_metrics=options.enforce_snake_case_metrics,
         steward_severity=options.steward_severity,
         enforce_snake_case_concepts=options.enforce_snake_case_concepts,
+        systemic_threshold=options.systemic_threshold if options.systemic_threshold is not None else 0.4,
     )
     report = linter.lint_ontology(fed, allowed_domains=allowed_domains)
     return report

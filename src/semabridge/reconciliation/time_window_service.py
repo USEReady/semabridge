@@ -247,19 +247,62 @@ def reconcile_time_window_parity_end_to_end(
 
         source_is_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
         if not source_is_ready:
+            # Source Fabric is blocked, but target warehouse is available: execute target warehouse query so periods are visible
+            sql_rows, target_err = [], None
+            if tgt_info.get("warehouse_connected") and tgt_info.get("is_deployed"):
+                try:
+                    from semabridge.ai.project_connection import resolve_project_warehouse_config
+                    wh_cfg = resolve_project_warehouse_config(project_id, norm_plat, owner_id=owner_id)
+                    if wh_cfg:
+                        if norm_plat == "DATABRICKS":
+                            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+                            executor = DatabricksTruthExecutor(project_id, wh_cfg)
+                        else:
+                            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+                            executor = SnowflakeTruthExecutor(project_id, wh_cfg)
+                        with executor:
+                            res = executor.execute(sql_query, timeout=20)
+                            if not res.error and res.rows:
+                                cols = [str(c).upper() for c in (res.columns or ["PERIOD", "VALUE"])]
+                                sql_rows = [dict(zip(cols, r)) if isinstance(r, (list, tuple)) else r for r in res.rows]
+                            elif res.error:
+                                target_err = res.error
+                except Exception as ex:
+                    target_err = str(ex)
+
+            target_periods = []
+            for r in sql_rows:
+                period_key = str(r.get("PERIOD") or r.get("period") or "")
+                raw_v = r.get("VALUE") if r.get("VALUE") is not None else r.get("value")
+                target_val = float(raw_v) if raw_v is not None else 0.0
+                target_periods.append({
+                    "period": period_key,
+                    "dax": None,
+                    "sql": round(target_val, 4),
+                    "source_value": None,
+                    "target_value": round(target_val, 4),
+                    "delta": None,
+                    "absolute_delta": None,
+                    "percentage_delta": None,
+                    "deltaPct": None,
+                    "is_match": False,
+                    "matched": False,
+                    "verdict": "NOT_COMPARABLE",
+                })
+
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
                 "reason": (
-                    f"Deployment Gate: Source model '{src_info.get('model_name') or project_id}' is extracted only; "
-                    f"time-window reconciliation requires a live Fabric connection."
+                    "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. "
+                    "To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings."
                 ),
-                "periods": [],
-                "total_periods": 0,
+                "periods": target_periods,
+                "total_periods": len(target_periods),
                 "matched_periods": 0,
                 "mismatched_periods": 0,
-                "max_absolute_delta": 0.0,
-                "max_percentage_delta": 0.0,
+                "max_absolute_delta": None,
+                "max_percentage_delta": None,
                 "dax_query_executed": dax_query,
                 "sql_query_executed": sql_query,
                 "mock_mode": False,
@@ -434,8 +477,8 @@ def reconcile_time_window_parity_end_to_end(
 
             matched = (pct_delta <= tolerance_pct) or (abs_delta <= 1e-4)
         else:
-            abs_delta = abs(sql_float or 0.0) if dax_float is None else abs(dax_float)
-            pct_delta = 100.0
+            abs_delta = None
+            pct_delta = None
             matched = False
 
         if matched:
@@ -447,9 +490,10 @@ def reconcile_time_window_parity_end_to_end(
             "period": p,
             "dax": round(dax_float, 4) if dax_float is not None else None,
             "sql": round(sql_float, 4) if sql_float is not None else None,
-            "delta": round(abs_delta, 4),
-            "deltaPct": f"{pct_delta:.4f}%",
+            "delta": round(abs_delta, 4) if abs_delta is not None else None,
+            "deltaPct": f"{pct_delta:.4f}%" if pct_delta is not None else None,
             "matched": matched,
+            "verdict": "PASS" if matched else ("NOT_COMPARABLE" if (dax_float is None or sql_float is None) else "FAIL"),
         })
 
     overall_verdict = "PASS" if (mismatched_count == 0 and len(periods_result) > 0) else "FAIL"

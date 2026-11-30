@@ -9,7 +9,15 @@ import { useProjects } from '../hooks/useProjects';
 import { useDeployedViews } from '../hooks/useDeployedViews';
 import { useMetricComparison } from '../hooks/useMetricComparison';
 import { authFetch, safeJson } from '../utils/api';
-import { extractViewName, extractMetricName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_SECONDARY } from '../components/comparator/comparatorUtils';
+import {
+  extractViewName,
+  extractMetricName,
+  DEPLOYMENT_GATE_SOURCE_MESSAGE,
+  SELECT_STYLE,
+  INPUT_STYLE,
+  LABEL_STYLE,
+  BTN_SECONDARY,
+} from '../components/comparator/comparatorUtils';
 
 import DeploymentContextCard from '../components/comparator/DeploymentContextCard';
 import MetricParityTab from '../components/comparator/MetricParityTab';
@@ -486,10 +494,10 @@ export default function MetricComparatorPage() {
     if (isNotComparable) {
       return {
         title: `Parity comparison blocked (${metric})`,
-        detail: `${res.reason || 'Source model is extracted from PBIX metadata only; live workspace endpoint not connected.'} · Variance: N/A · Absolute Δ: N/A`,
+        detail: `${res.reason || DEPLOYMENT_GATE_SOURCE_MESSAGE} · Variance: N/A · Absolute Δ: N/A`,
         lastRunTime: timeStr,
         modelPair: `${sourcePlatform.toUpperCase()} ↔ ${targetPlatform.toUpperCase()}`,
-        diagnostics: res.reason || 'Source or target endpoint not ready for live comparison.',
+        diagnostics: res.reason || DEPLOYMENT_GATE_SOURCE_MESSAGE,
         verdict: 'NOT_COMPARABLE',
       };
     }

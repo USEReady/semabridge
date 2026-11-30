@@ -3,7 +3,7 @@ import {
   Shield, Database, AlertCircle, CheckCircle2, XCircle, RefreshCw,
   ExternalLink, Lock, ShieldCheck, MinusCircle, Play, ArrowRight, Clock
 } from 'lucide-react';
-import { extractViewName } from './comparatorUtils';
+import { extractViewName, DEPLOYMENT_GATE_SOURCE_MESSAGE } from './comparatorUtils';
 
 export default function DeploymentContextCard({
   readiness,
@@ -404,7 +404,7 @@ export default function DeploymentContextCard({
           <AlertCircle size={14} style={{ flexShrink: 0 }} />
           <span>
             {!source.is_deployed
-              ? 'Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.'
+              ? DEPLOYMENT_GATE_SOURCE_MESSAGE
               : !target.is_deployed
               ? 'Deployment Gate: Target semantic view has not been deployed to the target warehouse. Deploy the model to Snowflake or Databricks first.'
               : 'Deployment Gate: Target warehouse credentials are not configured or connection failed. Please verify credentials in Settings.'}

@@ -58,11 +58,13 @@ export default function QualityLinterTab({ projectId }) {
 
   const errorIssues = useMemo(() => issues.filter(i => i.severity === 'ERROR' || i.severity === 'BREAKING'), [issues]);
   const warningIssues = useMemo(() => issues.filter(i => i.severity === 'WARNING' || i.severity === 'WARN'), [issues]);
+  const infoIssues = useMemo(() => issues.filter(i => i.severity === 'INFO'), [issues]);
 
-  const totalChecks = report?.total_checks || (issues.length + passedChecks.length);
   const passedCount = report?.passed_count ?? passedChecks.length;
   const errorCount = report?.error_count ?? errorIssues.length;
   const warningCount = report?.warning_count ?? warningIssues.length;
+  const infoCount = report?.info_count ?? infoIssues.length;
+  const totalChecks = report?.total_checks ?? (passedCount + warningCount + errorCount + infoCount);
   const lintScore = report?.lint_score ?? (totalChecks > 0 ? Math.round((passedCount / totalChecks) * 1000) / 10 : 100);
 
   // Distinct rule IDs and Object Types for dropdown filters
@@ -84,9 +86,10 @@ export default function QualityLinterTab({ projectId }) {
   const tabList = useMemo(() => {
     if (activeTab === 'ERRORS') return errorIssues;
     if (activeTab === 'WARNINGS') return warningIssues;
+    if (activeTab === 'INFO') return infoIssues;
     if (activeTab === 'PASSED') return passedChecks;
     return issues; // 'ALL_FINDINGS'
-  }, [activeTab, issues, errorIssues, warningIssues, passedChecks]);
+  }, [activeTab, issues, errorIssues, warningIssues, infoIssues, passedChecks]);
 
   // Apply filters and search
   const filteredList = useMemo(() => {
@@ -137,11 +140,13 @@ export default function QualityLinterTab({ projectId }) {
   const passedPct = totalChecks > 0 ? (passedCount / totalChecks) * 100 : 100;
   const warnPct = totalChecks > 0 ? (warningCount / totalChecks) * 100 : 0;
   const errorPct = totalChecks > 0 ? (errorCount / totalChecks) * 100 : 0;
+  const infoPct = totalChecks > 0 ? (infoCount / totalChecks) * 100 : 0;
 
   const conicGradient = `conic-gradient(
     #22c55e 0% ${passedPct}%,
     #eab308 ${passedPct}% ${passedPct + warnPct}%,
-    #ef4444 ${passedPct + warnPct}% 100%
+    #ef4444 ${passedPct + warnPct}% ${passedPct + warnPct + errorPct}%,
+    #38bdf8 ${passedPct + warnPct + errorPct}% 100%
   )`;
 
   return (
@@ -224,6 +229,10 @@ export default function QualityLinterTab({ projectId }) {
           <div style={KPI_CARD}>
             <div style={KPI_TITLE}>Errors</div>
             <div style={{ ...KPI_VALUE, color: '#ef4444' }}>{errorCount}</div>
+          </div>
+          <div style={KPI_CARD}>
+            <div style={KPI_TITLE}>Info</div>
+            <div style={{ ...KPI_VALUE, color: '#38bdf8' }}>{infoCount}</div>
           </div>
           <div style={KPI_CARD}>
             <div style={KPI_TITLE}>Lint Score</div>
@@ -311,6 +320,15 @@ export default function QualityLinterTab({ projectId }) {
                 </span>
                 <span style={{ fontWeight: 600 }}>{errorCount} ({Math.round(errorPct)}%)</span>
               </div>
+              {infoCount > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#38bdf8' }} />
+                    Info
+                  </span>
+                  <span style={{ fontWeight: 600 }}>{infoCount} ({Math.round(infoPct)}%)</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -435,6 +453,15 @@ export default function QualityLinterTab({ projectId }) {
               >
                 Warnings ({warningIssues.length})
               </button>
+              {infoIssues.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('INFO')}
+                  style={activeTab === 'INFO' ? TAB_ACTIVE : TAB_INACTIVE}
+                >
+                  Info ({infoIssues.length})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('PASSED')}
@@ -462,6 +489,7 @@ export default function QualityLinterTab({ projectId }) {
                     filteredList.map((item, idx) => {
                       const isErr = item.severity === 'ERROR' || item.severity === 'BREAKING';
                       const isWarn = item.severity === 'WARNING' || item.severity === 'WARN';
+                      const isInfo = item.severity === 'INFO';
                       const isPass = item.severity === 'PASS';
                       const rCode = item.rule_code || item.rule_id;
                       const fix = item.suggested_fix || item.remediation;
@@ -478,10 +506,14 @@ export default function QualityLinterTab({ projectId }) {
                               borderRadius: 4,
                               fontSize: 10,
                               fontWeight: 700,
-                              background: isErr ? 'rgba(239, 68, 68, 0.15)' : (isWarn ? 'rgba(234, 179, 8, 0.15)' : 'rgba(34, 197, 94, 0.15)'),
-                              color: isErr ? '#ef4444' : (isWarn ? '#eab308' : '#22c55e'),
+                              background: isErr
+                                ? 'rgba(239, 68, 68, 0.15)'
+                                : (isWarn
+                                    ? 'rgba(234, 179, 8, 0.15)'
+                                    : (isInfo ? 'rgba(56, 189, 248, 0.15)' : 'rgba(34, 197, 94, 0.15)')),
+                              color: isErr ? '#ef4444' : (isWarn ? '#eab308' : (isInfo ? '#38bdf8' : '#22c55e')),
                             }}>
-                              {isErr ? '⚠ ERROR' : (isWarn ? '⚠ WARNING' : '✔ PASS')}
+                              {isErr ? '⚠ ERROR' : (isWarn ? '⚠ WARNING' : (isInfo ? 'ℹ INFO' : '✔ PASS'))}
                             </span>
                           </td>
                           <td style={{ ...TD, fontWeight: 600, color: 'var(--text-primary)' }}>

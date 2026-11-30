@@ -39,6 +39,8 @@ export function extractMetricName(m) {
   return '';
 }
 
+export const DEPLOYMENT_GATE_SOURCE_MESSAGE = 'Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.';
+
 export const SELECT_STYLE = {
   padding: '6px 10px',
   borderRadius: 6,
