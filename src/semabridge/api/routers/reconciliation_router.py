@@ -744,13 +744,35 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
     # actually be queried (and every dimension) must exist in the selected project's semantic model.
     _validate_certify_request(req, sql_metric_token)
 
+    from semabridge.ai.project_connection import _project_meta
+    meta = _project_meta(req.project_id) if req.project_id else {}
+    target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+    is_dbx = (
+        str(meta.get("target_platform") or "").lower() == "databricks"
+        or str(getattr(target_dict, "get", lambda *a: "")("platform") or getattr(target_dict, "get", lambda *a: "")("type") or "").lower() == "databricks"
+    )
+    target_engine = "DATABRICKS" if is_dbx else "SNOWFLAKE"
+
+    # If target_table_or_view was generic "SEMANTIC_VIEW", resolve actual view name if available
+    if target_table_or_view.upper() == "SEMANTIC_VIEW":
+        resolved_sv = meta.get("semantic_view_name") or (target_dict.get("semantic_view") if isinstance(target_dict, dict) else None)
+        if resolved_sv:
+            target_table_or_view = str(resolved_sv).strip()
+
+    # Qualify view with database and schema if unqualified and target specifies them
+    if isinstance(target_dict, dict) and "." not in target_table_or_view and target_table_or_view.upper() != "SEMANTIC_VIEW":
+        tgt_db = target_dict.get("database")
+        tgt_schema = target_dict.get("schema") or target_dict.get("schema_name")
+        if tgt_db and tgt_schema:
+            target_table_or_view = f"{tgt_db}.{tgt_schema}.{target_table_or_view}"
+
     if req.custom_sql_query and req.custom_sql_query.strip():
         sql_query = req.custom_sql_query.strip()
     else:
         sql_query = verifier.generate_sql_query(
             metric_name=sql_metric_token,
             metric_sql_expression=req.metric_sql_expression or req.metric_name,
-            target_table_or_view=req.target_table_or_view,
+            target_table_or_view=target_table_or_view,
             dimensions=req.dimensions,
             filters=req.filters,
             target_kind=req.target_kind,
@@ -770,14 +792,6 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         is_mock_parity_enabled,
         generate_mock_comparative_data,
     )
-    from semabridge.ai.project_connection import _project_meta
-    meta = _project_meta(req.project_id) if req.project_id else {}
-    target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
-    is_dbx = (
-        str(meta.get("target_platform") or "").lower() == "databricks"
-        or str(getattr(target_dict, "get", lambda *a: "")("platform") or getattr(target_dict, "get", lambda *a: "")("type") or "").lower() == "databricks"
-    )
-    target_engine = "DATABRICKS" if is_dbx else "SNOWFLAKE"
     mock_active = is_mock_parity_enabled()
 
     sql_rows: List[Dict[str, Any]] = []
@@ -789,7 +803,7 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         mock_sql, mock_dax = generate_mock_comparative_data(
             metric_name=req.metric_name,
             dimensions=pbi_dims,
-            target_table_or_view=req.target_table_or_view,
+            target_table_or_view=target_table_or_view,
             project_id=req.project_id,
         )
         sql_rows = mock_sql

@@ -40,11 +40,28 @@ class ProjectScope:
 
 def _project_meta(project_id: str) -> Dict[str, Any]:
     try:
-        from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
+        from semabridge.api.services.project_shared import (
+            _compat_ensure_loaded,
+            _compat_projects,
+            _compat_load_modular_project,
+        )
 
         _compat_ensure_loaded()
-        meta = _compat_projects.get(project_id)
-        return meta if isinstance(meta, dict) else {}
+        meta = dict(_compat_projects.get(project_id) or {})
+        if not meta.get("target") and not meta.get("targets"):
+            try:
+                bundle = _compat_load_modular_project(project_id)
+                if bundle and isinstance(bundle.get("assembled"), dict):
+                    assembled = bundle["assembled"]
+                    if assembled.get("target"):
+                        meta["target"] = assembled["target"]
+                    if assembled.get("targets"):
+                        meta["targets"] = assembled["targets"]
+                    if assembled.get("source"):
+                        meta["source_config"] = assembled["source"]
+            except Exception:
+                pass
+        return meta
     except Exception as exc:
         logger.debug("Project metadata unavailable for %s: %s", project_id, exc)
         return {}
@@ -74,6 +91,18 @@ def _candidate_account_ids(meta: Dict[str, Any]) -> List[str]:
         val = str(meta.get(key) or "").strip()
         if val and val not in out:
             out.append(val)
+    tgt = meta.get("target")
+    if isinstance(tgt, dict):
+        for k in ("identity_id", "account_id", "target_account_id"):
+            val = str(tgt.get(k) or "").strip()
+            if val and val not in out:
+                out.append(val)
+    for t in (meta.get("targets") or []):
+        if isinstance(t, dict):
+            for k in ("identity_id", "account_id", "target_account_id"):
+                val = str(t.get(k) or "").strip()
+                if val and val not in out:
+                    out.append(val)
     return out
 
 

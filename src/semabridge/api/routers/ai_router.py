@@ -729,6 +729,17 @@ def _execute_snowflake(
         connect_kwargs = get_snowflake_connect_kwargs(sf)
         if not connect_kwargs.get("account") or not connect_kwargs.get("user"):
             return _not_executed("SNOWFLAKE", exec_sql, "missing Snowflake account or user.")
+        if req.project_id and (not connect_kwargs.get("schema") or str(connect_kwargs.get("schema")).upper() == "PUBLIC"):
+            from semabridge.ai.project_connection import _project_meta
+            meta = _project_meta(req.project_id)
+            tgt = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+            if isinstance(tgt, dict):
+                proj_schema = tgt.get("schema") or tgt.get("schema_name")
+                if proj_schema:
+                    connect_kwargs["schema"] = str(proj_schema).strip()
+                proj_db = tgt.get("database")
+                if proj_db and not connect_kwargs.get("database"):
+                    connect_kwargs["database"] = str(proj_db).strip()
     except ValueError as cfg_exc:
         return _not_executed("SNOWFLAKE", exec_sql, str(cfg_exc))
 
