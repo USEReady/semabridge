@@ -8,15 +8,16 @@ import {
   Download,
   Search,
   Filter,
+  X,
 } from 'lucide-react';
 import { BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
 
 export default function QualityLinterTab({ projectId }) {
   const [running, setRunning] = useState(false);
-  const [activeTab, setActiveTab] = useState('ALL_FINDINGS'); // 'ALL_FINDINGS' | 'ERRORS' | 'WARNINGS' | 'PASSED'
+  // Unified severity state driving donut, legend, tab buttons, and severity dropdown
+  const [severityFilter, setSeverityFilter] = useState('ALL'); // 'ALL' | 'ERROR' | 'WARNING' | 'INFO' | 'PASS'
   const [searchTerm, setSearchTerm] = useState('');
-  const [severityFilter, setSeverityFilter] = useState('ALL');
   const [ruleFilter, setRuleFilter] = useState('ALL');
   const [objectTypeFilter, setObjectTypeFilter] = useState('ALL');
   const [report, setReport] = useState(null);
@@ -67,6 +68,59 @@ export default function QualityLinterTab({ projectId }) {
   const totalChecks = report?.total_checks ?? (passedCount + warningCount + errorCount + infoCount);
   const lintScore = report?.lint_score ?? (totalChecks > 0 ? Math.round((passedCount / totalChecks) * 1000) / 10 : 100);
 
+  // Unified toggle handler for severity breakdown (legend and donut clicks)
+  const toggleSeverity = (targetKey) => {
+    setSeverityFilter(prev => (prev === targetKey ? 'ALL' : targetKey));
+  };
+
+  const handleClearAllFilters = () => {
+    setSeverityFilter('ALL');
+    setRuleFilter('ALL');
+    setObjectTypeFilter('ALL');
+    setSearchTerm('');
+  };
+
+  const hasActiveFilters = severityFilter !== 'ALL' || ruleFilter !== 'ALL' || objectTypeFilter !== 'ALL' || Boolean(searchTerm.trim());
+
+  // Severity stats & percentages computed in one place
+  const severityBreakdown = useMemo(() => {
+    const total = totalChecks > 0 ? totalChecks : 1;
+    return [
+      {
+        key: 'PASS',
+        label: 'Passed',
+        count: passedCount,
+        pct: totalChecks > 0 ? Math.round((passedCount / total) * 100) : 0,
+        color: '#22c55e',
+        activeBg: 'rgba(34, 197, 94, 0.15)',
+      },
+      {
+        key: 'WARNING',
+        label: 'Warning',
+        count: warningCount,
+        pct: totalChecks > 0 ? Math.round((warningCount / total) * 100) : 0,
+        color: '#eab308',
+        activeBg: 'rgba(234, 179, 8, 0.15)',
+      },
+      {
+        key: 'ERROR',
+        label: 'Error',
+        count: errorCount,
+        pct: totalChecks > 0 ? Math.round((errorCount / total) * 100) : 0,
+        color: '#ef4444',
+        activeBg: 'rgba(239, 68, 68, 0.15)',
+      },
+      {
+        key: 'INFO',
+        label: 'Info',
+        count: infoCount,
+        pct: totalChecks > 0 ? Math.round((infoCount / total) * 100) : 0,
+        color: '#38bdf8',
+        activeBg: 'rgba(56, 189, 248, 0.15)',
+      },
+    ];
+  }, [passedCount, warningCount, errorCount, infoCount, totalChecks]);
+
   // Distinct rule IDs and Object Types for dropdown filters
   const allRules = useMemo(() => {
     const s = new Set();
@@ -82,19 +136,18 @@ export default function QualityLinterTab({ projectId }) {
     return Array.from(s).filter(Boolean).sort();
   }, [issues, passedChecks]);
 
-  // Determine list based on active tab
-  const tabList = useMemo(() => {
-    if (activeTab === 'ERRORS') return errorIssues;
-    if (activeTab === 'WARNINGS') return warningIssues;
-    if (activeTab === 'INFO') return infoIssues;
-    if (activeTab === 'PASSED') return passedChecks;
-    return issues; // 'ALL_FINDINGS'
-  }, [activeTab, issues, errorIssues, warningIssues, infoIssues, passedChecks]);
+  // Determine base list based on severityFilter
+  const baseList = useMemo(() => {
+    if (severityFilter === 'PASS') return passedChecks;
+    if (severityFilter === 'ERROR') return errorIssues;
+    if (severityFilter === 'WARNING') return warningIssues;
+    if (severityFilter === 'INFO') return infoIssues;
+    return issues; // 'ALL' shows all findings/issues
+  }, [severityFilter, issues, errorIssues, warningIssues, infoIssues, passedChecks]);
 
-  // Apply filters and search
+  // Combined filters: Severity, Rule, Object Type, and Search
   const filteredList = useMemo(() => {
-    return tabList.filter(item => {
-      if (severityFilter !== 'ALL' && item.severity !== severityFilter) return false;
+    return baseList.filter(item => {
       const code = item.rule_code || item.rule_id;
       if (ruleFilter !== 'ALL' && code !== ruleFilter) return false;
       if (objectTypeFilter !== 'ALL' && item.object_type !== objectTypeFilter) return false;
@@ -111,11 +164,29 @@ export default function QualityLinterTab({ projectId }) {
       }
       return true;
     });
-  }, [tabList, severityFilter, ruleFilter, objectTypeFilter, searchTerm]);
+  }, [baseList, ruleFilter, objectTypeFilter, searchTerm]);
 
-  // CSV Export
+  // Active filter description for empty state & CSV export
+  const activeFilterDescription = useMemo(() => {
+    const parts = [];
+    if (severityFilter !== 'ALL') parts.push(`Severity: ${severityFilter}`);
+    if (ruleFilter !== 'ALL') parts.push(`Rule: ${ruleFilter}`);
+    if (objectTypeFilter !== 'ALL') parts.push(`Object Type: ${objectTypeFilter}`);
+    if (searchTerm.trim()) parts.push(`Search: "${searchTerm.trim()}"`);
+    return parts.length ? parts.join(', ') : 'None';
+  }, [severityFilter, ruleFilter, objectTypeFilter, searchTerm]);
+
+  // CSV Export with applied filter metadata
   const handleExportCSV = () => {
     if (!filteredList.length) return;
+    const metadataHeader = [
+      `# Quality Linter Findings Export`,
+      `# Project: ${projectId || 'project'}`,
+      `# Exported: ${new Date().toLocaleString()}`,
+      `# Applied Filters: ${activeFilterDescription}`,
+      `# Matching Findings: ${filteredList.length}`,
+      '#',
+    ];
     const headers = ['#', 'Severity', 'Object Type', 'Object Name', 'Rule ID', 'Finding', 'Suggested Fix'];
     const rows = filteredList.map((item, idx) => [
       idx + 1,
@@ -126,28 +197,42 @@ export default function QualityLinterTab({ projectId }) {
       `"${(item.message || '').replace(/"/g, '""')}"`,
       `"${(item.suggested_fix || item.remediation || '').replace(/"/g, '""')}"`,
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(
+      [...metadataHeader, headers.join(','), ...rows.map(e => e.join(','))].join('\n')
+    );
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `quality_linter_${projectId || 'project'}_${Date.now()}.csv`);
+    link.setAttribute('href', csvContent);
+    const filterTag = severityFilter !== 'ALL' ? `_${severityFilter.toLowerCase()}` : '';
+    link.setAttribute('download', `quality_linter_${projectId || 'project'}${filterTag}_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // Pie angles for Donut Chart
-  const passedPct = totalChecks > 0 ? (passedCount / totalChecks) * 100 : 100;
-  const warnPct = totalChecks > 0 ? (warningCount / totalChecks) * 100 : 0;
-  const errorPct = totalChecks > 0 ? (errorCount / totalChecks) * 100 : 0;
-  const infoPct = totalChecks > 0 ? (infoCount / totalChecks) * 100 : 0;
+  // SVG Donut calculation
+  const CIRCUMFERENCE = 2 * Math.PI * 52; // r = 52 -> C ≈ 326.726
+  let cumulativeOffset = 0;
+  const donutSlices = severityBreakdown.map(item => {
+    const fraction = totalChecks > 0 ? (item.count / totalChecks) : 0;
+    const strokeDash = fraction * CIRCUMFERENCE;
+    const strokeOffset = -cumulativeOffset;
+    cumulativeOffset += strokeDash;
+    const isSelected = severityFilter === item.key;
+    const isDimmed = severityFilter !== 'ALL' && !isSelected;
+    return {
+      ...item,
+      strokeDash,
+      strokeOffset,
+      isSelected,
+      isDimmed,
+    };
+  });
 
-  const conicGradient = `conic-gradient(
-    #22c55e 0% ${passedPct}%,
-    #eab308 ${passedPct}% ${passedPct + warnPct}%,
-    #ef4444 ${passedPct + warnPct}% ${passedPct + warnPct + errorPct}%,
-    #38bdf8 ${passedPct + warnPct + errorPct}% 100%
-  )`;
+  // Center display state
+  const activeSeverityObj = severityBreakdown.find(s => s.key === severityFilter);
+  const centerCount = activeSeverityObj ? activeSeverityObj.count : totalChecks;
+  const centerLabel = activeSeverityObj ? activeSeverityObj.label : 'Checks';
+  const centerColor = activeSeverityObj ? activeSeverityObj.color : 'var(--text-primary)';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -270,65 +355,127 @@ export default function QualityLinterTab({ projectId }) {
               Severity Breakdown
             </div>
 
-            {/* Donut Chart Ring */}
-            <div style={{
-              position: 'relative',
-              width: 140,
-              height: 140,
-              borderRadius: '50%',
-              background: conicGradient,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '8px 0',
-            }}>
-              <div style={{
-                width: 96,
-                height: 96,
-                borderRadius: '50%',
-                background: 'var(--bg-surface)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}>
-                <span style={{ fontSize: 22, fontWeight: 800, color: 'var(--text-primary)' }}>{totalChecks}</span>
-                <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>Checks</span>
-              </div>
+            {/* SVG Donut Chart */}
+            <div style={{ position: 'relative', width: 140, height: 140, margin: '8px 0' }}>
+              <svg
+                viewBox="0 0 140 140"
+                style={{ width: '100%', height: '100%', transform: 'rotate(-90deg)' }}
+                role="img"
+                aria-label="Severity Breakdown Chart"
+              >
+                {/* Background track circle */}
+                <circle
+                  cx="70"
+                  cy="70"
+                  r="52"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.06)"
+                  strokeWidth="16"
+                />
+                {/* Individual severity segments */}
+                {donutSlices.map(slice => {
+                  if (slice.count === 0 || slice.strokeDash <= 0) return null;
+                  return (
+                    <circle
+                      key={slice.key}
+                      cx="70"
+                      cy="70"
+                      r="52"
+                      fill="none"
+                      stroke={slice.color}
+                      strokeWidth={slice.isSelected ? 20 : 15}
+                      strokeDasharray={`${slice.strokeDash} ${CIRCUMFERENCE}`}
+                      strokeDashoffset={slice.strokeOffset}
+                      style={{
+                        cursor: 'pointer',
+                        transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
+                        opacity: slice.isDimmed ? 0.28 : 1,
+                      }}
+                      onClick={() => toggleSeverity(slice.key)}
+                    >
+                      <title>{`${slice.label}: ${slice.count} (${slice.pct}%) - Click to filter`}</title>
+                    </circle>
+                  );
+                })}
+              </svg>
+
+              {/* Donut Center - Clickable to reset filter */}
+              <button
+                type="button"
+                onClick={() => setSeverityFilter('ALL')}
+                title={severityFilter !== 'ALL' ? 'Click to show all checks' : undefined}
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  width: 78,
+                  height: 78,
+                  borderRadius: '50%',
+                  background: 'var(--bg-surface)',
+                  border: severityFilter !== 'ALL' ? `1px dashed ${centerColor}` : 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: severityFilter !== 'ALL' ? 'pointer' : 'default',
+                  padding: 0,
+                  outline: 'none',
+                }}
+              >
+                <span style={{ fontSize: 22, fontWeight: 800, color: centerColor, lineHeight: 1.1 }}>
+                  {centerCount}
+                </span>
+                <span style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                  {centerLabel}
+                </span>
+              </button>
             </div>
 
             {/* Donut Legend */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', fontSize: 11.5 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#22c55e' }} />
-                  Passed
-                </span>
-                <span style={{ fontWeight: 600 }}>{passedCount} ({Math.round(passedPct)}%)</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#eab308' }} />
-                  Warning
-                </span>
-                <span style={{ fontWeight: 600 }}>{warningCount} ({Math.round(warnPct)}%)</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
-                  Error
-                </span>
-                <span style={{ fontWeight: 600 }}>{errorCount} ({Math.round(errorPct)}%)</span>
-              </div>
-              {infoCount > 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#38bdf8' }} />
-                    Info
-                  </span>
-                  <span style={{ fontWeight: 600 }}>{infoCount} ({Math.round(infoPct)}%)</span>
-                </div>
-              )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%', fontSize: 11.5 }}>
+              {donutSlices.map(s => {
+                const isSelected = severityFilter === s.key;
+                const isDisabled = s.count === 0;
+                const isDimmed = severityFilter !== 'ALL' && !isSelected;
+
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => toggleSeverity(s.key)}
+                    title={
+                      isDisabled
+                        ? `No ${s.label.toLowerCase()} findings to filter`
+                        : (isSelected ? `Click to clear ${s.label} filter` : `Click to filter by ${s.label}`)
+                    }
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '6px 10px',
+                      borderRadius: 6,
+                      border: isSelected ? `1px solid ${s.color}` : '1px solid transparent',
+                      background: isSelected ? s.activeBg : (isDimmed ? 'transparent' : 'rgba(255, 255, 255, 0.02)'),
+                      opacity: isDisabled ? 0.35 : (isDimmed ? 0.35 : 1),
+                      cursor: isDisabled ? 'not-allowed' : 'pointer',
+                      transition: 'all 0.15s ease',
+                      width: '100%',
+                      textAlign: 'left',
+                      outline: 'none',
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 7, color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: isSelected ? 600 : 400 }}>
+                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color, flexShrink: 0 }} />
+                      {s.label}
+                    </span>
+                    <span style={{ fontWeight: 600, color: isSelected ? s.color : 'var(--text-primary)', fontFamily: 'monospace' }}>
+                      {s.count} ({s.pct}%)
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -377,10 +524,11 @@ export default function QualityLinterTab({ projectId }) {
                 onChange={(e) => setSeverityFilter(e.target.value)}
                 style={FILTER_SELECT}
               >
-                <option value="ALL">Severity: All</option>
-                <option value="ERROR">Severity: Error</option>
-                <option value="WARNING">Severity: Warning</option>
-                <option value="PASS">Severity: Pass</option>
+                <option value="ALL">Severity: All Findings</option>
+                <option value="ERROR" disabled={errorCount === 0}>Severity: Error ({errorCount})</option>
+                <option value="WARNING" disabled={warningCount === 0}>Severity: Warning ({warningCount})</option>
+                <option value="INFO" disabled={infoCount === 0}>Severity: Info ({infoCount})</option>
+                <option value="PASS" disabled={passedCount === 0}>Severity: Passed ({passedCount})</option>
               </select>
 
               {/* Rule Dropdown */}
@@ -389,7 +537,7 @@ export default function QualityLinterTab({ projectId }) {
                 onChange={(e) => setRuleFilter(e.target.value)}
                 style={FILTER_SELECT}
               >
-                <option value="ALL">Rule: All</option>
+                <option value="ALL">Rule: All ({allRules.length})</option>
                 {allRules.map(r => (
                   <option key={r} value={r}>{r}</option>
                 ))}
@@ -401,16 +549,38 @@ export default function QualityLinterTab({ projectId }) {
                 onChange={(e) => setObjectTypeFilter(e.target.value)}
                 style={FILTER_SELECT}
               >
-                <option value="ALL">Object Type: All</option>
+                <option value="ALL">Object Type: All ({allObjectTypes.length})</option>
                 {allObjectTypes.map(t => (
                   <option key={t} value={t}>{t}</option>
                 ))}
               </select>
 
+              {/* Clear Filters Button */}
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleClearAllFilters}
+                  style={{
+                    ...BTN_SECONDARY,
+                    padding: '5px 10px',
+                    fontSize: 11,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    color: '#ef4444',
+                    borderColor: 'rgba(239, 68, 68, 0.4)',
+                  }}
+                  title="Reset severity, rule, object type, and search filters"
+                >
+                  <X size={12} /> Clear Filters
+                </button>
+              )}
+
               {/* Export CSV Button */}
               <button
                 type="button"
                 onClick={handleExportCSV}
+                disabled={filteredList.length === 0}
                 style={{
                   ...BTN_SECONDARY,
                   padding: '5px 10px',
@@ -418,9 +588,12 @@ export default function QualityLinterTab({ projectId }) {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 5,
+                  opacity: filteredList.length === 0 ? 0.5 : 1,
+                  cursor: filteredList.length === 0 ? 'not-allowed' : 'pointer',
                 }}
+                title={filteredList.length > 0 ? `Export ${filteredList.length} filtered items to CSV` : 'No items to export'}
               >
-                <Download size={12} /> Export CSV
+                <Download size={12} /> Export CSV ({filteredList.length})
               </button>
             </div>
 
@@ -431,43 +604,71 @@ export default function QualityLinterTab({ projectId }) {
               padding: '8px 14px',
               borderBottom: '1px solid var(--border-main)',
               background: 'var(--bg-surface)',
+              alignItems: 'center',
+              flexWrap: 'wrap',
             }}>
               <button
                 type="button"
-                onClick={() => setActiveTab('ALL_FINDINGS')}
-                style={activeTab === 'ALL_FINDINGS' ? TAB_ACTIVE : TAB_INACTIVE}
+                onClick={() => setSeverityFilter('ALL')}
+                style={severityFilter === 'ALL' ? TAB_ACTIVE : TAB_INACTIVE}
               >
                 All Findings ({issues.length})
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('ERRORS')}
-                style={activeTab === 'ERRORS' ? TAB_ACTIVE : TAB_INACTIVE}
+                disabled={errorCount === 0}
+                onClick={() => toggleSeverity('ERROR')}
+                title={errorCount === 0 ? 'No error findings to filter' : 'Filter by Errors'}
+                style={{
+                  ...(severityFilter === 'ERROR' ? TAB_ACTIVE : TAB_INACTIVE),
+                  cursor: errorCount === 0 ? 'not-allowed' : 'pointer',
+                  opacity: errorCount === 0 ? 0.45 : 1,
+                  color: severityFilter === 'ERROR' ? '#ef4444' : undefined,
+                }}
               >
-                Errors ({errorIssues.length})
+                Errors ({errorCount})
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('WARNINGS')}
-                style={activeTab === 'WARNINGS' ? TAB_ACTIVE : TAB_INACTIVE}
+                disabled={warningCount === 0}
+                onClick={() => toggleSeverity('WARNING')}
+                title={warningCount === 0 ? 'No warning findings to filter' : 'Filter by Warnings'}
+                style={{
+                  ...(severityFilter === 'WARNING' ? TAB_ACTIVE : TAB_INACTIVE),
+                  cursor: warningCount === 0 ? 'not-allowed' : 'pointer',
+                  opacity: warningCount === 0 ? 0.45 : 1,
+                  color: severityFilter === 'WARNING' ? '#eab308' : undefined,
+                }}
               >
-                Warnings ({warningIssues.length})
+                Warnings ({warningCount})
               </button>
-              {infoIssues.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('INFO')}
-                  style={activeTab === 'INFO' ? TAB_ACTIVE : TAB_INACTIVE}
-                >
-                  Info ({infoIssues.length})
-                </button>
-              )}
               <button
                 type="button"
-                onClick={() => setActiveTab('PASSED')}
-                style={activeTab === 'PASSED' ? TAB_ACTIVE : TAB_INACTIVE}
+                disabled={infoCount === 0}
+                onClick={() => toggleSeverity('INFO')}
+                title={infoCount === 0 ? 'No info findings to filter' : 'Filter by Info'}
+                style={{
+                  ...(severityFilter === 'INFO' ? TAB_ACTIVE : TAB_INACTIVE),
+                  cursor: infoCount === 0 ? 'not-allowed' : 'pointer',
+                  opacity: infoCount === 0 ? 0.45 : 1,
+                  color: severityFilter === 'INFO' ? '#38bdf8' : undefined,
+                }}
               >
-                Passed Checks ({passedChecks.length})
+                Info ({infoCount})
+              </button>
+              <button
+                type="button"
+                disabled={passedCount === 0}
+                onClick={() => toggleSeverity('PASS')}
+                title={passedCount === 0 ? 'No passed checks to filter' : 'Filter by Passed Checks'}
+                style={{
+                  ...(severityFilter === 'PASS' ? TAB_ACTIVE : TAB_INACTIVE),
+                  cursor: passedCount === 0 ? 'not-allowed' : 'pointer',
+                  opacity: passedCount === 0 ? 0.45 : 1,
+                  color: severityFilter === 'PASS' ? '#22c55e' : undefined,
+                }}
+              >
+                Passed Checks ({passedCount})
               </button>
             </div>
 
@@ -536,8 +737,30 @@ export default function QualityLinterTab({ projectId }) {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={6} style={{ padding: 28, textAlign: 'center', color: 'var(--text-tertiary)' }}>
-                        No items matching current tab and filters.
+                      <td colSpan={6} style={{ padding: '36px 20px', textAlign: 'center', color: 'var(--text-tertiary)' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                          <Filter size={24} style={{ opacity: 0.4 }} />
+                          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                            No items found matching the active filters
+                          </div>
+                          <div style={{ fontSize: 11.5, maxWidth: 440, lineHeight: 1.4 }}>
+                            Filtered by: <span style={{ color: 'var(--text-primary)' }}>{activeFilterDescription}</span>
+                          </div>
+                          {hasActiveFilters && (
+                            <button
+                              type="button"
+                              onClick={handleClearAllFilters}
+                              style={{
+                                ...BTN_SECONDARY,
+                                marginTop: 8,
+                                padding: '4px 12px',
+                                fontSize: 11,
+                              }}
+                            >
+                              Reset All Filters
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   )}
