@@ -118,14 +118,17 @@ async def export_pbix_via_fabric(
         pub_workspace_id = request.workspace_id or publish_result.get("workspace_id")
         if pub_dataset_id and pub_workspace_id:
             try:
-                from semabridge.api.project_config_store import ProjectConfigStore
-                store = ProjectConfigStore()
-                p_cfg = store.get_project_config(project_id) or {}
+                import yaml
+                from semabridge.api.services.project_config_store import get_project_config_text, save_project_config
+                cfg_txt = get_project_config_text(project_id) or ""
+                p_cfg = yaml.safe_load(cfg_txt) if cfg_txt else {}
+                if not isinstance(p_cfg, dict):
+                    p_cfg = {}
                 s_cfg = p_cfg.setdefault("source", {})
                 s_cfg["workspace_id"] = pub_workspace_id
                 s_cfg["dataset_id"] = pub_dataset_id
                 s_cfg["semantic_model_id"] = pub_dataset_id
-                store.save_project_config(project_id, p_cfg, reason="publish_to_fabric")
+                save_project_config(project_id, yaml.safe_dump(p_cfg), reason="publish_to_fabric")
             except Exception as store_err:
                 logger.warning("Could not persist published Fabric model pointer to project config: %s", store_err)
 
