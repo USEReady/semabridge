@@ -1023,6 +1023,25 @@ class ModelRepository:
                             schema = row.target_schema or proj_schema
                             view = v_parts[0] if v_parts else raw_v
 
+                        if (not db or not schema) and pids:
+                            try:
+                                for candidate_pid in pids:
+                                    rmr_ns = session.execute(
+                                        text(
+                                            "SELECT physical_namespace FROM run_model_results "
+                                            "WHERE project_id = :pid AND physical_namespace IS NOT NULL LIMIT 1"
+                                        ),
+                                        {"pid": candidate_pid},
+                                    ).scalar()
+                                    if rmr_ns:
+                                        ns_parts = [p.strip().strip('"').strip('`') for p in str(rmr_ns).split(".") if p.strip()]
+                                        if len(ns_parts) >= 2:
+                                            db = db or ns_parts[0]
+                                            schema = schema or ns_parts[1]
+                                            break
+                            except Exception:
+                                pass
+
                         info["database"] = db
                         info["schema"] = schema
                         info["view_name"] = view

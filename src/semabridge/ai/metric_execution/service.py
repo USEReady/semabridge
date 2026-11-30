@@ -96,6 +96,17 @@ class MetricComparisonService:
         t0 = time.perf_counter()
         norm_platform = str(target_platform or "").upper().strip()
         builder = get_target_sql_builder(norm_platform)
+        if not builder:
+            return {
+                "success": False,
+                "platform": norm_platform,
+                "query_text": "",
+                "raw_value": None,
+                "columns": [],
+                "rows": [],
+                "execution_ms": (time.perf_counter() - t0) * 1000,
+                "error": f"Unsupported target platform: '{norm_platform}'.",
+            }
 
         # Trace and ensure qualification (catalog.schema.view) from project deployment records
         clean_view = str(target_view or "").strip()
@@ -285,7 +296,7 @@ class MetricComparisonService:
             from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
             p_metrics_data = get_project_reconciliation_metrics(canonical_pid)
             if not clean_target_view:
-                clean_target_view = str(p_metrics_data.get("view") or p_metrics_data.get("semantic_view") or "").strip()
+                clean_target_view = str(p_metrics_data.get("semantic_view") or p_metrics_data.get("view") or "").strip()
             for m in p_metrics_data.get("metrics", []):
                 if (m.get("name") or m.get("logical_name")) == metric_name:
                     sql_expr = m.get("sql_expression")

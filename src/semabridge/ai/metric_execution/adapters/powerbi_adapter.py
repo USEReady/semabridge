@@ -101,7 +101,7 @@ class PowerBISourceAdapter(SourceAdapter):
                 success=False,
                 platform=self.platform,
                 query_text=query,
-                error=f"MISSING_SOURCE_CONFIG: Missing required Power BI connection field(s): {', '.join(missing)}. Please configure Power BI credentials in project configuration.",
+                error=f"NOT_CONFIGURED: Missing required Power BI connection field(s): {', '.join(missing)}. Please configure Power BI credentials in project configuration.",
                 execution_ms=(time.perf_counter() - t0) * 1000,
             )
 

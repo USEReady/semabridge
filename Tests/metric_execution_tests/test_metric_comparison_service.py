@@ -69,3 +69,27 @@ async def test_run_comparison_missing_fixture_not_comparable():
     )
     assert result["verdict"] == "NOT_COMPARABLE"
     assert result["passed"] is False
+
+
+@pytest.mark.asyncio
+async def test_run_comparison_mock_mode_source_30_target_25_variance_fail():
+    """Real _execute_target and MockTargetAdapter with source 30 and target 25 produce FAIL."""
+    service = MetricComparisonService()
+    result = await service.run_comparison_async(
+        project_id="test_proj",
+        metric_name="Headcount",
+        source_platform="mock",
+        target_platform="SNOWFLAKE",
+        target_view="DB.SCHEMA.SEM_VIEW",
+        source_config={"fixtures": {"Headcount": 30.0}},
+        target_config={"target_fixtures": {"Headcount": 25.0}},
+        tolerance_pct=0.01,
+        mock_mode=True,
+    )
+
+    assert result["verdict"] == "FAIL"
+    assert result["passed"] is False
+    assert result["source"]["normalized_value"] == "30.0000"
+    assert result["target"]["normalized_value"] == "25.0000"
+    assert float(result["variance_pct"]) == pytest.approx(16.6667, rel=1e-3)
+
