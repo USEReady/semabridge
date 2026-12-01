@@ -213,7 +213,7 @@ def resolve_project_source_config(
 
     # Check for linked account in DB
     account_ids = []
-    for k in ("source_account_id", "fabric_account_id", "powerbi_account_id", "account_id"):
+    for k in ("source_account_id", "fabric_account_id", "powerbi_account_id", "account_id", "identity_id"):
         v = str(meta.get(k) or src_cfg.get(k) or "").strip()
         if v and v not in account_ids:
             account_ids.append(v)

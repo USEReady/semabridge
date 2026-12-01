@@ -760,11 +760,18 @@ def get_metric_comparison_readiness(
 
     can_run_live = bool((source_is_deployed or pbi_desktop_active) and target_is_deployed and target_connected)
     source_status = "DEPLOYED" if source_is_deployed else ("LIVE_DESKTOP" if pbi_desktop_active else ("EXTRACTED_ONLY" if src_cfg.get("pbix_path") else "NOT_CONFIGURED"))
-    source_msg = (
-        "Fabric / Power BI deployed semantic model endpoint resolved." if source_is_deployed
-        else (f"Live Power BI Desktop Analysis Services connected on port {live_ports[0].get('port')} ({live_ports[0].get('file_name') or 'local'})." if pbi_desktop_active
-        else "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint.")
-    )
+    if source_is_deployed:
+        source_msg = "Fabric / Power BI deployed semantic model endpoint resolved."
+    elif pbi_desktop_active:
+        source_msg = f"Live Power BI Desktop Analysis Services connected on port {live_ports[0].get('port')} ({live_ports[0].get('file_name') or 'local'})."
+    elif source_type == "fabric":
+        source_msg = (
+            "Fabric source workspace configured, but dataset_id is not linked yet."
+            if workspace_id
+            else "Fabric source configured, but workspace_id and dataset_id are not linked yet."
+        )
+    else:
+        source_msg = "Source model exists as extracted PBIX metadata, but is not published to a live Fabric/Power BI workspace endpoint."
 
     return {
         "project_id": project_id,
@@ -1094,11 +1101,17 @@ async def run_metric_comparison_endpoint(
             source_gate_query = "-- Source DAX execution blocked (Power BI Desktop not running)"
         else:
             source_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
-            source_gate_reason = (
-                "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed "
-                "to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, "
-                "publish the dataset to Fabric or configure workspace_id and dataset_id in project settings."
-            )
+            if str(src_info.get("source_type") or "").lower() == "fabric":
+                source_gate_reason = (
+                    "Deployment Gate: Fabric source model pointer (workspace_id and dataset_id) is not configured "
+                    "for this project. Re-sync the project from Fabric or configure workspace_id and dataset_id in project settings."
+                )
+            else:
+                source_gate_reason = (
+                    "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed "
+                    "to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, "
+                    "publish the dataset to Fabric or configure workspace_id and dataset_id in project settings."
+                )
             source_gate_query = "-- Source DAX execution blocked (workspace not connected)"
         if not source_ready:
             # If target is deployed, execute target query so user gets live warehouse verification
@@ -1120,19 +1133,25 @@ async def run_metric_comparison_endpoint(
                 except Exception as ex:
                     logger.debug("Failed running target query under blocked source: %s", ex)
 
+            target_succeeded = bool(target_res and target_res.get("success"))
             target_val = target_res.get("raw_value") if target_res else None
             target_query = target_res.get("query_text") if target_res else None
             target_rows = target_res.get("rows") if target_res else []
             target_error = target_res.get("error") if target_res else None
-            target_status = "DEPLOYED" if (target_res and target_res.get("success")) else tgt_info.get("status")
+            target_status = (
+                "SUCCESS"
+                if target_succeeded
+                else ("FAILED" if target_res else (tgt_info.get("status") or "NOT_EXECUTED"))
+            )
 
             # Persist deployment-gated run in history table with accurate statuses
+            gate_run_id = str(uuid.uuid4())
             try:
                 from datetime import datetime, timezone
                 from semabridge.repository.orm.session_factory import db_manager
                 with db_manager.get_session() as s:
                     gate_run = MetricComparisonRunRow(
-                        id=str(uuid.uuid4()),
+                        id=gate_run_id,
                         project_id=req.project_id,
                         metric_name=metric,
                         source_platform=req_source_platform,
@@ -1148,7 +1167,7 @@ async def run_metric_comparison_endpoint(
                         tolerance_pct=tol if tol is not None else 0.01,
                         verdict="NOT_COMPARABLE",
                         source_execution_status="BLOCKED",
-                        target_execution_status="SUCCESS" if (target_res and target_res.get("success")) else "FAILED",
+                        target_execution_status="SUCCESS" if target_succeeded else ("FAILED" if target_res else "NOT_EXECUTED"),
                         source_execution_duration_ms=0.0,
                         target_execution_duration_ms=target_res.get("execution_ms", 0.0) if target_res else 0.0,
                         reason=source_gate_reason,
@@ -1162,19 +1181,24 @@ async def run_metric_comparison_endpoint(
                 logger.debug("Could not persist deployment-gated run to MetricComparisonRunRow: %s", persist_err)
 
             return {
+                "run_id": gate_run_id,
                 "project_id": req.project_id,
                 "metric_name": metric,
                 "verdict": "NOT_COMPARABLE",
                 "passed": False,
+                "source_execution_status": "BLOCKED",
+                "target_execution_status": "SUCCESS" if target_succeeded else ("FAILED" if target_res else "NOT_EXECUTED"),
                 "variance_pct": None,
                 "absolute_difference": None,
                 "tolerance_pct": tol if tol is not None else 0.01,
                 "reason": source_gate_reason,
                 "source": {
                     "platform": req_source_platform,
+                    "success": False,
                     "error": source_gate_reason,
                     "status": "BLOCKED",
                     "value": None,
+                    "normalized_value": None,
                     "raw_value": None,
                     "query": source_gate_query,
                     "query_text": source_gate_query,
@@ -1183,8 +1207,10 @@ async def run_metric_comparison_endpoint(
                 "target": {
                     "platform": req_platform,
                     "view": clean_tgt_view,
+                    "success": target_succeeded,
                     "status": target_status,
                     "value": target_val,
+                    "normalized_value": target_val,
                     "raw_value": target_val,
                     "query": target_query,
                     "query_text": target_query,

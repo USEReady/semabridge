@@ -280,7 +280,15 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
         are pre-existing user-owned data tables and must never be rewritten with model
         prefixes, preserving parity with the demo_version sync engine.
         """
-        yield
+        sm = getattr(self, "schema_manager", None)
+        prev_model = getattr(sm, "_current_model", None) if sm is not None else None
+        if sm is not None:
+            sm._current_model = model
+        try:
+            yield
+        finally:
+            if sm is not None:
+                sm._current_model = prev_model
 
     def _dataset_physical_table_key(self, model: Any, dataset_name: str) -> str:
         """Upper-cased physical table name for a dataset (honours source_table)."""

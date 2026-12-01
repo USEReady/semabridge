@@ -1588,6 +1588,46 @@ def execute_sync_request(payload: Dict[str, Any], normalize_yaml_windows_path_fi
         overall_status = "failed"
 
     if succeeded and requested_project_id:
+        # Persist Fabric model pointer (workspace_id, dataset_id) to project config so
+        # Metric Comparator / readiness reads the same source pointer the sync just used.
+        if is_fabric_bound:
+            first_fabric_job = next(
+                (
+                    j for j in sync_jobs
+                    if (j.get("identity") or {}).get("model_id") or j.get("dataset_id")
+                ),
+                None,
+            )
+            if first_fabric_job:
+                ident = first_fabric_job.get("identity") or {}
+                sync_ws_id = str(ident.get("workspace_id") or first_fabric_job.get("workspace_id") or "").strip()
+                sync_ds_id = str(ident.get("model_id") or first_fabric_job.get("dataset_id") or "").strip()
+                if sync_ws_id and sync_ds_id:
+                    try:
+                        import yaml as _yaml
+                        from semabridge.api.services.project_config_store import get_project_config_text, save_project_config
+                        cfg_txt = get_project_config_text(requested_project_id) or ""
+                        p_cfg = _yaml.safe_load(cfg_txt) if cfg_txt else {}
+                        if not isinstance(p_cfg, dict):
+                            p_cfg = {}
+                        s_cfg = p_cfg.setdefault("source", {})
+                        if s_cfg.get("workspace_id") != sync_ws_id or s_cfg.get("dataset_id") != sync_ds_id:
+                            s_cfg["workspace_id"] = sync_ws_id
+                            s_cfg["dataset_id"] = sync_ds_id
+                            s_cfg["semantic_model_id"] = sync_ds_id
+                            save_project_config(requested_project_id, _yaml.safe_dump(p_cfg), reason="fabric_sync")
+                    except Exception as store_err:
+                        logger.warning("Could not persist Fabric model pointer to project config for %s: %s", requested_project_id, store_err)
+                    try:
+                        from semabridge.api.services.project_shared import _compat_projects
+                        if requested_project_id in _compat_projects:
+                            _compat_projects[requested_project_id]["workspace_id"] = sync_ws_id
+                            _compat_projects[requested_project_id]["dataset_id"] = sync_ds_id
+                            _compat_projects[requested_project_id]["source_workspace_id"] = sync_ws_id
+                            _compat_projects[requested_project_id]["source_dataset_id"] = sync_ds_id
+                    except Exception:
+                        pass
+
         try:
             from semabridge.ontology.per_model import sync_project_model_domains
             from semabridge.ontology.store import ontology_store

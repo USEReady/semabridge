@@ -862,12 +862,19 @@ class SnowflakeSchemaManager:
         # Resolve table name via generic table binding resolver
         mapping_dict = getattr(getattr(getattr(self, "behavior", None), "snowflake", None), "source_table_mapping", {}) or {}
         modeled_cols_list = [c.unique_name for c in getattr(dataset, "columns", []) or []]
+        effective_model = model if model is not None else getattr(self, "_current_model", None)
+        model_name = (
+            getattr(self, "physical_namespace", None)
+            or getattr(effective_model, "label", None)
+            or getattr(effective_model, "unique_name", None)
+            or getattr(effective_model, "name", None)
+        )
         resolved_src = resolve_dataset_to_physical_table(
             dataset.unique_name,
             modeled_cols_list,
             self._live_schema_metadata,
             explicit_mapping=mapping_dict,
-            model_name=getattr(model, "unique_name", None) or getattr(model, "name", None),
+            model_name=model_name,
         )
         unq_src = resolved_src.rsplit(".", 1)[-1] if "." in resolved_src else resolved_src
         table_name_upper = unq_src.upper()
