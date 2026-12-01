@@ -141,7 +141,6 @@ def simulate_blast_radius(req: BlastRadiusRequest) -> BlastRadiusReport:
                 resolved_platform,
                 adapter_exc,
             )
-
     simulator = BlastRadiusSimulator(
         ontology=fed,
         verified_queries=verified_queries,

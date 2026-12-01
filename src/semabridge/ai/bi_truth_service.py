@@ -1696,6 +1696,9 @@ def run_truth_suite(
     owner_id: Optional[str] = None,
     max_cases: int = 50,
     view: Optional[str] = None,
+    live_parity: bool = False,
+    dax_executor: Optional[Any] = None,
+    sql_executor: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Execute approved BI-truth questions against Cortex / NL engine and record accuracy."""
     from concurrent.futures import ThreadPoolExecutor

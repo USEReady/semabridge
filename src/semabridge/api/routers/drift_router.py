@@ -368,6 +368,24 @@ def delete_drift_events(request: Request, project_id: Optional[str] = None) -> D
     return {"success": True, "cleared_count": cleared}
 
 
+@router.post("/events/refresh", response_model=Dict[str, Any])
+def refresh_drift_events(request: Request, project_id: str) -> Dict[str, Any]:
+    """"Refresh drift logs": runs real drift detection for the project and
+    returns its events. Never adds demo or seeded events (no env switch can
+    turn that on); a failed check is a 400 with the reason, not an empty list."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        raise HTTPException(status_code=400, detail="project_id is required to refresh drift events.")
+    _enforce_drift_permission(request, pid)
+    uid = getattr(request.state, "user_id", None)
+    try:
+        check = run_drift_check(project_id=pid, owner_id=str(uid) if uid else None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Drift check failed for project '{pid}': {exc}") from exc
+    events = list_drift_events(project_id=pid)
+    return {"success": True, "count": len(events), "events": events, "check": check}
+
+
 @router.post("/events/seed-mock", dependencies=[Depends(_require_mock_drift)], response_model=Dict[str, Any])
 def seed_mock_events(request: Request, project_id: Optional[str] = None) -> Dict[str, Any]:
     """"Refresh drift logs": runs real drift detection and seeds demo events
@@ -376,6 +394,7 @@ def seed_mock_events(request: Request, project_id: Optional[str] = None) -> Dict
         get_configured_demo_project_id,
         seed_mock_drift_events,
     )
+    from semabridge.reconciliation.mock_parity import is_mock_drift_enabled
 
     pid = (project_id or "").strip() or None
     uid = getattr(request.state, "user_id", None)
