@@ -32,6 +32,26 @@ RULE_CODES: Dict[str, str] = {
     "RULE_DATE_TABLE_NOT_MARKED": "QL-010",
 }
 
+# Explicit rule classification: 'defect' rules always weight the health score even at 0%;
+# 'enrichment' rules (e.g. optional stewardship metadata) are excluded when unconfigured (0 passes).
+RULE_CATEGORIES: Dict[str, str] = {
+    "RULE_MISSING_DESCRIPTION": "defect",
+    "RULE_EMPTY_EXPRESSION": "defect",
+    "RULE_METRIC_COLLISION": "defect",
+    "RULE_UNRESOLVED_REFERENCE": "defect",
+    "RULE_MISSING_STEWARD": "enrichment",
+    "RULE_CIRCULAR_JOIN": "defect",
+    "RULE_NAMING_CONVENTION": "defect",
+    "RULE_HARDCODED_LITERAL": "defect",
+    "RULE_RELATIONSHIP_DIRECTION": "defect",
+    "RULE_DATE_TABLE_NOT_MARKED": "defect",
+}
+ENRICHMENT_RULE_CODES: Set[str] = {
+    RULE_CODES.get(rule_id, rule_id)
+    for rule_id, cat in RULE_CATEGORIES.items()
+    if cat == "enrichment"
+}
+
 
 class LintIssue(BaseModel):
     rule_id: str
@@ -43,6 +63,7 @@ class LintIssue(BaseModel):
     message: str
     remediation: str
     suggested_fix: str = ""
+    affected_objects: List[str] = Field(default_factory=list)
 
     def __init__(self, **data: Any):
         super().__init__(**data)
@@ -64,8 +85,11 @@ class LintReport(BaseModel):
     total_issues: int = 0
     lint_score: float = 100.0
     status: str = "ALL CHECKS PASSED"
+    scope: str = "federated"
+    scoped_domains: List[str] = Field(default_factory=list)
     issues: List[LintIssue] = Field(default_factory=list)
     passed_checks: List[LintIssue] = Field(default_factory=list)
+    rule_breakdown: List[Dict[str, Any]] = Field(default_factory=list)
     summary: str
     metrics_checked: int = 0
     concepts_checked: int = 0
@@ -102,6 +126,8 @@ def _norm_formula_text(expr: Optional[str]) -> str:
 class SemanticLinter:
     """Evaluates semantic models and domain ontologies against enterprise governance standards."""
 
+    DEFAULT_SYSTEMIC_THRESHOLD = 0.4
+
     def __init__(
         self,
         require_steward: bool = True,
@@ -109,7 +135,7 @@ class SemanticLinter:
         enforce_snake_case_metrics: bool = True,
         steward_severity: Optional[str] = None,
         enforce_snake_case_concepts: Optional[bool] = None,
-        systemic_threshold: float = 0.4,
+        systemic_threshold: Optional[float] = None,
     ):
         self.require_steward = require_steward
         self.require_description = require_description
@@ -118,6 +144,16 @@ class SemanticLinter:
         self.enforce_snake_case_concepts = (
             enforce_snake_case_metrics if enforce_snake_case_concepts is None else bool(enforce_snake_case_concepts)
         )
+        if systemic_threshold is None:
+            import os
+            env_thresh = os.getenv("SEMABRIDGE_LINT_SYSTEMIC_THRESHOLD", "").strip()
+            if env_thresh:
+                try:
+                    systemic_threshold = float(env_thresh)
+                except ValueError:
+                    systemic_threshold = self.DEFAULT_SYSTEMIC_THRESHOLD
+            else:
+                systemic_threshold = self.DEFAULT_SYSTEMIC_THRESHOLD
         self.systemic_threshold = max(0.01, min(1.0, float(systemic_threshold)))
         if steward_severity is not None and str(steward_severity).strip():
             sev = str(steward_severity).strip().upper()
@@ -207,6 +243,7 @@ class SemanticLinter:
                 has_diff_formula = len(norm_exprs) > 1
                 # Flag normalized name variations (e.g. 'Dup Metric' vs 'DUP_METRIC') or cross-domain conflicts
                 if len(distinct_names) > 1 or len(distinct_domains) > 1:
+                    reported_collision_keys.add(nk)
                     rep_name = eff_entries[0][1].name
                     diff_note = ""
                     if has_diff_formula:
@@ -226,6 +263,27 @@ class SemanticLinter:
                             remediation="Standardize to a single canonical name or disambiguate formulas.",
                         )
                     )
+
+        # Record PASS checks for non-colliding metrics so QL-003 has a true object denominator
+        scoped_metrics_for_collision = (
+            [(dom.domain, m) for dom in domain_list for m in dom.metrics]
+            if domain_list
+            else ([] if allowed_cf else [(m.domain, m) for m in ontology.metrics.values()])
+        )
+        for dom_name, m in scoped_metrics_for_collision:
+            nk = _norm_metric_name(m.name)
+            if nk and nk not in reported_collision_keys:
+                passed_checks.append(
+                    LintIssue(
+                        rule_id="RULE_METRIC_COLLISION",
+                        severity="PASS",
+                        object_type="METRIC",
+                        object_name=m.name,
+                        domain=dom_name or m.domain,
+                        message=f"Metric '{m.name}' has no cross-domain name or formula collision.",
+                        remediation="",
+                    )
+                )
 
         # 2. Rule: Unresolved References (E13, E14) — attributed to the domain that declares
         #    them, scoped like every other rule, and de-duplicated (the same relationship can be
@@ -312,6 +370,44 @@ class SemanticLinter:
             all_concepts = [(c.domain, c) for c in ontology.concepts.values()]
             all_metrics = [(m.domain, m) for m in ontology.metrics.values()]
 
+        def _emit_aggregated_or_individual(
+            rule_id: str,
+            rule_issues: List[LintIssue],
+            rule_passed: List[LintIssue],
+            summary_prefix: str,
+            remediation_text: str,
+        ) -> None:
+            total_for_rule = len(rule_issues) + len(rule_passed)
+            passed_checks.extend(rule_passed)
+            if total_for_rule == 0:
+                return
+            share = len(rule_issues) / total_for_rule
+            if len(rule_issues) > 1 and share >= self.systemic_threshold:
+                affected = [i.object_name for i in rule_issues]
+                preview = ", ".join(affected[:10])
+                extra = f", +{len(affected) - 10} more" if len(affected) > 10 else ""
+                sev = (
+                    "ERROR" if any(i.severity == "ERROR" for i in rule_issues)
+                    else ("WARNING" if any(i.severity == "WARNING" for i in rule_issues) else "INFO")
+                )
+                issues.append(
+                    LintIssue(
+                        rule_id=rule_id,
+                        severity=sev,
+                        object_type="MODEL",
+                        object_name="MODEL",
+                        domain=None,
+                        message=(
+                            f"{summary_prefix}: {len(rule_issues)} of {total_for_rule} "
+                            f"({round(share * 100, 1)}%) objects ({preview}{extra})."
+                        ),
+                        remediation=remediation_text,
+                        affected_objects=affected,
+                    )
+                )
+            else:
+                issues.extend(rule_issues)
+
         # 3a. Data Stewardship Checks (RULE_MISSING_STEWARD)
         steward_issues: List[LintIssue] = []
         steward_passed: List[LintIssue] = []
@@ -370,26 +466,13 @@ class SemanticLinter:
                         )
                     )
 
-            total_steward_checks = len(steward_issues) + len(steward_passed)
-            passed_checks.extend(steward_passed)
-            if total_steward_checks > 0 and (len(steward_issues) / total_steward_checks) > self.systemic_threshold:
-                # Systemic: If no project has set a steward or missing share exceeds threshold, report once on MODEL
-                issues.append(
-                    LintIssue(
-                        rule_id="RULE_MISSING_STEWARD",
-                        severity=self.steward_severity,
-                        object_type="MODEL",
-                        object_name="MODEL",
-                        domain=None,
-                        message=(
-                            f"Model-level data stewardship unassigned: {len(steward_issues)} of {total_steward_checks} "
-                            f"({round((len(steward_issues) / total_steward_checks) * 100, 1)}%) objects have no data steward designated."
-                        ),
-                        remediation="Assign a default data steward in model configuration or project settings to cover unassigned metrics and concepts.",
-                    )
-                )
-            else:
-                issues.extend(steward_issues)
+            _emit_aggregated_or_individual(
+                rule_id="RULE_MISSING_STEWARD",
+                rule_issues=steward_issues,
+                rule_passed=steward_passed,
+                summary_prefix="Model-level data stewardship unassigned",
+                remediation_text="Assign a default data steward in model configuration or project settings to cover unassigned metrics and concepts.",
+            )
 
         # 3b. Concept & Attribute Naming Checks (RULE_NAMING_CONVENTION)
         if self.enforce_snake_case_concepts:
@@ -438,15 +521,36 @@ class SemanticLinter:
                                 remediation="Rename to snake_case (e.g. order_amount) or set logical_name to the warehouse identifier.",
                             )
                         )
-            passed_checks.extend(concept_naming_passed)
-            issues.extend(concept_naming_issues)
+                    else:
+                        concept_naming_passed.append(
+                            LintIssue(
+                                rule_id="RULE_NAMING_CONVENTION",
+                                severity="PASS",
+                                object_type="ATTRIBUTE",
+                                object_name=f"{c.name}.{attr.name}",
+                                domain=dom_name or c.domain,
+                                message=f"Attribute '{c.name}.{attr.name}' complies with snake_case naming standard.",
+                                remediation="",
+                            )
+                        )
+            _emit_aggregated_or_individual(
+                rule_id="RULE_NAMING_CONVENTION",
+                rule_issues=concept_naming_issues,
+                rule_passed=concept_naming_passed,
+                summary_prefix="Concept/attribute naming convention mismatch",
+                remediation_text="Rename identifiers to snake_case or set logical_name to the warehouse identifier.",
+            )
 
         # 3c. Metric Description & SQL Expression Checks
+        desc_issues: List[LintIssue] = []
+        desc_passed: List[LintIssue] = []
+        expr_issues: List[LintIssue] = []
+        expr_passed: List[LintIssue] = []
         for dom_name, m in all_metrics:
             eff_domain = dom_name or m.domain
             if self.require_description:
                 if not m.description or len(m.description.strip()) < 5:
-                    issues.append(
+                    desc_issues.append(
                         LintIssue(
                             rule_id="RULE_MISSING_DESCRIPTION",
                             severity="WARNING",
@@ -458,7 +562,7 @@ class SemanticLinter:
                         )
                     )
                 else:
-                    passed_checks.append(
+                    desc_passed.append(
                         LintIssue(
                             rule_id="RULE_MISSING_DESCRIPTION",
                             severity="PASS",
@@ -475,7 +579,7 @@ class SemanticLinter:
             deploy_reason = getattr(m, "deploy_reason", None)
             if not has_sql and not has_binding:
                 if deploy_reason:
-                    issues.append(
+                    expr_issues.append(
                         LintIssue(
                             rule_id="RULE_EMPTY_EXPRESSION",
                             severity="INFO",
@@ -487,7 +591,7 @@ class SemanticLinter:
                         )
                     )
                 else:
-                    issues.append(
+                    expr_issues.append(
                         LintIssue(
                             rule_id="RULE_EMPTY_EXPRESSION",
                             severity="ERROR",
@@ -499,7 +603,7 @@ class SemanticLinter:
                         )
                     )
             else:
-                passed_checks.append(
+                expr_passed.append(
                     LintIssue(
                         rule_id="RULE_EMPTY_EXPRESSION",
                         severity="PASS",
@@ -510,6 +614,22 @@ class SemanticLinter:
                         remediation="",
                     )
                 )
+
+        if self.require_description:
+            _emit_aggregated_or_individual(
+                rule_id="RULE_MISSING_DESCRIPTION",
+                rule_issues=desc_issues,
+                rule_passed=desc_passed,
+                summary_prefix="Missing metric business descriptions",
+                remediation_text="Provide unambiguous descriptions explaining business logic for the listed metrics.",
+            )
+        _emit_aggregated_or_individual(
+            rule_id="RULE_EMPTY_EXPRESSION",
+            rule_issues=expr_issues,
+            rule_passed=expr_passed,
+            summary_prefix="Metrics missing compiled SQL or binding",
+            remediation_text="Define valid calculation expressions, bind with maps_to, or query through a deployed SEMANTIC_VIEW.",
+        )
 
         # 3d. Metric Naming Convention Checks (RULE_NAMING_CONVENTION)
         if self.enforce_snake_case_metrics:
@@ -543,26 +663,13 @@ class SemanticLinter:
                         )
                     )
 
-            total_metric_naming = len(metric_naming_issues) + len(metric_naming_passed)
-            passed_checks.extend(metric_naming_passed)
-            if total_metric_naming > 0 and (len(metric_naming_issues) / total_metric_naming) > self.systemic_threshold:
-                # Systemic convention mismatch reported once at MODEL level rather than flooding per object
-                issues.append(
-                    LintIssue(
-                        rule_id="RULE_NAMING_CONVENTION",
-                        severity="WARNING",
-                        object_type="MODEL",
-                        object_name="MODEL",
-                        domain=None,
-                        message=(
-                            f"Naming convention mismatch across model: {len(metric_naming_issues)} of {total_metric_naming} "
-                            f"({round((len(metric_naming_issues) / total_metric_naming) * 100, 1)}%) metrics do not match expected identifier convention."
-                        ),
-                        remediation="Align project naming convention configuration with the model's identifier style (e.g. UPPER_SNAKE_CASE for warehouse deployments).",
-                    )
-                )
-            else:
-                issues.extend(metric_naming_issues)
+            _emit_aggregated_or_individual(
+                rule_id="RULE_NAMING_CONVENTION",
+                rule_issues=metric_naming_issues,
+                rule_passed=metric_naming_passed,
+                summary_prefix="Metric naming convention mismatch",
+                remediation_text="Align project naming convention configuration with the model's identifier style (e.g. UPPER_SNAKE_CASE for warehouse deployments).",
+            )
 
         # 4. Rule: Circular Joins & Self-Referencing Hierarchies per domain (E10, E11, E12)
         domain_rel_groups: List[Tuple[Optional[str], List[Any]]] = (
@@ -648,7 +755,39 @@ class SemanticLinter:
         info_count = sum(1 for i in issues if i.severity == "INFO")
         passed_count = len(passed_checks)
         total_checks = len(issues) + passed_count
-        lint_score = round((passed_count / max(total_checks, 1)) * 100.0, 1)
+
+        # Size-invariant model health score: average per-rule pass rate using underlying object counts
+        rule_stats: Dict[str, Dict[str, int]] = {}
+        for p_item in passed_checks:
+            st = rule_stats.setdefault(p_item.rule_code, {"passed": 0, "failed": 0})
+            st["passed"] += 1
+        for i_item in issues:
+            st = rule_stats.setdefault(i_item.rule_code, {"passed": 0, "failed": 0})
+            st["failed"] += len(i_item.affected_objects) if i_item.affected_objects else 1
+
+        rule_breakdown: List[Dict[str, Any]] = []
+        rule_healths: List[float] = []
+        for r_code, st in sorted(rule_stats.items()):
+            tot = st["passed"] + st["failed"]
+            pass_rate = (st["passed"] / tot) if tot > 0 else 1.0
+            # Exclude only rules explicitly marked as 'enrichment' when no object has configured them
+            is_enrichment = r_code in ENRICHMENT_RULE_CODES
+            excluded = is_enrichment and st["passed"] == 0 and st["failed"] > 0
+            if not excluded:
+                rule_healths.append(pass_rate)
+            rule_breakdown.append({
+                "rule_code": r_code,
+                "category": "enrichment" if is_enrichment else "defect",
+                "passed_objects": st["passed"],
+                "failed_objects": st["failed"],
+                "total_objects": tot,
+                "fail_share_pct": round((st["failed"] / tot) * 100.0, 1) if tot > 0 else 0.0,
+                "pass_rate_pct": round(pass_rate * 100.0, 1),
+                "included_in_score": not excluded,
+                "exclusion_reason": "Optional enrichment rule with 0 configured objects" if excluded else None,
+            })
+
+        lint_score = round((sum(rule_healths) / len(rule_healths)) * 100.0, 1) if rule_healths else 100.0
 
         if error_count > 0:
             status = "ERRORS FOUND"
@@ -674,8 +813,11 @@ class SemanticLinter:
             total_issues=len(issues),
             lint_score=lint_score,
             status=status,
+            scope="project" if allowed_cf else "federated",
+            scoped_domains=[d.domain for d in domain_list],
             issues=issues,
             passed_checks=passed_checks,
+            rule_breakdown=rule_breakdown,
             summary=summary,
             metrics_checked=metrics_checked,
             concepts_checked=concepts_checked,
