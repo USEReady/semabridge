@@ -524,32 +524,8 @@ def get_metric_comparison_health(
     except Exception:
         pbi_status = "ERROR"
 
-    # 3. Fabric REST API
-    fabric_status = "NOT_CONFIGURED"
-    try:
-        from semabridge.core.settings import get_settings
-        settings = get_settings()
-        fab = getattr(settings, "fabric", None)
-        if fab and getattr(fab, "client_id", None) and getattr(fab, "tenant_id", None):
-            secret = (
-                fab.client_secret.get_secret_value()
-                if hasattr(fab.client_secret, "get_secret_value")
-                else str(fab.client_secret or "")
-            )
-            if not secret:
-                fabric_status = "NOT_CONFIGURED"
-            else:
-                from semabridge.ai.metric_execution.adapters.fabric_source_adapter import FabricSourceAdapter
-                adapter = FabricSourceAdapter({
-                    "tenant_id": fab.tenant_id,
-                    "client_id": fab.client_id,
-                    "client_secret": secret,
-                    "workspace_id": fab.workspace_id or fab.default_workspace_id,
-                })
-                tok = adapter._acquire_token()
-                fabric_status = "CONNECTED" if tok else "ERROR"
-    except Exception:
-        fabric_status = "ERROR"
+    # 3. Fabric REST API (credentials are strictly project-scoped, never read from global settings)
+    fabric_status = "PROJECT_SCOPED"
 
     # 4. Snowflake Target Warehouse
     snowflake_status = "NOT_CONFIGURED"
@@ -632,13 +608,29 @@ def get_metric_comparison_health(
     }
 
 
+def _enforce_comparator_project_access(request: Optional[Request], project_id: Optional[str]) -> Optional[str]:
+    """Enforce project ownership when AUTH_ENABLED=true and return caller user_id."""
+    if request is None:
+        return None
+    from semabridge.api.services.project_ownership_service import (
+        assert_project_access,
+        require_request_user_id,
+    )
+    uid = require_request_user_id(request)
+    if project_id:
+        assert_project_access(project_id, uid, log_prefix="ComparatorAuth")
+    return uid
+
+
 @router.get("/metric-comparison/readiness", response_model=Dict[str, Any])
 def get_metric_comparison_readiness(
     project_id: str = Query(..., description="Project ID to check deployment readiness for"),
     view: Optional[str] = Query(None, description="Optional target view name"),
     platform: Optional[str] = Query(None, description="Optional target platform (SNOWFLAKE or DATABRICKS)"),
+    request: Request = None,
 ) -> Dict[str, Any]:
     """Inspect and verify deployed execution readiness for both Source and Target models."""
+    _enforce_comparator_project_access(request, project_id)
     from pathlib import Path
     from semabridge.api.services.project_shared import resolve_canonical_project_id
     from semabridge.ai.project_connection import _project_meta, resolve_project_warehouse_config
@@ -664,11 +656,9 @@ def get_metric_comparison_readiness(
         else:
             target_platform = "SNOWFLAKE"
 
-    # Filter deployment matching target platform if available
+    # Filter deployment matching target platform if available (never cross-substitute another platform)
     plat_deps = [d for d in deployments if str(d.get("platform") or "").upper() == target_platform]
-    latest_dep = next((d for d in plat_deps if d.get("is_latest")), None) or (plat_deps[0] if plat_deps else None)
-    if not latest_dep and deployments:
-        latest_dep = next((d for d in deployments if d.get("is_latest")), None) or deployments[0]
+    latest_dep = next((d for d in plat_deps if d.get("is_latest")), None) or (plat_deps[0] if len(plat_deps) == 1 else None)
 
     view_clean = view if (isinstance(view, str) and view.strip()) else None
     target_view_resolved = view_clean or (latest_dep.get("semantic_view") if latest_dep else None)
@@ -676,8 +666,8 @@ def get_metric_comparison_readiness(
         try:
             dep_info = repo.get_project_deployment_info(canonical_pid)
             target_view_resolved = dep_info.get("semantic_view") or dep_info.get("view_name")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to resolve project deployment info for %s: %s", canonical_pid, exc)
 
     catalog = None
     schema = None
@@ -718,8 +708,8 @@ def get_metric_comparison_readiness(
     wh_cfg = None
     try:
         wh_cfg = resolve_project_warehouse_config(canonical_pid, target_platform)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to resolve warehouse config for %s (%s): %s", canonical_pid, target_platform, exc)
 
     target_connected = wh_cfg is not None
     target_is_deployed = bool(target_view_resolved and (latest_dep or deployments))
@@ -755,8 +745,8 @@ def get_metric_comparison_readiness(
     try:
         from semabridge.reconciliation.dax_executor import discover_local_pbi_ports
         live_ports = discover_local_pbi_ports()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to load compat project metadata for %s: %s", canonical_pid, exc)
     pbi_desktop_active = bool(live_ports)
 
     source_is_deployed = bool(workspace_id and dataset_id)
@@ -920,8 +910,10 @@ def get_metric_comparison_metrics(
     project_id: str = Query(..., description="Project ID to discover metrics for"),
     view: Optional[str] = Query(None, description="Optional target view name"),
     platform: Optional[str] = Query(None, description="Optional target platform (SNOWFLAKE or DATABRICKS)"),
+    request: Request = None,
 ) -> Dict[str, Any]:
     """Retrieve available metrics using semantic model metadata for the project."""
+    _enforce_comparator_project_access(request, project_id)
     from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
     data = get_project_reconciliation_metrics(project_id=project_id, view=view)
     target_view = data.get("view") or data.get("semantic_view") or ""
@@ -982,12 +974,7 @@ async def run_metric_comparison_endpoint(
     else:
         is_mock = server_mock_enabled or (client_mock_req and bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("SEMABRIDGE_TESTING")))
 
-    user_id = None
-    try:
-        from semabridge.api.auth import require_request_user_id
-        user_id = require_request_user_id(request)
-    except Exception:
-        pass
+    user_id = _enforce_comparator_project_access(request, req.project_id)
 
     # 1. Project Existence & Warehouse Compatibility Validation
     canonical_pid = req.project_id
@@ -1005,8 +992,8 @@ async def run_metric_comparison_endpoint(
         proj = _compat_get_project(canonical_pid)
         if isinstance(proj, dict):
             meta = proj
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to load compat project metadata for %s: %s", canonical_pid, exc)
     if not meta:
         from semabridge.ai.project_connection import _project_meta
         meta = _project_meta(canonical_pid) if canonical_pid else {}
@@ -1242,9 +1229,14 @@ def get_metric_comparison_history(
     verdict: Optional[str] = None,
     page: int = 1,
     limit: int = 50,
+    request: Request = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Retrieve history of metric comparison executions."""
+    from semabridge.api.services.project_ownership_service import auth_is_enabled
+    if auth_is_enabled() and not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required when authentication is enabled.")
+    _enforce_comparator_project_access(request, project_id)
     query = db.query(MetricComparisonRunRow)
     if project_id:
         query = query.filter(MetricComparisonRunRow.project_id == project_id)
@@ -1271,9 +1263,11 @@ def get_metric_comparison_config(
     project_id: str,
     metric_name: Optional[str] = None,
     metric_id: Optional[str] = None,
+    request: Request = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Retrieve comparison configuration (tolerance, floor, null policy)."""
+    _enforce_comparator_project_access(request, project_id)
     target_metric = metric_name or metric_id
 
     # 1. Metric-level config if requested
@@ -1332,9 +1326,11 @@ def get_metric_comparison_config(
 @router.put("/metric-comparison/config", response_model=Dict[str, Any])
 def update_metric_comparison_config(
     req: UpdateMetricComparisonConfigRequest,
+    request: Request = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Upsert project-level or metric-level comparison configuration."""
+    _enforce_comparator_project_access(request, req.project_id)
     target_metric = req.metric_name or req.metric_id
     tol = req.tolerance_pct if req.tolerance_pct is not None else (req.tolerance_percentage if req.tolerance_percentage is not None else 0.01)
 
@@ -1397,12 +1393,14 @@ def update_metric_comparison_config(
 @router.get("/metric-comparison/{run_id}", response_model=Dict[str, Any])
 def get_metric_comparison_detail(
     run_id: str,
+    request: Request = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Retrieve complete execution details for a specific comparison run."""
     row = db.query(MetricComparisonRunRow).filter(MetricComparisonRunRow.id == run_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Comparison run not found")
+    _enforce_comparator_project_access(request, row.project_id)
     return _serialize_run_row(row)
 
 

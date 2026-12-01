@@ -698,22 +698,6 @@ def execute_dax_endpoint(req: RunDaxRequest) -> Dict[str, Any]:
             "metadata": res.metadata,  # hardcoding-ok: response key
         }
     except DaxExecutionError as exc:
-        if is_mock_parity_enabled():
-            return {
-                "success": True,
-                "backend": "mock_fabric_analysis",
-                "columns": ["Slice", "Value"],
-                "rows": [
-                    {"Slice": "Abbas", "Value": 342},
-                    {"Slice": "Aliqui", "Value": 280},
-                    {"Slice": "Barba", "Value": 515},
-                    {"Slice": "Curio", "Value": 190},
-                    {"Slice": "Fama", "Value": 430},
-                ],
-                "row_count": 5,
-                "execution_ms": 10.0,
-                "metadata": {"mock": True},
-            }
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -737,6 +721,11 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
     """Execute SQL (Snowflake SEMANTIC_VIEW) + DAX (automated or supplied), verify parity, and persist certification."""
     from semabridge.ai.verified_queries_service import save_verified_query_record
     from semabridge.api.routers.ai_router import ExecuteQueryRequest, execute_semantic_query
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+
+    uid = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, uid, log_prefix="ReconcileAuth")
 
     metric_name = (req.metric_name or req.view_metric or "").strip()
     target_table_or_view = (req.target_table_or_view or "SEMANTIC_VIEW").strip()
@@ -838,6 +827,7 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
             )
 
         raw_sf_rows = [dict(zip(exec_resp.columns, r)) for r in exec_resp.rows]
+        sql_capped = len(raw_sf_rows) >= 100000
         vm_col = view_metric.split(".")[-1].upper()
         norm_pbi_dims = [
             (p.split("[")[-1].rstrip("]").strip() if "[" in p else p.split(".")[-1].strip())
@@ -1017,8 +1007,13 @@ def export_evidence_pack(
     project_id: Optional[str] = None,
     domain: Optional[str] = None,
     approver: Optional[str] = None,
+    request: Request = None,
 ) -> Response:
     """Export certification evidence pack as PDF or Excel (.xlsx) with audit trail ID."""
+    if request is not None and project_id:
+        from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+        uid = require_request_user_id(request)
+        assert_project_access(project_id, uid, log_prefix="EvidenceAuth")
     from semabridge.reconciliation.evidence_pack import (
         build_evidence_pdf,
         build_evidence_xlsx,
@@ -1653,12 +1648,10 @@ def reconcile_golden_dataset_endpoint(
             detail="No golden rows provided. Provide golden_rows, raw_content, or a valid dataset_id.",
         )
 
-    user_id = None
-    try:
-        from semabridge.api.auth import require_request_user_id
-        user_id = require_request_user_id(request)
-    except Exception:
-        pass
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    user_id = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, user_id, log_prefix="GoldenDatasetAuth")
 
     res = reconcile_golden_dataset_end_to_end(
         project_id=req.project_id,
@@ -1695,12 +1688,10 @@ def reconcile_time_window_endpoint(
     """Dynamically execute period-by-period DAX vs warehouse SQL parity comparisons."""
     from semabridge.reconciliation.time_window_service import reconcile_time_window_parity_end_to_end
 
-    user_id = None
-    try:
-        from semabridge.api.auth import require_request_user_id
-        user_id = require_request_user_id(request)
-    except Exception:
-        pass
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    user_id = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, user_id, log_prefix="GoldenDatasetAuth")
 
     tgt_plat = (req.target_platform or "").strip().upper()
     if not tgt_plat:

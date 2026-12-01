@@ -37,7 +37,11 @@ class CrossPlatformParityRequest(BaseModel):
 
 
 @router.post("/preview", response_model=Dict[str, Any])
-def preview_targets(req: CrossPlatformPreviewRequest) -> Dict[str, Any]:
+def preview_targets(req: CrossPlatformPreviewRequest, request: Request = None) -> Dict[str, Any]:
+    if request is not None and req.project_id:
+        from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+        uid = require_request_user_id(request)
+        assert_project_access(req.project_id, uid, log_prefix="CrossPlatformAuth")
     return preview_cross_platform_definitions(
         project_id=req.project_id,
         domain=req.domain,
@@ -49,7 +53,10 @@ def preview_targets(req: CrossPlatformPreviewRequest) -> Dict[str, Any]:
 
 @router.post("/parity-check", response_model=Dict[str, Any])
 def parity_check(req: CrossPlatformParityRequest, request: Request) -> Dict[str, Any]:
-    uid = getattr(request.state, "user_id", None)
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    uid = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, uid, log_prefix="CrossPlatformAuth")
     return check_cross_platform_parity(
         metric_name=req.metric_name,
         engines=req.engines,
