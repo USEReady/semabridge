@@ -34,7 +34,7 @@ const BADGE_STYLES = {
 
 export default function MetricComparisonResults({ result, running, error, projectId }) {
   const navigate = useNavigate();
-  const [detailTab, setDetailTab] = useState('queries'); // 'queries' | 'diagnostics' | 'genie'
+  const [detailTab, setDetailTab] = useState('execution'); // 'execution' | 'dax' | 'sql' | 'data' | 'logs' | 'genie'
   const [copiedQuery, setCopiedQuery] = useState(null);
   const [publishing, setPublishing] = useState(false);
   const [publishStatus, setPublishStatus] = useState(null);
@@ -278,37 +278,125 @@ export default function MetricComparisonResults({ result, running, error, projec
     error: result.target_execution_status === 'ERROR' ? result.reason : null,
   };
 
-  const sourceVal = sourceObj.normalized_value;
-  const targetVal = targetObj.normalized_value;
+  const sourceVal = sourceObj.normalized_value ?? sourceObj.value ?? sourceObj.raw_value ?? null;
+  const targetVal = targetObj.normalized_value ?? targetObj.value ?? targetObj.raw_value ?? null;
   const absDiff = result.absolute_difference ?? result.absolute_variance;
   const variancePct = result.variance_pct ?? result.percentage_variance;
   const tolerancePct = result.tolerance_pct ?? result.tolerance_percentage;
 
-  // Independent execution status determination
-  const isBlocked = verdict === 'NOT_COMPARABLE' ||
+  // Independent per-side execution status determination (never derived from overall verdict)
+  const isSideSuccess = (obj, execStatus, resolvedVal) => {
+    if (obj.error) return false;
+    if (typeof obj.success === 'boolean') return obj.success;
+    const st = String(obj.status || execStatus || '').toUpperCase();
+    if (['SUCCESS', 'SUCCEEDED', 'PASSED', 'OK'].includes(st)) return true;
+    if (st === 'DEPLOYED') return resolvedVal !== null || Boolean((obj.query || obj.query_text) && !obj.error);
+    if (['BLOCKED', 'FAILED', 'ERROR', 'NOT_EXECUTED', 'NOT_DEPLOYED', 'NOT_COMPARABLE'].includes(st)) return false;
+    return resolvedVal !== null;
+  };
+
+  const sourceSucceeded = isSideSuccess(sourceObj, result.source_execution_status, sourceVal);
+  const targetSucceeded = isSideSuccess(targetObj, result.target_execution_status, targetVal);
+
+  const isSourceBlocked = !sourceSucceeded && (
+    String(sourceObj.status || result.source_execution_status || '').toUpperCase() === 'BLOCKED' ||
     String(sourceObj.error || '').toLowerCase().includes('deployment gate') ||
     String(result.reason || '').toLowerCase().includes('deployment gate') ||
-    String(result.reason || '').toLowerCase().includes('extracted from pbix');
+    String(result.reason || '').toLowerCase().includes('extracted from pbix')
+  );
 
-  const sourceStatusLabel = sourceObj.success
+  const sourceStatusLabel = sourceSucceeded
     ? 'SUCCESS'
-    : (isBlocked ? 'BLOCKED' : 'FAILED');
+    : (isSourceBlocked ? 'BLOCKED' : 'FAILED');
 
-  const sourceBadgeStyle = sourceObj.success
+  const sourceBadgeStyle = sourceSucceeded
     ? { bg: 'rgba(16, 185, 129, 0.1)', color: '#10B981' }
-    : (isBlocked ? { bg: 'rgba(245, 158, 11, 0.1)', color: '#F59E0B' } : { bg: 'rgba(239, 68, 68, 0.1)', color: '#EF4444' });
+    : (isSourceBlocked ? { bg: 'rgba(245, 158, 11, 0.1)', color: '#F59E0B' } : { bg: 'rgba(239, 68, 68, 0.1)', color: '#EF4444' });
 
-  const targetStatusLabel = targetObj.success
+  const targetStatusCode = String(targetObj.status || result.target_execution_status || '').toUpperCase();
+  const targetNotExecuted = !targetSucceeded && (
+    targetStatusCode === 'NOT_EXECUTED' ||
+    targetStatusCode === 'NOT_DEPLOYED' ||
+    (!targetObj.query && !targetObj.query_text && !targetObj.error)
+  );
+  const targetBlocked = !targetSucceeded && targetStatusCode === 'BLOCKED';
+
+  const targetStatusLabel = targetSucceeded
     ? 'SUCCESS'
-    : (verdict === 'NOT_COMPARABLE' ? 'NOT EXECUTED' : 'FAILED');
+    : (targetBlocked ? 'BLOCKED' : (targetNotExecuted ? 'NOT EXECUTED' : 'FAILED'));
 
-  const targetBadgeStyle = targetObj.success
+  const targetBadgeStyle = targetSucceeded
     ? { bg: 'rgba(16, 185, 129, 0.1)', color: '#10B981' }
-    : (verdict === 'NOT_COMPARABLE' ? { bg: 'rgba(245, 158, 11, 0.1)', color: '#F59E0B' } : { bg: 'rgba(239, 68, 68, 0.1)', color: '#EF4444' });
+    : ((targetBlocked || targetNotExecuted) ? { bg: 'rgba(245, 158, 11, 0.1)', color: '#F59E0B' } : { bg: 'rgba(239, 68, 68, 0.1)', color: '#EF4444' });
+
+  const isBlocked = isSourceBlocked || targetBlocked;
+  const sourceLabel = sourceObj.platform === 'power_bi' ? 'Power BI' : (sourceObj.platform === 'pbi_desktop' ? 'PBI Desktop' : 'Fabric');
+  const targetLabel = targetObj.platform || 'Snowflake';
+  const runId = result.run_id || result.id || null;
+  const executedRaw = result.executed_at || result.created_at || (result.timestamp ? result.timestamp * 1000 : null);
+  const executedLabel = executedRaw ? new Date(executedRaw).toLocaleString() : null;
+  const hasNumericComparison = verdict !== 'NOT_COMPARABLE' && sourceSucceeded && targetSucceeded;
+  const absDisplay = hasNumericComparison && absDiff !== null && absDiff !== undefined ? Number(absDiff).toFixed(4) : 'N/A';
+  const varDisplay = hasNumericComparison && variancePct !== null && variancePct !== undefined ? `${Number(variancePct).toFixed(4)}%` : 'N/A';
+  const tolDisplay = `${tolerancePct !== undefined && tolerancePct !== null ? tolerancePct : '0.01'}%`;
+  const sourceRowsList = Array.isArray(sourceObj.rows) && sourceObj.rows.length > 0
+    ? sourceObj.rows
+    : (sourceSucceeded && sourceObj.raw_value !== null && sourceObj.raw_value !== undefined ? [{ Value: sourceObj.raw_value }] : []);
+  const targetRowsList = Array.isArray(targetObj.rows) && targetObj.rows.length > 0
+    ? targetObj.rows
+    : (targetSucceeded && targetObj.raw_value !== null && targetObj.raw_value !== undefined ? [{ [result.metric_name || 'Value']: targetObj.raw_value }] : []);
+  const totalDataRows = Math.max(sourceRowsList.length, targetRowsList.length);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* ── 1. OVERALL COMPARISON VERDICT HEADER ─────────────────────── */}
+      {/* ── 0. RESULT HEADER (RUN ID + TIMESTAMP + STATUS) ───────────── */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <BadgeIcon size={18} style={{ color: badgeConfig.color, flexShrink: 0 }} />
+          <div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+              Metric Comparison Result
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+              {result.metric_name} &middot; {sourceLabel} (DAX) vs {targetLabel} (SQL)
+            </div>
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ textAlign: 'right', fontSize: 11, color: 'var(--text-tertiary)' }}>
+            {runId && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span>Run ID: <code style={{ color: 'var(--text-secondary)' }}>{runId}</code></span>
+                <button
+                  type="button"
+                  title="Copy Run ID"
+                  onClick={() => handleCopy(String(runId), 'run_id')}
+                  style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', color: copiedQuery === 'run_id' ? '#10B981' : 'var(--text-tertiary)', display: 'inline-flex' }}
+                >
+                  {copiedQuery === 'run_id' ? <Check size={11} /> : <Copy size={11} />}
+                </button>
+              </div>
+            )}
+            {executedLabel && <div>Executed: {executedLabel}</div>}
+          </div>
+          {result.mock_mode && (
+            <span style={{
+              fontSize: 10.5, fontWeight: 600, padding: '2px 8px', borderRadius: 4,
+              background: 'rgba(99, 102, 241, 0.15)', color: '#818CF8', border: '1px solid rgba(99, 102, 241, 0.3)',
+            }}>
+              MOCK MODE
+            </span>
+          )}
+          <span style={{
+            fontSize: 11, fontWeight: 700, padding: '3px 9px', borderRadius: 5,
+            background: badgeConfig.bg, color: badgeConfig.color, border: `1px solid ${badgeConfig.border}`,
+          }}>
+            {sourceSucceeded && targetSucceeded ? 'SUCCESS' : badgeConfig.label}
+          </span>
+        </div>
+      </div>
+
+      {/* ── 1. OVERALL COMPARISON VERDICT BANNER ─────────────────────── */}
       <div
         style={{
           display: 'flex',
@@ -338,181 +426,66 @@ export default function MetricComparisonResults({ result, running, error, projec
             </div>
           </div>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {result.mock_mode && (
-            <span
-              style={{
-                fontSize: 10.5,
-                fontWeight: 600,
-                padding: '2px 8px',
-                borderRadius: 4,
-                background: 'rgba(99, 102, 241, 0.15)',
-                color: '#818CF8',
-                border: '1px solid rgba(99, 102, 241, 0.3)',
-              }}
-            >
-              MOCK MODE (Persisted Fixture)
-            </span>
-          )}
-          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-            Total Duration: {result.execution_ms || (result.source?.execution_ms || 0) + (result.target?.execution_ms || 0)}ms
-          </span>
-        </div>
+        <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+          Total Duration: {Math.round((result.execution_ms || (sourceObj.execution_ms || 0) + (targetObj.execution_ms || 0)) * 100) / 100}ms
+        </span>
       </div>
 
-      {/* ── 2. PRIMARY SIDE-BY-SIDE METRIC COMPARISON ────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-        {/* Source Card */}
-        <div style={{
-          padding: 14,
-          borderRadius: 8,
-          background: 'var(--bg-surface-raised)',
-          border: '1px solid var(--border-main)',
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-tertiary)', letterSpacing: '0.04em' }}>
-              SOURCE &bull; {sourceObj.platform === 'power_bi' ? 'Power BI' : 'Microsoft Fabric'}
-            </span>
-            <span style={{
-              fontSize: 10.5,
-              fontWeight: 600,
-              padding: '1px 6px',
-              borderRadius: 4,
-              background: sourceBadgeStyle.bg,
-              color: sourceBadgeStyle.color,
-            }}>
-              {sourceStatusLabel}
-            </span>
-          </div>
-
-          <div style={{
-            fontSize: 22,
-            fontWeight: 700,
-            color: 'var(--text-primary)',
-            fontFamily: 'monospace',
-            letterSpacing: '-0.02em',
-          }}>
+      {/* ── 2. SIX-CARD SUMMARY ROW ──────────────────────────────────── */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: 10 }}>
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>Source Value ({sourceLabel} / DAX)</div>
+          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace', marginTop: 4 }}>
             {sourceVal !== null && sourceVal !== undefined ? sourceVal : 'NULL'}
           </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, fontSize: 11, color: 'var(--text-secondary)' }}>
-            <span>Raw: <code>{String(sourceObj.raw_value ?? 'NULL')}</code></span>
-            <span>Duration: {sourceObj.execution_ms || 0}ms</span>
-          </div>
-
-          {sourceObj.error && (
-            <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4, background: isBlocked ? 'rgba(245, 158, 11, 0.1)' : 'rgba(239, 68, 68, 0.1)', color: isBlocked ? '#F59E0B' : '#EF4444', fontSize: 11 }}>
-              {sourceObj.error}
-            </div>
-          )}
         </div>
-
-        {/* Target Card */}
-        <div style={{
-          padding: 14,
-          borderRadius: 8,
-          background: 'var(--bg-surface-raised)',
-          border: '1px solid var(--border-main)',
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-tertiary)', letterSpacing: '0.04em' }}>
-              TARGET &bull; {targetObj.platform || 'Warehouse'}
-            </span>
-            <span style={{
-              fontSize: 10.5,
-              fontWeight: 600,
-              padding: '1px 6px',
-              borderRadius: 4,
-              background: targetBadgeStyle.bg,
-              color: targetBadgeStyle.color,
-            }}>
-              {targetStatusLabel}
-            </span>
-          </div>
-
-          <div style={{
-            fontSize: 22,
-            fontWeight: 700,
-            color: 'var(--text-primary)',
-            fontFamily: 'monospace',
-            letterSpacing: '-0.02em',
-          }}>
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>Target Value ({targetLabel} / SQL)</div>
+          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace', marginTop: 4 }}>
             {targetVal !== null && targetVal !== undefined ? targetVal : 'NULL'}
           </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, fontSize: 11, color: 'var(--text-secondary)' }}>
-            <span>Raw: <code>{String(targetObj.raw_value ?? 'NULL')}</code></span>
-            <span>Duration: {targetObj.execution_ms || 0}ms</span>
-          </div>
-
-          {targetObj.error && (
-            <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4, background: 'rgba(239, 68, 68, 0.1)', color: '#EF4444', fontSize: 11 }}>
-              {targetObj.error}
-            </div>
-          )}
         </div>
-      </div>
-
-      {/* ── 3. RECONCILIATION SUMMARY BAR ───────────────────────────── */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-        gap: 10,
-        padding: '10px 14px',
-        borderRadius: 8,
-        background: 'var(--bg-surface-raised)',
-        border: '1px solid var(--border-main)',
-      }}>
-        <div>
-          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>ABSOLUTE VARIANCE</div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace', marginTop: 2 }}>
-            {absDiff !== null && absDiff !== undefined && verdict !== 'NOT_COMPARABLE' && sourceObj.success && targetObj.success
-              ? Number(absDiff).toFixed(4)
-              : 'N/A'}
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>&Delta; Absolute &Delta;</div>
+          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace', marginTop: 4 }}>
+            {absDisplay}
           </div>
         </div>
-
-        <div>
-          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>PERCENTAGE VARIANCE</div>
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>Variance</div>
           <div style={{
-            fontSize: 13,
-            fontWeight: 700,
-            color: (verdict === 'NOT_COMPARABLE' || !sourceObj.success || !targetObj.success || variancePct === null || variancePct === undefined)
-              ? 'var(--text-tertiary)'
-              : (result.passed ? '#10B981' : '#EF4444'),
-            fontFamily: 'monospace',
-            marginTop: 2,
+            fontSize: 18, fontWeight: 700, fontFamily: 'monospace', marginTop: 4,
+            color: !hasNumericComparison ? 'var(--text-tertiary)' : (result.passed ? '#10B981' : '#EF4444'),
           }}>
-            {variancePct !== null && variancePct !== undefined && verdict !== 'NOT_COMPARABLE' && sourceObj.success && targetObj.success
-              ? `${Number(variancePct).toFixed(4)}%`
-              : 'N/A'}
+            {varDisplay}
           </div>
         </div>
-
-        <div>
-          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>CONFIGURED TOLERANCE</div>
-          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)', marginTop: 2 }}>
-            &plusmn;{tolerancePct !== undefined ? tolerancePct : '0.01'}%
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>Tolerance</div>
+          <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace', marginTop: 4 }}>
+            {tolDisplay}
           </div>
         </div>
-
-        <div>
-          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>NULL &amp; ROUNDING POLICY</div>
-          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginTop: 2 }}>
-            {result.null_policy || 'STRICT_NULL'} &bull; ROUND(4)
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>Result</div>
+          <div style={{ marginTop: 6 }}>
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 700,
+              padding: '3px 9px', borderRadius: 5, background: badgeConfig.bg, color: badgeConfig.color, border: `1px solid ${badgeConfig.border}`,
+            }}>
+              <BadgeIcon size={13} /> {badgeConfig.label}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* ── 4. DETAILED EXECUTION VIEW (TABS) ────────────────────────── */}
+      {/* ── 3. DETAILED EXECUTION VIEW (5 TABS) ──────────────────────── */}
       <div style={{
         borderRadius: 8,
         border: '1px solid var(--border-main)',
         background: 'var(--bg-surface)',
         overflow: 'hidden',
       }}>
-        {/* Detail Tabs Bar */}
         <div style={{
           display: 'flex',
           alignItems: 'center',
@@ -520,40 +493,35 @@ export default function MetricComparisonResults({ result, running, error, projec
           borderBottom: '1px solid var(--border-main)',
           padding: '0 12px',
           background: 'var(--bg-surface-raised)',
+          overflowX: 'auto',
         }}>
-          <div style={{ display: 'flex', gap: 16 }}>
-            <button
-              type="button"
-              onClick={() => setDetailTab('queries')}
-              style={{
-                padding: '10px 0',
-                background: 'transparent',
-                border: 'none',
-                borderBottom: `2px solid ${detailTab === 'queries' ? 'var(--accent-blue)' : 'transparent'}`,
-                color: detailTab === 'queries' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                fontSize: 12,
-                fontWeight: detailTab === 'queries' ? 700 : 500,
-                cursor: 'pointer',
-              }}
-            >
-              Generated Queries
-            </button>
-            <button
-              type="button"
-              onClick={() => setDetailTab('diagnostics')}
-              style={{
-                padding: '10px 0',
-                background: 'transparent',
-                border: 'none',
-                borderBottom: `2px solid ${detailTab === 'diagnostics' ? 'var(--accent-blue)' : 'transparent'}`,
-                color: detailTab === 'diagnostics' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                fontSize: 12,
-                fontWeight: detailTab === 'diagnostics' ? 700 : 500,
-                cursor: 'pointer',
-              }}
-            >
-              Reconciliation Diagnostics
-            </button>
+          <div style={{ display: 'flex', gap: 18 }}>
+            {[
+              { id: 'execution', label: 'Execution Details' },
+              { id: 'dax', label: 'Query (DAX)' },
+              { id: 'sql', label: 'Query (SQL)' },
+              { id: 'data', label: `Result Data (${totalDataRows})` },
+              { id: 'logs', label: 'Logs' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setDetailTab(t.id)}
+                style={{
+                  padding: '10px 0',
+                  background: 'transparent',
+                  border: 'none',
+                  borderBottom: `2px solid ${detailTab === t.id ? 'var(--accent-blue)' : 'transparent'}`,
+                  color: detailTab === t.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  fontSize: 12,
+                  fontWeight: detailTab === t.id ? 700 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
             {isDatabricks && (
               <button
                 type="button"
@@ -570,6 +538,7 @@ export default function MetricComparisonResults({ result, running, error, projec
                   display: 'flex',
                   alignItems: 'center',
                   gap: 5,
+                  whiteSpace: 'nowrap',
                 }}
               >
                 <Sparkles size={12} style={{ color: 'var(--accent-blue)' }} /> Genie Space Integration
@@ -578,114 +547,166 @@ export default function MetricComparisonResults({ result, running, error, projec
           </div>
         </div>
 
-        {/* Tab 1: Generated Queries */}
-        {detailTab === 'queries' && (
-          <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* Source DAX */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
-                  Source DAX Query ({sourceObj.platform || 'Fabric/Power BI'})
+        {/* Tab 1: Execution Details */}
+        {detailTab === 'execution' && (
+          <div style={{ padding: 14, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Source ({sourceLabel} / DAX)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(sourceObj.query, 'src')}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    fontSize: 11,
-                    background: 'transparent',
-                    border: 'none',
-                    color: copiedQuery === 'src' ? '#10B981' : 'var(--text-tertiary)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {copiedQuery === 'src' ? <Check size={11} /> : <Copy size={11} />}
-                  {copiedQuery === 'src' ? 'Copied' : 'Copy Query'}
-                </button>
+                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: sourceBadgeStyle.bg, color: sourceBadgeStyle.color }}>
+                  {sourceStatusLabel}
+                </span>
               </div>
-              <pre style={{
-                margin: 0,
-                padding: '10px 12px',
-                borderRadius: 6,
-                background: 'var(--bg-surface-raised)',
-                border: '1px solid var(--border-main)',
-                fontSize: 11.5,
-                fontFamily: 'monospace',
-                overflowX: 'auto',
-                color: 'var(--text-primary)',
-              }}>
-                {sourceObj.query || '-- No DAX query generated'}
-              </pre>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+                <div>&bull; Execution Time: <code>{sourceObj.execution_ms || 0}ms</code></div>
+                <div>&bull; Rows Returned: <code>{sourceRowsList.length}</code></div>
+                <div>&bull; Raw Value: <code>{String(sourceObj.raw_value ?? 'NULL')}</code></div>
+                <div>&bull; Status: <code>{sourceStatusLabel}</code></div>
+              </div>
+              {sourceObj.error && (
+                <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4, background: isBlocked ? 'rgba(245, 158, 11, 0.1)' : 'rgba(239, 68, 68, 0.1)', color: isBlocked ? '#F59E0B' : '#EF4444', fontSize: 11 }}>
+                  {sourceObj.error}
+                </div>
+              )}
             </div>
 
-            {/* Target SQL */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
-                  Target Warehouse Query ({targetObj.platform || 'Warehouse'})
+            <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Target ({targetLabel} / SQL)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(targetObj.query, 'tgt')}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    fontSize: 11,
-                    background: 'transparent',
-                    border: 'none',
-                    color: copiedQuery === 'tgt' ? '#10B981' : 'var(--text-tertiary)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {copiedQuery === 'tgt' ? <Check size={11} /> : <Copy size={11} />}
-                  {copiedQuery === 'tgt' ? 'Copied' : 'Copy Query'}
-                </button>
+                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: targetBadgeStyle.bg, color: targetBadgeStyle.color }}>
+                  {targetStatusLabel}
+                </span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+                <div>&bull; Execution Time: <code>{targetObj.execution_ms || 0}ms</code></div>
+                <div>&bull; Rows Returned: <code>{targetRowsList.length}</code></div>
+                <div>&bull; Raw Value: <code>{String(targetObj.raw_value ?? 'NULL')}</code></div>
+                <div>&bull; Status: <code>{targetStatusLabel}</code></div>
+              </div>
+              {targetObj.error && (
+                <div style={{ marginTop: 8, padding: '6px 8px', borderRadius: 4, background: 'rgba(239, 68, 68, 0.1)', color: '#EF4444', fontSize: 11 }}>
+                  {targetObj.error}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tab 2: Query (DAX) */}
+        {detailTab === 'dax' && (
+          <div style={{ padding: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                Source DAX Query ({sourceObj.platform || sourceLabel})
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopy(sourceObj.query || sourceObj.query_text, 'src')}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11,
+                  background: 'transparent', border: 'none',
+                  color: copiedQuery === 'src' ? '#10B981' : 'var(--text-tertiary)', cursor: 'pointer',
+                }}
+              >
+                {copiedQuery === 'src' ? <Check size={11} /> : <Copy size={11} />}
+                {copiedQuery === 'src' ? 'Copied' : 'Copy Query'}
+              </button>
+            </div>
+            <pre style={{
+              margin: 0, padding: '10px 12px', borderRadius: 6, background: 'var(--bg-surface-raised)',
+              border: '1px solid var(--border-main)', fontSize: 11.5, fontFamily: 'monospace', overflowX: 'auto', color: 'var(--text-primary)',
+            }}>
+              {sourceObj.query || sourceObj.query_text || '-- No DAX query generated'}
+            </pre>
+          </div>
+        )}
+
+        {/* Tab 3: Query (SQL) */}
+        {detailTab === 'sql' && (
+          <div style={{ padding: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                Target Warehouse Query ({targetObj.platform || targetLabel})
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopy(targetObj.query || targetObj.query_text, 'tgt')}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11,
+                  background: 'transparent', border: 'none',
+                  color: copiedQuery === 'tgt' ? '#10B981' : 'var(--text-tertiary)', cursor: 'pointer',
+                }}
+              >
+                {copiedQuery === 'tgt' ? <Check size={11} /> : <Copy size={11} />}
+                {copiedQuery === 'tgt' ? 'Copied' : 'Copy Query'}
+              </button>
+            </div>
+            <pre style={{
+              margin: 0, padding: '10px 12px', borderRadius: 6, background: 'var(--bg-surface-raised)',
+              border: '1px solid var(--border-main)', fontSize: 11.5, fontFamily: 'monospace', overflowX: 'auto', color: 'var(--text-primary)',
+            }}>
+              {targetObj.query || targetObj.query_text || '-- No SQL query generated'}
+            </pre>
+          </div>
+        )}
+
+        {/* Tab 4: Result Data */}
+        {detailTab === 'data' && (
+          <div style={{ padding: 14, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                Source Rows ({sourceRowsList.length})
               </div>
               <pre style={{
-                margin: 0,
-                padding: '10px 12px',
-                borderRadius: 6,
-                background: 'var(--bg-surface-raised)',
-                border: '1px solid var(--border-main)',
-                fontSize: 11.5,
-                fontFamily: 'monospace',
-                overflowX: 'auto',
-                color: 'var(--text-primary)',
+                margin: 0, padding: '10px 12px', borderRadius: 6, background: 'var(--bg-surface-raised)',
+                border: '1px solid var(--border-main)', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto', color: 'var(--text-primary)',
               }}>
-                {targetObj.query || '-- No SQL query generated'}
+                {sourceRowsList.length > 0 ? JSON.stringify(sourceRowsList, null, 2) : 'No rows returned'}
+              </pre>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                Target Rows ({targetRowsList.length})
+              </div>
+              <pre style={{
+                margin: 0, padding: '10px 12px', borderRadius: 6, background: 'var(--bg-surface-raised)',
+                border: '1px solid var(--border-main)', fontSize: 11, fontFamily: 'monospace', overflowX: 'auto', color: 'var(--text-primary)',
+              }}>
+                {targetRowsList.length > 0 ? JSON.stringify(targetRowsList, null, 2) : 'No rows returned'}
               </pre>
             </div>
           </div>
         )}
 
-        {/* Tab 2: Diagnostics */}
-        {detailTab === 'diagnostics' && (
+        {/* Tab 5: Logs */}
+        {detailTab === 'logs' && (
           <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
-              Reconciliation Formula &amp; Normalization Rules
+              Reconciliation Formula, Normalization Rules &amp; Execution Logs
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
               <div>&bull; <strong>Decimal Normalization:</strong> Numeric values are rounded using Decimal-safe <code>ROUND(val, 4)</code>.</div>
-              <div>&bull; <strong>NULL Policy ({result.null_policy || 'STRICT_NULL'}):</strong> {result.null_policy === 'NULL_EQUALS_ZERO' ? 'NULL values are converted to 0 via COALESCE(val, 0).' : 'Strict matching. If either side evaluates to NULL while the other is numeric, comparison fails.'}</div>
+              <div>&bull; <strong>NULL Policy ({result.null_policy || 'STRICT_NULL'}):</strong> {result.null_policy === 'NULL_EQUALS_ZERO' ? 'Executed NULL values are converted to 0 via COALESCE(val, 0).' : 'Strict matching. If either side evaluates to NULL while the other is numeric, comparison fails.'}</div>
               <div>&bull; <strong>Variance Calculation:</strong> <code>Variance % = (|Source - Target| / |Source|) &times; 100</code></div>
-              <div>&bull; <strong>Tolerance Condition:</strong> <code>Variance % &le; {result.tolerance_pct}% &rarr; {verdict}</code></div>
+              <div>&bull; <strong>Tolerance Condition:</strong> <code>Variance % &le; {tolDisplay} &rarr; {verdict}</code></div>
             </div>
 
-            {sourceVal !== null && targetVal !== null && (
+            {hasNumericComparison && sourceVal !== null && targetVal !== null && (
               <div style={{
-                marginTop: 6,
-                padding: '8px 12px',
-                borderRadius: 6,
-                background: 'var(--bg-surface-raised)',
-                fontFamily: 'monospace',
-                fontSize: 11.5,
-                color: 'var(--text-primary)',
+                marginTop: 4, padding: '8px 12px', borderRadius: 6, background: 'var(--bg-surface-raised)',
+                fontFamily: 'monospace', fontSize: 11.5, color: 'var(--text-primary)',
               }}>
-                |{sourceVal} - {targetVal}| / |{sourceVal}| &times; 100 = {result.variance_pct !== null ? Number(result.variance_pct).toFixed(4) : '0.0000'}%
-                {' '}{result.passed ? '<=' : '>'} {result.tolerance_pct}% ({verdict})
+                |{sourceVal} - {targetVal}| / |{sourceVal}| &times; 100 = {varDisplay} {result.passed ? '<=' : '>'} {tolDisplay} ({verdict})
+              </div>
+            )}
+            {(sourceObj.error || targetObj.error) && (
+              <div style={{ padding: '8px 12px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', fontSize: 11, color: '#EF4444' }}>
+                {sourceObj.error && <div><strong>Source Error:</strong> {sourceObj.error}</div>}
+                {targetObj.error && <div><strong>Target Error:</strong> {targetObj.error}</div>}
               </div>
             )}
           </div>
@@ -1060,6 +1081,75 @@ export default function MetricComparisonResults({ result, running, error, projec
             )}
           </div>
         )}
+      </div>
+
+      {/* ── 4. COMPARISON RESULT TABLE ───────────────────────────────── */}
+      <div style={{
+        borderRadius: 8,
+        border: '1px solid var(--border-main)',
+        background: 'var(--bg-surface)',
+        overflow: 'hidden',
+      }}>
+        <div style={{
+          padding: '9px 14px',
+          borderBottom: '1px solid var(--border-main)',
+          background: 'var(--bg-surface-raised)',
+          fontSize: 12,
+          fontWeight: 700,
+          color: 'var(--text-primary)',
+        }}>
+          Comparison Result
+        </div>
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid var(--border-main)', textAlign: 'left', color: 'var(--text-tertiary)', fontSize: 11 }}>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Metric</th>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Source Value</th>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Target Value</th>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Absolute &Delta;</th>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Variance</th>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Tolerance</th>
+                <th style={{ padding: '8px 14px', fontWeight: 600 }}>Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style={{ padding: '9px 14px', fontFamily: 'monospace', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  {result.metric_name}
+                </td>
+                <td style={{ padding: '9px 14px', fontFamily: 'monospace', color: 'var(--text-primary)' }}>
+                  {sourceVal !== null && sourceVal !== undefined ? sourceVal : 'NULL'}
+                </td>
+                <td style={{ padding: '9px 14px', fontFamily: 'monospace', color: 'var(--text-primary)' }}>
+                  {targetVal !== null && targetVal !== undefined ? targetVal : 'NULL'}
+                </td>
+                <td style={{ padding: '9px 14px', fontFamily: 'monospace', color: 'var(--text-primary)' }}>
+                  {absDisplay}
+                </td>
+                <td style={{
+                  padding: '9px 14px',
+                  fontFamily: 'monospace',
+                  fontWeight: 600,
+                  color: !hasNumericComparison ? 'var(--text-tertiary)' : (result.passed ? '#10B981' : '#EF4444'),
+                }}>
+                  {varDisplay}
+                </td>
+                <td style={{ padding: '9px 14px', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
+                  {tolDisplay}
+                </td>
+                <td style={{ padding: '9px 14px' }}>
+                  <span style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700,
+                    padding: '2px 8px', borderRadius: 4, background: badgeConfig.bg, color: badgeConfig.color, border: `1px solid ${badgeConfig.border}`,
+                  }}>
+                    <BadgeIcon size={12} /> {badgeConfig.label}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

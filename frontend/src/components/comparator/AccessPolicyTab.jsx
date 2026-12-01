@@ -489,7 +489,7 @@ ALTER TABLE ${db}.${sch}.${tbl}
           </div>
 
           <div>
-            <label style={LABEL_STYLE}>Test Identity (Context Verification)</label>
+            <label style={LABEL_STYLE}>Test Identity (Required for effective-access verification)</label>
             <input
               type="text"
               value={testIdentity}
@@ -537,7 +537,7 @@ ALTER TABLE ${db}.${sch}.${tbl}
             borderRadius: 6,
             lineHeight: 1.4,
           }}>
-            ℹ️ Resolves TMDL table permissions, maps <code>USERNAME()</code> / <code>USERPRINCIPALNAME()</code> to warehouse session context (<code>CURRENT_USER()</code>), verifies target policy equivalence on live warehouse, and checks effective access.
+            ℹ️ Translates TMDL table permissions to Snowflake DDL (checks 1–2) and inspects the live warehouse for a matching deployed policy and effective access under the Test Identity (checks 3–4). Semabridge does not deploy policies automatically — use <b>Copy DDL</b> and execute the statement in Snowflake, then re-run to verify all 4 checks.
           </div>
         </div>
 

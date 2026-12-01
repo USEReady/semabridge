@@ -76,6 +76,7 @@ export function useMetricComparison(projectId) {
   const runComparison = useCallback(async (payload) => {
     setRunning(true);
     setError(null);
+    setCurrentResult(null);
     try {
       const res = await authFetch('/api/bi-truth/metric-comparison/run', {
         method: 'POST',

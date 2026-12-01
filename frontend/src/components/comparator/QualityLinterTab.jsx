@@ -13,7 +13,7 @@ import {
 import { BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
 
-export default function QualityLinterTab({ projectId }) {
+export default function QualityLinterTab({ projectId, readiness }) {
   const [running, setRunning] = useState(false);
   // Unified severity state driving donut, legend, tab buttons, and severity dropdown
   const [severityFilter, setSeverityFilter] = useState('ALL'); // 'ALL' | 'ERROR' | 'WARNING' | 'INFO' | 'PASS'
@@ -267,7 +267,11 @@ export default function QualityLinterTab({ projectId }) {
               Quality Linter – Model Static Analysis
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 2 }}>
-              Semantic model linting is a static analysis of the extracted PBIX metadata (DAX, measures, dimensions, relationships, etc.).
+              Semantic model linting is a static analysis of the{' '}
+              {readiness?.source?.source_type === 'fabric'
+                ? 'synced Fabric semantic model metadata'
+                : 'extracted PBIX metadata'}{' '}
+              (DAX, measures, dimensions, relationships, etc.).
               It does not require a live Fabric/Power BI connection.
             </div>
           </div>

@@ -107,9 +107,9 @@ export default function GroupedSearchablePicker({
           borderRadius: 6,
           background: 'var(--bg-surface)',
           border: open ? '1px solid var(--accent-blue, #3b82f6)' : '1px solid var(--border-main)',
-          color: selectedItem ? 'var(--text-primary)' : 'var(--text-tertiary)',
+          color: (selectedItem || value) ? 'var(--text-primary)' : 'var(--text-tertiary)',
           fontSize: 12,
-          fontFamily: monospace && selectedItem ? 'monospace' : 'inherit',
+          fontFamily: monospace && (selectedItem || value) ? 'monospace' : 'inherit',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -122,9 +122,11 @@ export default function GroupedSearchablePicker({
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
           {selectedItem
             ? (selectedItem.group ? `${selectedItem.group} → ${selectedItem.label}` : selectedItem.label)
-            : (items.length > 0
-                ? `${placeholder} (${items.length} across ${totalGroups} ${totalGroups === 1 ? 'concept' : 'concepts'})`
-                : placeholder)}
+            : (value
+                ? value
+                : (items.length > 0
+                    ? `${placeholder} (${items.length} across ${totalGroups} ${totalGroups === 1 ? 'concept' : 'concepts'})`
+                    : placeholder))}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {value && (

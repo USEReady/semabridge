@@ -58,6 +58,15 @@ export default function DeploymentContextCard({
           color: '#eab308',
           border: 'rgba(234, 179, 8, 0.35)',
         };
+      case 'TRANSLATED':
+      case 'ACTION_REQUIRED':
+        return {
+          icon: <AlertCircle size={13} />,
+          label: 'TRANSLATED · NOT VERIFIED',
+          bg: 'rgba(234, 179, 8, 0.15)',
+          color: '#eab308',
+          border: 'rgba(234, 179, 8, 0.35)',
+        };
       default:
         return {
           icon: <MinusCircle size={13} />,
@@ -162,7 +171,9 @@ export default function DeploymentContextCard({
               ? `Workspace: ${source.workspace_id?.slice(0, 8)}… · Dataset: ${source.dataset_id?.slice(0, 8)}…`
               : (source.live_desktop_active
                 ? `Live Power BI Desktop Analysis Services connected (port ${source.live_port || 'local'}).`
-                : 'PBIX metadata extracted. Service workspace endpoint not connected.')}
+                : (source.message || (source.source_type === 'fabric'
+                  ? 'Fabric source configured. Dataset pointer not linked yet.'
+                  : 'PBIX metadata extracted. Service workspace endpoint not connected.')))}
           </div>
         </div>
 

@@ -94,6 +94,8 @@ export default function TimeWindowParityTab({
     setRunning(true);
     setError(null);
     setWarningNotice(null);
+    setTimeResult(null);
+    setTimeRows([]);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 20000);
     try {

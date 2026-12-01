@@ -450,6 +450,9 @@ export default function MetricComparatorPage() {
     if (setCurrentResult) {
       setCurrentResult(formatted);
     }
+    if (formatted.metric_name) {
+      setSelectedMetric(formatted.metric_name);
+    }
     setActiveTab('metric_parity');
     setShowHistoryModal(false);
   };
@@ -520,10 +523,16 @@ export default function MetricComparatorPage() {
   const [accessValidationResult, setAccessValidationResult] = useState(null);
 
   const accessStatus = useMemo(() => {
-    if (accessValidationResult?.verification_status === 'PASSED' || accessValidationResult?.status === 'translated') {
+    if (accessValidationResult?.verification_status === 'PASSED') {
       return 'PASSED';
     }
-    if (accessValidationResult?.status === 'not translated') {
+    if (
+      accessValidationResult?.verification_status === 'ACTION_REQUIRED' ||
+      (accessValidationResult?.status === 'translated' && accessValidationResult?.verification_status !== 'FAILED')
+    ) {
+      return 'TRANSLATED';
+    }
+    if (accessValidationResult?.verification_status === 'FAILED' || accessValidationResult?.status === 'not translated') {
       return 'FAILED';
     }
     return 'NOT_CHECKED';
@@ -531,13 +540,24 @@ export default function MetricComparatorPage() {
 
   const accessDetails = useMemo(() => {
     if (accessValidationResult) {
-      const isPass = accessValidationResult.status === 'translated';
+      const isVerified = accessValidationResult.verification_status === 'PASSED';
+      const isTranslatedOnly = !isVerified && accessValidationResult.status === 'translated';
       const role = accessValidationResult.verification?.policy_comparison?.source_role || 'TMDL Role';
+      if (isVerified) {
+        return {
+          title: `Row-level security verified (${role})`,
+          detail: `All 4 checks passed on Snowflake ROW ACCESS POLICY under ${accessValidationResult.verification?.identity_context || 'CURRENT_USER()'}`,
+        };
+      }
+      if (isTranslatedOnly) {
+        return {
+          title: `Row-level security translated, not yet verified (${role})`,
+          detail: 'DDL translated (2 of 4 checks passed); deploy the policy in Snowflake and supply a Test Identity to verify effective access.',
+        };
+      }
       return {
-        title: isPass ? `Row-level security verified (${role})` : `Row-level security rejected (${role})`,
-        detail: isPass
-          ? `Compiled and verified into Snowflake ROW ACCESS POLICY with ${accessValidationResult.verification?.identity_context || 'CURRENT_USER()'}`
-          : accessValidationResult.reason || 'Translation failed.',
+        title: `Row-level security rejected (${role})`,
+        detail: accessValidationResult.reason || 'Translation failed.',
       };
     }
     return {
@@ -908,7 +928,7 @@ export default function MetricComparatorPage() {
         )}
 
         {activeTab === 'quality_linter' && (
-          <QualityLinterTab key={activeProjectId} projectId={activeProjectId} />
+          <QualityLinterTab key={activeProjectId} projectId={activeProjectId} readiness={readiness} />
         )}
 
         {activeTab === 'access_policy' && (
@@ -930,6 +950,7 @@ export default function MetricComparatorPage() {
           projectId={activeProjectId}
           selectedMetric={selectedMetric}
           currentResult={currentResult}
+          activeTab={activeTab}
           targetView={effectiveTargetView}
           readiness={readiness}
           historyCount={history.length}
