@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from semabridge.ai.metric_execution.adapters.dax_shared import clean_measure_name
 from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
-from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter
+from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter, classify_executed_value
 
 logger = logging.getLogger(__name__)
 
@@ -92,30 +92,33 @@ class MockParityEngine(ParityEngineAdapter):
             )
 
         norm_val = normalize_metric_value(val)
-        return EngineResult(
+        return classify_executed_value(
             platform=self.platform,
             query_text=query,
-            status="SUCCESS",
-            value=norm_val,
-            raw_value=val,
-            execution_ms=duration_ms,
-            error=None,
-            columns=[metric],
             rows=[[val]],
+            raw_value=val,
+            norm_value=norm_val,
+            execution_ms=duration_ms,
+            columns=[metric],
         )
 
     def _load_fixtures(self, project_id: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         fixtures: Dict[str, Any] = {}
+        plat = self.platform.lower()
+        is_source = plat in ("fabric", "powerbi", "power_bi")
         paths = []
-        if project_id:
-            paths.append(self.fixtures_dir / f"{project_id}_baseline.json")
-            paths.append(self.fixtures_dir / f"{project_id}_target_baseline.json")
 
-        if self.platform.lower() in ("fabric", "powerbi"):
+        if is_source:
             paths.append(self.fixtures_dir / "baseline_snapshots.json")
+            if project_id:
+                paths.append(self.fixtures_dir / f"{project_id}_baseline.json")
+                paths.append(self.fixtures_dir / f"{project_id}_{plat}_baseline.json")
         else:
             paths.append(self.fixtures_dir / "target_baseline_snapshots.json")
-            paths.append(self.fixtures_dir / "baseline_snapshots.json")
+            paths.append(self.fixtures_dir / f"{plat}_baseline_snapshots.json")
+            if project_id:
+                paths.append(self.fixtures_dir / f"{project_id}_target_baseline.json")
+                paths.append(self.fixtures_dir / f"{project_id}_{plat}_baseline.json")
 
         for p in paths:
             if p.exists():
@@ -127,6 +130,10 @@ class MockParityEngine(ParityEngineAdapter):
                     logger.warning("Could not load mock fixture %s: %s", p, exc)
 
         if config and "fixtures" in config and isinstance(config["fixtures"], dict):
-            fixtures.update(config["fixtures"])
+            cfg_fix = config["fixtures"]
+            if plat in cfg_fix and isinstance(cfg_fix[plat], dict):
+                fixtures.update(cfg_fix[plat])
+            else:
+                fixtures.update(cfg_fix)
 
         return fixtures

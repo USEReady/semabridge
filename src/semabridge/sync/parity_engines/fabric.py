@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 from semabridge.ai.metric_execution.adapters.dax_shared import build_dax_query
 from semabridge.ai.metric_execution.adapters.fabric_adapter import FabricSourceAdapter
 from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
-from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter
+from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter, classify_executed_value
 
 logger = logging.getLogger(__name__)
 
@@ -108,16 +108,14 @@ class FabricParityEngine(ParityEngineAdapter):
                     rows=s_res.rows,
                 )
 
-            return EngineResult(
+            return classify_executed_value(
                 platform=self.platform,
                 query_text=query,
-                status="SUCCESS",
-                value=norm_val,
-                raw_value=s_res.metric_value,
-                execution_ms=duration_ms,
-                error=None,
-                columns=s_res.columns,
                 rows=s_res.rows,
+                raw_value=s_res.metric_value,
+                norm_value=norm_val,
+                execution_ms=duration_ms,
+                columns=s_res.columns,
             )
         except Exception as exc:
             return EngineResult(

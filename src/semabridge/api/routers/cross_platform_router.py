@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from semabridge.sync.cross_platform import (
     check_cross_platform_parity,
+    compile_cross_platform_queries,
+    list_cross_platform_history,
     preview_cross_platform_definitions,
 )
 
@@ -21,6 +23,13 @@ class CrossPlatformPreviewRequest(BaseModel):
     metric: Optional[str] = None
     targets: List[str] = Field(default_factory=lambda: ["snowflake", "databricks", "fabric"])
     version_tag: str = "v1.0.0"
+
+
+class CrossPlatformCompileRequest(BaseModel):
+    project_id: Optional[str] = None
+    metric_name: str
+    view: Optional[str] = None
+    engines: Optional[List[str]] = Field(default_factory=lambda: ["snowflake", "databricks", "fabric"])
 
 
 class CrossPlatformParityRequest(BaseModel):
@@ -51,8 +60,42 @@ def preview_targets(req: CrossPlatformPreviewRequest, request: Request = None) -
     )
 
 
+@router.post("/compile", response_model=Dict[str, Any])
+def compile_queries(req: CrossPlatformCompileRequest, request: Request) -> Dict[str, Any]:
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    uid = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, uid, log_prefix="CrossPlatformAuth")
+    return compile_cross_platform_queries(
+        project_id=req.project_id,
+        metric_name=req.metric_name,
+        view=req.view,
+        engines=req.engines,
+        owner_id=str(uid) if uid else None,
+    )
+
+
+@router.get("/history", response_model=Dict[str, Any])
+def get_parity_history(
+    request: Request,
+    project_id: Optional[str] = Query(None),
+    limit: int = Query(25, ge=1, le=200),
+) -> Dict[str, Any]:
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    uid = require_request_user_id(request)
+    if project_id:
+        assert_project_access(project_id, uid, log_prefix="CrossPlatformAuth")
+    runs = list_cross_platform_history(project_id=project_id, limit=limit)
+    return {"project_id": project_id, "runs": runs}
+
+
 @router.post("/parity-check", response_model=Dict[str, Any])
 def parity_check(req: CrossPlatformParityRequest, request: Request) -> Dict[str, Any]:
+    if req.tolerance_pct is not None and (req.tolerance_pct < 0.0 or req.tolerance_pct > 100.0):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Tolerance percentage must be between 0.0 and 100.0% (received {req.tolerance_pct}).",
+        )
     from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
     uid = require_request_user_id(request)
     if req.project_id:

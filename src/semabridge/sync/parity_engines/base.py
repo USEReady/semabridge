@@ -13,7 +13,7 @@ class EngineResult:
 
     platform: str  # snowflake | databricks | fabric | mock
     query_text: str  # The compiled query shown to the user
-    status: str  # SUCCESS | EXECUTION_FAILED | NOT_CONFIGURED | SKIPPED
+    status: str  # SUCCESS | NO_VALUE | EXECUTION_FAILED | NOT_CONFIGURED | SKIPPED
     value: Optional[Decimal] = None  # Normalized Decimal (4 places) or None
     raw_value: Optional[Any] = None
     execution_ms: float = 0.0
@@ -55,6 +55,47 @@ class ParityResult:
             "compared_count": self.compared_count,
             "results": [r.to_dict() for r in self.results],
         }
+
+
+def classify_executed_value(
+    platform: str,
+    query_text: str,
+    rows: List[Any],
+    raw_value: Any,
+    norm_value: Optional[Decimal],
+    execution_ms: float,
+    columns: List[str],
+) -> EngineResult:
+    """Classify an executed query result into SUCCESS or NO_VALUE with a specific reason."""
+    if norm_value is not None:
+        return EngineResult(
+            platform=platform,
+            query_text=query_text,
+            status="SUCCESS",
+            value=norm_value,
+            raw_value=raw_value,
+            execution_ms=execution_ms,
+            error=None,
+            columns=columns,
+            rows=rows,
+        )
+    if not rows:
+        reason = f"{platform}: query executed but returned 0 rows."
+    elif raw_value is None:
+        reason = f"{platform}: query executed but returned NULL."
+    else:
+        reason = f"{platform}: query executed but returned non-numeric value ({raw_value!r})."
+    return EngineResult(
+        platform=platform,
+        query_text=query_text,
+        status="NO_VALUE",
+        value=None,
+        raw_value=raw_value,
+        execution_ms=execution_ms,
+        error=reason,
+        columns=columns,
+        rows=rows,
+    )
 
 
 class ParityEngineAdapter(ABC):

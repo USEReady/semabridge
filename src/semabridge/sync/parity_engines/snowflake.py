@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, Tuple
 from semabridge.ai.executors.base import get_executor
 from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
 from semabridge.ai.metric_execution.sql_builders.snowflake import SnowflakeMetricSQLBuilder
-from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter
+from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter, classify_executed_value
 from semabridge.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -99,6 +99,16 @@ class SnowflakeParityEngine(ParityEngineAdapter):
             except Exception as exc:
                 logger.debug("Could not resolve default deployment view for %s: %s", project_id, exc)
 
+        if not (custom_query or "").strip() and not clean_view:
+            return EngineResult(
+                platform=self.platform,
+                query_text="",
+                status="NOT_CONFIGURED",
+                value=None,
+                execution_ms=(time.perf_counter() - t0) * 1000,
+                error=f"NOT_CONFIGURED: No deployed Snowflake semantic view configured for project '{project_id}'.",
+            )
+
         query = (custom_query or "").strip() or self.compile(clean_view, metric, filters)
 
         try:
@@ -138,16 +148,14 @@ class SnowflakeParityEngine(ParityEngineAdapter):
                         raw_val = first_row[0] if len(first_row) > 0 else None
 
                 norm_val = normalize_metric_value(raw_val)
-                return EngineResult(
+                return classify_executed_value(
                     platform=self.platform,
                     query_text=query,
-                    status="SUCCESS",
-                    value=norm_val,
-                    raw_value=raw_val,
-                    execution_ms=duration_ms,
-                    error=None,
-                    columns=qres.columns,
                     rows=qres.rows,
+                    raw_value=raw_val,
+                    norm_value=norm_val,
+                    execution_ms=duration_ms,
+                    columns=qres.columns,
                 )
         except Exception as exc:
             return EngineResult(

@@ -212,14 +212,17 @@ def check_cross_platform_parity(
         results.append(eng_res)
 
     # 3. Compare successful results pairwise via bi_truth_comparison
+    requested_count = len(target_engines)
     successful = [r for r in results if r.status == "SUCCESS" and r.value is not None]
     compared_count = len(successful)
+    partial = compared_count < requested_count
     diverging: List[str] = []
 
     if compared_count < 2:
         verdict = Verdict.NOT_COMPARABLE.value
         is_pass = False
         status_str = "not compared"
+        verdict_label = f"NOT_COMPARABLE ({compared_count}/{requested_count} engines)"
     else:
         all_passed = True
         for i in range(len(successful)):
@@ -238,11 +241,17 @@ def check_cross_platform_parity(
         if all_passed:
             verdict = Verdict.PASS.value
             is_pass = True
-            status_str = "passed"
+            status_str = f"partial ({compared_count}/{requested_count})" if partial else "passed"
+            verdict_label = (
+                f"PARTIAL PASS ({compared_count}/{requested_count} engines)"
+                if partial
+                else f"PASS ({compared_count}/{requested_count} engines)"
+            )
         else:
             verdict = Verdict.FAIL.value
             is_pass = False
             status_str = "failed"
+            verdict_label = f"FAIL ({compared_count}/{requested_count} engines)"
 
     # 4. Standardized legacy dicts for backward compatibility with frontend
     def _to_legacy_dict(eng_name: str) -> Dict[str, Any]:
@@ -267,11 +276,14 @@ def check_cross_platform_parity(
     res_dict: Dict[str, Any] = {
         "parity_passed": is_pass,
         "verdict": verdict,
+        "verdict_label": verdict_label,
         "status": status_str,
         "mode": mode,
         "metric_name": metric_name or "",
         "tolerance_pct": eff_tol,
         "compared_count": compared_count,
+        "requested_count": requested_count,
+        "partial": partial,
         "results": [r.to_dict() for r in results],
         "diverging_pairs": diverging,
         "snowflake": _to_legacy_dict("snowflake"),
@@ -280,8 +292,166 @@ def check_cross_platform_parity(
     }
 
     errors = [r.error for r in results if r.error]
-    if errors and not is_pass:
+    if errors and (not is_pass or partial):
         res_dict["error"] = "; ".join(errors)
 
+    # 5. Persist run history (Stage 6)
+    import json as _json
+    import uuid as _uuid
+    from datetime import datetime, timezone
+
+    run_id = f"run-xp-{_uuid.uuid4().hex[:12]}"
+    executed_iso = datetime.now(timezone.utc).isoformat()
+    total_ms = sum(float(r.execution_ms or 0.0) for r in results)
+    res_dict["run_id"] = run_id
+    res_dict["executed_at"] = executed_iso
+    res_dict["owner_id"] = owner_id
+
+    if project_id:
+        try:
+            from semabridge.repository.orm.session_factory import db_manager
+            from semabridge.repository.orm.ai_models import MetricComparisonRunRow
+
+            meta_payload = {
+                "compared_count": compared_count,
+                "requested_count": requested_count,
+                "partial": partial,
+                "verdict_label": verdict_label,
+                "diverging_pairs": diverging,
+                "owner_id": owner_id,
+                "results": res_dict["results"],
+            }
+            with db_manager.get_session_factory()() as session:
+                row = MetricComparisonRunRow(
+                    id=run_id,
+                    project_id=project_id,
+                    metric_name=metric_name or "",
+                    source_platform="cross_platform",
+                    target_platform=",".join(target_engines),
+                    target_view=view or "",
+                    execution_mode=mode.upper(),
+                    tolerance_pct=eff_tol,
+                    verdict=verdict,
+                    source_execution_status=status_str[:32],
+                    target_execution_status=verdict[:32],
+                    reason="; ".join(diverging or errors)[:1000],
+                    execution_ms=round(total_ms, 2),
+                    mock_mode=(mode == "mock"),
+                    execution_metadata=_json.dumps(meta_payload),
+                    completed_at=datetime.now(timezone.utc),
+                )
+                session.add(row)
+                session.commit()
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).debug("Could not persist cross-platform parity run: %s", exc)
+
     return res_dict
+
+
+def _resolve_default_view(project_id: Optional[str]) -> str:
+    if not project_id:
+        return ""
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+
+        repo = ModelRepository()
+        deps = repo.list_project_deployments(project_id, include_unmanaged=True)
+        latest = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
+        if latest and latest.get("semantic_view"):
+            return str(latest["semantic_view"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def compile_cross_platform_queries(
+    *,
+    project_id: Optional[str] = None,
+    metric_name: str,
+    view: Optional[str] = None,
+    engines: Optional[List[str]] = None,
+    owner_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Compile real per-engine queries using the parity engine adapters."""
+    from semabridge.sync.parity_engines import get_engine_adapter
+
+    target_engines = [e.lower() for e in (engines or ["snowflake", "databricks", "fabric"])]
+    resolved_view = str(view or "").strip() or _resolve_default_view(project_id)
+    compiled: Dict[str, Dict[str, Any]] = {}
+
+    for eng in target_engines:
+        adapter = get_engine_adapter(eng, mode="live")
+        if not adapter:
+            compiled[eng] = {"query": "", "configured": False, "reason": f"Unsupported parity engine: {eng}"}
+            continue
+        is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id)
+        if eng in ("snowflake", "databricks") and not resolved_view:
+            compiled[eng] = {
+                "query": "",
+                "configured": False,
+                "reason": f"No deployed {eng} semantic view configured for project '{project_id or ''}'.",
+            }
+            continue
+        query = adapter.compile(resolved_view, metric_name)
+        compiled[eng] = {
+            "query": query,
+            "configured": bool(is_ok),
+            "reason": "" if is_ok else reason,
+        }
+
+    return {
+        "project_id": project_id,
+        "metric_name": metric_name,
+        "view": resolved_view,
+        "engines": compiled,
+    }
+
+
+def list_cross_platform_history(project_id: Optional[str] = None, limit: int = 25) -> List[Dict[str, Any]]:
+    """Return persisted cross-platform parity runs ordered newest-first."""
+    import json as _json
+
+    try:
+        from sqlalchemy import select
+        from semabridge.repository.orm.session_factory import db_manager
+        from semabridge.repository.orm.ai_models import MetricComparisonRunRow
+
+        with db_manager.get_session_factory()() as session:
+            stmt = select(MetricComparisonRunRow).where(
+                MetricComparisonRunRow.source_platform == "cross_platform"
+            )
+            if project_id:
+                stmt = stmt.where(MetricComparisonRunRow.project_id == project_id)
+            stmt = stmt.order_by(MetricComparisonRunRow.executed_at.desc()).limit(limit)
+            rows = session.execute(stmt).scalars().all()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                meta: Dict[str, Any] = {}
+                if r.execution_metadata:
+                    try:
+                        meta = _json.loads(r.execution_metadata)
+                    except Exception:
+                        meta = {}
+                out.append({
+                    "run_id": r.id,
+                    "project_id": r.project_id,
+                    "metric_name": r.metric_name,
+                    "engines": (r.target_platform or "").split(",") if r.target_platform else [],
+                    "mode": (r.execution_mode or "LIVE").lower(),
+                    "tolerance_pct": r.tolerance_pct,
+                    "verdict": r.verdict,
+                    "verdict_label": meta.get("verdict_label") or r.verdict,
+                    "compared_count": meta.get("compared_count", 0),
+                    "requested_count": meta.get("requested_count", 0),
+                    "partial": meta.get("partial", False),
+                    "results": meta.get("results", []),
+                    "diverging_pairs": meta.get("diverging_pairs", []),
+                    "owner_id": meta.get("owner_id"),
+                    "execution_ms": r.execution_ms,
+                    "executed_at": r.executed_at.isoformat() if r.executed_at else None,
+                })
+            return out
+    except Exception:
+        return []
 
