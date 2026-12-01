@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Layers, Play, CheckCircle2, AlertTriangle, RefreshCw, Download, Edit3, CheckCheck, Sliders, RotateCcw, Upload, FileText } from 'lucide-react';
-import { extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
+import GroupedSearchablePicker from './GroupedSearchablePicker';
+import { buildGroupedMetricItems, buildGroupedDimensionItems, extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
 
 export default function SliceParityTab({
@@ -217,13 +218,18 @@ export default function SliceParityTab({
         return;
       }
 
-      setResult(data.verification || data);
+      const samples = data.verification?.comparison_rows || data.verification?.sample_mismatches || [];
+      const verObj = data.verification || data;
+      const totalCompared = verObj?.total_rows_compared ?? samples.length;
+      if (totalCompared > samples.length) {
+        verObj._displayCapped = true;
+        verObj._totalCompared = totalCompared;
+      }
+      setResult(verObj);
       setQueries({
         dax_query: data.certification?.dax_query || '',
         sql_query: data.certification?.sql_query || '',
       });
-
-      const samples = data.verification?.comparison_rows || data.verification?.sample_mismatches || [];
       if (samples.length > 0) {
         setSliceRows(samples.map((s) => {
           const sliceKey = s.dimension_key
@@ -232,17 +238,20 @@ export default function SliceParityTab({
             || s.key
             || s.dimension_value
             || '–';
-          const daxVal = s.dax_value ?? s.source_value ?? 0;
-          const sqlVal = s.sql_value ?? s.target_value ?? 0;
-          const absDiff = s.absolute_delta !== undefined ? Number(s.absolute_delta) : Math.abs(Number(sqlVal) - Number(daxVal));
-          const deltaPct = s.percentage_delta !== undefined
+          const daxVal = s.dax_value ?? s.source_value ?? null;
+          const sqlVal = s.sql_value ?? s.target_value ?? null;
+          const hasBoth = daxVal !== null && sqlVal !== null;
+          const absDiff = (hasBoth && s.absolute_delta !== undefined && s.absolute_delta !== null)
+            ? Number(s.absolute_delta)
+            : (hasBoth ? Math.abs(Number(sqlVal) - Number(daxVal)) : null);
+          const deltaPct = (hasBoth && s.percentage_delta !== undefined && s.percentage_delta !== null)
             ? `${Number(s.percentage_delta).toFixed(4)}%`
-            : (s.delta_pct !== undefined ? `${Number(s.delta_pct).toFixed(4)}%` : '0.0000%');
+            : (hasBoth && s.delta_pct !== undefined && s.delta_pct !== null ? `${Number(s.delta_pct).toFixed(4)}%` : '–');
           const isMatched = s.is_match !== undefined
             ? Boolean(s.is_match)
             : (s.matched !== undefined
               ? Boolean(s.matched)
-              : (s.status === 'MATCH' || s.verdict === 'PASS' || absDiff <= (parseFloat(absTol) || 0.01)));
+              : (s.status === 'MATCH' || s.verdict === 'PASS' || (absDiff !== null && absDiff <= (parseFloat(absTol) || 0.01))));
           const status = s.status || (isMatched ? 'MATCH' : 'MISMATCH');
 
           return {
@@ -282,6 +291,9 @@ export default function SliceParityTab({
   const matchedSlices = sliceRows.filter(r => r.matched).length;
   const isAllMatched = totalSlices > 0 && matchedSlices === totalSlices;
 
+  const groupedMetricItems = useMemo(() => buildGroupedMetricItems(projectMetrics), [projectMetrics]);
+  const groupedDimItems = useMemo(() => buildGroupedDimensionItems(availableDims), [availableDims]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* Configuration Strip */}
@@ -297,32 +309,29 @@ export default function SliceParityTab({
       }}>
         <div>
           <label style={LABEL_STYLE}>Metric to Reconcile</label>
-          <select
+          <GroupedSearchablePicker
+            items={groupedMetricItems}
             value={metricName}
-            onChange={(e) => setMetricName(e.target.value)}
-            style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
-          >
-            <option value="">-- Choose Metric --</option>
-            {projectMetrics.map((m, i) => {
-              const name = extractMetricName(m);
-              return <option key={i} value={name}>{name}</option>;
-            })}
-          </select>
+            onChange={setMetricName}
+            placeholder="-- Choose Metric --"
+            searchPlaceholder="Search measures or concepts…"
+            emptyText="No matching measures"
+            ariaLabel="Slice parity metric picker"
+          />
         </div>
 
         <div>
           <label style={LABEL_STYLE}>Slicing Dimension</label>
-          <select
+          <GroupedSearchablePicker
+            items={groupedDimItems}
             value={dimension}
-            onChange={(e) => setDimension(e.target.value)}
-            style={SELECT_STYLE}
-          >
-            {availableDims.map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label}
-              </option>
-            ))}
-          </select>
+            onChange={setDimension}
+            placeholder="-- Choose Dimension --"
+            searchPlaceholder="Search dimensions or concepts…"
+            emptyText="No matching dimensions"
+            monospace={false}
+            ariaLabel="Slice parity dimension picker"
+          />
         </div>
 
         <div>
@@ -531,13 +540,13 @@ export default function SliceParityTab({
                   <tr key={idx} style={{ borderBottom: '1px solid var(--border-main)' }}>
                     <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text-primary)' }}>{r.slice}</td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: 'var(--accent-blue)' }}>
-                      {typeof r.daxValue === 'number' ? r.daxValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : String(r.daxValue)}
+                      {typeof r.daxValue === 'number' ? r.daxValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : (r.daxValue ?? '–')}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: '#10b981' }}>
-                      {typeof r.sqlValue === 'number' ? r.sqlValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : String(r.sqlValue)}
+                      {typeof r.sqlValue === 'number' ? r.sqlValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : (r.sqlValue ?? '–')}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
-                      {typeof r.absDiff === 'number' ? r.absDiff.toFixed(4) : r.absDiff}
+                      {typeof r.absDiff === 'number' ? r.absDiff.toFixed(4) : (r.absDiff ?? '–')}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: r.matched ? 'var(--text-secondary)' : '#ef4444' }}>
                       {r.deltaPct}

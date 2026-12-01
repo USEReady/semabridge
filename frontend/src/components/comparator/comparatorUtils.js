@@ -39,6 +39,59 @@ export function extractMetricName(m) {
   return '';
 }
 
+export function buildGroupedMetricItems(metrics = []) {
+  const seen = new Set();
+  const items = [];
+  for (const m of metrics || []) {
+    const name = extractMetricName(m);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const grp = (typeof m === 'object' && m !== null ? (m.concept || m.table || m.domain) : '') || 'General';
+    const desc = (typeof m === 'object' && m !== null ? m.description : '') || '';
+    items.push({
+      value: name,
+      label: name,
+      group: String(grp).trim() || 'General',
+      searchText: desc,
+    });
+  }
+  return items;
+}
+
+export function buildGroupedDimensionItems(dims = []) {
+  const seen = new Set();
+  const items = [];
+  for (const d of dims || []) {
+    if (!d) continue;
+    let raw = typeof d === 'string'
+      ? d
+      : (d.value || d.qualified_name || (d.table && d.column ? `${d.table}.${d.column}` : '') || d.name || '');
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    let grp = 'General';
+    let lbl = raw;
+    if (typeof d === 'object' && d.table) {
+      grp = String(d.table).replace(/["[\]]/g, '').trim() || 'General';
+      lbl = String(d.column || d.name || raw).replace(/["[\]]/g, '').trim();
+    } else if (raw.includes('.')) {
+      const parts = raw.split('.');
+      grp = parts[0].replace(/["[\]]/g, '').trim() || 'General';
+      lbl = parts.slice(1).join('.').replace(/["[\]]/g, '').trim();
+    } else if (typeof d === 'object' && d.label && d.label.includes('→')) {
+      const parts = d.label.split('→');
+      grp = parts[0].trim() || 'General';
+      lbl = parts.slice(1).join('→').trim();
+    }
+    items.push({
+      value: raw,
+      label: lbl,
+      group: grp,
+      searchText: raw,
+    });
+  }
+  return items;
+}
+
 export const DEPLOYMENT_GATE_SOURCE_MESSAGE = 'Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.';
 
 export const SELECT_STYLE = {

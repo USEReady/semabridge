@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Clock, Play, RefreshCw, Calendar, CheckCircle2, AlertTriangle, AlertCircle, Download } from 'lucide-react';
+import GroupedSearchablePicker from './GroupedSearchablePicker';
 import {
-  extractMetricName,
+  buildGroupedMetricItems,
+  buildGroupedDimensionItems,
   DEPLOYMENT_GATE_SOURCE_MESSAGE,
   SELECT_STYLE,
   INPUT_STYLE,
@@ -31,7 +33,7 @@ export default function TimeWindowParityTab({
   const [error, setError] = useState(null);
   const [warningNotice, setWarningNotice] = useState(null);
 
-  const effectiveMetricName = metricName || (projectMetrics.length > 0 ? extractMetricName(projectMetrics[0]) : '');
+  const effectiveMetricName = metricName;
 
   const dateDimOptions = React.useMemo(() => {
     const list = [];
@@ -183,6 +185,9 @@ export default function TimeWindowParityTab({
     URL.revokeObjectURL(url);
   };
 
+  const groupedMetricItems = useMemo(() => buildGroupedMetricItems(projectMetrics), [projectMetrics]);
+  const groupedDateDimItems = useMemo(() => buildGroupedDimensionItems(dateDimOptions), [dateDimOptions]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* Configuration Strip */}
@@ -198,31 +203,29 @@ export default function TimeWindowParityTab({
       }}>
         <div>
           <label style={LABEL_STYLE}>Metric to Reconcile</label>
-          <select
-            value={metricName || effectiveMetricName}
-            onChange={(e) => setMetricName(e.target.value)}
-            style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
-          >
-            <option value="">-- Choose Metric --</option>
-            {projectMetrics.map((m, i) => {
-              const name = extractMetricName(m);
-              return <option key={i} value={name}>{name}</option>;
-            })}
-          </select>
+          <GroupedSearchablePicker
+            items={groupedMetricItems}
+            value={metricName}
+            onChange={setMetricName}
+            placeholder="-- Choose Metric --"
+            searchPlaceholder="Search measures or concepts…"
+            emptyText="No matching measures"
+            ariaLabel="Time-window metric picker"
+          />
         </div>
 
         <div>
           <label style={LABEL_STYLE}>Date Dimension</label>
-          <select
+          <GroupedSearchablePicker
+            items={groupedDateDimItems}
             value={dateDim || effectiveDateDim}
-            onChange={(e) => setDateDim(e.target.value)}
-            style={SELECT_STYLE}
-          >
-            {dateDimOptions.map(d => {
-              const label = d.includes('.') ? d.replace('.', ' → ') : d;
-              return <option key={d} value={d}>{label}</option>;
-            })}
-          </select>
+            onChange={setDateDim}
+            placeholder="-- Choose Date Dimension --"
+            searchPlaceholder="Search date dimensions or concepts…"
+            emptyText="No matching date dimensions"
+            monospace={false}
+            ariaLabel="Time-window date dimension picker"
+          />
         </div>
 
         <div>

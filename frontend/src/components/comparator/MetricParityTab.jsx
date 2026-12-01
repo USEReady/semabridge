@@ -1,13 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Play, RefreshCw, Sliders, ChevronDown, ChevronRight, Shield, CheckCircle2, AlertCircle } from 'lucide-react';
 import MetricComparisonResults from '../bitruth/comparison/MetricComparisonResults';
-import { extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY } from './comparatorUtils';
+import GroupedSearchablePicker from './GroupedSearchablePicker';
+import { buildGroupedMetricItems, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY } from './comparatorUtils';
 
 export default function MetricParityTab({
   projectMetrics = [],
-  filteredMetrics = [],
-  metricSearch = '',
-  setMetricSearch,
   selectedMetric,
   setSelectedMetric,
   sourcePlatform,
@@ -32,6 +30,7 @@ export default function MetricParityTab({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const canRunLive = Boolean(readiness?.can_run_live);
   const isRunnable = Boolean(selectedMetric);
+  const groupedMetricItems = useMemo(() => buildGroupedMetricItems(projectMetrics), [projectMetrics]);
 
   return (
     <div style={{
@@ -63,44 +62,17 @@ export default function MetricParityTab({
           {/* Metric Selector */}
           <div>
             <label style={LABEL_STYLE}>Metric / Measure</label>
-            {projectMetrics.length > 0 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <select
-                  value={selectedMetric}
-                  onChange={(e) => setSelectedMetric(e.target.value)}
-                  style={{ ...SELECT_STYLE, fontFamily: 'monospace' }}
-                >
-                  <option value="">-- Choose Measure ({projectMetrics.length} found) --</option>
-                  {filteredMetrics.map((m, idx) => {
-                    const mName = extractMetricName(m);
-                    if (!mName) return null;
-                    const desc = m.concept ? ` [${m.concept}]` : '';
-                    return (
-                      <option key={idx} value={mName}>
-                        {mName}{desc}
-                      </option>
-                    );
-                  })}
-                </select>
-                {projectMetrics.length > 6 && (
-                  <input
-                    type="text"
-                    placeholder="Search measures…"
-                    value={metricSearch}
-                    onChange={(e) => setMetricSearch(e.target.value)}
-                    style={{ ...INPUT_STYLE, fontSize: 11, padding: '3px 8px' }}
-                  />
-                )}
-              </div>
-            ) : (
-              <input
-                type="text"
-                placeholder="e.g. TOTAL_SALES, HEADCOUNT"
-                value={selectedMetric}
-                onChange={(e) => setSelectedMetric(e.target.value)}
-                style={{ ...INPUT_STYLE, fontFamily: 'monospace' }}
-              />
-            )}
+            <GroupedSearchablePicker
+              items={groupedMetricItems}
+              value={selectedMetric}
+              onChange={setSelectedMetric}
+              placeholder="-- Choose Measure --"
+              searchPlaceholder="Search measures or concepts…"
+              emptyText="No matching measures"
+              allowCustomInput
+              customPlaceholder="e.g. TOTAL_SALES, HEADCOUNT"
+              ariaLabel="Metric or measure picker"
+            />
           </div>
 
           {/* Platforms Side by Side */}
@@ -400,7 +372,7 @@ export default function MetricParityTab({
           <MetricComparisonResults
             result={currentResult}
             activeTab="results"
-            setActiveTab={() => {}}
+            setActiveTab={() => { }}
             loading={running}
             error={error}
           />
