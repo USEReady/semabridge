@@ -269,6 +269,14 @@ def get_drift_events(
         filtered.sort(key=lambda x: str(x.get("last_seen_at") or x.get("detected_at") or ""), reverse=True)
 
     total_count = len(filtered)
+    counts_by_group: Dict[str, int] = {}
+    pending_by_group: Dict[str, int] = {}
+    for e in filtered:
+        gk = f"{str(e.get('kind') or 'METRIC').strip().upper()}__{str(e.get('category') or e.get('drift_type') or 'UNKNOWN').strip().upper()}"
+        counts_by_group[gk] = counts_by_group.get(gk, 0) + 1
+        if str(e.get("status") or "pending").strip().lower() == "pending":
+            pending_by_group[gk] = pending_by_group.get(gk, 0) + 1
+
     paged_events = filtered
     total_pages = 1
     if page is not None and page_size is not None and page_size > 0:
@@ -288,6 +296,8 @@ def get_drift_events(
         "counts_by_category": counts_by_category,
         "counts_by_kind": counts_by_kind,
         "counts_by_status": counts_by_status,
+        "counts_by_group": counts_by_group,
+        "pending_by_group": pending_by_group,
         "page": page or 1,
         "page_size": page_size or (len(paged_events) if paged_events else 25),
         "total_pages": total_pages,

@@ -355,7 +355,8 @@ export default function DriftFindingsList({
   totalCount = 0,
   totalUnfilteredCount = 0,
   countsByCategory = {},
-  pendingByCategory = {},
+  countsByGroup = {},
+  pendingByGroup = {},
   countsByKind = {},
   countsByStatus = {},
   page = 1,
@@ -864,15 +865,15 @@ export default function DriftFindingsList({
           const groupCount = group.events.length;
           const catStyle = getCategoryBadgeStyle(group.category);
 
-          // Consistent group count for the current filters across pages
-          const fullCategoryCount = (countsByCategory && countsByCategory[group.category] !== undefined)
-            ? countsByCategory[group.category]
+          // Single source of truth: exact (kind, category) group count under current filters
+          const fullGroupCount = (countsByGroup && countsByGroup[group.key] !== undefined)
+            ? countsByGroup[group.key]
             : groupCount;
 
-          // Pending items in this specific group for bulk action
+          // Pending items in this specific (kind, category) group for bulk action
           const pendingInGroup = group.events.filter((e) => e.status === 'pending');
-          const pendingCountForGroup = (pendingByCategory && pendingByCategory[group.category] !== undefined)
-            ? pendingByCategory[group.category]
+          const pendingCountForGroup = (pendingByGroup && pendingByGroup[group.key] !== undefined)
+            ? pendingByGroup[group.key]
             : pendingInGroup.length;
           const canBulkAction = mode === 'live' && pendingCountForGroup > 0;
 
@@ -919,7 +920,7 @@ export default function DriftFindingsList({
                       color: catStyle.color,
                     }}
                   >
-                    {fullCategoryCount}
+                    {fullGroupCount}
                   </span>
                 </div>
 
@@ -942,7 +943,7 @@ export default function DriftFindingsList({
                       }}
                       title={`Approve and restore all ${pendingCountForGroup} pending items in this group`}
                     >
-                      <Check size={11} /> {pendingCountForGroup < fullCategoryCount ? `Approve pending (${pendingCountForGroup})` : `Approve all (${pendingCountForGroup})`}
+                      <Check size={11} /> {pendingCountForGroup < fullGroupCount ? `Approve pending (${pendingCountForGroup})` : `Approve all (${pendingCountForGroup})`}
                     </button>
                     <button
                       type="button"
@@ -957,7 +958,7 @@ export default function DriftFindingsList({
                       }}
                       title={`Ignore all ${pendingCountForGroup} pending items in this group`}
                     >
-                      <X size={11} /> {pendingCountForGroup < fullCategoryCount ? `Ignore pending (${pendingCountForGroup})` : `Ignore all (${pendingCountForGroup})`}
+                      <X size={11} /> {pendingCountForGroup < fullGroupCount ? `Ignore pending (${pendingCountForGroup})` : `Ignore all (${pendingCountForGroup})`}
                     </button>
                   </div>
                 )}

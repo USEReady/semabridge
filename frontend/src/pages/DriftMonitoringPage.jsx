@@ -152,6 +152,8 @@ export default function DriftMonitoringPage() {
   const [countsByCategory, setCountsByCategory] = useState({});
   const [countsByKind, setCountsByKind] = useState({});
   const [countsByStatus, setCountsByStatus] = useState({});
+  const [countsByGroup, setCountsByGroup] = useState({});
+  const [pendingByGroup, setPendingByGroup] = useState({});
   const [findingsTotalPages, setFindingsTotalPages] = useState(1);
   const [aiImpactModalOpen, setAiImpactModalOpen] = useState(false);
   const [selectedAiImpactEvent, setSelectedAiImpactEvent] = useState(null);
@@ -506,6 +508,8 @@ export default function DriftMonitoringPage() {
           setCountsByCategory(pData.counts_by_category || {});
           setCountsByKind(pData.counts_by_kind || {});
           setCountsByStatus(pData.counts_by_status || {});
+          setCountsByGroup(pData.counts_by_group || {});
+          setPendingByGroup(pData.pending_by_group || {});
           setFindingsTotalPages(pData.total_pages || 1);
         }
       } else {
@@ -516,6 +520,8 @@ export default function DriftMonitoringPage() {
         setCountsByCategory({});
         setCountsByKind({});
         setCountsByStatus({});
+        setCountsByGroup({});
+        setPendingByGroup({});
         setFindingsTotalPages(1);
       }
 
@@ -1159,6 +1165,8 @@ export default function DriftMonitoringPage() {
                   countsByCategory={countsByCategory}
                   countsByKind={countsByKind}
                   countsByStatus={countsByStatus}
+                  countsByGroup={countsByGroup}
+                  pendingByGroup={pendingByGroup}
                   page={findingsPage}
                   pageSize={findingsPageSize}
                   totalPages={findingsTotalPages}

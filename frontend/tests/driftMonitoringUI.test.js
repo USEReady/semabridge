@@ -1058,6 +1058,8 @@ test('single source of truth: header badge, chips, group counts, and bulk action
       totalUnfilteredCount: totalFindings,
       countsByCategory: backendCountsByCategory,
       pendingByCategory: backendPendingByCategory,
+      countsByGroup: { 'METRIC__EXPRESSION_DRIFT': exprDriftCount, 'METRIC__ADDITION': additionCount },
+      pendingByGroup: { 'METRIC__EXPRESSION_DRIFT': exprDriftCount, 'METRIC__ADDITION': additionCount },
       countsByStatus: backendCountsByStatus,
       page: 2,
       pageSize: 25,
@@ -1066,8 +1068,8 @@ test('single source of truth: header badge, chips, group counts, and bulk action
     })
   );
 
-  // Assert group count badge reflects backend category count (36), not the page-sliced count (2)
-  assert.ok(listHtmlPage2.includes('>36<'), 'Group header count badge reflects backend count for category (36)');
+  // Assert group count badge reflects backend (kind, category) group count (36), not the page-sliced count (2)
+  assert.ok(listHtmlPage2.includes('>36<'), 'Group header count badge reflects backend group count (36)');
   // Assert bulk action label equals full pending count (36), NOT page-sliced 2 or 17
   assert.ok(listHtmlPage2.includes('Approve all (36)'), 'Bulk action label equals total pending items (36) on page 2');
   assert.ok(listHtmlPage2.includes('Ignore all (36)'), 'Bulk action label equals total pending items (36) on page 2');
@@ -1101,6 +1103,62 @@ test('single source of truth: header badge, chips, group counts, and bulk action
   // In approved filter, there are 0 pending items, so bulk action button is not rendered
   assert.ok(!listHtmlApproved.includes('Approve all'), 'Bulk action button hidden when 0 pending items under current filter');
 });
+
+// ─── TEST 32: Group badges sum to totalCount across Dimension + Metric groups ─
+test('group badges sum to totalCount and match per-group approve/ignore counts under shared categories', () => {
+  const events6 = [
+    { id: 'd1', metric_name: 'DIM_1', kind: 'DIMENSION', category: 'ADDITION', status: 'pending' },
+    { id: 'd2', metric_name: 'DIM_2', kind: 'DIMENSION', category: 'EXPRESSION_DRIFT', status: 'pending' },
+    { id: 'd3', metric_name: 'DIM_3', kind: 'DIMENSION', category: 'DESCRIPTION_DRIFT', status: 'pending' },
+    { id: 'm1', metric_name: 'MET_1', kind: 'METRIC', category: 'ADDITION', status: 'pending' },
+    { id: 'm2', metric_name: 'MET_2', kind: 'METRIC', category: 'EXPRESSION_DRIFT', status: 'pending' },
+    { id: 'm3', metric_name: 'MET_3', kind: 'METRIC', category: 'DESCRIPTION_DRIFT', status: 'pending' },
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(DriftFindingsList, {
+      events: events6,
+      totalCount: 6,
+      totalUnfilteredCount: 114,
+      countsByCategory: { ADDITION: 2, EXPRESSION_DRIFT: 2, DESCRIPTION_DRIFT: 2 },
+      countsByGroup: {
+        'DIMENSION__ADDITION': 1,
+        'DIMENSION__EXPRESSION_DRIFT': 1,
+        'DIMENSION__DESCRIPTION_DRIFT': 1,
+        'METRIC__ADDITION': 1,
+        'METRIC__EXPRESSION_DRIFT': 1,
+        'METRIC__DESCRIPTION_DRIFT': 1,
+      },
+      pendingByGroup: {
+        'DIMENSION__ADDITION': 1,
+        'DIMENSION__EXPRESSION_DRIFT': 1,
+        'DIMENSION__DESCRIPTION_DRIFT': 1,
+        'METRIC__ADDITION': 1,
+        'METRIC__EXPRESSION_DRIFT': 1,
+        'METRIC__DESCRIPTION_DRIFT': 1,
+      },
+      countsByStatus: { pending: 6 },
+      selectedStatus: 'pending',
+      page: 1,
+      pageSize: 25,
+      totalPages: 1,
+      mode: 'live',
+    })
+  );
+
+  // Extract all 6 group count badges (border-radius:10px)
+  const badgeMatches = [...html.matchAll(/border-radius:10px[^>]*>(\d+)<\/span>/g)].map((m) => Number(m[1]));
+  assert.strictEqual(badgeMatches.length, 6, 'All 6 (kind, category) groups rendered');
+  const badgeSum = badgeMatches.reduce((acc, n) => acc + n, 0);
+  assert.strictEqual(badgeSum, 6, `Group badges must sum to totalCount (6), got ${badgeSum}`);
+
+  // Every group Approve/Ignore button must match its badge (1) and never say Approve pending (1) against badge 2
+  const approveMatches = [...html.matchAll(/Approve all \((\d+)\)/g)].map((m) => Number(m[1]));
+  assert.strictEqual(approveMatches.length, 6, 'All 6 groups show Approve all (1)');
+  assert.deepStrictEqual(approveMatches, badgeMatches, 'Per-group approve counts must equal group badges');
+  assert.ok(!html.includes('Approve pending (1)'), 'No Approve pending (1) mismatch when all items in group are pending');
+});
+
 
 
 

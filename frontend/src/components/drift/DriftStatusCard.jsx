@@ -198,7 +198,7 @@ export default function DriftStatusCard({
             <CheckCircle2 size={20} />
           </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--color-success, #22c55e)' }}>
                 In Sync
               </span>
@@ -214,17 +214,9 @@ export default function DriftStatusCard({
               >
                 0 Drift
               </span>
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <span>Checked {checkedAt ? formatTime(checkedAt) : 'just now'}</span>
-              <span>·</span>
-              <span>{metricsCompared} metric(s) verified</span>
-              {baselineAt && (
-                <>
-                  <span>·</span>
-                  <span>Baseline from {formatTime(baselineAt)}</span>
-                </>
-              )}
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                No changes across {metricsCompared} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
+              </span>
             </div>
           </div>
         </div>
