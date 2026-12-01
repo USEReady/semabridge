@@ -9,6 +9,8 @@
  * stub_form, on_missing_source, table_mapping, ...) are kept as they are.
  */
 
+import { parseDocument as parseYamlDocument } from 'yaml';
+
 const LIST_KEYS = ['source_schemas', 'deploy_principals', 'deployers'];
 
 function isObj(v) {
@@ -137,4 +139,59 @@ export function applyDatabricksTarget(tree, form) {
     out.target = applyFields({}, form);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Keys only the project Settings page edits. The setup wizard has no fields for
+// them and rebuilds the target block from its own fields, so when it saves an
+// edited project it must carry these over from the saved config unchanged.
+// Databricks only: they mean nothing on another target.
+// ---------------------------------------------------------------------------
+
+export const SETTINGS_OWNED_TARGET_KEYS = ['ask_ai_enabled', 'ask_ai_users', 'genie_space_ids'];
+
+function targetType(tree) {
+  return String(effectiveTarget(tree).type || '').trim().toLowerCase();
+}
+
+/**
+ * Settings-owned keys to carry from the saved tree into the wizard's new tree:
+ * {key: value} for keys the saved Databricks target has and the new Databricks
+ * target lacks. Empty when either side is not Databricks.
+ */
+export function settingsOwnedKeysToCarry(savedTree, newTree) {
+  if (targetType(savedTree) !== 'databricks' || targetType(newTree) !== 'databricks') return {};
+  const saved = effectiveTarget(savedTree);
+  const next = effectiveTarget(newTree);
+  const out = {};
+  for (const key of SETTINGS_OWNED_TARGET_KEYS) {
+    if (key in saved && !(key in next)) out[key] = saved[key];
+  }
+  return out;
+}
+
+/**
+ * The wizard's YAML with the saved project's Settings-owned keys carried over.
+ * Returns `newYaml` unchanged (the same string) when there is nothing to carry,
+ * so every other project saves exactly as before.
+ */
+export function carrySettingsOwnedKeysInYaml(savedYaml, newYaml) {
+  if (!savedYaml || !newYaml) return newYaml;
+  let savedDoc;
+  let newDoc;
+  try {
+    savedDoc = parseYamlDocument(String(savedYaml));
+    newDoc = parseYamlDocument(String(newYaml));
+  } catch {
+    return newYaml;
+  }
+  if (savedDoc.errors?.length || newDoc.errors?.length) return newYaml;
+  const carry = settingsOwnedKeysToCarry(savedDoc.toJS() || {}, newDoc.toJS() || {});
+  const keys = Object.keys(carry);
+  if (!keys.length) return newYaml;
+  const tree = newDoc.toJS() || {};
+  // Write where the wizard put its target: targets[0] when present, else target.
+  const path = Array.isArray(tree.targets) && isObj(tree.targets[0]) ? ['targets', 0] : ['target'];
+  for (const key of keys) newDoc.setIn([...path, key], carry[key]);
+  return newDoc.toString();
 }
