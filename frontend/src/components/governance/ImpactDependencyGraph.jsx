@@ -459,7 +459,7 @@ export default function ImpactDependencyGraph({
 
       {/* ── GRAPH VIEW ───────────────────────────────────────────────────── */}
       {viewMode === 'graph' && (
-        <div style={{ flex: 1, minHeight: 460, width: '100%', position: 'relative' }}>
+        <div style={{ height: 460, minHeight: 460, width: '100%', position: 'relative' }}>
           {flowNodes.length === 0 ? (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-tertiary)', fontSize: 12 }}>
               No dependency graph nodes to render.
