@@ -24,6 +24,7 @@ export default function QualityLinterTab({ projectId }) {
   const [lastRunTime, setLastRunTime] = useState(null);
   const [runId, setRunId] = useState(null);
   const [error, setError] = useState(null);
+  const [expandedRows, setExpandedRows] = useState({});
 
   const handleRunLinter = async () => {
     setRunning(true);
@@ -187,7 +188,7 @@ export default function QualityLinterTab({ projectId }) {
       `# Matching Findings: ${filteredList.length}`,
       '#',
     ];
-    const headers = ['#', 'Severity', 'Object Type', 'Object Name', 'Rule ID', 'Finding', 'Suggested Fix'];
+    const headers = ['#', 'Severity', 'Object Type', 'Object Name', 'Rule ID', 'Finding', 'Affected Objects', 'Suggested Fix'];
     const rows = filteredList.map((item, idx) => [
       idx + 1,
       item.severity,
@@ -195,6 +196,7 @@ export default function QualityLinterTab({ projectId }) {
       `"${(item.object_name || '').replace(/"/g, '""')}"`,
       item.rule_code || item.rule_id,
       `"${(item.message || '').replace(/"/g, '""')}"`,
+      `"${(Array.isArray(item.affected_objects) ? item.affected_objects.join('; ') : '').replace(/"/g, '""')}"`,
       `"${(item.suggested_fix || item.remediation || '').replace(/"/g, '""')}"`,
     ]);
     const csvContent = 'data:text/csv;charset=utf-8,' + encodeURIComponent(
@@ -276,6 +278,16 @@ export default function QualityLinterTab({ projectId }) {
             <div style={{ textAlign: 'right', fontSize: 11, color: 'var(--text-tertiary)' }}>
               <div>Run ID: <span style={{ fontFamily: 'monospace', color: 'var(--text-secondary)' }}>{runId}</span></div>
               <div>Executed: {lastRunTime}</div>
+              {report?.scope && (
+                <div>
+                  Scope:{' '}
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                    {report.scope === 'project'
+                      ? `Project (${projectId || 'scoped'})`
+                      : 'Federated (All Server Projects)'}
+                  </span>
+                </div>
+              )}
             </div>
           )}
           <button
@@ -727,7 +739,45 @@ export default function QualityLinterTab({ projectId }) {
                             {rCode}
                           </td>
                           <td style={{ ...TD, color: 'var(--text-secondary)' }}>
-                            {item.message}
+                            <div>{item.message}</div>
+                            {Array.isArray(item.affected_objects) && item.affected_objects.length > 0 && (
+                              <div style={{ marginTop: 4 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedRows(prev => ({ ...prev, [idx]: !prev[idx] }))}
+                                  style={{
+                                    background: 'transparent',
+                                    border: 'none',
+                                    padding: 0,
+                                    fontSize: 11,
+                                    color: 'var(--accent-blue, #60a5fa)',
+                                    cursor: 'pointer',
+                                    textDecoration: 'underline',
+                                  }}
+                                >
+                                  {expandedRows[idx]
+                                    ? `Hide ${item.affected_objects.length} affected objects`
+                                    : `Show all ${item.affected_objects.length} affected objects`}
+                                </button>
+                                {expandedRows[idx] && (
+                                  <div style={{
+                                    marginTop: 6,
+                                    padding: '6px 8px',
+                                    borderRadius: 4,
+                                    background: 'var(--bg-app)',
+                                    border: '1px solid var(--border-main)',
+                                    fontFamily: 'monospace',
+                                    fontSize: 10.5,
+                                    lineHeight: 1.5,
+                                    color: 'var(--text-primary)',
+                                    maxHeight: 140,
+                                    overflowY: 'auto',
+                                  }}>
+                                    {item.affected_objects.join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td style={{ ...TD, color: isPass ? 'var(--text-tertiary)' : 'var(--text-primary)', fontSize: 11 }}>
                             {fix || '—'}
