@@ -121,6 +121,7 @@ def test_parity_check_persists_and_history_returns_run(monkeypatch):
     adapters = {
         "snowflake": _MockAdapter("snowflake", 100.0),
         "databricks": _MockAdapter("databricks", 100.0),
+        "fabric": _MockAdapter("fabric", 100.0),
     }
     monkeypatch.setattr(parity_engines, "get_engine_adapter", lambda eng, mode="live": adapters[eng])
 
@@ -130,7 +131,7 @@ def test_parity_check_persists_and_history_returns_run(monkeypatch):
         json={
             "project_id": "proj_hist_test",
             "metric_name": "Case_Count",
-            "engines": ["snowflake", "databricks"],
+            "engines": ["snowflake", "databricks", "fabric"],
             "mode": "live",
             "tolerance_pct": 0.01,
         },
@@ -143,4 +144,13 @@ def test_parity_check_persists_and_history_returns_run(monkeypatch):
     r_hist = client.get("/api/cross-platform/history?project_id=proj_hist_test")
     assert r_hist.status_code == 200
     runs = r_hist.json()["runs"]
-    assert any(h["run_id"] == run_body["run_id"] and h["metric_name"] == "Case_Count" for h in runs)
+    matching = [h for h in runs if h["run_id"] == run_body["run_id"] and h["metric_name"] == "Case_Count"]
+    assert len(matching) == 1
+    assert len(matching[0]["results"]) == 3
+    assert {r["platform"] for r in matching[0]["results"]} == {"snowflake", "databricks", "fabric"}
+
+    # Cross-platform run must NOT appear in Metric Comparator history
+    r_cmp_hist = client.get("/api/bi-truth/metric-comparison/history?project_id=proj_hist_test")
+    assert r_cmp_hist.status_code == 200
+    cmp_runs = r_cmp_hist.json().get("runs", [])
+    assert not any(r.get("id") == run_body["run_id"] for r in cmp_runs)

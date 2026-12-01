@@ -1260,7 +1260,9 @@ def get_metric_comparison_history(
     if auth_is_enabled() and not project_id:
         raise HTTPException(status_code=400, detail="project_id is required when authentication is enabled.")
     _enforce_comparator_project_access(request, project_id)
-    query = db.query(MetricComparisonRunRow)
+    query = db.query(MetricComparisonRunRow).filter(
+        MetricComparisonRunRow.source_platform != "cross_platform"
+    )
     if project_id:
         query = query.filter(MetricComparisonRunRow.project_id == project_id)
     m = metric_name or metric_id

@@ -1906,6 +1906,70 @@ def run_truth_suite(
                         "error": win_err,
                         "reason": win_err,
                     })
+            elif live_parity:
+                dax_query = (c.get("expected_dax") or "").strip()
+                sql_query = generated_sql or (c.get("expected_sql") or "").strip()
+                actual_val = None
+                cmp_details = {}
+                is_comparable = False
+                base_verdict = "NOT_COMPARABLE"
+                if not dax_query or not sql_query:
+                    ok = False
+                    err = err or "Missing DAX or SQL query for live parity check"
+                else:
+                    try:
+                        if dax_executor:
+                            dax_rows = dax_executor(dax_query)
+                        else:
+                            from semabridge.reconciliation.dax_executor import execute_dax
+                            dax_res = execute_dax(dax_query, project_id=pid)
+                            dax_rows = dax_res.rows if hasattr(dax_res, "rows") else (dax_res.get("rows") if isinstance(dax_res, dict) else [])
+
+                        if sql_executor:
+                            sql_rows = sql_executor(sql_query)
+                        elif executor is not None:
+                            qres = executor.execute(sql_query)
+                            sql_rows = qres.rows if qres.executed and not qres.error else []
+                        else:
+                            sql_rows = []
+
+                        actual_val = sql_rows
+                        from semabridge.reconciliation.golden_verifier import GoldenQueryVerifier
+                        verifier = GoldenQueryVerifier()
+                        mname = c.get("metric_name") or "metric"
+                        v_res = verifier.reconcile_data(
+                            metric_name=mname,
+                            dax_rows=dax_rows,
+                            sql_rows=sql_rows,
+                            dimension_keys=[],
+                            dax_query=dax_query,
+                            sql_query=sql_query,
+                        )
+                        ok = (v_res.status == "CERTIFIED")
+                        is_comparable = True
+                        base_verdict = "PASS" if ok else "FAIL"
+                        if not ok:
+                            err = f"Parity mismatch: {v_res.certification_badge}"
+                    except Exception as eval_exc:
+                        ok = False
+                        err = f"Live verification error: {eval_exc}"
+                results.append({
+                    "case_id": c["id"],
+                    "question": c["question"],
+                    "metric_name": c.get("metric_name") or "",
+                    "expected_sql": c.get("expected_sql") or "",
+                    "expected_dax": c.get("expected_dax") or "",
+                    "actual_value": actual_val,
+                    "passed": ok,
+                    "verdict": base_verdict,
+                    "is_critical": bool(c.get("is_critical", False)),
+                    "comparable": is_comparable,
+                    "comparison_details": cmp_details,
+                    "mode": mode,
+                    "platform": platform_name,
+                    "generated_sql": generated_sql,
+                    "error": err,
+                })
             else:
                 actual_val = None
                 cmp_details = {}
