@@ -25,6 +25,7 @@ export default function SliceParityTab({
   const [error, setError] = useState(null);
   const [isEditingSql, setIsEditingSql] = useState(false);
   const [editableSql, setEditableSql] = useState('');
+  const [isOverrideView, setIsOverrideView] = useState(false);
   const [uploadedDaxFile, setUploadedDaxFile] = useState(null);
   const [uploadedDaxRows, setUploadedDaxRows] = useState([]);
 
@@ -177,6 +178,9 @@ export default function SliceParityTab({
     if (!metricName.trim() || !dimension.trim()) return;
     setRunning(true);
     setError(null);
+    setResult(null);
+    setSliceRows([]);
+    setQueries(null);
     try {
       const effectiveView = targetView || readiness?.target?.semantic_view || 'SEMANTIC_VIEW';
       const rowsToUse = overrideRows && Array.isArray(overrideRows) ? overrideRows : uploadedDaxRows;
@@ -210,16 +214,22 @@ export default function SliceParityTab({
       if (
         data.verdict === 'NOT_COMPARABLE'
         || data.verification?.verdict === 'NOT_COMPARABLE'
+        || data.status === 'NOT_COMPARABLE'
         || data.status === 'PBI_VALUES_NEEDED'
         || data.verification?.status === 'PBI_VALUES_NEEDED'
       ) {
         setError(data.message || data.verification?.message || data.reason || data.verification?.reason || 'Deployment Gate: Power BI source values needed. Upload a Power BI CSV or connect Power BI Desktop to compare slices.');
         setSliceRows([]);
+        setResult(null);
         return;
       }
 
       const samples = data.verification?.comparison_rows || data.verification?.sample_mismatches || [];
-      const verObj = data.verification || data;
+      const verObj = {
+        ...(data.verification || data),
+        is_upload: Boolean(data.is_upload || (rowsToUse && rowsToUse.length > 0)),
+        can_certify: Boolean(data.can_certify) && !(data.is_upload || (rowsToUse && rowsToUse.length > 0)),
+      };
       const totalCompared = verObj?.total_rows_compared ?? samples.length;
       if (totalCompared > samples.length) {
         verObj._displayCapped = true;
@@ -227,8 +237,8 @@ export default function SliceParityTab({
       }
       setResult(verObj);
       setQueries({
-        dax_query: data.certification?.dax_query || '',
-        sql_query: data.certification?.sql_query || '',
+        dax_query: data.verification?.dax_query_executed || data.certification?.dax_query || '',
+        sql_query: data.verification?.sql_query_executed || data.certification?.sql_query || '',
       });
       if (samples.length > 0) {
         setSliceRows(samples.map((s) => {
@@ -247,12 +257,9 @@ export default function SliceParityTab({
           const deltaPct = (hasBoth && s.percentage_delta !== undefined && s.percentage_delta !== null)
             ? `${Number(s.percentage_delta).toFixed(4)}%`
             : (hasBoth && s.delta_pct !== undefined && s.delta_pct !== null ? `${Number(s.delta_pct).toFixed(4)}%` : '–');
-          const isMatched = s.is_match !== undefined
-            ? Boolean(s.is_match)
-            : (s.matched !== undefined
-              ? Boolean(s.matched)
-              : (s.status === 'MATCH' || s.verdict === 'PASS' || (absDiff !== null && absDiff <= (parseFloat(absTol) || 0.01))));
-          const status = s.status || (isMatched ? 'MATCH' : 'MISMATCH');
+          const status = s.status || (s.is_match ? 'MATCH' : 'MISMATCH');
+          const verdict = s.verdict || (status === 'NOT_COMPARABLE' ? 'NOT_COMPARABLE' : (s.is_match ? 'PASS' : 'FAIL'));
+          const isMatched = verdict === 'PASS';
 
           return {
             slice: sliceKey,
@@ -262,6 +269,8 @@ export default function SliceParityTab({
             deltaPct: deltaPct,
             matched: isMatched,
             status: status,
+            verdict: verdict,
+            reason: s.reason || null,
           };
         }));
       } else {
@@ -276,8 +285,8 @@ export default function SliceParityTab({
 
   const exportCsv = () => {
     if (!sliceRows.length) return;
-    const header = 'Slice,PowerBI_DAX,Warehouse_SQL,Abs_Delta,Delta_Pct,Verdict';
-    const body = sliceRows.map(r => `"${r.slice}",${r.daxValue},${r.sqlValue},${r.absDiff},${r.deltaPct},${r.matched ? 'PASS' : 'FAIL'}`).join('\n');
+    const header = 'Slice,PowerBI_DAX,Warehouse_SQL,Abs_Delta,Delta_Pct,Verdict,Reason';
+    const body = sliceRows.map(r => `"${r.slice}",${r.daxValue ?? ''},${r.sqlValue ?? ''},${r.absDiff ?? ''},${r.deltaPct ?? ''},${r.verdict || (r.matched ? 'PASS' : 'FAIL')},"${(r.reason || '').replace(/"/g, '""')}"`).join('\n');
     const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -287,9 +296,18 @@ export default function SliceParityTab({
     URL.revokeObjectURL(url);
   };
 
-  const totalSlices = sliceRows.length;
-  const matchedSlices = sliceRows.filter(r => r.matched).length;
-  const isAllMatched = totalSlices > 0 && matchedSlices === totalSlices;
+  const passedCount = result?.matched_rows ?? sliceRows.filter(r => r.verdict === 'PASS').length;
+  const failedCount = result?.mismatched_rows ?? sliceRows.filter(r => r.verdict === 'FAIL').length;
+  const notComparableCount = result?.not_comparable_rows ?? sliceRows.filter(r => r.verdict === 'NOT_COMPARABLE').length;
+  const totalCompared = result?.total_rows_compared ?? (passedCount + failedCount + notComparableCount);
+  const isAllMatched = totalCompared > 0 && passedCount === totalCompared && failedCount === 0 && notComparableCount === 0;
+  const isUploadResult = Boolean(result?.is_upload || uploadedDaxFile);
+
+  const missingRunReason = !metricName.trim() && !dimension.trim()
+    ? 'Select a metric and a slicing dimension to run'
+    : (!metricName.trim()
+      ? 'Select a metric to run'
+      : (!dimension.trim() ? 'Select a slicing dimension to run' : 'Run sliced parity check'));
 
   const groupedMetricItems = useMemo(() => buildGroupedMetricItems(projectMetrics), [projectMetrics]);
   const groupedDimItems = useMemo(() => buildGroupedDimensionItems(availableDims), [availableDims]);
@@ -322,26 +340,64 @@ export default function SliceParityTab({
 
         <div>
           <label style={LABEL_STYLE}>Slicing Dimension</label>
-          <GroupedSearchablePicker
-            items={groupedDimItems}
-            value={dimension}
-            onChange={setDimension}
-            placeholder="-- Choose Dimension --"
-            searchPlaceholder="Search dimensions or concepts…"
-            emptyText="No matching dimensions"
-            monospace={false}
-            ariaLabel="Slice parity dimension picker"
-          />
+          {availableDims.length === 0 ? (
+            <div style={{
+              ...INPUT_STYLE,
+              color: 'var(--text-tertiary)',
+              background: 'var(--bg-app)',
+              display: 'flex',
+              alignItems: 'center',
+              fontSize: 11.5,
+            }}>
+              No dimensions available for this metric.
+            </div>
+          ) : (
+            <GroupedSearchablePicker
+              items={groupedDimItems}
+              value={dimension}
+              onChange={setDimension}
+              placeholder="-- Choose Dimension --"
+              searchPlaceholder="Search dimensions or concepts…"
+              emptyText="No matching dimensions"
+              monospace={false}
+              ariaLabel="Slice parity dimension picker"
+            />
+          )}
         </div>
 
         <div>
-          <label style={LABEL_STYLE}>Target View</label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+            <label style={{ ...LABEL_STYLE, marginBottom: 0 }}>Target View</label>
+            <button
+              type="button"
+              onClick={() => setIsOverrideView((v) => !v)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: isOverrideView ? 'var(--accent-blue)' : 'var(--text-tertiary)',
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                padding: 0,
+              }}
+              title={isOverrideView ? 'Lock target view to project default' : 'Override target view'}
+            >
+              {isOverrideView ? 'Lock' : 'Override'}
+            </button>
+          </div>
           <input
             type="text"
             value={targetView}
+            readOnly={!isOverrideView}
             onChange={(e) => setTargetView(e.target.value)}
             placeholder="e.g. SEMANTIC_VIEW"
-            style={{ ...INPUT_STYLE, fontFamily: 'monospace' }}
+            style={{
+              ...INPUT_STYLE,
+              fontFamily: 'monospace',
+              opacity: isOverrideView ? 1 : 0.85,
+              background: isOverrideView ? 'var(--bg-surface)' : 'var(--bg-app)',
+              cursor: isOverrideView ? 'text' : 'default',
+            }}
           />
         </div>
 
@@ -349,13 +405,15 @@ export default function SliceParityTab({
           <button
             type="button"
             onClick={() => handleRunSlicedParity()}
-            disabled={running || !metricName}
+            disabled={running || !metricName.trim() || !dimension.trim()}
+            title={missingRunReason}
             style={{
               ...BTN_PRIMARY,
               flex: 1,
               justifyContent: 'center',
               padding: '8px 14px',
-              opacity: running || !metricName ? 0.6 : 1,
+              opacity: (running || !metricName.trim() || !dimension.trim()) ? 0.55 : 1,
+              cursor: (running || !metricName.trim() || !dimension.trim()) ? 'not-allowed' : 'pointer',
             }}
           >
             {running ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
@@ -435,18 +493,30 @@ export default function SliceParityTab({
 
       {/* KPI Cards Strip */}
       {sliceRows.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
           <div style={{ padding: 12, borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 700 }}>Overall Verdict</div>
-            <div style={{ fontSize: 18, fontWeight: 800, color: isAllMatched ? '#22c55e' : '#ef4444', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontSize: 17, fontWeight: 800, color: isAllMatched ? '#22c55e' : '#ef4444', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
               {isAllMatched ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
-              {isAllMatched ? 'PASS (100% MATCH)' : 'DRIFT DETECTED'}
+              {isAllMatched ? 'PASS (100%)' : (failedCount > 0 ? 'DRIFT DETECTED' : 'PARTIAL / NOT COMPARABLE')}
             </div>
+            {isUploadResult && (
+              <div style={{ fontSize: 10.5, color: '#f59e0b', marginTop: 4, fontWeight: 600 }}>
+                Not certifiable (offline upload)
+              </div>
+            )}
           </div>
           <div style={{ padding: 12, borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
-            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 700 }}>Matched Slices</div>
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 700 }}>Slices Compared</div>
             <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-primary)', marginTop: 4 }}>
-              {matchedSlices} / {totalSlices} ({Math.round((matchedSlices / totalSlices) * 100)}%)
+              {totalCompared}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ color: '#22c55e', fontWeight: 700 }}>{passedCount} passed</span>
+              <span>&bull;</span>
+              <span style={{ color: failedCount > 0 ? '#ef4444' : 'var(--text-tertiary)', fontWeight: 700 }}>{failedCount} failed</span>
+              <span>&bull;</span>
+              <span style={{ color: notComparableCount > 0 ? '#f59e0b' : 'var(--text-tertiary)', fontWeight: 700 }}>{notComparableCount} not comparable</span>
             </div>
           </div>
           <div style={{ padding: 12, borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
@@ -477,14 +547,34 @@ export default function SliceParityTab({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
         }}>
           <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
             Golden Parity Slices: {metricName || 'Measure'} by {dimension}
           </span>
           <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-            {sliceRows.length} slice(s) evaluated
+            {totalCompared} compared &bull; {passedCount} passed &bull; {failedCount} failed &bull; {notComparableCount} not comparable
           </span>
         </div>
+
+        {result?._displayCapped && (
+          <div style={{
+            padding: '8px 14px',
+            background: 'rgba(245, 158, 11, 0.1)',
+            borderBottom: '1px solid rgba(245, 158, 11, 0.25)',
+            color: '#f59e0b',
+            fontSize: 11.5,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}>
+            <AlertTriangle size={14} />
+            <span>
+              Showing {sliceRows.length} of {result._totalCompared} compared slices (display capped at {sliceRows.length} rows). Export CSV to inspect all slices.
+            </span>
+          </div>
+        )}
 
         {uploadedDaxFile && (
           <div style={{
@@ -499,7 +589,9 @@ export default function SliceParityTab({
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Upload size={13} />
-              <span><strong>Source Mode:</strong> Offline Upload ({uploadedDaxFile.name} &bull; {uploadedDaxFile.rowCount} rows &bull; Uploaded {uploadedDaxFile.timestamp || 'Just now'})</span>
+              <span>
+                <strong>Source Mode:</strong> Offline Upload ({uploadedDaxFile.name} &bull; {uploadedDaxFile.rowCount} rows &bull; Uploaded {uploadedDaxFile.timestamp || 'Just now'}) &bull; <strong>Not Certifiable</strong>
+              </span>
             </div>
             <button
               type="button"
@@ -507,6 +599,7 @@ export default function SliceParityTab({
                 setUploadedDaxFile(null);
                 setUploadedDaxRows([]);
                 setSliceRows([]);
+                setResult(null);
               }}
               style={{
                 background: 'transparent',
@@ -531,29 +624,37 @@ export default function SliceParityTab({
                   <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Source (DAX)</th>
                   <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Target ({targetPlatform})</th>
                   <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Abs Diff</th>
-                  <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Delta %</th>
+                  <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Variance</th>
                   <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)', textAlign: 'right' }}>Verdict</th>
                 </tr>
               </thead>
               <tbody>
                 {sliceRows.map((r, idx) => (
                   <tr key={idx} style={{ borderBottom: '1px solid var(--border-main)' }}>
-                    <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text-primary)' }}>{r.slice}</td>
+                    <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                      <div>{r.slice}</div>
+                      {r.reason && r.verdict !== 'PASS' && (
+                        <div style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                          {r.reason}
+                        </div>
+                      )}
+                    </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: 'var(--accent-blue)' }}>
-                      {typeof r.daxValue === 'number' ? r.daxValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : (r.daxValue ?? '–')}
+                      {typeof r.daxValue === 'number' ? r.daxValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : '–'}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: '#10b981' }}>
-                      {typeof r.sqlValue === 'number' ? r.sqlValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : (r.sqlValue ?? '–')}
+                      {typeof r.sqlValue === 'number' ? r.sqlValue.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : '–'}
                     </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
-                      {typeof r.absDiff === 'number' ? r.absDiff.toFixed(4) : (r.absDiff ?? '–')}
+                      {typeof r.absDiff === 'number' ? r.absDiff.toFixed(4) : '–'}
                     </td>
-                    <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: r.matched ? 'var(--text-secondary)' : '#ef4444' }}>
-                      {r.deltaPct}
+                    <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: r.matched ? 'var(--text-secondary)' : (r.verdict === 'NOT_COMPARABLE' ? '#f59e0b' : '#ef4444') }}>
+                      {r.deltaPct ?? '–'}
                     </td>
                     <td style={{ padding: '8px 12px', textAlign: 'right' }}>
                       {(() => {
                         const status = r.status || (r.matched ? 'MATCH' : 'FAIL');
+                        const verdict = r.verdict || (r.matched ? 'PASS' : 'FAIL');
                         let badgeBg = r.matched ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)';
                         let badgeColor = r.matched ? '#22c55e' : '#ef4444';
                         let badgeLabel = r.matched ? 'PASS' : 'FAIL';
@@ -565,17 +666,24 @@ export default function SliceParityTab({
                           badgeBg = 'rgba(168, 85, 247, 0.15)';
                           badgeColor = '#a855f7';
                           badgeLabel = 'EXTRA IN TARGET';
+                        } else if (verdict === 'NOT_COMPARABLE' || status === 'NOT_COMPARABLE') {
+                          badgeBg = 'rgba(245, 158, 11, 0.15)';
+                          badgeColor = '#f59e0b';
+                          badgeLabel = 'NOT COMPARABLE';
                         }
                         return (
-                          <span style={{
-                            padding: '2px 8px',
-                            borderRadius: 4,
-                            fontSize: 10.5,
-                            fontWeight: 700,
-                            background: badgeBg,
-                            color: badgeColor,
-                            border: `1px solid ${badgeColor}33`,
-                          }}>
+                          <span
+                            title={r.reason || ''}
+                            style={{
+                              padding: '2px 8px',
+                              borderRadius: 4,
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              background: badgeBg,
+                              color: badgeColor,
+                              border: `1px solid ${badgeColor}33`,
+                            }}
+                          >
                             {badgeLabel}
                           </span>
                         );
