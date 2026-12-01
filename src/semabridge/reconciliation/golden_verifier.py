@@ -173,6 +173,8 @@ class QueryComparisonRow(BaseModel):
     percentage_delta: Optional[float] = None
     is_match: bool
     status: Optional[str] = None
+    verdict: Optional[str] = None
+    reason: Optional[str] = None
 
 
 class VerificationResult(BaseModel):
@@ -183,6 +185,9 @@ class VerificationResult(BaseModel):
     total_rows: Optional[int] = None
     matched_rows: int
     mismatched_rows: int
+    not_comparable_rows: int = 0
+    extra_in_source_rows: int = 0
+    extra_in_target_rows: int = 0
     max_absolute_delta: Optional[float] = None
     max_percentage_delta: Optional[float] = None
     status: Literal["CERTIFIED", "FAILED", "WARNING", "ERROR", "SIMULATED", "PBI_VALUES_NEEDED"]
@@ -493,15 +498,24 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 sample_mismatches=[],
             )
 
+        from semabridge.ai.bi_truth_comparison import Verdict, compare_metric_execution
+
         all_keys = sorted(set(dax_map.keys()) | set(sql_map.keys()))
         total_rows = len(all_keys)
 
         matched_count = 0
         mismatched_count = 0
+        not_comparable_count = 0
+        extra_in_source_count = 0
+        extra_in_target_count = 0
         max_abs_delta: Optional[float] = None
         max_pct_delta: Optional[float] = None
         sample_mismatches: List[QueryComparisonRow] = []
         all_comparison_rows: List[QueryComparisonRow] = []
+
+        effective_null_policy = str(null_policy or "STRICT_NULL").strip().upper()
+        coalesce_zero = effective_null_policy in ("NULL_AS_ZERO", "NULL=0", "COALESCE_ZERO", "NULL_EQUALS_ZERO")
+        tol_pct = tol.relative_tolerance * 100.0
 
         for k in all_keys:
             in_dax = k in dax_map
@@ -509,39 +523,63 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             d_val = dax_map.get(k)
             s_val = sql_map.get(k)
 
-            # Apply null handling policy
-            if null_policy in ("NULL_AS_ZERO", "NULL=0", "COALESCE_ZERO"):
+            # Apply null handling policy only to slices that executed and returned a value/null
+            if coalesce_zero:
                 if in_dax and d_val is None:
                     d_val = 0.0
                 if in_sql and s_val is None:
                     s_val = 0.0
 
             if not in_dax or not in_sql:
-                # Row present on only one side: delta and variance are undefined (None)
+                # Row present on only one side: reported, never dropped; delta and variance are undefined (None)
                 is_match = False
                 abs_delta = None
                 pct_delta = None
                 row_status = "EXTRA_IN_SOURCE" if (in_dax and not in_sql) else "EXTRA_IN_TARGET"
-            elif d_val is None and s_val is None:
-                # Genuine blank/NULL on both sides for the same present dimension key
-                is_match = True
-                abs_delta = 0.0
-                pct_delta = 0.0
-                row_status = "MATCH"
-            elif d_val is None or s_val is None:
-                # Value missing on one side: delta and variance are undefined (None)
+                row_verdict = "FAIL"
+                row_reason = (
+                    "Slice present in source (DAX) but missing from target (SQL)"
+                    if row_status == "EXTRA_IN_SOURCE"
+                    else "Slice present in target (SQL) but missing from source (DAX)"
+                )
+            elif not coalesce_zero and ((d_val is None) != (s_val is None)):
+                # One side returned null under STRICT_NULL -> NOT_COMPARABLE with reason
+                compare_metric_execution(
+                    source_val=d_val,
+                    target_val=s_val,
+                    tolerance_pct=tol_pct,
+                    floor=tol.absolute_tolerance,
+                    null_policy="STRICT_NULL",
+                )
                 is_match = False
                 abs_delta = None
                 pct_delta = None
-                row_status = "MISMATCH"
-            else:
-                abs_delta = abs(d_val - s_val)
-                denom = max(abs(d_val), abs(s_val), 1e-9)
-                pct_delta = (abs_delta / denom) * 100.0
-                is_match = (abs_delta <= tol.absolute_tolerance) or (
-                    (pct_delta / 100.0) <= tol.relative_tolerance
+                row_status = "NOT_COMPARABLE"
+                row_verdict = "NOT_COMPARABLE"
+                row_reason = (
+                    "Source returned null while target returned a value (NULL policy: STRICT_NULL)"
+                    if d_val is None
+                    else "Target returned null while source returned a value (NULL policy: STRICT_NULL)"
                 )
-                row_status = "MATCH" if is_match else "MISMATCH"
+            else:
+                comp = compare_metric_execution(
+                    source_val=d_val,
+                    target_val=s_val,
+                    tolerance_pct=tol_pct,
+                    floor=tol.absolute_tolerance,
+                    null_policy="NULL_EQUALS_ZERO" if coalesce_zero else "STRICT_NULL",
+                )
+                is_match = comp.passed
+                abs_delta = comp.absolute_difference
+                pct_delta = comp.variance_pct
+                row_verdict = comp.verdict.value
+                row_reason = comp.reason
+                if comp.verdict == Verdict.PASS:
+                    row_status = "MATCH"
+                elif comp.verdict == Verdict.NOT_COMPARABLE:
+                    row_status = "NOT_COMPARABLE"
+                else:
+                    row_status = "MISMATCH"
 
             if abs_delta is not None:
                 max_abs_delta = max(max_abs_delta, abs_delta) if max_abs_delta is not None else abs_delta
@@ -556,23 +594,34 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 percentage_delta=round(pct_delta, 4) if pct_delta is not None else None,
                 is_match=is_match,
                 status=row_status,
+                verdict=row_verdict,
+                reason=row_reason,
             )
 
             if len(all_comparison_rows) < 100:
                 all_comparison_rows.append(comp_row)
 
-            if is_match:
+            if row_verdict == "PASS":
                 matched_count += 1
+            elif row_verdict == "NOT_COMPARABLE":
+                not_comparable_count += 1
             else:
                 mismatched_count += 1
+                if row_status == "EXTRA_IN_SOURCE":
+                    extra_in_source_count += 1
+                elif row_status == "EXTRA_IN_TARGET":
+                    extra_in_target_count += 1
                 if len(sample_mismatches) < 10:
                     sample_mismatches.append(comp_row)
 
         mismatch_pct = (mismatched_count / total_rows * 100.0) if total_rows > 0 else 0.0
 
-        if mismatched_count == 0:
+        if mismatched_count == 0 and not_comparable_count == 0:
             status: Literal["CERTIFIED", "FAILED", "WARNING", "ERROR"] = "CERTIFIED"
             badge = f"🛡️ Certified 100% Match ({matched_count}/{total_rows} rows)"
+        elif mismatched_count == 0 and not_comparable_count > 0:
+            status = "WARNING"
+            badge = f"⚠️ {not_comparable_count} slice(s) not comparable ({matched_count}/{total_rows} passed)"
         elif mismatch_pct <= tol.max_mismatch_percentage:
             status = "WARNING"
             badge = f"⚠️ Warning ({mismatch_pct:.2f}% mismatch within threshold)"
@@ -588,6 +637,9 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             total_rows=total_rows,
             matched_rows=matched_count,
             mismatched_rows=mismatched_count,
+            not_comparable_rows=not_comparable_count,
+            extra_in_source_rows=extra_in_source_count,
+            extra_in_target_rows=extra_in_target_count,
             max_absolute_delta=round(max_abs_delta, 6) if max_abs_delta is not None else None,
             max_percentage_delta=round(max_pct_delta, 4) if max_pct_delta is not None else None,
             status=status,

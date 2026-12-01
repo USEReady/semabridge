@@ -163,9 +163,35 @@ export default function GoldenDatasetTab({
     };
   };
 
+  const autoMapCsvColumns = React.useCallback((hdrs, rows, dimName, metName) => {
+    if (!Array.isArray(hdrs) || hdrs.length === 0) return;
+    const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const dimLeaf = norm((dimName || '').split('.').pop());
+    const dimFull = norm(dimName);
+    const metLeaf = norm((metName || '').split('.').pop());
+
+    const isColNumeric = (col) => {
+      const sample = (rows || []).slice(0, 20).map((r) => r[col]).filter((v) => v !== null && v !== undefined && String(v).trim() !== '');
+      return sample.length > 0 && sample.every((v) => typeof v === 'number' && !isNaN(v));
+    };
+
+    const matchedDim = hdrs.find((h) => {
+      const nh = norm(h);
+      return (dimLeaf && nh === dimLeaf) || (dimFull && nh === dimFull);
+    });
+    const matchedMet = hdrs.find((h) => metLeaf && norm(h) === metLeaf);
+
+    const nextSlice = matchedDim || hdrs.find((h) => h !== matchedMet && !isColNumeric(h)) || hdrs[0];
+    const nextMetric = matchedMet || hdrs.find((h) => h !== nextSlice && isColNumeric(h)) || (hdrs.length >= 2 ? hdrs[1] : hdrs[0]);
+
+    setSliceCol(nextSlice || '');
+    setMetricCol(nextMetric || '');
+  }, []);
+
   const handleFileUpload = (file) => {
     if (!file) return;
     setError(null);
+    setDiscrepancies(null);
     setUploadedFileName(file.name);
     setUploadTimestamp(new Date().toISOString());
     const reader = new FileReader();
@@ -177,10 +203,7 @@ export default function GoldenDatasetTab({
         setHeaders(parsed.headers);
         setParsedRows(parsed.rows);
         setValidationReport(parsed.stats);
-        if (parsed.headers.length >= 2) {
-          setSliceCol(parsed.headers[0]);
-          setMetricCol(parsed.headers[1]);
-        }
+        autoMapCsvColumns(parsed.headers, parsed.rows, targetDimension, targetMetric || selectedMetric);
       } catch (err) {
         setError(err.message || 'Failed to parse file.');
         setParsedRows([]);
@@ -193,6 +216,7 @@ export default function GoldenDatasetTab({
   const handlePasteChange = (text) => {
     setRawText(text);
     setError(null);
+    setDiscrepancies(null);
     if (!text.trim()) {
       setParsedRows([]);
       setHeaders([]);
@@ -205,10 +229,7 @@ export default function GoldenDatasetTab({
       setHeaders(parsed.headers);
       setParsedRows(parsed.rows);
       setValidationReport(parsed.stats);
-      if (parsed.headers.length >= 2) {
-        setSliceCol(parsed.headers[0]);
-        setMetricCol(parsed.headers[1]);
-      }
+      autoMapCsvColumns(parsed.headers, parsed.rows, targetDimension, targetMetric || selectedMetric);
     } catch (err) {
       setError(err.message || 'Failed to parse pasted data.');
       setParsedRows([]);
@@ -220,6 +241,7 @@ export default function GoldenDatasetTab({
     if (parsedRows.length === 0) return;
     setRunning(true);
     setError(null);
+    setDiscrepancies(null);
     try {
       const effectiveMetric = targetMetric || selectedMetric;
       if (!effectiveMetric) {
@@ -232,6 +254,12 @@ export default function GoldenDatasetTab({
       }
       if (!metricCol) {
         throw new Error('Please map the CSV Metric Value column.');
+      }
+      const badMetricVal = parsedRows
+        .map((r) => r[metricCol])
+        .find((v) => v !== null && v !== undefined && String(v).trim() !== '' && (typeof v !== 'number' || isNaN(v)));
+      if (badMetricVal !== undefined) {
+        throw new Error(`Selected metric value column '${metricCol}' is not numeric (found '${badMetricVal}'). Select a numeric value column before reconciling.`);
       }
       if (!sliceCol && effectiveDim) {
         throw new Error('Please map the CSV Slicing Key column for the selected dimension.');

@@ -349,6 +349,7 @@ def reconcile_golden_dataset_end_to_end(
     target_view: Optional[str] = None,
     target_platform: Optional[str] = "SNOWFLAKE",
     metric_column: Optional[str] = None,
+    slice_column: Optional[str] = None,
     tolerance_pct: float = 0.01,
     null_policy: str = "STRICT_NULL",
     owner_id: Optional[str] = None,
@@ -368,6 +369,24 @@ def reconcile_golden_dataset_end_to_end(
             target_platform = "SNOWFLAKE"
     norm_plat = str(target_platform).upper().strip()
     mock_mode = is_mock_parity_enabled()
+
+    if not mock_mode:
+        from semabridge.ai.metric_execution.service import check_project_metric_comparable
+        is_comp_metric, comp_metric_reason = check_project_metric_comparable(project_id, metric_name)
+        if not is_comp_metric:
+            return {
+                "success": False,
+                "verdict": "NOT_COMPARABLE",
+                "passed": False,
+                "reason": comp_metric_reason,
+                "total_golden_rows": len(golden_rows),
+                "total_warehouse_rows": 0,
+                "matched_rows": 0,
+                "mismatched_rows": 0,
+                "missing_rows": 0,
+                "extra_rows": 0,
+                "can_certify": False,
+            }
 
     if not clean_view:
         try:
@@ -459,13 +478,16 @@ def reconcile_golden_dataset_end_to_end(
         }
 
     # 3. Reconcile Golden Reference Rows vs Warehouse Rows
-    # Map column names if metric_column was specified
+    # Map column names if metric_column or slice_column was specified
     src_col = metric_column or metric_name
+    target_dim_leaf = dimension_keys[0].split(".")[-1] if dimension_keys else None
     normalized_golden_rows: List[Dict[str, Any]] = []
     for gr in golden_rows:
         mapped_row = dict(gr)
         if src_col in gr and metric_name not in gr:
             mapped_row[metric_name] = gr[src_col]
+        if slice_column and target_dim_leaf and slice_column in gr and target_dim_leaf not in gr:
+            mapped_row[target_dim_leaf] = gr[slice_column]
         normalized_golden_rows.append(mapped_row)
 
     custom_tol = VerificationTolerance(
@@ -486,11 +508,39 @@ def reconcile_golden_dataset_end_to_end(
         null_policy=null_policy,
     )
 
+    if reconciled.status == "ERROR":
+        return {
+            "success": False,
+            "verdict": "NOT_COMPARABLE",
+            "passed": False,
+            "reason": reconciled.certification_badge or reconciled.message or "Uploaded dataset could not be reconciled.",
+            "metric_name": metric_name,
+            "dimension_keys": dimension_keys,
+            "target_platform": norm_plat,
+            "target_view": clean_view,
+            "sql_query_executed": executed_sql,
+            "total_golden_rows": len(normalized_golden_rows),
+            "total_warehouse_rows": len(wh_rows),
+            "matched_rows": 0,
+            "mismatched_rows": 0,
+            "missing_rows": len(normalized_golden_rows),
+            "extra_rows": len(wh_rows),
+            "can_certify": False,
+            "comparison_rows": [],
+        }
+
+    # Partition the uploaded golden rows cleanly:
+    # matched_rows + mismatched_golden_rows + missing_rows == total_golden_rows
+    missing_rows = reconciled.extra_in_source_rows
+    extra_rows = reconciled.extra_in_target_rows
+    value_mismatched_rows = max(0, reconciled.mismatched_rows - missing_rows - extra_rows) + reconciled.not_comparable_rows
+    matched_rows = reconciled.matched_rows
+
     # Compute aggregate values and overall delta
     has_golden = False
     golden_sum = 0.0
     for r in normalized_golden_rows:
-        v = r.get(metric_name) or r.get(src_col)
+        v = r.get(metric_name) if metric_name in r else r.get(src_col)
         if isinstance(v, (int, float)):
             golden_sum += float(v)
             has_golden = True
@@ -510,8 +560,26 @@ def reconcile_golden_dataset_end_to_end(
         agg_delta = None
         agg_delta_pct = None
 
-    verdict = "PASS" if reconciled.status == "CERTIFIED" and reconciled.mismatched_rows == 0 else "FAIL"
-    can_certify = bool(verdict == "PASS" and not mock_mode)
+    no_key_overlap = (matched_rows == 0 and value_mismatched_rows == 0 and missing_rows > 0 and len(wh_rows) > 0)
+    if no_key_overlap:
+        verdict = "NOT_COMPARABLE"
+        reason_msg = (
+            f"Two datasets share no keys: 0 of {len(normalized_golden_rows)} uploaded rows matched any key in the target warehouse "
+            f"({len(wh_rows)} rows). Check that 'Map Slicing Key Column' ({slice_column or target_dim_leaf or 'key'}) matches '{', '.join(dimension_keys)}'."
+        )
+    elif reconciled.status == "CERTIFIED" and value_mismatched_rows == 0 and missing_rows == 0 and extra_rows == 0:
+        verdict = "PASS"
+        reason_msg = "Golden dataset parity confirmed within tolerance."
+    else:
+        verdict = "FAIL"
+        reason_msg = (
+            reconciled.message
+            or reconciled.certification_badge
+            or f"{value_mismatched_rows} mismatched, {missing_rows} missing from target, {extra_rows} extra in target."
+        )
+
+    # Offline uploads are NEVER certifiable
+    can_certify = False
 
     duration_ms = (time.perf_counter() - t0) * 1000
 
@@ -547,7 +615,7 @@ def reconcile_golden_dataset_end_to_end(
                 target_execution_status="SUCCESS" if not wh_err else "ERROR",
                 source_execution_duration_ms=0.0,
                 target_execution_duration_ms=duration_ms,
-                reason=reconciled.message if verdict != "PASS" else "Golden dataset parity confirmed within tolerance.",
+                reason=reason_msg,
                 execution_ms=duration_ms,
                 mock_mode=mock_mode,
                 completed_at=datetime.now(timezone.utc),
@@ -562,6 +630,7 @@ def reconcile_golden_dataset_end_to_end(
         "run_id": run_id,
         "verdict": verdict,
         "passed": verdict == "PASS",
+        "reason": reason_msg,
         "metric_name": metric_name,
         "dimension_keys": dimension_keys,
         "target_platform": norm_plat,
@@ -569,10 +638,10 @@ def reconcile_golden_dataset_end_to_end(
         "sql_query_executed": executed_sql,
         "total_golden_rows": len(normalized_golden_rows),
         "total_warehouse_rows": len(wh_rows),
-        "matched_rows": reconciled.matched_rows,
-        "mismatched_rows": reconciled.mismatched_rows,
-        "missing_rows": max(0, len(normalized_golden_rows) - len(wh_rows)),
-        "extra_rows": max(0, len(wh_rows) - len(normalized_golden_rows)),
+        "matched_rows": matched_rows,
+        "mismatched_rows": value_mismatched_rows,
+        "missing_rows": missing_rows,
+        "extra_rows": extra_rows,
         "max_absolute_delta": _round_opt(reconciled.max_absolute_delta, 4),
         "max_percentage_delta": _round_opt(reconciled.max_percentage_delta, 4),
         "aggregate_golden_value": _round_opt(golden_sum, 4),

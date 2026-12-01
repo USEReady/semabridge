@@ -10,6 +10,7 @@ export default function EvidenceActionBar({
   projectId,
   selectedMetric,
   currentResult,
+  activeTab = 'metric_parity',
   targetView,
   readiness,
   onOpenHistory,
@@ -23,28 +24,36 @@ export default function EvidenceActionBar({
   const [downloadingXlsx, setDownloadingXlsx] = useState(false);
   const [error, setError] = useState(null);
 
-  // Certification Gate: Only genuine passing LIVE runs executed on BOTH sides are eligible for production certification
+  // Certification Gate: Only genuine passing LIVE runs executed on BOTH sides on Metric Parity are eligible
+  const isGoldenUploadTab = activeTab === 'golden_dataset';
+  const isNonParityTab = activeTab !== 'metric_parity';
   const isMock = Boolean(currentResult?.mock_mode || currentResult?.execution_mode === 'MOCK');
   const isUpload = Boolean(
-    currentResult?.execution_mode === 'UPLOAD'
+    isGoldenUploadTab
+    || currentResult?.is_upload
+    || currentResult?.execution_mode === 'UPLOAD'
     || currentResult?.source_mode === 'OFFLINE_UPLOAD'
     || currentResult?.source_mode === 'UPLOAD'
     || currentResult?.upload_mode
   );
   const bothExecuted = currentResult?.source?.executed !== false && currentResult?.target?.executed !== false;
   const isLivePass = currentResult?.verdict === 'PASS' && !isMock && !isUpload && bothExecuted;
-  const canCertify = Boolean(selectedMetric && isLivePass);
-  const certifyTooltip = !selectedMetric
-    ? 'Please select a metric first to certify'
-    : isMock
-      ? 'Certification Gate: Mock fixture runs cannot be certified or registered to production.'
-      : isUpload
-        ? 'Certification Gate: Uploaded/offline datasets cannot be certified as live cross-platform parity.'
-        : !bothExecuted
-          ? 'Certification Gate: Both Source and Target must execute live to certify.'
-          : currentResult?.verdict !== 'PASS'
-            ? 'Certification Gate: A passing live execution is required before production certification.'
-            : 'Certify mathematical parity and register verified SQL for Databricks Genie and BI Truth benchmarks';
+  const canCertify = Boolean(!isNonParityTab && selectedMetric && isLivePass);
+  const certifyTooltip = isGoldenUploadTab
+    ? 'Certification Gate: Uploaded/offline datasets on Golden Dataset cannot be certified.'
+    : isNonParityTab
+      ? 'Certification Gate: Switch to Metric Parity with a passing live comparison to certify.'
+      : !selectedMetric
+        ? 'Please select a metric first to certify'
+        : isMock
+          ? 'Certification Gate: Mock fixture runs cannot be certified or registered to production.'
+          : isUpload
+            ? 'Certification Gate: Uploaded/offline datasets cannot be certified as live cross-platform parity.'
+            : !bothExecuted
+              ? 'Certification Gate: Both Source and Target must execute live to certify.'
+              : currentResult?.verdict !== 'PASS'
+                ? 'Certification Gate: A passing live execution is required before production certification.'
+                : 'Certify mathematical parity and register verified SQL for Databricks Genie and BI Truth benchmarks';
 
   // Sync SML
   const handleSyncSml = async () => {
