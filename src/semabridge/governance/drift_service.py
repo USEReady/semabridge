@@ -799,6 +799,18 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
         return None
 
 
+def _fabric_live_drift_enabled(project_id: Optional[str]) -> bool:
+    from semabridge.sources.fabric.live_definition import fabric_live_drift_enabled
+
+    return fabric_live_drift_enabled(project_id)
+
+
+def _live_view_name(view: Optional[str]) -> str:
+    from semabridge.sources.fabric.live_definition import _view_name
+
+    return _view_name(view)
+
+
 def drift_event_key(ev: Dict[str, Any]) -> tuple:
     """Canonical 6-part dedup key: (project, full_view, kind, table, name, category)."""
     pid = str(ev.get("project_id") or "").lower().removeprefix("proj-").strip()
@@ -809,6 +821,8 @@ def drift_event_key(ev: Dict[str, Any]) -> tuple:
     name = str(ev.get("metric_name") or ev.get("name") or "").lower().strip()
     cat_raw = ev.get("category") or ev.get("drift_type")
     category = (cat_raw.value if hasattr(cat_raw, "value") else str(cat_raw or "")).strip()
+    if ev.get("source") == "fabric_live":
+        return DriftEventKey((pid, full_view, kind, table, name, str(ev.get("drift_type") or category)))
     cat_norm = {
         "UNMANAGED_IN_SNOWFLAKE": "ADDITION",
         "MISSING_IN_SNOWFLAKE": "DELETION",
@@ -927,7 +941,33 @@ def _run_drift_check_impl(
     meta = _project_meta(project_id) if project_id else {}
     platform = resolve_project_platform(meta)
     wh_cfg = resolve_project_warehouse_config(project_id) if project_id else {}
+    live_mode = bool(project_id and _fabric_live_drift_enabled(project_id))
     if wh_cfg is None:
+        if live_mode:
+            from semabridge.ontology.store import ontology_store
+            from semabridge.sources.fabric.live_definition import live_fabric_drift
+
+            live_domains = [
+                d for d in ontology_store.domains_for(project_id)
+                if not domain or d.domain.lower() == domain.lower() or (d.id or "").lower() == domain.lower()
+            ]
+            live = live_fabric_drift(project_id, live_domains, None)
+            checked = sum(len(getattr(d, "metrics", []) or []) for d in live_domains)
+            return {
+                "status": "DRIFT_DETECTED" if live.events else "IN_SYNC",
+                "checked_metrics": checked,
+                "not_checked": [],
+                "skipped_placeholders": [],
+                "snowflake_connected": False,
+                "drift_detected": len(live.events),
+                "events": live.events,
+                "checked_at": now,
+                "views_checked": [target_view_name] if target_view_name else [],
+                "view": target_view_name,
+                "semantic_view": target_view_name,
+                "mode": "fabric_live",
+                "warnings": live.warnings,
+            }
         return {
             "status": "NOT_CHECKED",
             "reason_code": "WAREHOUSE_UNREACHABLE",
@@ -1208,6 +1248,7 @@ def _run_drift_check_impl(
     definition_sources: Dict[str, str] = {}
     run_baseline_source = "deploy"
     run_baseline_at = None
+    sf_rows_by_view: Dict[str, List[Dict[str, Any]]] = {}
 
     for sv, base in valid_views_with_baselines:
         conn_ident = derive_connection_identity(wh_cfg or wh_dict)
@@ -1246,6 +1287,15 @@ def _run_drift_check_impl(
 
         logger.info("Drift check for %s (%s): definition loaded from %s", sv, platform, def_source)
         definition_sources[sv] = def_source
+        if isinstance(raw_live, str) and raw_live.lstrip().startswith("["):
+            try:
+                parsed_rows = json.loads(raw_live)
+                if isinstance(parsed_rows, list):
+                    sf_rows_by_view[_live_view_name(sv)] = [
+                        {str(k).lower(): v for k, v in r.items()} for r in parsed_rows if isinstance(r, dict)
+                    ]
+            except Exception:
+                pass
 
         live_def = adapter.parse_definition(raw_live, view_name=sv, source="live")
         views_source_paths[sv] = getattr(live_def, "source_path", "unknown")
@@ -1735,13 +1785,22 @@ def _run_drift_check_impl(
     if missing_dialect_count > 0:
         logger.warning("Check run completed with %d expression(s) normalized without a dialect", missing_dialect_count)
 
+    live_warnings: List[str] = []
+    if live_mode:
+        from semabridge.sources.fabric.live_definition import live_fabric_drift
+
+        live = live_fabric_drift(project_id, target_domains, sf_rows_by_view if sf_rows_by_view else None)
+        live_warnings = live.warnings
+        result_events = live.events
+        checked_metrics_count = sum(len(getattr(d, "metrics", []) or []) for d in target_domains)
+
     return {
-        "status": status_val,
+        "status": "DRIFT_DETECTED" if (live_mode and result_events) else status_val,
         "checked_metrics": checked_metrics_count,
         "not_checked": not_checked_list,
         "skipped_placeholders": skipped_placeholders,
         "snowflake_connected": True,
-        "drift_detected": len(all_findings),
+        "drift_detected": len(result_events) if live_mode else len(all_findings),
         "missing_dialect_count": missing_dialect_count,
         "events": result_events,
         "new_events": new_events_count,
@@ -1755,12 +1814,13 @@ def _run_drift_check_impl(
         "view": target_view_name,
         "semantic_view": target_view_name,
         "platform": platform,
-        "mode": mode,
+        "mode": "fabric_live" if live_mode else mode,
         "checked_at": now,
         "baseline_source": run_baseline_source,
         "baseline_at": run_baseline_at,
         "definition_source": primary_def_source,
         "definition_sources": definition_sources,
+        **({"warnings": live_warnings} if live_mode else {}),
     }
 
 
