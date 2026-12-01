@@ -83,15 +83,16 @@ def test_databricks_time_window_sql_generation():
 
 
 def test_time_window_dax_generation():
-    """Verify source DAX query is built dynamically with SUMMARIZECOLUMNS."""
+    """Verify source DAX query is built dynamically with granularity grouping."""
     dax = build_time_window_dax(
         metric_name="TOTAL_SALES",
         date_dim="Date.CalendarYearMonth",
         granularity="MONTHLY",
     )
-    assert "SUMMARIZECOLUMNS" in dax
+    assert "SUMMARIZE" in dax
     assert "'Date'[CalendarYearMonth]" in dax
-    assert '"TOTAL_SALES", [TOTAL_SALES]' in dax
+    assert 'FORMAT(' in dax
+    assert '"Value", [TOTAL_SALES]' in dax
 
 
 # ---------------------------------------------------------------------------

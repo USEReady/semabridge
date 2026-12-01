@@ -572,6 +572,8 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 is_match = comp.passed
                 abs_delta = comp.absolute_difference
                 pct_delta = comp.variance_pct
+                if pct_delta is None and abs_delta == 0.0 and d_val is not None and s_val is not None:
+                    pct_delta = 0.0
                 row_verdict = comp.verdict.value
                 row_reason = comp.reason
                 if comp.verdict == Verdict.PASS:
@@ -620,8 +622,13 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
             status: Literal["CERTIFIED", "FAILED", "WARNING", "ERROR"] = "CERTIFIED"
             badge = f"🛡️ Certified 100% Match ({matched_count}/{total_rows} rows)"
         elif mismatched_count == 0 and not_comparable_count > 0:
-            status = "WARNING"
-            badge = f"⚠️ {not_comparable_count} slice(s) not comparable ({matched_count}/{total_rows} passed)"
+            nc_pct = (not_comparable_count / total_rows * 100.0) if total_rows > 0 else 0.0
+            if tol.max_mismatch_percentage > 0.0 and nc_pct <= tol.max_mismatch_percentage:
+                status = "WARNING"
+                badge = f"⚠️ {not_comparable_count} slice(s) not comparable ({matched_count}/{total_rows} passed)"
+            else:
+                status = "FAILED"
+                badge = f"❌ {not_comparable_count} slice(s) not comparable ({matched_count}/{total_rows} passed)"
         elif mismatch_pct <= tol.max_mismatch_percentage:
             status = "WARNING"
             badge = f"⚠️ Warning ({mismatch_pct:.2f}% mismatch within threshold)"
