@@ -17,6 +17,7 @@ class SnowflakeParityEngine(ParityEngineAdapter):
     """Compiles via SnowflakeMetricSQLBuilder and executes via SnowflakeTruthExecutor."""
 
     platform = "snowflake"
+    requires_view = True
 
     def __init__(self) -> None:
         self._builder = SnowflakeMetricSQLBuilder()

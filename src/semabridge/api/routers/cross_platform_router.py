@@ -35,10 +35,12 @@ class CrossPlatformCompileRequest(BaseModel):
 class CrossPlatformParityRequest(BaseModel):
     project_id: Optional[str] = None
     metric_name: Optional[str] = None
-    engines: Optional[List[str]] = Field(default_factory=lambda: ["snowflake", "databricks"])
+    engines: Optional[List[str]] = None
     view: Optional[str] = None
     tolerance_pct: Optional[float] = None
     mode: str = "live"
+    custom_queries: Optional[Dict[str, str]] = None
+    account_ids: Optional[Dict[str, str]] = None
     sql_snowflake: Optional[str] = None
     sql_databricks: Optional[str] = None
     snowflake_account_id: Optional[str] = None
@@ -107,6 +109,8 @@ def parity_check(req: CrossPlatformParityRequest, request: Request) -> Dict[str,
         view=req.view,
         tolerance_pct=req.tolerance_pct,
         mode=req.mode,
+        custom_queries=req.custom_queries,
+        account_ids=req.account_ids,
         sql_snowflake=req.sql_snowflake,
         sql_databricks=req.sql_databricks,
         owner_id=str(uid) if uid else None,

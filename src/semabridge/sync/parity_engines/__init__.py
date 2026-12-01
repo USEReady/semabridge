@@ -1,13 +1,20 @@
 """Parity engine registry and factory."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter, ParityResult
 from semabridge.sync.parity_engines.databricks import DatabricksParityEngine
 from semabridge.sync.parity_engines.fabric import FabricParityEngine
 from semabridge.sync.parity_engines.mock import MockParityEngine
 from semabridge.sync.parity_engines.snowflake import SnowflakeParityEngine
+
+REGISTERED_ENGINES: Tuple[str, ...] = ("snowflake", "databricks", "fabric")
+
+
+def list_registered_engines() -> List[str]:
+    """Return the ordered list of registered parity engine identifiers."""
+    return list(REGISTERED_ENGINES)
 
 
 def get_engine_adapter(platform: str, mode: str = "live") -> Optional[ParityEngineAdapter]:
@@ -39,5 +46,7 @@ __all__ = [
     "DatabricksParityEngine",
     "FabricParityEngine",
     "MockParityEngine",
+    "REGISTERED_ENGINES",
     "get_engine_adapter",
+    "list_registered_engines",
 ]

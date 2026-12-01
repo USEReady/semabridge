@@ -17,6 +17,7 @@ class DatabricksParityEngine(ParityEngineAdapter):
     """Compiles via DatabricksMetricSQLBuilder and executes via DatabricksTruthExecutor."""
 
     platform = "databricks"
+    requires_view = True
 
     def __init__(self) -> None:
         self._builder = DatabricksMetricSQLBuilder()

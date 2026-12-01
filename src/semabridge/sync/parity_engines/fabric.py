@@ -17,6 +17,7 @@ class FabricParityEngine(ParityEngineAdapter):
     """Parity engine for Microsoft Fabric semantic models."""
 
     platform = "fabric"
+    requires_view = False
 
     def _resolve_names(
         self,

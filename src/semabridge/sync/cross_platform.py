@@ -123,6 +123,8 @@ def check_cross_platform_parity(
     filters: Optional[Dict[str, Any]] = None,
     owner_id: Optional[str] = None,
     config: Optional[Dict[str, Any]] = None,
+    custom_queries: Optional[Dict[str, str]] = None,
+    account_ids: Optional[Dict[str, str]] = None,
     sql_snowflake: Optional[str] = None,
     sql_databricks: Optional[str] = None,
     snowflake_account_id: Optional[str] = None,
@@ -135,7 +137,7 @@ def check_cross_platform_parity(
         Verdict,
         compare_metric_execution,
     )
-    from semabridge.sync.parity_engines import EngineResult, get_engine_adapter
+    from semabridge.sync.parity_engines import EngineResult, get_engine_adapter, list_registered_engines
 
     # 1. Resolve tolerance
     eff_tol = tolerance_pct
@@ -147,12 +149,28 @@ def check_cross_platform_parity(
     if eff_tol is None:
         eff_tol = DEFAULT_TOLERANCE_PCT
 
-    target_engines = [e.lower().strip() for e in (engines or ["snowflake", "databricks", "fabric"])]
+    target_engines = [e.lower().strip() for e in (engines or list_registered_engines())]
 
-    sf_sql = (sql_snowflake or "").strip().rstrip(";")
-    db_sql = (sql_databricks or "").strip().rstrip(";")
+    merged_queries: Dict[str, str] = {}
+    for k, v in (custom_queries or {}).items():
+        cleaned = str(v or "").strip().rstrip(";")
+        if cleaned:
+            merged_queries[str(k).lower().strip()] = cleaned
+    for eng_key, legacy_val in (("snowflake", sql_snowflake), ("databricks", sql_databricks)):
+        cleaned = str(legacy_val or "").strip().rstrip(";")
+        if cleaned and eng_key not in merged_queries:
+            merged_queries[eng_key] = cleaned
 
-    if not metric_name and not sf_sql and not db_sql:
+    merged_accounts: Dict[str, str] = {
+        str(k).lower().strip(): str(v).strip()
+        for k, v in (account_ids or {}).items()
+        if str(v or "").strip()
+    }
+    for eng_key, legacy_acc in (("snowflake", snowflake_account_id), ("databricks", databricks_account_id)):
+        if str(legacy_acc or "").strip() and eng_key not in merged_accounts:
+            merged_accounts[eng_key] = str(legacy_acc).strip()
+
+    if not metric_name and not merged_queries:
         err_msg = "No metric or SQL statement provided. Please select a metric or enter a query."
         return {
             "parity_passed": False,
@@ -192,11 +210,9 @@ def check_cross_platform_parity(
             )
             continue
 
-        custom_q = None
-        if eng == "snowflake" and sf_sql:
-            custom_q = sf_sql
-        elif eng == "databricks" and db_sql:
-            custom_q = db_sql
+        eng_config = dict(config or {})
+        if eng in merged_accounts and "account_id" not in eng_config:
+            eng_config["account_id"] = merged_accounts[eng]
 
         eng_res = adapter.run(
             project_id=project_id or "",
@@ -204,8 +220,8 @@ def check_cross_platform_parity(
             metric=metric_name or "metric",
             filters=filters,
             owner_id=owner_id,
-            config=config,
-            custom_query=custom_q,
+            config=eng_config or None,
+            custom_query=merged_queries.get(eng),
         )
         results.append(eng_res)
 
@@ -370,9 +386,9 @@ def compile_cross_platform_queries(
     owner_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compile real per-engine queries using the parity engine adapters."""
-    from semabridge.sync.parity_engines import get_engine_adapter
+    from semabridge.sync.parity_engines import get_engine_adapter, list_registered_engines
 
-    target_engines = [e.lower() for e in (engines or ["snowflake", "databricks", "fabric"])]
+    target_engines = [e.lower().strip() for e in (engines or list_registered_engines())]
     resolved_view = str(view or "").strip() or _resolve_default_view(project_id)
     compiled: Dict[str, Dict[str, Any]] = {}
 
@@ -382,7 +398,7 @@ def compile_cross_platform_queries(
             compiled[eng] = {"query": "", "configured": False, "reason": f"Unsupported parity engine: {eng}"}
             continue
         is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id)
-        if eng in ("snowflake", "databricks") and not resolved_view:
+        if getattr(adapter, "requires_view", False) and not resolved_view:
             compiled[eng] = {
                 "query": "",
                 "configured": False,

@@ -381,10 +381,8 @@ function CrossPlatformView({ projectId }) {
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [accounts, setAccounts] = useState([]);
-  const [sfAccountId, setSfAccountId] = useState('');
-  const [dbAccountId, setDbAccountId] = useState('');
-  const [sfSql, setSfSql] = useState('');
-  const [dbSql, setDbSql] = useState('');
+  const [accountIdsByEngine, setAccountIdsByEngine] = useState({});
+  const [customQueriesByEngine, setCustomQueriesByEngine] = useState({});
   const [compiledQueries, setCompiledQueries] = useState(null);
   const [compiling, setCompiling] = useState(false);
   const [parity, setParity] = useState(null);
@@ -406,10 +404,12 @@ function CrossPlatformView({ projectId }) {
       .then((list) => {
         const rows = Array.isArray(list) ? list : (list?.accounts || []);
         setAccounts(rows);
-        const sf = rows.find((a) => String(a.connector_type || '').toUpperCase() === 'SNOWFLAKE');
-        const db = rows.find((a) => String(a.connector_type || '').toUpperCase() === 'DATABRICKS');
-        if (sf) setSfAccountId(sf.id);
-        if (db) setDbAccountId(db.id);
+        const defaults = {};
+        rows.forEach((a) => {
+          const eng = String(a.connector_type || '').toLowerCase();
+          if (eng && !defaults[eng]) defaults[eng] = a.id;
+        });
+        setAccountIdsByEngine(defaults);
       })
       .catch(() => { });
   }, []);
@@ -433,8 +433,7 @@ function CrossPlatformView({ projectId }) {
   const handleMetricSelect = useCallback(async (metricName) => {
     runSeqRef.current += 1;
     setSelectedMetric(metricName);
-    setSfSql('');
-    setDbSql('');
+    setCustomQueriesByEngine({});
     setShowOverrides(false);
     setCompiledQueries(null);
     setParity(null);
@@ -472,8 +471,7 @@ function CrossPlatformView({ projectId }) {
     // Stage 5: Clear all project-scoped state on project switch
     setMetrics([]);
     setSelectedMetric('');
-    setSfSql('');
-    setDbSql('');
+    setCustomQueriesByEngine({});
     setShowOverrides(false);
     setCompiledQueries(null);
     setPreview(null);
@@ -537,12 +535,20 @@ function CrossPlatformView({ projectId }) {
       return;
     }
 
-    const querySf = sfSql.trim();
-    const queryDb = dbSql.trim();
-    if (!selectedMetric && !querySf && !queryDb) {
-      setValidationError('Please select a metric or enter a custom SQL query before running parity.');
+    const activeCustomQueries = Object.fromEntries(
+      Object.entries(customQueriesByEngine)
+        .map(([k, v]) => [k, String(v || '').trim()])
+        .filter(([, v]) => Boolean(v))
+    );
+    const hasCustomQuery = Object.keys(activeCustomQueries).length > 0;
+    if (!selectedMetric && !hasCustomQuery) {
+      setValidationError('Please select a metric or enter a custom query before running parity.');
       return;
     }
+
+    const activeAccountIds = Object.fromEntries(
+      Object.entries(accountIdsByEngine).filter(([, v]) => Boolean(v))
+    );
 
     const reqProject = projectId;
     const seq = ++runSeqRef.current;
@@ -555,13 +561,11 @@ function CrossPlatformView({ projectId }) {
         body: JSON.stringify({
           project_id: reqProject || undefined,
           metric_name: selectedMetric || undefined,
-          engines: ['snowflake', 'databricks', 'fabric'],
+          engines: parityEngines,
           mode: parityMode,
           tolerance_pct: parsedTol,
-          sql_snowflake: querySf || undefined,
-          sql_databricks: queryDb || undefined,
-          snowflake_account_id: sfAccountId || undefined,
-          databricks_account_id: dbAccountId || undefined,
+          custom_queries: hasCustomQuery ? activeCustomQueries : undefined,
+          account_ids: Object.keys(activeAccountIds).length > 0 ? activeAccountIds : undefined,
         }),
       });
       if (activeProjectRef.current !== reqProject || runSeqRef.current !== seq) return;
@@ -589,25 +593,23 @@ function CrossPlatformView({ projectId }) {
     }
   };
 
-  const sfAccounts = accounts.filter((a) => String(a.connector_type || '').toUpperCase() === 'SNOWFLAKE');
-  const dbAccounts = accounts.filter((a) => String(a.connector_type || '').toUpperCase() === 'DATABRICKS');
+  const parityEngines = compiledQueries && Object.keys(compiledQueries).length > 0
+    ? Object.keys(compiledQueries)
+    : ['snowflake', 'databricks', 'fabric'];
+
+  const accountsForEngine = (eng) =>
+    accounts.filter((a) => String(a.connector_type || '').toLowerCase() === String(eng || '').toLowerCase());
 
   const engineTargetLabel = (platform) => {
     const p = String(platform || '').toLowerCase();
-    if (p === 'snowflake') {
-      const acc = sfAccounts.find((a) => a.id === sfAccountId);
-      return acc ? (acc.tag || acc.identity_email || acc.id) : 'Project Snowflake target';
-    }
-    if (p === 'databricks') {
-      const acc = dbAccounts.find((a) => a.id === dbAccountId);
-      return acc ? (acc.tag || acc.identity_email || acc.id) : 'Project Databricks target';
-    }
-    if (p === 'fabric') {
-      return 'Project Fabric workspace';
-    }
-    return platform;
+    const selectedId = accountIdsByEngine[p];
+    const acc = accountsForEngine(p).find((a) => a.id === selectedId);
+    if (acc) return acc.tag || acc.identity_email || acc.id;
+    const label = p ? `${p.charAt(0).toUpperCase()}${p.slice(1)}` : 'Engine';
+    return p === 'fabric' ? 'Project Fabric workspace' : `Project ${label} target`;
   };
 
+  const hasAnyCustomQuery = Object.values(customQueriesByEngine).some((v) => Boolean(String(v || '').trim()));
   const allEnginesUnconfigured = Boolean(
     compiledQueries &&
     Object.keys(compiledQueries).length > 0 &&
@@ -617,9 +619,9 @@ function CrossPlatformView({ projectId }) {
     ? 'Parity run in flight…'
     : !projectId
       ? 'Select a project to run parity'
-      : (!selectedMetric && !sfSql.trim() && !dbSql.trim())
+      : (!selectedMetric && !hasAnyCustomQuery)
         ? 'Select a metric or enter a custom query override'
-        : (parityMode !== 'mock' && allEnginesUnconfigured && !sfSql.trim() && !dbSql.trim())
+        : (parityMode !== 'mock' && allEnginesUnconfigured && !hasAnyCustomQuery)
           ? 'No parity engine configured for this project'
           : '';
 
@@ -674,20 +676,23 @@ function CrossPlatformView({ projectId }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={CARD}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Snowflake Account
-            <select style={INPUT} value={sfAccountId} onChange={(e) => setSfAccountId(e.target.value)}>
-              <option value="">{sfAccounts.length ? 'Select Snowflake…' : 'No Snowflake connected'}</option>
-              {sfAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
-            </select>
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Databricks Account
-            <select style={INPUT} value={dbAccountId} onChange={(e) => setDbAccountId(e.target.value)}>
-              <option value="">{dbAccounts.length ? 'Select Databricks…' : 'No Databricks connected'}</option>
-              {dbAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
-            </select>
-          </label>
+          {['snowflake', 'databricks'].map((eng) => {
+            const engAccounts = accountsForEngine(eng);
+            const title = `${eng.charAt(0).toUpperCase()}${eng.slice(1)} Account`;
+            return (
+              <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                {title}
+                <select
+                  style={INPUT}
+                  value={accountIdsByEngine[eng] || ''}
+                  onChange={(e) => setAccountIdsByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
+                >
+                  <option value="">{engAccounts.length ? `Select ${eng}…` : `No ${eng} connected`}</option>
+                  {engAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
+                </select>
+              </label>
+            );
+          })}
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
             Metric to Verify
             <select
@@ -766,7 +771,7 @@ function CrossPlatformView({ projectId }) {
             style={BTN}
             onClick={() => setShowOverrides((v) => !v)}
           >
-            <Code size={13} /> {showOverrides || sfSql.trim() || dbSql.trim() ? 'Hide Query Overrides' : 'Custom Query Override (Optional)'}
+            <Code size={13} /> {showOverrides || hasAnyCustomQuery ? 'Hide Query Overrides' : 'Custom Query Override (Optional)'}
           </button>
           {runDisabledReason && (
             <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
@@ -778,9 +783,9 @@ function CrossPlatformView({ projectId }) {
         {/* Compiled queries from backend compilers (read-only by default) */}
         {(compiling || compiledQueries) && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
-            {['snowflake', 'databricks', 'fabric'].map((eng) => {
+            {parityEngines.map((eng) => {
               const info = compiledQueries?.[eng];
-              const isOverridden = (eng === 'snowflake' && sfSql.trim()) || (eng === 'databricks' && dbSql.trim());
+              const isOverridden = Boolean(String(customQueriesByEngine[eng] || '').trim());
               return (
                 <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: '1px solid var(--border-main)', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
@@ -805,40 +810,35 @@ function CrossPlatformView({ projectId }) {
           </div>
         )}
 
-        {(showOverrides || sfSql.trim() || dbSql.trim()) && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Snowflake Custom Query Override {sfSql.trim() ? '(active)' : '(optional)'}</span>
-                {sfSql.trim() && (
-                  <button type="button" onClick={() => setSfSql('')} style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 11, padding: 0 }}>
-                    Reset to compiled
-                  </button>
-                )}
-              </span>
-              <textarea
-                style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
-                value={sfSql}
-                onChange={(e) => setSfSql(e.target.value)}
-                placeholder="Leave blank to run compiled SEMANTIC_VIEW query"
-              />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Databricks Custom Query Override {dbSql.trim() ? '(active)' : '(optional)'}</span>
-                {dbSql.trim() && (
-                  <button type="button" onClick={() => setDbSql('')} style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 11, padding: 0 }}>
-                    Reset to compiled
-                  </button>
-                )}
-              </span>
-              <textarea
-                style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
-                value={dbSql}
-                onChange={(e) => setDbSql(e.target.value)}
-                placeholder="Leave blank to run compiled MEASURE query"
-              />
-            </label>
+        {(showOverrides || hasAnyCustomQuery) && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+            {parityEngines.map((eng) => {
+              const val = customQueriesByEngine[eng] || '';
+              const hasVal = Boolean(val.trim());
+              const label = `${eng.charAt(0).toUpperCase()}${eng.slice(1)}`;
+              return (
+                <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>{label} Custom Query Override {hasVal ? '(active)' : '(optional)'}</span>
+                    {hasVal && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomQueriesByEngine((prev) => ({ ...prev, [eng]: '' }))}
+                        style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 11, padding: 0 }}
+                      >
+                        Reset to compiled
+                      </button>
+                    )}
+                  </span>
+                  <textarea
+                    style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
+                    value={val}
+                    onChange={(e) => setCustomQueriesByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
+                    placeholder={`Leave blank to run compiled ${label} query`}
+                  />
+                </label>
+              );
+            })}
           </div>
         )}
 
