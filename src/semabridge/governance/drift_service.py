@@ -1097,11 +1097,19 @@ def _run_drift_check_impl(
             target_domains = matching
 
     if project_id and not target_domains and not target_view_name:
+        # Never widen to other projects' domains: no events, and say why.
+        warning = (
+            f"Drift check: project '{project_id}' has no matching ontology domain"
+            + (f" '{domain}'" if domain else "")
+            + "; nothing was checked. Sync the project or attach a domain first."
+        )
+        logger.warning(warning)
         return {
             "status": "NOT_CHECKED",
             "reason_code": "NO_DEPLOYED_VIEW",
             "not_checked_reason": "NO_ONTOLOGY",
-            "reason": "Project has no deployed view. Please deploy the project first.",
+            "reason": warning,
+            "warnings": [warning],
             "platform": platform,
             "checked_metrics": 0,
             "not_checked": [],

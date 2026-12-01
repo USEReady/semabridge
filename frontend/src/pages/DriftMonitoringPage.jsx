@@ -710,14 +710,27 @@ export default function DriftMonitoringPage() {
     }
   };
 
-  // Refresh drift logs
+  // Refresh drift logs: runs the real drift check for the selected project
   const handleRefreshLogs = async () => {
+    if (!selectedProjectId) {
+      setCheckMsg('Select a project to refresh its drift logs.');
+      return;
+    }
     setRefreshing(true);
     try {
+      const res = await authFetch(
+        `/api/drift/events/refresh?project_id=${encodeURIComponent(selectedProjectId)}`,
+        { method: 'POST' },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCheckMsg(`Refresh failed: ${data.detail || res.status}`);
+        return;
+      }
       await refreshEvents();
-      setCheckMsg('Drift events refreshed.');
+      setCheckMsg('Drift logs refreshed for project.');
     } catch (err) {
-      setCheckMsg(`Refresh failed: ${err}`);
+      setCheckMsg(`Failed to refresh drift logs: ${err}`);
     } finally {
       setRefreshing(false);
     }
