@@ -147,12 +147,13 @@ def check_cross_platform_parity(
     if eff_tol is None:
         eff_tol = DEFAULT_TOLERANCE_PCT
 
-    target_engines = [e.lower().strip() for e in (engines or ["snowflake", "databricks"])]
+    target_engines = [e.lower().strip() for e in (engines or ["snowflake", "databricks", "fabric"])]
 
     sf_sql = (sql_snowflake or "").strip().rstrip(";")
     db_sql = (sql_databricks or "").strip().rstrip(";")
 
     if not metric_name and not sf_sql and not db_sql:
+        err_msg = "No metric or SQL statement provided. Please select a metric or enter a query."
         return {
             "parity_passed": False,
             "verdict": Verdict.NOT_COMPARABLE.value,
@@ -161,21 +162,18 @@ def check_cross_platform_parity(
             "metric_name": "",
             "tolerance_pct": eff_tol,
             "compared_count": 0,
-            "error": "No metric or SQL statement provided. Please select a metric or enter a query.",
+            "requested_count": len(target_engines),
+            "error": err_msg,
             "results": [],
-            "snowflake": {
-                "success": False,
-                "target": "SNOWFLAKE",
-                "error": "No query or metric provided",
-                "rows": [],
-                "row_count": 0,
-            },
-            "databricks": {
-                "success": False,
-                "target": "DATABRICKS",
-                "error": "No query or metric provided",
-                "rows": [],
-                "row_count": 0,
+            **{
+                eng: {
+                    "success": False,
+                    "target": eng.upper(),
+                    "error": err_msg,
+                    "rows": [],
+                    "row_count": 0,
+                }
+                for eng in target_engines
             },
         }
 
@@ -286,9 +284,7 @@ def check_cross_platform_parity(
         "partial": partial,
         "results": [r.to_dict() for r in results],
         "diverging_pairs": diverging,
-        "snowflake": _to_legacy_dict("snowflake"),
-        "databricks": _to_legacy_dict("databricks"),
-        "fabric": _to_legacy_dict("fabric"),
+        **{eng: _to_legacy_dict(eng) for eng in target_engines},
     }
 
     errors = [r.error for r in results if r.error]
@@ -393,7 +389,10 @@ def compile_cross_platform_queries(
                 "reason": f"No deployed {eng} semantic view configured for project '{project_id or ''}'.",
             }
             continue
-        query = adapter.compile(resolved_view, metric_name)
+        try:
+            query = adapter.compile(resolved_view, metric_name, project_id=project_id)
+        except TypeError:
+            query = adapter.compile(resolved_view, metric_name)
         compiled[eng] = {
             "query": query,
             "configured": bool(is_ok),

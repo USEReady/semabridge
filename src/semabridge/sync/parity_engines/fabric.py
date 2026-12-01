@@ -18,14 +18,45 @@ class FabricParityEngine(ParityEngineAdapter):
 
     platform = "fabric"
 
+    def _resolve_names(
+        self,
+        project_id: Optional[str],
+        metric: str,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Resolve warehouse metric/dimension names to Power BI DAX names via the shared comparator resolver."""
+        if not project_id or not metric:
+            return metric, filters
+        try:
+            from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+
+            dim_keys = list(filters.keys()) if filters else []
+            pbi_metric, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
+                project_id,
+                metric,
+                dimensions=dim_keys or None,
+            )
+            resolved_filters = filters
+            if filters and pbi_dims and len(pbi_dims) == len(dim_keys):
+                resolved_filters = {
+                    pbi_dims[i]: filters[k]
+                    for i, k in enumerate(dim_keys)
+                }
+            return (pbi_metric or metric), resolved_filters
+        except Exception as exc:
+            logger.debug("Could not resolve PBI names for %s/%s: %s", project_id, metric, exc)
+            return metric, filters
+
     def compile(
         self,
         view: str,
         metric: str,
         filters: Optional[Dict[str, Any]] = None,
+        project_id: Optional[str] = None,
     ) -> str:
         """Compile the DAX query invoking the deployed measure without DEFINE MEASURE."""
-        return build_dax_query(metric, slice_filters=filters)
+        pbi_metric, resolved_filters = self._resolve_names(project_id, metric, filters)
+        return build_dax_query(pbi_metric, slice_filters=resolved_filters)
 
     def is_configured(
         self,
@@ -68,7 +99,8 @@ class FabricParityEngine(ParityEngineAdapter):
         t0 = time.perf_counter()
 
         is_ok, reason = self.is_configured(project_id, owner_id=owner_id, config=config)
-        query = (custom_query or "").strip() or self.compile(view, metric, filters)
+        pbi_metric, resolved_filters = self._resolve_names(project_id, metric, filters)
+        query = (custom_query or "").strip() or build_dax_query(pbi_metric, slice_filters=resolved_filters)
 
         if not is_ok:
             return EngineResult(
@@ -80,6 +112,23 @@ class FabricParityEngine(ParityEngineAdapter):
                 error=f"NOT_CONFIGURED: {reason}",
             )
 
+        if not custom_query:
+            try:
+                from semabridge.ai.metric_execution.service import check_project_metric_comparable
+
+                is_comp, comp_reason = check_project_metric_comparable(project_id, metric)
+                if not is_comp:
+                    return EngineResult(
+                        platform=self.platform,
+                        query_text=query,
+                        status="NO_VALUE",
+                        value=None,
+                        execution_ms=(time.perf_counter() - t0) * 1000,
+                        error=comp_reason or f"Metric '{metric}' is not comparable against Power BI / Fabric source.",
+                    )
+            except Exception as comp_exc:
+                logger.debug("Could not check comparability for %s/%s: %s", project_id, metric, comp_exc)
+
         resolved_cfg = self._resolve_config(project_id, config=config)
         try:
             adapter = FabricSourceAdapter(resolved_cfg)
@@ -88,31 +137,35 @@ class FabricParityEngine(ParityEngineAdapter):
                 s_res = adapter._execute_rest(query, metric, t0, timeout)
             else:
                 s_res = adapter.execute_metric(
-                    metric_name=metric,
-                    slice_filters=filters,
+                    metric_name=pbi_metric,
+                    slice_filters=resolved_filters,
                     timeout_seconds=timeout,
                 )
 
             duration_ms = (time.perf_counter() - t0) * 1000
-            norm_val = normalize_metric_value(s_res.metric_value) if s_res.executed else None
+            norm_val = (
+                s_res.normalized_value
+                if s_res.normalized_value is not None
+                else (normalize_metric_value(s_res.raw_value) if s_res.success else None)
+            )
 
-            if not s_res.executed or s_res.error_message:
+            if not s_res.success or s_res.error:
                 return EngineResult(
                     platform=self.platform,
-                    query_text=query,
+                    query_text=s_res.query_text or query,
                     status="EXECUTION_FAILED",
                     value=None,
                     execution_ms=duration_ms,
-                    error=s_res.error_message or "Fabric query execution failed",
+                    error=s_res.error or "Fabric query execution failed",
                     columns=s_res.columns,
                     rows=s_res.rows,
                 )
 
             return classify_executed_value(
                 platform=self.platform,
-                query_text=query,
+                query_text=s_res.query_text or query,
                 rows=s_res.rows,
-                raw_value=s_res.metric_value,
+                raw_value=s_res.raw_value,
                 norm_value=norm_val,
                 execution_ms=duration_ms,
                 columns=s_res.columns,
@@ -128,39 +181,31 @@ class FabricParityEngine(ParityEngineAdapter):
             )
 
     def _resolve_config(self, project_id: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Resolve Fabric config from passed config or project source configuration."""
-        if config and any(k in config for k in ("workspace_id", "dataset_id", "client_id", "tenant_id", "client_secret")):
-            return dict(config)
+        """Resolve Fabric config using the same project source resolver as Metric Comparator."""
+        passed = dict(config or {})
+        if passed and all(passed.get(k) for k in ("workspace_id", "dataset_id", "tenant_id", "client_id", "client_secret")):
+            return passed
 
         if not project_id:
-            return {}
+            return passed
 
         cfg_out: Dict[str, Any] = {}
-
         try:
-            from semabridge.api.project_config_store import ProjectConfigStore
-            store = ProjectConfigStore()
-            p_cfg = store.get_project_config(project_id) or {}
-            source_cfg = p_cfg.get("source") or {}
-            if source_cfg:
-                cfg_out = dict(source_cfg)
+            from semabridge.ai.project_connection import resolve_project_source_config
+            resolved = resolve_project_source_config(
+                project_id,
+                "FABRIC",
+                owner_id=passed.get("owner_id"),
+            )
+            if isinstance(resolved, dict):
+                cfg_out = {k: v for k, v in resolved.items() if v is not None}
         except Exception as exc:
-            logger.debug("Could not read project config store for %s: %s", project_id, exc)
+            logger.debug("Could not resolve Fabric source config for %s: %s", project_id, exc)
 
-        if not cfg_out:
-            try:
-                from semabridge.api.services.project_shared import _compat_projects
-                proj = _compat_projects.get(project_id)
-                if proj:
-                    cfg_out = {
-                        "workspace_id": proj.get("workspace_id") or proj.get("source_workspace_id"),
-                        "dataset_id": proj.get("dataset_id") or proj.get("source_dataset_id"),
-                        "tenant_id": proj.get("tenant_id"),
-                        "client_id": proj.get("client_id"),
-                        "client_secret": proj.get("client_secret"),
-                    }
-            except Exception:
-                pass
+        # Overlay any explicit non-empty keys provided by caller
+        for k, v in passed.items():
+            if v not in (None, ""):
+                cfg_out[k] = v
 
         # If credentials exist but model pointer is missing, attempt auto-discovery
         if cfg_out.get("client_id") and cfg_out.get("tenant_id") and (not cfg_out.get("dataset_id") or not cfg_out.get("workspace_id")):

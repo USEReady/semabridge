@@ -396,7 +396,9 @@ function CrossPlatformView({ projectId }) {
   const [parityMode, setParityMode] = useState('live');
   const [tolerancePct, setTolerancePct] = useState('0.01');
   const [validationError, setValidationError] = useState(null);
+  const [showOverrides, setShowOverrides] = useState(false);
   const activeProjectRef = useRef(projectId);
+  const runSeqRef = useRef(0);
 
   useEffect(() => {
     authFetch('/api/accounts')
@@ -429,10 +431,13 @@ function CrossPlatformView({ projectId }) {
   }, []);
 
   const handleMetricSelect = useCallback(async (metricName) => {
+    runSeqRef.current += 1;
     setSelectedMetric(metricName);
     setSfSql('');
     setDbSql('');
+    setShowOverrides(false);
     setCompiledQueries(null);
+    setParity(null);
     setValidationError(null);
     if (!metricName) return;
 
@@ -463,11 +468,13 @@ function CrossPlatformView({ projectId }) {
 
   useEffect(() => {
     activeProjectRef.current = projectId;
+    runSeqRef.current += 1;
     // Stage 5: Clear all project-scoped state on project switch
     setMetrics([]);
     setSelectedMetric('');
     setSfSql('');
     setDbSql('');
+    setShowOverrides(false);
     setCompiledQueries(null);
     setPreview(null);
     setParity(null);
@@ -538,6 +545,8 @@ function CrossPlatformView({ projectId }) {
     }
 
     const reqProject = projectId;
+    const seq = ++runSeqRef.current;
+    setParity(null);
     setChecking(true);
     try {
       const res = await authFetch('/api/cross-platform/parity-check', {
@@ -555,7 +564,7 @@ function CrossPlatformView({ projectId }) {
           databricks_account_id: dbAccountId || undefined,
         }),
       });
-      if (activeProjectRef.current !== reqProject) return;
+      if (activeProjectRef.current !== reqProject || runSeqRef.current !== seq) return;
       if (res.ok) {
         setParity(await res.json());
         loadHistory(reqProject);
@@ -567,14 +576,14 @@ function CrossPlatformView({ projectId }) {
         });
       }
     } catch (exc) {
-      if (activeProjectRef.current === reqProject) {
+      if (activeProjectRef.current === reqProject && runSeqRef.current === seq) {
         setParity({
           parity_passed: false,
           error: String(exc?.message || exc),
         });
       }
     } finally {
-      if (activeProjectRef.current === reqProject) {
+      if (activeProjectRef.current === reqProject && runSeqRef.current === seq) {
         setChecking(false);
       }
     }
@@ -582,6 +591,77 @@ function CrossPlatformView({ projectId }) {
 
   const sfAccounts = accounts.filter((a) => String(a.connector_type || '').toUpperCase() === 'SNOWFLAKE');
   const dbAccounts = accounts.filter((a) => String(a.connector_type || '').toUpperCase() === 'DATABRICKS');
+
+  const engineTargetLabel = (platform) => {
+    const p = String(platform || '').toLowerCase();
+    if (p === 'snowflake') {
+      const acc = sfAccounts.find((a) => a.id === sfAccountId);
+      return acc ? (acc.tag || acc.identity_email || acc.id) : 'Project Snowflake target';
+    }
+    if (p === 'databricks') {
+      const acc = dbAccounts.find((a) => a.id === dbAccountId);
+      return acc ? (acc.tag || acc.identity_email || acc.id) : 'Project Databricks target';
+    }
+    if (p === 'fabric') {
+      return 'Project Fabric workspace';
+    }
+    return platform;
+  };
+
+  const allEnginesUnconfigured = Boolean(
+    compiledQueries &&
+    Object.keys(compiledQueries).length > 0 &&
+    Object.values(compiledQueries).every((c) => !c?.configured)
+  );
+  const runDisabledReason = checking
+    ? 'Parity run in flight…'
+    : !projectId
+      ? 'Select a project to run parity'
+      : (!selectedMetric && !sfSql.trim() && !dbSql.trim())
+        ? 'Select a metric or enter a custom query override'
+        : (parityMode !== 'mock' && allEnginesUnconfigured && !sfSql.trim() && !dbSql.trim())
+          ? 'No parity engine configured for this project'
+          : '';
+
+  const exportEvidence = (run) => {
+    if (!run) return;
+    const isMock = run.mode === 'mock';
+    const isPartial = Boolean(run.partial);
+    const passed = Boolean(run.parity_passed ?? (run.verdict === 'PASS'));
+    const payload = {
+      run_id: run.run_id || null,
+      project_id: run.project_id || projectId || null,
+      metric_name: run.metric_name || selectedMetric || null,
+      verdict: run.verdict || null,
+      verdict_label: run.verdict_label || null,
+      mode: run.mode || parityMode,
+      mock_run: isMock,
+      partial_run: isPartial,
+      certifiable: !isMock && !isPartial && passed,
+      tolerance_pct: run.tolerance_pct ?? null,
+      compared_count: run.compared_count ?? 0,
+      requested_count: run.requested_count ?? (run.results?.length || 0),
+      executed_at: run.executed_at || new Date().toISOString(),
+      owner_id: run.owner_id || null,
+      diverging_pairs: run.diverging_pairs || [],
+      results: (run.results || []).map((r) => ({
+        platform: r.platform,
+        target: engineTargetLabel(r.platform),
+        status: r.status,
+        value: r.value ?? null,
+        execution_ms: r.execution_ms ?? null,
+        query_text: r.query_text || null,
+        error: r.error || null,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cross-platform-parity-${(payload.metric_name || 'custom').replace(/[^a-zA-Z0-9_-]/g, '_')}-${payload.run_id || 'evidence'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const ENGINE_STATUS_STYLE = {
     SUCCESS: { label: 'Succeeded', color: 'var(--color-success, #22c55e)', bg: 'rgba(34, 197, 94, 0.14)' },
@@ -626,7 +706,15 @@ function CrossPlatformView({ projectId }) {
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
             Execution Mode
-            <select style={INPUT} value={parityMode} onChange={(e) => setParityMode(e.target.value)}>
+            <select
+              style={INPUT}
+              value={parityMode}
+              onChange={(e) => {
+                runSeqRef.current += 1;
+                setParityMode(e.target.value);
+                setParity(null);
+              }}
+            >
               <option value="live">Live Engine</option>
               <option value="mock">Mock / Baseline</option>
             </select>
@@ -656,16 +744,38 @@ function CrossPlatformView({ projectId }) {
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" style={BTN_PRIMARY} disabled={loadingPreview} onClick={loadPreview}>
             <Layers size={13} /> {loadingPreview ? 'Compiling…' : 'Preview Definitions'}
           </button>
-          <button type="button" style={BTN} disabled={checking} onClick={runParity}>
+          <button
+            type="button"
+            style={{
+              ...BTN,
+              opacity: runDisabledReason ? 0.55 : 1,
+              cursor: runDisabledReason ? 'not-allowed' : 'pointer',
+            }}
+            disabled={Boolean(runDisabledReason)}
+            title={runDisabledReason || 'Run Cross-Platform Parity'}
+            onClick={runParity}
+          >
             <Play size={13} /> {checking ? 'Running Parity…' : 'Run Cross-Platform Parity'}
           </button>
+          <button
+            type="button"
+            style={BTN}
+            onClick={() => setShowOverrides((v) => !v)}
+          >
+            <Code size={13} /> {showOverrides || sfSql.trim() || dbSql.trim() ? 'Hide Query Overrides' : 'Custom Query Override (Optional)'}
+          </button>
+          {runDisabledReason && (
+            <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+              {runDisabledReason}
+            </span>
+          )}
         </div>
 
-        {/* Compiled queries from backend compilers + optional custom override */}
+        {/* Compiled queries from backend compilers (read-only by default) */}
         {(compiling || compiledQueries) && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
             {['snowflake', 'databricks', 'fabric'].map((eng) => {
@@ -685,7 +795,8 @@ function CrossPlatformView({ projectId }) {
                       {isOverridden ? 'Custom override active' : (compiling ? 'Compiling…' : (info?.configured ? 'Configured' : 'Not configured'))}
                     </span>
                   </div>
-                  <pre style={{ margin: 0, fontSize: 10.5, maxHeight: 84, overflow: 'auto', color: 'var(--text-secondary)' }}>
+                  <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{engineTargetLabel(eng)}</div>
+                  <pre style={{ margin: 0, fontSize: 10.5, maxHeight: 84, overflow: 'auto', color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                     {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
                   </pre>
                 </div>
@@ -694,63 +805,99 @@ function CrossPlatformView({ projectId }) {
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            <span>Snowflake Custom Query Override {sfSql.trim() ? '(active)' : '(optional — uses compiled query when blank)'}</span>
-            <textarea
-              style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
-              value={sfSql}
-              onChange={(e) => setSfSql(e.target.value)}
-              placeholder="Leave blank to run compiled SEMANTIC_VIEW query"
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            <span>Databricks Custom Query Override {dbSql.trim() ? '(active)' : '(optional — uses compiled query when blank)'}</span>
-            <textarea
-              style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
-              value={dbSql}
-              onChange={(e) => setDbSql(e.target.value)}
-              placeholder="Leave blank to run compiled MEASURE query"
-            />
-          </label>
-        </div>
+        {(showOverrides || sfSql.trim() || dbSql.trim()) && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Snowflake Custom Query Override {sfSql.trim() ? '(active)' : '(optional)'}</span>
+                {sfSql.trim() && (
+                  <button type="button" onClick={() => setSfSql('')} style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 11, padding: 0 }}>
+                    Reset to compiled
+                  </button>
+                )}
+              </span>
+              <textarea
+                style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
+                value={sfSql}
+                onChange={(e) => setSfSql(e.target.value)}
+                placeholder="Leave blank to run compiled SEMANTIC_VIEW query"
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Databricks Custom Query Override {dbSql.trim() ? '(active)' : '(optional)'}</span>
+                {dbSql.trim() && (
+                  <button type="button" onClick={() => setDbSql('')} style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 11, padding: 0 }}>
+                    Reset to compiled
+                  </button>
+                )}
+              </span>
+              <textarea
+                style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
+                value={dbSql}
+                onChange={(e) => setDbSql(e.target.value)}
+                placeholder="Leave blank to run compiled MEASURE query"
+              />
+            </label>
+          </div>
+        )}
 
         {parity && (
-          <div style={{ fontSize: 12, padding: 12, borderRadius: 8, background: 'var(--bg-app)', border: '1px solid var(--border-main)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 12, padding: 12, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${parity.mode === 'mock' ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 {parity.parity_passed ? <CheckCircle2 size={15} color="var(--color-success)" /> : <AlertTriangle size={15} color="var(--color-warning)" />}
                 <strong style={{ color: parity.parity_passed ? (parity.partial ? '#f59e0b' : 'var(--color-success)') : 'var(--color-warning)' }}>
                   {parity.verdict_label || (parity.parity_passed ? 'PARITY PASSED' : (parity.verdict === 'NOT_COMPARABLE' ? 'NOT COMPARABLE' : 'PARITY MISMATCH'))}
                 </strong>
                 {parity.mode === 'mock' && (
-                  <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b', fontWeight: 700 }}>
-                    MOCK
+                  <span style={{ fontSize: 10, padding: '2px 7px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.18)', color: '#f59e0b', fontWeight: 800, border: '1px solid rgba(245, 158, 11, 0.4)' }}>
+                    MOCK / BASELINE — NOT CERTIFIABLE
                   </span>
                 )}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                Applied Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '—'}
-                {' · '}Mode: {parity.mode || '—'}
-                {' · '}Compared: {parity.compared_count ?? 0}/{parity.requested_count ?? (parity.results?.length || 0)}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: 'var(--text-secondary)' }}>
+                <span>
+                  Applied Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '–'}
+                  {' · '}Mode: {parity.mode || '–'}
+                  {' · '}Compared: {parity.compared_count ?? 0}/{parity.requested_count ?? (parity.results?.length || 0)}
+                  {parity.owner_id ? ` · User: ${parity.owner_id}` : ''}
+                </span>
+                <button
+                  type="button"
+                  style={{ ...BTN, padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => exportEvidence(parity)}
+                >
+                  <Download size={12} /> Export Evidence
+                </button>
               </div>
             </div>
-            {parity.error && <div style={{ color: 'var(--color-warning)', fontSize: 11.5 }}>{parity.error}</div>}
+            {parity.error && <div style={{ color: 'var(--color-warning)', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{parity.error}</div>}
             {parity.diverging_pairs?.length > 0 && (
               <div style={{ fontSize: 11, color: 'var(--color-warning)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
                 <strong>Diverging Pairs:</strong> {parity.diverging_pairs.join(' · ')}
               </div>
             )}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
               {(parity.results || []).map((r) => {
                 const st = ENGINE_STATUS_STYLE[r.status] || ENGINE_STATUS_STYLE.NOT_CONFIGURED;
                 return (
-                  <div key={r.platform} style={{ padding: 10, borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ textTransform: 'capitalize', color: 'var(--text-primary)' }}>{r.platform}</strong>
-                      <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: st.bg, color: st.color }}>
-                        {st.label}
-                      </span>
+                  <div key={r.platform} style={{ padding: 10, borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        <strong style={{ textTransform: 'capitalize', color: 'var(--text-primary)' }}>{r.platform}</strong>
+                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{engineTargetLabel(r.platform)}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {parity.mode === 'mock' && (
+                          <span style={{ fontSize: 9.5, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.18)', color: '#f59e0b' }}>
+                            MOCK
+                          </span>
+                        )}
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: st.bg, color: st.color }}>
+                          {st.label}
+                        </span>
+                      </div>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)' }}>
                       <span style={{ fontFamily: 'monospace', color: r.value !== null && r.value !== undefined ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
@@ -759,10 +906,10 @@ function CrossPlatformView({ projectId }) {
                       <span>{typeof r.execution_ms === 'number' ? `${r.execution_ms.toFixed(1)} ms` : '–'}</span>
                     </div>
                     {r.error && (
-                      <div style={{ fontSize: 10.5, color: st.color }}>{r.error}</div>
+                      <div style={{ fontSize: 10.5, color: st.color, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r.error}</div>
                     )}
                     {r.query_text && (
-                      <pre style={{ margin: '4px 0 0', fontSize: 10, maxHeight: 70, overflow: 'auto', color: 'var(--text-tertiary)' }}>
+                      <pre style={{ margin: '4px 0 0', fontSize: 10, maxHeight: 84, overflow: 'auto', color: 'var(--text-tertiary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                         {r.query_text}
                       </pre>
                     )}
@@ -787,7 +934,9 @@ function CrossPlatformView({ projectId }) {
                   <th style={{ padding: '6px 8px' }}>Mode</th>
                   <th style={{ padding: '6px 8px' }}>Tolerance</th>
                   <th style={{ padding: '6px 8px' }}>Time</th>
+                  <th style={{ padding: '6px 8px' }}>User</th>
                   <th style={{ padding: '6px 8px' }}>When</th>
+                  <th style={{ padding: '6px 8px' }}>Evidence</th>
                 </tr>
               </thead>
               <tbody>
@@ -796,13 +945,32 @@ function CrossPlatformView({ projectId }) {
                     ...h,
                     parity_passed: h.verdict === 'PASS',
                   })}>
-                    <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{h.metric_name || '—'}</td>
+                    <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{h.metric_name || '–'}</td>
                     <td style={{ padding: '6px 8px', fontWeight: 600 }}>{h.verdict_label || h.verdict}</td>
                     <td style={{ padding: '6px 8px' }}>{h.compared_count}/{h.requested_count}</td>
-                    <td style={{ padding: '6px 8px' }}>{h.mode}</td>
-                    <td style={{ padding: '6px 8px' }}>{h.tolerance_pct !== null && h.tolerance_pct !== undefined ? `${h.tolerance_pct}%` : '—'}</td>
-                    <td style={{ padding: '6px 8px' }}>{typeof h.execution_ms === 'number' ? `${h.execution_ms.toFixed(1)} ms` : '—'}</td>
-                    <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{h.executed_at ? new Date(h.executed_at).toLocaleString() : '—'}</td>
+                    <td style={{ padding: '6px 8px' }}>
+                      {h.mode === 'mock' ? (
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }}>
+                          MOCK (Not certifiable)
+                        </span>
+                      ) : (h.mode || 'live')}
+                    </td>
+                    <td style={{ padding: '6px 8px' }}>{h.tolerance_pct !== null && h.tolerance_pct !== undefined ? `${h.tolerance_pct}%` : '–'}</td>
+                    <td style={{ padding: '6px 8px' }}>{typeof h.execution_ms === 'number' ? `${h.execution_ms.toFixed(1)} ms` : '–'}</td>
+                    <td style={{ padding: '6px 8px', color: 'var(--text-secondary)' }}>{h.owner_id || '–'}</td>
+                    <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{h.executed_at ? new Date(h.executed_at).toLocaleString() : '–'}</td>
+                    <td style={{ padding: '6px 8px' }}>
+                      <button
+                        type="button"
+                        style={{ ...BTN, padding: '3px 7px', fontSize: 10.5 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          exportEvidence(h);
+                        }}
+                      >
+                        <Download size={11} /> Export
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
