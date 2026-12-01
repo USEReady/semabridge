@@ -23,16 +23,28 @@ export default function EvidenceActionBar({
   const [downloadingXlsx, setDownloadingXlsx] = useState(false);
   const [error, setError] = useState(null);
 
-  // Certification Gate: Only genuine passing live runs are eligible for production certification
-  const isLivePass = currentResult?.verdict === 'PASS' && !currentResult?.mock_mode && currentResult?.execution_mode !== 'MOCK';
+  // Certification Gate: Only genuine passing LIVE runs executed on BOTH sides are eligible for production certification
+  const isMock = Boolean(currentResult?.mock_mode || currentResult?.execution_mode === 'MOCK');
+  const isUpload = Boolean(
+    currentResult?.execution_mode === 'UPLOAD'
+    || currentResult?.source_mode === 'OFFLINE_UPLOAD'
+    || currentResult?.source_mode === 'UPLOAD'
+    || currentResult?.upload_mode
+  );
+  const bothExecuted = currentResult?.source?.executed !== false && currentResult?.target?.executed !== false;
+  const isLivePass = currentResult?.verdict === 'PASS' && !isMock && !isUpload && bothExecuted;
   const canCertify = Boolean(selectedMetric && isLivePass);
   const certifyTooltip = !selectedMetric
     ? 'Please select a metric first to certify'
-    : (currentResult?.mock_mode || currentResult?.execution_mode === 'MOCK')
-    ? 'Certification Gate: Mock fixture runs cannot be certified or registered to production.'
-    : currentResult?.verdict !== 'PASS'
-    ? 'Certification Gate: A passing live execution is required before production certification.'
-    : 'Certify mathematical parity and register verified SQL for Databricks Genie and BI Truth benchmarks';
+    : isMock
+      ? 'Certification Gate: Mock fixture runs cannot be certified or registered to production.'
+      : isUpload
+        ? 'Certification Gate: Uploaded/offline datasets cannot be certified as live cross-platform parity.'
+        : !bothExecuted
+          ? 'Certification Gate: Both Source and Target must execute live to certify.'
+          : currentResult?.verdict !== 'PASS'
+            ? 'Certification Gate: A passing live execution is required before production certification.'
+            : 'Certify mathematical parity and register verified SQL for Databricks Genie and BI Truth benchmarks';
 
   // Sync SML
   const handleSyncSml = async () => {
