@@ -76,43 +76,70 @@ export default function MetricParityTab({
           </div>
 
           {/* Platforms Side by Side */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 8 }}>
             <div>
               <label style={LABEL_STYLE}>Source</label>
               <div style={{ display: 'flex', borderRadius: 6, overflow: 'hidden', border: '1px solid var(--border-main)' }}>
-                <button
-                  type="button"
-                  onClick={() => setSourcePlatform('fabric')}
-                  style={{
-                    flex: 1,
-                    padding: '5px 4px',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    background: sourcePlatform === 'fabric' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
-                    color: sourcePlatform === 'fabric' ? '#fff' : 'var(--text-secondary)',
-                    border: 'none',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Fabric
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSourcePlatform('power_bi')}
-                  style={{
-                    flex: 1,
-                    padding: '5px 4px',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    background: sourcePlatform === 'power_bi' ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
-                    color: sourcePlatform === 'power_bi' ? '#fff' : 'var(--text-secondary)',
-                    border: 'none',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Power BI
-                </button>
+                {[
+                  { id: 'fabric', label: 'Fabric' },
+                  { id: 'power_bi', label: 'Power BI' },
+                  { id: 'pbi_desktop', label: 'PBI Desktop' },
+                ].map((opt) => {
+                  const active = sourcePlatform === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSourcePlatform(opt.id)}
+                      title={
+                        opt.id === 'pbi_desktop'
+                          ? (readiness?.source?.live_desktop_active
+                              ? `Connected: ${readiness.source.live_file_name || 'Local .pbix'} (:${readiness.source.live_port})`
+                              : 'Local Power BI Desktop XMLA (no Azure credentials needed)')
+                          : undefined
+                      }
+                      style={{
+                        flex: 1,
+                        padding: '5px 4px',
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                        background: active ? 'var(--accent-blue)' : 'var(--bg-surface-raised)',
+                        color: active ? '#fff' : 'var(--text-secondary)',
+                        border: 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
+              {sourcePlatform === 'pbi_desktop' && (
+                <div
+                  style={{
+                    marginTop: 5,
+                    fontSize: 10.5,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    color: readiness?.source?.live_desktop_active ? '#22c55e' : '#eab308',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: readiness?.source?.live_desktop_active ? '#22c55e' : '#eab308',
+                      flexShrink: 0,
+                    }}
+                  />
+                  {readiness?.source?.live_desktop_active
+                    ? `Live: ${readiness.source.live_file_name || 'Local .pbix'} (:${readiness.source.live_port})`
+                    : 'Not detected — open a .pbix in Power BI Desktop'}
+                </div>
+              )}
             </div>
 
             <div>

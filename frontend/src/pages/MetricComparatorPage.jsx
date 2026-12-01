@@ -60,7 +60,7 @@ export default function MetricComparatorPage() {
 
   // ─── Configuration Form State ────────────────────────────────────────
   const [selectedMetric, setSelectedMetric] = useState('');
-  const [sourcePlatform, setSourcePlatform] = useState('fabric'); // 'fabric' | 'power_bi'
+  const [sourcePlatform, setSourcePlatform] = useState('fabric'); // 'fabric' | 'power_bi' | 'pbi_desktop'
   const [targetPlatform, setTargetPlatform] = useState('SNOWFLAKE'); // 'SNOWFLAKE' | 'DATABRICKS'
   const [targetView, setTargetView] = useState('');
   const [tolerancePct, setTolerancePct] = useState('0.01');
@@ -384,9 +384,18 @@ export default function MetricComparatorPage() {
     }
 
     try {
+      const isDesktopSource = sourcePlatform === 'pbi_desktop';
       await runComparison({
         metric_name: selectedMetric,
         source_platform: sourcePlatform,
+        ...(isDesktopSource
+          ? {
+            source_config: {
+              backend: 'pbi_desktop',
+              ...(readiness?.source?.live_port ? { port: readiness.source.live_port } : {}),
+            },
+          }
+          : {}),
         target_platform: targetPlatform,
         target_view: extractViewName(targetView) || undefined,
         tolerance_pct: parsedTol,

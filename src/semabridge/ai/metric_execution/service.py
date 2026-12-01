@@ -340,6 +340,8 @@ class MetricComparisonService:
             for k, v in source_config.items():
                 if v is not None:
                     resolved_src_cfg[k] = v
+        if str(source_platform or "").strip().lower() == "pbi_desktop":
+            resolved_src_cfg.setdefault("backend", "pbi_desktop")
 
         resolved_src_cfg["project_id"] = canonical_pid or project_id
 

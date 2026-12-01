@@ -780,6 +780,7 @@ def get_metric_comparison_readiness(
             "service_deployed": source_is_deployed,
             "live_desktop_active": pbi_desktop_active,
             "live_port": live_ports[0].get("port") if pbi_desktop_active else None,
+            "live_file_name": live_ports[0].get("file_name") if pbi_desktop_active else None,
             "workspace_id": workspace_id,
             "dataset_id": dataset_id,
             "status": source_status,
@@ -1075,8 +1076,30 @@ async def run_metric_comparison_endpoint(
     clean_tgt_view = (tgt_info.get("semantic_view") if tgt_info else None) or tgt_view
 
     # 2. Deployment Gate for Live Execution: Both source and target must have valid deployed endpoints
+    effective_source_config = dict(req.source_config or {})
+    is_desktop_source = req_source_platform.strip().lower() == "pbi_desktop"
+    if is_desktop_source:
+        effective_source_config.setdefault("backend", "pbi_desktop")
+        if src_info.get("live_port") and not effective_source_config.get("port"):
+            effective_source_config["port"] = src_info["live_port"]
+
     if not is_mock:
-        source_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
+        if is_desktop_source:
+            source_ready = bool(src_info.get("live_desktop_active") or effective_source_config.get("port"))
+            source_gate_reason = (
+                "Deployment Gate: Power BI Desktop is not running locally. "
+                "Open the .pbix file in Power BI Desktop to query via local XMLA, "
+                "or select Fabric / Power BI Service."
+            )
+            source_gate_query = "-- Source DAX execution blocked (Power BI Desktop not running)"
+        else:
+            source_ready = bool(src_info.get("source_connected") or src_info.get("is_deployed") or src_info.get("live_desktop_active"))
+            source_gate_reason = (
+                "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed "
+                "to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, "
+                "publish the dataset to Fabric or configure workspace_id and dataset_id in project settings."
+            )
+            source_gate_query = "-- Source DAX execution blocked (workspace not connected)"
         if not source_ready:
             # If target is deployed, execute target query so user gets live warehouse verification
             target_res = None
@@ -1128,7 +1151,7 @@ async def run_metric_comparison_endpoint(
                         target_execution_status="SUCCESS" if (target_res and target_res.get("success")) else "FAILED",
                         source_execution_duration_ms=0.0,
                         target_execution_duration_ms=target_res.get("execution_ms", 0.0) if target_res else 0.0,
-                        reason="Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.",
+                        reason=source_gate_reason,
                         execution_ms=target_res.get("execution_ms", 0.0) if target_res else 0.0,
                         mock_mode=False,
                         completed_at=datetime.now(timezone.utc),
@@ -1146,15 +1169,15 @@ async def run_metric_comparison_endpoint(
                 "variance_pct": None,
                 "absolute_difference": None,
                 "tolerance_pct": tol if tol is not None else 0.01,
-                "reason": "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.",
+                "reason": source_gate_reason,
                 "source": {
                     "platform": req_source_platform,
-                    "error": "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings.",
+                    "error": source_gate_reason,
                     "status": "BLOCKED",
                     "value": None,
                     "raw_value": None,
-                    "query": "-- Source DAX execution blocked (workspace not connected)",
-                    "query_text": "-- Source DAX execution blocked (workspace not connected)",
+                    "query": source_gate_query,
+                    "query_text": source_gate_query,
                     "execution_ms": 0.0,
                 },
                 "target": {
@@ -1206,7 +1229,7 @@ async def run_metric_comparison_endpoint(
             source_platform=req_source_platform,
             target_platform=req_platform,
             target_view=clean_tgt_view or tgt_info.get("semantic_view") or tgt_view,
-            source_config=req.source_config or {},
+            source_config=effective_source_config,
             target_config=req.target_config or {},
             slice_filters=req.slice_filters,
             tolerance_pct=tol,
