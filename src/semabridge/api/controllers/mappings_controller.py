@@ -332,33 +332,65 @@ class ProbeRunRequest(BaseModel):
     probe_schema: str
 
 
-@router.post('/api/projects/{project_id}/databricks/probes')
-async def run_databricks_probes(project_id: str, request: Request, body: ProbeRunRequest):
-    """Phase 3.5: run the capability probes with this project's Databricks connection.
-    Explicit action only (never part of a dry run). Creates and drops only its own
-    synthetic metric views; records the evidence; returns the report."""
-    import asyncio
+def _probe_project_connection(project_id: str, request: Request, *, catalog: Optional[str] = None,
+                              schema: Optional[str] = None):
+    """(connection info, effective target) for a saved Databricks project, after the
+    usual access checks. ``catalog``/``schema`` override the target's (probe schema)."""
     from types import SimpleNamespace
 
     from semabridge.core.engine.targets.databricks import _databricks_connection_for_run
     from semabridge.core.settings import get_settings
-    from semabridge.target_backends.databricks.probes.executor import run_probes
 
     user_id = require_request_user_id(request)
     if project_id in ("preview", "") or _is_preview_project_id(project_id):
-        raise HTTPException(status_code=400, detail="run probes for a saved Databricks project")
+        raise HTTPException(status_code=400, detail="probes belong to a saved Databricks project")
     _assert_project_access(project_id, user_id)
     cfg = _stored_config(project_id)
     _require_databricks(project_id, cfg)
     target = dict(_effective_target(cfg))
-    target.update(catalog=body.probe_catalog, schema=body.probe_schema)
+    if catalog is not None:
+        target.update(catalog=catalog, schema=schema)
     try:
         global_cfg = get_settings().databricks
     except Exception:
         global_cfg = None   # no global settings: the project's linked account (identity_id) must supply it
     ctx = SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target), _databricks=None,
                                                  databricks=global_cfg))
-    info = _databricks_connection_for_run(ctx)
+    return _databricks_connection_for_run(ctx), target, user_id
+
+
+@router.get('/api/projects/{project_id}/databricks/probes')
+async def databricks_probe_status(project_id: str, request: Request):
+    """Read-only: is there a valid capability proof for this project's workspace and
+    warehouse, and which schema the probes would use by default (the staging schema).
+    Never contacts Databricks."""
+    from semabridge.target_backends.databricks.probes.evidence import effective_capabilities
+
+    info, target, _ = _probe_project_connection(project_id, request)
+    staging = str(target.get("staging_schema") or "").strip()
+    parts = staging.split(".") if staging else []
+    default_schema = {"catalog": parts[0], "schema": parts[1]} if len(parts) == 2 else None
+    if info is None:
+        return {"connected": False, "proof": {"status": "none", "reason": "no Databricks connection is configured"},
+                "default_probe_schema": default_schema}
+    _, ref = effective_capabilities(info.host, info.warehouse_id, ())
+    ref.pop("allow_list", None)
+    ref.pop("not_enabled_by_admin", None)
+    ref.pop("enabled", None)
+    return {"connected": True, "warehouse_id": info.warehouse_id, "proof": ref, "default_probe_schema": default_schema}
+
+
+@router.post('/api/projects/{project_id}/databricks/probes')
+async def run_databricks_probes(project_id: str, request: Request, body: ProbeRunRequest):
+    """Phase 3.5: run the capability probes with this project's Databricks connection.
+    Explicit action only (never part of a dry run). Creates and drops only its own
+    synthetic metric views; records the evidence; returns the report."""
+    import asyncio
+
+    from semabridge.target_backends.databricks.probes.executor import run_probes
+
+    info, _, user_id = _probe_project_connection(project_id, request, catalog=body.probe_catalog,
+                                                 schema=body.probe_schema)
     if info is None:
         raise HTTPException(status_code=400, detail="no Databricks connection is configured for this project")
     try:

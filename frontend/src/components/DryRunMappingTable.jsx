@@ -225,7 +225,16 @@ function MappingRow({ row, onEdit, onSynonymEdit, expandedCollision, setExpanded
   // Three SEPARATE, never-blended signals -- see utils/riskLabels.js. Each
   // is independently null/absent for most rows; none ever substitutes
   // for another.
-  const staticRiskBadge = getStaticRiskBadge(row);
+  const plannedDetailsForRow = useContext(PlannedDetailsContext);
+  // Databricks: a measure the planner leaves out on purpose is never deployed, so a
+  // "predicted failure" badge would only alarm; say what actually happens instead.
+  const leftOutByPlan = isDatabricks(targetPlatform)
+    ? plannedDetailsForRow?.get(String(row.source_path || ''))?.leftOut
+    : null;
+  const rawStaticRiskBadge = getStaticRiskBadge(row);
+  const staticRiskBadge = rawStaticRiskBadge && leftOutByPlan && row?.static_risk_tier === 'predicted_failure'
+    ? { status: 'draft', label: 'Left out of the metric views (not deployed)' }
+    : rawStaticRiskBadge;
   const selfReportedEstimateText = getSelfReportedEstimateText(row);
   const enrichmentUnverifiableCaveat = getEnrichmentUnverifiableCaveat(row);
   const sharedNameNote = Array.isArray(row.shared_name_tables) && row.shared_name_tables.length > 1

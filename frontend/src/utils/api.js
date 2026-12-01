@@ -1861,6 +1861,22 @@ export const api = {
         return handleResponse(res);
     },
 
+    // Capability probes: status is read-only (no Databricks call); run creates and
+    // drops its own test metric views in the chosen existing schema.
+    async getDatabricksProbeStatus(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/probes`);
+        return handleResponse(res);
+    },
+
+    async runDatabricksProbes(projectId, { catalog, schema }) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/probes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ probe_catalog: catalog, probe_schema: schema }),
+        });
+        return handleResponse(res);
+    },
+
     async getDatabricksPlan(projectId, { cacheProjectId = '', modelSubdir = '' } = {}) {
         const qs = new URLSearchParams();
         if (cacheProjectId) qs.set('cache_project_id', cacheProjectId);

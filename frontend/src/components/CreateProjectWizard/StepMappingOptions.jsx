@@ -285,11 +285,16 @@ export function StepMappingOptions({
     field_count: effectiveRows.filter(row => String(row.target_field || '').trim()).length,
   }), [primaryTargetConnector, effectiveRows]);
   const targetDestination = useMemo(() => {
+    // Databricks: where the metric views go (catalog.schema), not a field name.
+    if (String(primaryTargetConnector || '').toLowerCase() === 'databricks') {
+      const location = currentPlan?.settings?.output_location;
+      if (location) return location;
+    }
     const firstMapped = effectiveRows.find((row) => String(row?.target_field || '').trim());
     if (firstMapped?.target_field) return firstMapped.target_field;
     if (String(primaryTargetConnector || '').toLowerCase().includes('databricks')) return '<catalog>.<schema>.<table>';
     return `${String(primaryTargetConnector || 'target').toUpperCase()}.PUBLIC.<TABLE>`;
-  }, [effectiveRows, primaryTargetConnector]);
+  }, [effectiveRows, primaryTargetConnector, currentPlan]);
 
   const explicitTables = useMemo(() => {
     const names = isMultiFileRun

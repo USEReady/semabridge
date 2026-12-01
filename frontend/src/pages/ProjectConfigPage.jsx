@@ -114,7 +114,7 @@ const HelpTooltip = ({ text }) => (
   </div>
 );
 
-const ConnectionStatus = ({ connected = false }) => (
+const ConnectionStatus = ({ connected = false, label = null }) => (
   <div style={{ 
     display: 'inline-flex', 
     alignItems: 'center', 
@@ -131,7 +131,7 @@ const ConnectionStatus = ({ connected = false }) => (
       background: connected ? 'var(--color-success)' : 'var(--color-error, #ef4444)',
       boxShadow: connected ? '0 0 8px var(--color-success)' : 'none'
     }} />
-    {connected ? 'Connected' : 'Disconnected'}
+    {label || (connected ? 'Connected' : 'Disconnected')}
   </div>
 );
 
@@ -245,6 +245,23 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
     return connectionStatus?.[tgtType]?.status === 'connected';
   })();
 
+  // Databricks without a saved account can still use the connection from global
+  // settings (.env); the status endpoint only knows saved accounts.
+  const isDatabricksTarget = String(configForm.target_type || '').toLowerCase() === 'databricks';
+  const projectKey = project?.id || project?.project_id || '';
+  const [databricksDefaults, setDatabricksDefaults] = useState(null);
+  useEffect(() => {
+    if (!isDatabricksTarget || isTargetConnected || !projectKey) return undefined;
+    let alive = true;
+    api.getDatabricksProbeStatus(projectKey)
+      .then((d) => alive && setDatabricksDefaults(Boolean(d?.connected)))
+      .catch(() => alive && setDatabricksDefaults(false));
+    return () => {
+      alive = false;
+    };
+  }, [isDatabricksTarget, isTargetConnected, projectKey]);
+  const targetUsesDefaults = isDatabricksTarget && !isTargetConnected && databricksDefaults === true;
+
   return (
     <div style={{ maxWidth: 900, margin: '0 auto', paddingBottom: 120 }}>
       <FormCard title="Pipeline Configuration" subtitle="Control data sources, targets, and synchronization routing.">
@@ -264,7 +281,8 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
           <div>
             <div style={{ display: 'flex', alignItems: 'center' }}>
               <FormLabel>Target Destination</FormLabel>
-              <ConnectionStatus connected={isTargetConnected} />
+              <ConnectionStatus connected={isTargetConnected || targetUsesDefaults}
+                label={targetUsesDefaults ? 'Connected (Settings defaults)' : null} />
             </div>
             <FormSelect value={configForm.target_type || 'snowflake'} onChange={e => updateField('target_type', e.target.value)}>
               <option value="snowflake">Snowflake</option>

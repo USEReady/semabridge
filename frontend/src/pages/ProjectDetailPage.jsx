@@ -214,10 +214,20 @@ export default function ProjectDetailPage() {
         {scheduleLine && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{scheduleLine}</span>}
         <button type="button" style={btn} onClick={() => navigate(`/projects/${id}/edit`)}>Edit</button>
         <MoreMenu onDuplicate={handleDuplicate} onExport={handleExport} onDelete={handleDelete} />
-        <button type="button" style={{ ...btnPrimary, opacity: running ? 0.7 : 1, cursor: running ? 'not-allowed' : 'pointer' }} disabled={running} onClick={handleRunNow}>
-          {running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} fill="currentColor" />}
-          {running ? 'Starting…' : 'Run now'}
-        </button>
+        {projectTarget === 'databricks' ? (
+          // Databricks metric views are deployed from a confirmed preview on the
+          // Databricks tab; a sync run never deploys them.
+          <button type="button" style={btnPrimary} onClick={() => setTab('databricks')}
+            title="Metric views are deployed from the Databricks tab: preview first, then confirm.">
+            <Play size={14} fill="currentColor" />
+            Deploy…
+          </button>
+        ) : (
+          <button type="button" style={{ ...btnPrimary, opacity: running ? 0.7 : 1, cursor: running ? 'not-allowed' : 'pointer' }} disabled={running} onClick={handleRunNow}>
+            {running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} fill="currentColor" />}
+            {running ? 'Starting…' : 'Run now'}
+          </button>
+        )}
       </div>
 
       {/* Tabs */}

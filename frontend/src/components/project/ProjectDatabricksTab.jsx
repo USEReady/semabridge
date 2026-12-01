@@ -16,10 +16,11 @@ import { api } from '../../utils/api';
 import DatabricksDeploySection from '../DatabricksDeploySection';
 import GenieSpacePanel from '../GenieSpacePanel';
 import { Pill } from './projectUi';
-import { card, faint, lbl, muted } from './projectStyles';
+import { btnSmall, card, faint, lbl, muted } from './projectStyles';
 
 // The deploy and Genie components are styled for a 12px panel (as in the wizard).
 const PANEL = { ...card, padding: 0, gap: 0, fontSize: 12, color: 'var(--text-secondary)' };
+const PRIMARY_SMALL = { background: 'var(--accent-blue)', borderColor: 'var(--accent-blue)', color: '#fff' };
 
 function revisionText(rev) {
   return rev ? String(rev) : '—';
@@ -78,6 +79,137 @@ function ModelStatus({ projectId, model }) {
       <Link to={`/projects/${projectId}/edit`} style={{ fontSize: 12, color: 'var(--accent-blue)', textDecoration: 'none', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
         Review or change the plan in step 5 <ArrowRight size={12} />
       </Link>
+    </div>
+  );
+}
+
+const GATE_LABELS = {
+  baseline: 'Basic metric views',
+  one_to_many_joins: 'One-to-many joins',
+  mixed_root_views: 'Views mixing several tables',
+  constant_coalesce: 'Constants and COALESCE',
+};
+
+function proofText(proof) {
+  if (!proof) return '';
+  if (proof.status === 'valid') {
+    const when = proof.completed_at ? new Date(proof.completed_at).toLocaleString() : '';
+    return [when && `proven ${when}`, proof.dbsql_version && `Databricks SQL ${proof.dbsql_version}`].filter(Boolean).join(' · ');
+  }
+  return proof.reason || proof.status;
+}
+
+/** Capability probes: a one-time proof per workspace and warehouse that deploy requires.
+ *  Status is read-only; running creates and drops only its own test views, after a confirm. */
+function ProbesPanel({ projectId }) {
+  const [status, setStatus] = useState(null);
+  const [error, setError] = useState('');
+  const [target, setTarget] = useState(null);
+  const [confirming, setConfirming] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState(null);
+
+  const load = () => api.getDatabricksProbeStatus(projectId)
+    .then((d) => {
+      setStatus(d);
+      setTarget((t) => t ?? (d.default_probe_schema ? `${d.default_probe_schema.catalog}.${d.default_probe_schema.schema}` : ''));
+    })
+    .catch((err) => setError(err?.message || 'The probe status could not be read.'));
+
+  useEffect(() => {
+    let alive = true;
+    api.getDatabricksProbeStatus(projectId)
+      .then((d) => {
+        if (!alive) return;
+        setStatus(d);
+        setTarget(d.default_probe_schema ? `${d.default_probe_schema.catalog}.${d.default_probe_schema.schema}` : '');
+      })
+      .catch((err) => alive && setError(err?.message || 'The probe status could not be read.'));
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
+  const parts = String(target || '').trim().split('.');
+  const validTarget = parts.length === 2 && parts.every(Boolean);
+
+  const run = async () => {
+    setRunning(true);
+    setError('');
+    setReport(null);
+    try {
+      const out = await api.runDatabricksProbes(projectId, { catalog: parts[0], schema: parts[1] });
+      setReport(out);
+      setConfirming(false);
+      await load();
+    } catch (err) {
+      setError(err?.message || 'The probes could not run.');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  if (!status && !error) return null;
+  const proof = status?.proof;
+  const valid = proof?.status === 'valid';
+  const cleanupErrors = report?.cleanup?.errors || [];
+  const leftOver = report?.cleanup?.left_untouched || [];
+
+  return (
+    <div style={card}>
+      <span style={lbl}>Capability probes</span>
+      <Row label="Proof for this warehouse">
+        {status && <Pill tone={valid ? 'ok' : 'warn'}>{valid ? 'valid' : 'needed'}</Pill>}
+        <span style={muted}>{proofText(proof)}</span>
+      </Row>
+      {valid && proof.gates && (
+        <Row label="Proven">
+          {Object.entries(proof.gates).map(([g, outcome]) => (
+            <Pill key={g} tone={outcome === 'proven' ? 'ok' : 'n'} title={outcome || 'not run'}>{GATE_LABELS[g] || g}</Pill>
+          ))}
+        </Row>
+      )}
+      <span style={faint}>
+        Deploy needs a proof that this warehouse handles metric views the way SemaBridge writes them. Run the probes once per
+        workspace and warehouse, and again if the warehouse or Databricks version changes.
+      </span>
+      {status?.connected === false ? (
+        <span style={{ ...muted, color: 'var(--color-warning)' }}>No Databricks connection is configured for this project.</span>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={faint}>Test schema</span>
+          <input value={target || ''} onChange={(e) => { setTarget(e.target.value); setConfirming(false); }}
+            placeholder="catalog.schema (an existing schema)" disabled={running}
+            style={{ padding: '5px 8px', borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-input)', color: 'var(--text-primary)', fontSize: 12, minWidth: 260 }} />
+          {!confirming ? (
+            <button type="button" style={btnSmall} disabled={!validTarget || running} onClick={() => setConfirming(true)}>
+              {valid ? 'Run probes again…' : 'Run probes…'}
+            </button>
+          ) : (
+            <>
+              <button type="button" style={{ ...btnSmall, ...PRIMARY_SMALL }} disabled={running} onClick={run}>
+                {running ? 'Running… (about a minute)' : 'Confirm and run'}
+              </button>
+              {!running && <button type="button" style={btnSmall} onClick={() => setConfirming(false)}>Cancel</button>}
+            </>
+          )}
+        </div>
+      )}
+      {confirming && !running && (
+        <span style={muted}>
+          This creates about 11 small test metric views named <code>semabridge_probe_…</code> in <code>{target}</code>, queries them,
+          and drops them again. Nothing else is created, changed or dropped. The warehouse will start if it is stopped.
+        </span>
+      )}
+      {error && <span style={{ ...muted, color: 'var(--color-error)' }}>{error}</span>}
+      {report && (
+        <span style={muted}>
+          Finished: {Object.entries(report.gates || {}).map(([g, v]) => `${GATE_LABELS[g] || g} ${v?.outcome || '?'}`).join(' · ')}.
+          {' '}Cleaned up {report.cleanup?.dropped?.length || 0} test view(s)
+          {cleanupErrors.length ? `; ${cleanupErrors.length} cleanup error(s)` : ''}
+          {leftOver.length ? `; left untouched: ${leftOver.join(', ')}` : ''}. Preview the deploy again to use the new proof.
+        </span>
+      )}
     </div>
   );
 }
@@ -176,6 +308,8 @@ export default function ProjectDatabricksTab({ projectId, initialModel = null, j
       )}
 
       <ModelStatus projectId={projectId} model={model} />
+
+      <ProbesPanel projectId={projectId} />
 
       <div style={PANEL}>
         <div style={{ padding: '12px 16px 4px' }}>
