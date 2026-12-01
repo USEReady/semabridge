@@ -83,11 +83,18 @@ def get_parity_history(
     project_id: Optional[str] = Query(None),
     limit: int = Query(25, ge=1, le=200),
 ) -> Dict[str, Any]:
-    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    from semabridge.api.services.project_ownership_service import (
+        _is_admin_user,
+        assert_project_access,
+        require_request_user_id,
+    )
     uid = require_request_user_id(request)
     if project_id:
         assert_project_access(project_id, uid, log_prefix="CrossPlatformAuth")
-    runs = list_cross_platform_history(project_id=project_id, limit=limit)
+        runs = list_cross_platform_history(project_id=project_id, limit=limit)
+    else:
+        filter_owner = None if _is_admin_user(uid) else (str(uid) if uid else None)
+        runs = list_cross_platform_history(project_id=None, limit=limit, owner_id=filter_owner)
     return {"project_id": project_id, "runs": runs}
 
 

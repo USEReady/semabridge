@@ -253,3 +253,83 @@ def test_mock_parity_engine_execution():
     assert res.raw_value == 50.0
     assert str(res.value) == "50.0000"
 
+
+def test_cross_platform_user_wise_isolation():
+    """Verify user-wise auth, project ownership, and history isolation across users."""
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+    from semabridge.api.main import app
+    from semabridge.repository.orm.session_factory import db_manager
+    from semabridge.repository.orm.ai_models import MetricComparisonRunRow
+
+    client = TestClient(app)
+    current_user = {"uid": None, "admin": False}
+    project_owners = {"proj-user-a": "101", "proj-user-b": "102"}
+
+    def _fake_require_uid(_request):
+        if current_user["uid"] is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        return current_user["uid"]
+
+    def _fake_assert_access(project_id, uid, **_kwargs):
+        if current_user["admin"]:
+            return
+        if project_owners.get(project_id) != str(uid):
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+    def _fake_is_admin(uid):
+        return bool(current_user["admin"]) and uid is not None
+
+    with (
+        patch("semabridge.api.services.project_ownership_service.require_request_user_id", side_effect=_fake_require_uid),
+        patch("semabridge.api.services.project_ownership_service.assert_project_access", side_effect=_fake_assert_access),
+        patch("semabridge.api.services.project_ownership_service._is_admin_user", side_effect=_fake_is_admin),
+    ):
+        # 1. Unauthenticated requests rejected
+        assert client.post("/api/cross-platform/compile", json={"project_id": "proj-user-a", "metric_name": "M1"}).status_code == 401
+        assert client.post("/api/cross-platform/parity-check", json={"project_id": "proj-user-a", "metric_name": "M1", "mode": "mock"}).status_code == 401
+        assert client.get("/api/cross-platform/history?project_id=proj-user-a").status_code == 401
+
+        # 2. User A (101) runs mock parity on proj-user-a
+        current_user["uid"] = "101"
+        r_comp_a = client.post("/api/cross-platform/compile", json={"project_id": "proj-user-a", "metric_name": "M1"})
+        assert r_comp_a.status_code == 200
+        r_run_a = client.post("/api/cross-platform/parity-check", json={"project_id": "proj-user-a", "metric_name": "M1", "mode": "mock"})
+        assert r_run_a.status_code == 200
+        run_a_id = r_run_a.json().get("run_id")
+        assert r_run_a.json().get("owner_id") == "101"
+
+        # 3. User B (102) runs mock parity on proj-user-b, and is blocked on proj-user-a
+        current_user["uid"] = "102"
+        assert client.post("/api/cross-platform/compile", json={"project_id": "proj-user-a", "metric_name": "M1"}).status_code == 403
+        assert client.post("/api/cross-platform/parity-check", json={"project_id": "proj-user-a", "metric_name": "M1", "mode": "mock"}).status_code == 403
+        assert client.get("/api/cross-platform/history?project_id=proj-user-a").status_code == 403
+
+        r_run_b = client.post("/api/cross-platform/parity-check", json={"project_id": "proj-user-b", "metric_name": "M2", "mode": "mock"})
+        assert r_run_b.status_code == 200
+        run_b_id = r_run_b.json().get("run_id")
+
+        # 4. User B listing history without project_id sees only User B's runs, never User A's
+        r_hist_b = client.get("/api/cross-platform/history")
+        assert r_hist_b.status_code == 200
+        ids_b = {r["run_id"] for r in r_hist_b.json()["runs"]}
+        assert run_b_id in ids_b
+        assert run_a_id not in ids_b
+
+        # 5. Admin sees both
+        current_user["uid"] = "1"
+        current_user["admin"] = True
+        r_hist_admin = client.get("/api/cross-platform/history")
+        assert r_hist_admin.status_code == 200
+        ids_admin = {r["run_id"] for r in r_hist_admin.json()["runs"]}
+        assert run_a_id in ids_admin
+        assert run_b_id in ids_admin
+
+    # Clean up test rows
+    with db_manager.get_session_factory()() as session:
+        session.query(MetricComparisonRunRow).filter(
+            MetricComparisonRunRow.id.in_([run_a_id, run_b_id])
+        ).delete(synchronize_session=False)
+        session.commit()
+
+

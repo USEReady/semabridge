@@ -423,7 +423,11 @@ def compile_cross_platform_queries(
     }
 
 
-def list_cross_platform_history(project_id: Optional[str] = None, limit: int = 25) -> List[Dict[str, Any]]:
+def list_cross_platform_history(
+    project_id: Optional[str] = None,
+    limit: int = 25,
+    owner_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """Return persisted cross-platform parity runs ordered newest-first."""
     import json as _json
 
@@ -438,7 +442,8 @@ def list_cross_platform_history(project_id: Optional[str] = None, limit: int = 2
             )
             if project_id:
                 stmt = stmt.where(MetricComparisonRunRow.project_id == project_id)
-            stmt = stmt.order_by(MetricComparisonRunRow.executed_at.desc()).limit(limit)
+            fetch_limit = max(limit * 5, 100) if owner_id is not None else limit
+            stmt = stmt.order_by(MetricComparisonRunRow.executed_at.desc()).limit(fetch_limit)
             rows = session.execute(stmt).scalars().all()
             out: List[Dict[str, Any]] = []
             for r in rows:
@@ -448,6 +453,9 @@ def list_cross_platform_history(project_id: Optional[str] = None, limit: int = 2
                         meta = _json.loads(r.execution_metadata)
                     except Exception:
                         meta = {}
+                run_owner = meta.get("owner_id")
+                if owner_id is not None and str(run_owner or "") != str(owner_id):
+                    continue
                 out.append({
                     "run_id": r.id,
                     "project_id": r.project_id,
@@ -462,10 +470,12 @@ def list_cross_platform_history(project_id: Optional[str] = None, limit: int = 2
                     "partial": meta.get("partial", False),
                     "results": meta.get("results", []),
                     "diverging_pairs": meta.get("diverging_pairs", []),
-                    "owner_id": meta.get("owner_id"),
+                    "owner_id": run_owner,
                     "execution_ms": r.execution_ms,
                     "executed_at": r.executed_at.isoformat() if r.executed_at else None,
                 })
+                if len(out) >= limit:
+                    break
             return out
     except Exception:
         return []
