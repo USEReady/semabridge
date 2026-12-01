@@ -130,7 +130,11 @@ async def export_pbix_via_fabric(
                 s_cfg["semantic_model_id"] = pub_dataset_id
                 save_project_config(project_id, yaml.safe_dump(p_cfg), reason="publish_to_fabric")
             except Exception as store_err:
-                logger.warning("Could not persist published Fabric model pointer to project config: %s", store_err)
+                logger.error("Failed to persist published Fabric model pointer to project config: %s", store_err)
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Published to Fabric, but failed to persist model pointer to project config: {store_err}",
+                ) from store_err
 
             try:
                 from semabridge.api.services.project_shared import _compat_projects

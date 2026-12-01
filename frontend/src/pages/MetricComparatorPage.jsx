@@ -311,14 +311,7 @@ export default function MetricComparatorPage() {
     runComparison,
   } = useMetricComparison(activeProjectId);
 
-  // Auto-select first metric when loaded
-  useEffect(() => {
-    if (projectMetrics.length > 0 && !selectedMetric) {
-      const first = projectMetrics[0];
-      const mName = extractMetricName(first);
-      if (mName) setSelectedMetric(mName);
-    }
-  }, [projectMetrics, selectedMetric]);
+  // Require explicit metric selection by the user rather than seeding the first metric
 
   // Auto-detect target platform from active project metadata
   useEffect(() => {
@@ -467,17 +460,11 @@ export default function MetricComparatorPage() {
     if (currentResult?.verdict === 'PASS') return 'PASSED';
     if (currentResult?.verdict === 'FAIL') return 'FAILED';
     if (currentResult?.verdict === 'NOT_COMPARABLE') return 'NOT_COMPARABLE';
-    if (history.length > 0) {
-      const last = history[0];
-      if (last.verdict === 'PASS') return 'PASSED';
-      if (last.verdict === 'FAIL') return 'FAILED';
-      if (last.verdict === 'NOT_COMPARABLE') return 'NOT_COMPARABLE';
-    }
     return 'NOT_CHECKED';
-  }, [running, currentResult, history]);
+  }, [running, currentResult]);
 
   const parityDetails = useMemo(() => {
-    const res = currentResult || history[0];
+    const res = currentResult;
     if (!res) {
       return {
         title: 'Parity not checked yet',

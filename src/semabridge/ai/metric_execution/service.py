@@ -134,7 +134,7 @@ class MetricComparisonService:
                 from semabridge.repository.model_repository import ModelRepository
                 repo = ModelRepository()
                 deps = repo.list_project_deployments(project_id, include_unmanaged=True)
-                latest = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
+                latest = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if len(deps) == 1 else None)
                 if latest and latest.get("semantic_view"):
                     clean_view = latest["semantic_view"]
             except Exception as exc:
@@ -148,6 +148,7 @@ class MetricComparisonService:
             target_mock = MockTargetAdapter({
                 "project_id": project_id,
                 "platform": norm_platform,
+                "fixtures_dir": target_config.get("fixtures_dir") if target_config else None,
                 "fixtures": target_config.get("fixtures") if target_config else None,
                 "target_fixtures": target_config.get("target_fixtures") if target_config else None,
             })

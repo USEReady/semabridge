@@ -431,10 +431,6 @@ function CrossPlatformView({ projectId }) {
       .then((data) => {
         const list = data.metrics || [];
         setMetrics(list);
-        if (list.length > 0) {
-          const first = list[0];
-          handleMetricSelect(first.name, list);
-        }
       })
       .catch(() => { })
       .finally(() => setLoadingMetrics(false));
@@ -457,9 +453,6 @@ function CrossPlatformView({ projectId }) {
         setPreview(data);
         if ((!metrics || metrics.length === 0) && data.metrics?.length > 0) {
           setMetrics(data.metrics);
-          if (!selectedMetric) {
-            handleMetricSelect(data.metrics[0].name, data.metrics);
-          }
         }
       }
     } finally {
@@ -470,20 +463,6 @@ function CrossPlatformView({ projectId }) {
   const runParity = async () => {
     let querySf = sfSql.trim();
     let queryDb = dbSql.trim();
-
-    if (!querySf && selectedMetric) {
-      const m = metrics.find((x) => x.name === selectedMetric);
-      if (m) {
-        const expr = m.sql_expression || 'COUNT(*)';
-        const tbl = m.table || m.concept;
-        querySf = tbl ? `SELECT ${expr} AS ${m.name} FROM ${tbl}` : `SELECT ${expr} AS ${m.name}`;
-        setSfSql(querySf);
-      }
-    }
-    if (!queryDb && querySf) {
-      queryDb = querySf;
-      setDbSql(queryDb);
-    }
 
     if (!querySf) {
       setParity({

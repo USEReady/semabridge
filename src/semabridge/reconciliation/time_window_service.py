@@ -198,6 +198,8 @@ def reconcile_time_window_parity_end_to_end(
             "total_periods": 0,
             "matched_periods": 0,
             "mismatched_periods": 0,
+            "max_absolute_delta": None,
+            "max_percentage_delta": None,
             "periods": [],
             "can_certify": False,
             "execution_ms": (time.perf_counter() - t0) * 1000,
@@ -319,8 +321,8 @@ def reconcile_time_window_parity_end_to_end(
                 "total_periods": 0,
                 "matched_periods": 0,
                 "mismatched_periods": 0,
-                "max_absolute_delta": 0.0,
-                "max_percentage_delta": 0.0,
+                "max_absolute_delta": None,
+                "max_percentage_delta": None,
                 "dax_query_executed": dax_query,
                 "sql_query_executed": sql_query,
                 "mock_mode": False,
@@ -332,23 +334,38 @@ def reconcile_time_window_parity_end_to_end(
     dax_rows: List[Dict[str, Any]] = []
 
     if mock_mode:
-        # High-fidelity mock comparative data generator for environments without live Fabric
-        gran = (granularity or "MONTHLY").upper().strip()
-        if gran == "MONTHLY":
-            base_periods = ["2024-01", "2024-02", "2024-03", "2024-04", "2024-05", "2024-06"]
-        elif gran == "QUARTERLY":
-            base_periods = ["2024-Q1", "2024-Q2", "2024-Q3", "2024-Q4"]
-        elif gran == "YEARLY":
-            base_periods = ["2023", "2024"]
-        else:
-            base_periods = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+        # Read from persisted baseline fixtures rather than fabricating synthetic numbers
+        from semabridge.ai.metric_execution.adapters.mock_source_adapter import MockSourceAdapter
+        from semabridge.ai.metric_execution.adapters.mock_target_adapter import MockTargetAdapter
 
-        # Base value derived deterministically from metric name hash
-        base_val = abs(hash(metric_name)) % 100000 + 50000
-        for i, p in enumerate(base_periods):
-            val = round(base_val * (1 + (i * 0.08)), 2)
-            dax_rows.append({"period": p, "value": val})
-            sql_rows.append({"period": p, "value": val})
+        src_mock = MockSourceAdapter({"project_id": project_id})
+        tgt_mock = MockTargetAdapter({"project_id": project_id, "platform": norm_plat})
+        src_fixtures = src_mock._load_fixtures()
+        tgt_fixtures = tgt_mock._load_fixtures()
+
+        src_entry = src_fixtures.get(f"{metric_name}::time_window") or src_fixtures.get(metric_name)
+        tgt_entry = tgt_fixtures.get(f"{metric_name}::time_window") or tgt_fixtures.get(metric_name)
+
+        if isinstance(src_entry, dict) and isinstance(src_entry.get("periods"), list):
+            dax_rows = src_entry["periods"]
+        if isinstance(tgt_entry, dict) and isinstance(tgt_entry.get("periods"), list):
+            sql_rows = tgt_entry["periods"]
+
+        if not dax_rows and not sql_rows:
+            return {
+                "success": False,
+                "overall_verdict": "NOT_COMPARABLE",
+                "reason": f"No persisted time-window baseline fixtures found for metric '{metric_name}'. Mock mode does not fabricate values.",
+                "periods": [],
+                "total_periods": 0,
+                "matched_periods": 0,
+                "mismatched_periods": 0,
+                "max_absolute_delta": None,
+                "max_percentage_delta": None,
+                "dax_query_executed": dax_query,
+                "sql_query_executed": sql_query,
+                "mock_mode": True,
+            }
     else:
         # Live target warehouse query execution
         try:
@@ -444,8 +461,8 @@ def reconcile_time_window_parity_end_to_end(
     periods_result: List[Dict[str, Any]] = []
     matched_count = 0
     mismatched_count = 0
-    max_abs_delta = 0.0
-    max_pct_delta = 0.0
+    max_abs_delta: Optional[float] = None
+    max_pct_delta: Optional[float] = None
 
     for p in all_periods:
         raw_dax = dax_map.get(p)
@@ -458,14 +475,14 @@ def reconcile_time_window_parity_end_to_end(
         sql_float = float(norm_sql) if norm_sql is not None else None
 
         matched = False
-        abs_delta = 0.0
-        pct_delta = 0.0
+        abs_delta: Optional[float] = None
+        pct_delta: Optional[float] = None
 
         if dax_float is None and sql_float is None:
             matched = True
         elif dax_float is not None and sql_float is not None:
             abs_delta = abs(sql_float - dax_float)
-            max_abs_delta = max(max_abs_delta, abs_delta)
+            max_abs_delta = abs_delta if max_abs_delta is None else max(max_abs_delta, abs_delta)
 
             denom = abs(dax_float)
             if denom > 0:
@@ -474,7 +491,7 @@ def reconcile_time_window_parity_end_to_end(
                 pct_delta = 0.0
             else:
                 pct_delta = 100.0
-            max_pct_delta = max(max_pct_delta, pct_delta)
+            max_pct_delta = pct_delta if max_pct_delta is None else max(max_pct_delta, pct_delta)
 
             matched = (pct_delta <= tolerance_pct) or (abs_delta <= 1e-4)
         else:
@@ -514,8 +531,8 @@ def reconcile_time_window_parity_end_to_end(
                 target_view=clean_view,
                 verdict=overall_verdict,
                 passed=bool(overall_verdict == "PASS"),
-                variance_pct=Decimal(str(round(max_pct_delta, 4))),
-                absolute_difference=Decimal(str(round(max_abs_delta, 4))),
+                variance_pct=Decimal(str(round(max_pct_delta, 4))) if max_pct_delta is not None else None,
+                absolute_difference=Decimal(str(round(max_abs_delta, 4))) if max_abs_delta is not None else None,
                 tolerance_pct=Decimal(str(round(tolerance_pct, 4))),
                 source_query=dax_query,
                 target_query=sql_query,
@@ -535,8 +552,8 @@ def reconcile_time_window_parity_end_to_end(
         "total_periods": len(periods_result),
         "matched_periods": matched_count,
         "mismatched_periods": mismatched_count,
-        "max_absolute_delta": round(max_abs_delta, 4),
-        "max_percentage_delta": round(max_pct_delta, 4),
+        "max_absolute_delta": round(max_abs_delta, 4) if max_abs_delta is not None else None,
+        "max_percentage_delta": round(max_pct_delta, 4) if max_pct_delta is not None else None,
         "dax_query_executed": dax_query,
         "sql_query_executed": sql_query,
         "mock_mode": mock_mode,

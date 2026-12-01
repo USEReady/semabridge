@@ -38,7 +38,7 @@ export default function BiTruthRunReport({ run }) {
             </span>
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            {passed} out of {total} approved questions and window slices verified accurately against Snowflake &amp; Cortex semantic layer.
+            {passed} out of {total} approved questions and window slices verified accurately against the semantic layer.
           </div>
         </div>
       </div>

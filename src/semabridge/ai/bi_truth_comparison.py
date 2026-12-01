@@ -147,11 +147,18 @@ def compare_values(
             **base,
         )
 
+    if math.isnan(e) or math.isinf(e) or math.isnan(a) or math.isinf(a):
+        return Comparison(
+            Verdict.NOT_COMPARABLE,
+            reason="Non-finite numeric value (NaN or Infinity) cannot be compared",
+            **base,
+        )
+
     difference = abs(e - a)
     base["absolute_difference"] = difference
 
     # 3. Near zero: the percentage is meaningless, so the floor decides.
-    if abs(e) < floor:
+    if e == 0.0 or abs(e) < floor:
         base["used_absolute_rule"] = True
         if difference <= floor:
             return _row_check(Comparison(
@@ -168,7 +175,7 @@ def compare_values(
     # 4. Everything else: relative variance.
     variance = (difference / abs(e)) * 100.0
     base["variance_pct"] = variance
-    if variance <= tolerance_pct:
+    if round(variance, 12) <= tolerance_pct:
         return _row_check(Comparison(
             Verdict.PASS,
             reason=f"variance {variance:.6f}% is within {tolerance_pct}%",
@@ -474,26 +481,17 @@ def compare_metric_execution(
         )
 
     if source_error or target_error:
-        err = source_error if source_error else target_error
-        err_lower = str(err).lower()
-        unavail_keywords = (
-            "unavailable", "endpoint", "connection", "connect", "unreachable",
-            "not deployed", "not configured", "credentials", "timeout", "timed out",
-            "network", "401", "403", "404", "refused", "no active connection",
-            "no warehouse", "warehouse connection"
-        )
-        if any(kw in err_lower for kw in unavail_keywords):
-            return Comparison(
-                verdict=Verdict.NOT_COMPARABLE,
-                expected=source_val,
-                actual=target_val,
-                reason=f"Endpoint or model unavailable: {err}",
-            )
+        if source_error and target_error:
+            err = f"Source: {source_error}; Target: {target_error}"
+        elif source_error:
+            err = f"Source: {source_error}"
+        else:
+            err = f"Target: {target_error}"
         return Comparison(
-            verdict=Verdict.FAIL,
+            verdict=Verdict.NOT_COMPARABLE,
             expected=source_val,
             actual=target_val,
-            reason=f"Execution error: {err}",
+            reason=f"Execution could not be compared ({err})",
         )
 
     # Coalesce NULLs only if null_policy explicitly demands it

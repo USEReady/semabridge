@@ -41,7 +41,7 @@ def preview_cross_platform_definitions(
             or (getattr(m, "logical_name", None) or "").casefold() == target_name
             or (getattr(m, "label", None) or "").casefold() == target_name
         ]
-        metrics = filtered if filtered else all_metrics
+        metrics = filtered
     else:
         metrics = all_metrics
 
@@ -150,7 +150,7 @@ def check_cross_platform_parity(
     target_engines = [e.lower().strip() for e in (engines or ["snowflake", "databricks"])]
 
     sf_sql = (sql_snowflake or "").strip().rstrip(";")
-    db_sql = ((sql_databricks or sql_snowflake) or "").strip().rstrip(";")
+    db_sql = (sql_databricks or "").strip().rstrip(";")
 
     if not metric_name and not sf_sql and not db_sql:
         return {

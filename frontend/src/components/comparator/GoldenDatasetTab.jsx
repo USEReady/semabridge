@@ -276,8 +276,12 @@ export default function GoldenDatasetTab({
       const k = r.slice || r.key || r[sliceCol] || '';
       const gVal = r.dax_value ?? r.source_value ?? r[metricCol] ?? '';
       const wVal = r.sql_value ?? r.target_value ?? '';
-      const absD = r.absolute_delta ?? (wVal !== '' && gVal !== '' ? Math.abs(Number(wVal) - Number(gVal)).toFixed(4) : '');
-      const pctD = r.percentage_delta ? `${Number(r.percentage_delta).toFixed(4)}%` : '0.0000%';
+      const absD = (r.absolute_delta !== null && r.absolute_delta !== undefined)
+        ? Number(r.absolute_delta).toFixed(4)
+        : (wVal !== '' && gVal !== '' ? Math.abs(Number(wVal) - Number(gVal)).toFixed(4) : '–');
+      const pctD = (r.percentage_delta !== null && r.percentage_delta !== undefined)
+        ? `${Number(r.percentage_delta).toFixed(4)}%`
+        : '–';
       const v = r.status || (r.matched ? 'PASS' : 'FAIL');
       return `"${k}",${gVal},${wVal},${absD},${pctD},${v}`;
     }).join('\n');
@@ -659,7 +663,7 @@ export default function GoldenDatasetTab({
             <div style={{ padding: '8px 10px', background: 'var(--bg-surface-raised)', borderRadius: 6 }}>
               <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontWeight: 700 }}>AGGREGATE DELTA</div>
               <div style={{ fontSize: 14, fontWeight: 700, fontFamily: 'monospace', color: (discrepancies.aggregate_delta_pct || 0) > 0.01 ? '#ef4444' : '#10b981' }}>
-                {discrepancies.aggregate_delta_pct !== undefined ? `${Number(discrepancies.aggregate_delta_pct).toFixed(4)}%` : '0.0000%'}
+                {discrepancies.aggregate_delta_pct !== null && discrepancies.aggregate_delta_pct !== undefined ? `${Number(discrepancies.aggregate_delta_pct).toFixed(4)}%` : '–'}
               </div>
             </div>
           </div>
@@ -680,7 +684,7 @@ export default function GoldenDatasetTab({
                 </thead>
                 <tbody>
                   {discrepancies.comparison_rows.slice(0, 100).map((cr, idx) => {
-                    const isMatch = cr.is_match !== undefined ? cr.is_match : (cr.status === 'MATCH' || cr.matched || Number(cr.absolute_delta || 0) <= 0.01);
+                    const isMatch = cr.is_match !== undefined ? cr.is_match : Boolean(cr.status === 'MATCH' || cr.matched);
                     const status = cr.status || (isMatch ? 'PASS' : 'FAIL');
                     let badgeBg = 'rgba(16, 185, 129, 0.15)';
                     let badgeColor = '#10b981';
@@ -703,9 +707,11 @@ export default function GoldenDatasetTab({
                         <td style={{ padding: '6px 10px', fontWeight: 600, color: 'var(--text-primary)' }}>{cr.dimension_key || cr.slice || cr.key || '–'}</td>
                         <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.dax_value ?? cr.source_value ?? '–'}</td>
                         <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.sql_value ?? cr.target_value ?? '–'}</td>
-                        <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>{cr.absolute_delta ?? '0.0000'}</td>
+                        <td style={{ padding: '6px 10px', fontFamily: 'monospace' }}>
+                          {cr.absolute_delta !== null && cr.absolute_delta !== undefined ? Number(cr.absolute_delta).toFixed(4) : '–'}
+                        </td>
                         <td style={{ padding: '6px 10px', fontFamily: 'monospace', color: isMatch ? '#10b981' : '#ef4444' }}>
-                          {cr.percentage_delta ? `${Number(cr.percentage_delta).toFixed(4)}%` : '0.0000%'}
+                          {cr.percentage_delta !== null && cr.percentage_delta !== undefined ? `${Number(cr.percentage_delta).toFixed(4)}%` : '–'}
                         </td>
                         <td style={{ padding: '6px 10px', textAlign: 'right' }}>
                           <span style={{
