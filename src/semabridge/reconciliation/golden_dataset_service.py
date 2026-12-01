@@ -515,6 +515,9 @@ def reconcile_golden_dataset_end_to_end(
 
     duration_ms = (time.perf_counter() - t0) * 1000
 
+    def _round_opt(val: Optional[float], digits: int = 4) -> Optional[float]:
+        return round(val, digits) if val is not None else None
+
     # Persist comparison run record
     run_id = f"run-gd-{uuid.uuid4().hex[:12]}"
     try:
@@ -534,10 +537,10 @@ def reconcile_golden_dataset_end_to_end(
                 execution_mode="MOCK" if mock_mode else "LIVE",
                 source_query="-- Golden Reference Dataset Upload",
                 target_query=executed_sql,
-                source_value=str(round(golden_sum, 4)),
-                target_value=str(round(wh_sum, 4)),
-                variance_pct=round(agg_delta_pct, 4),
-                absolute_difference=round(agg_delta, 4),
+                source_value=str(round(golden_sum, 4)) if golden_sum is not None else None,
+                target_value=str(round(wh_sum, 4)) if wh_sum is not None else None,
+                variance_pct=_round_opt(agg_delta_pct, 4),
+                absolute_difference=_round_opt(agg_delta, 4),
                 tolerance_pct=tolerance_pct,
                 verdict=verdict,
                 source_execution_status="SUCCESS",
@@ -570,12 +573,12 @@ def reconcile_golden_dataset_end_to_end(
         "mismatched_rows": reconciled.mismatched_rows,
         "missing_rows": max(0, len(normalized_golden_rows) - len(wh_rows)),
         "extra_rows": max(0, len(wh_rows) - len(normalized_golden_rows)),
-        "max_absolute_delta": round(reconciled.max_absolute_delta, 4),
-        "max_percentage_delta": round(reconciled.max_percentage_delta, 4),
-        "aggregate_golden_value": round(golden_sum, 4),
-        "aggregate_warehouse_value": round(wh_sum, 4),
-        "aggregate_delta": round(agg_delta, 4),
-        "aggregate_delta_pct": round(agg_delta_pct, 4),
+        "max_absolute_delta": _round_opt(reconciled.max_absolute_delta, 4),
+        "max_percentage_delta": _round_opt(reconciled.max_percentage_delta, 4),
+        "aggregate_golden_value": _round_opt(golden_sum, 4),
+        "aggregate_warehouse_value": _round_opt(wh_sum, 4),
+        "aggregate_delta": _round_opt(agg_delta, 4),
+        "aggregate_delta_pct": _round_opt(agg_delta_pct, 4),
         "tolerance_pct": tolerance_pct,
         "null_policy": null_policy,
         "sample_mismatches": reconciled.sample_mismatches,

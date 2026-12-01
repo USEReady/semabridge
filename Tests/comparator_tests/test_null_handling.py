@@ -113,3 +113,34 @@ def test_nan_and_inf_are_not_comparable():
 
     assert normalize_metric_value(float("nan")) is None
     assert normalize_metric_value(float("inf")) is None
+
+
+def test_golden_dataset_end_to_end_handles_none_deltas(monkeypatch):
+    """reconcile_golden_dataset_end_to_end must not TypeError on round(None, 4) when deltas are None."""
+    from semabridge.reconciliation import golden_dataset_service
+    from semabridge.api.routers import bi_truth_router
+
+    monkeypatch.setattr(
+        bi_truth_router,
+        "get_metric_comparison_readiness",
+        lambda project_id, view=None: {"target": {"is_deployed": True}},
+    )
+    monkeypatch.setattr(
+        golden_dataset_service,
+        "execute_warehouse_target_for_golden_dataset",
+        lambda **kwargs: ([], "SELECT 1", None),
+    )
+
+    res = golden_dataset_service.reconcile_golden_dataset_end_to_end(
+        project_id="proj_alpha",
+        metric_name="METRIC_A",
+        dimension_keys=["REGION"],
+        target_platform="SNOWFLAKE",
+        target_view="DB.SCH.VIEW",
+        golden_rows=[{"REGION": "EAST", "METRIC_A": 100.0}],
+    )
+    assert res["max_absolute_delta"] is None
+    assert res["max_percentage_delta"] is None
+    assert res["aggregate_delta"] is None
+    assert res["aggregate_delta_pct"] is None
+
