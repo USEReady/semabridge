@@ -23,11 +23,28 @@ import UpsertChangesView from '../UpsertChangesView';
 import PanelBoundary from '../common/PanelBoundary';
 import TableBindingPlan from '../TableBindingPlan';
 import DatabricksPlanPanel from '../DatabricksPlanPanel';
-import { newerPlan, plannedDetailsBySourcePath, plannedNamesBySourcePath } from '../../utils/databricksPlan.js';
+import { classifyPlanFindings, newerPlan, plannedDetailsBySourcePath, plannedNamesBySourcePath } from '../../utils/databricksPlan.js';
 import { resolveCollisionsForRows } from '../../utils/projectHelpers';
 
 function pluralize(count, word) {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+/** One-line Databricks plan summary in a model's row (visible without opening it). */
+function PlanRowSummary({ plan }) {
+  if (!plan) return null;
+  const s = plan.summary || {};
+  const f = classifyPlanFindings(plan);
+  const attention = f.blockers.length + (f.decisions.missingTables.length ? 1 : 0) + (f.decisions.approximate.length ? 1 : 0);
+  return (
+    <span style={{ fontSize: 11, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>
+      {pluralize(s.views || 0, 'view')}
+      {' · '}
+      <span style={{ color: f.blockers.length ? 'var(--color-error)' : attention ? 'var(--color-warning)' : 'var(--color-success)', fontWeight: 700 }}>
+        {f.blockers.length ? pluralize(f.blockers.length, 'blocker') : attention ? `${attention} to decide` : 'nothing to decide'}
+      </span>
+    </span>
+  );
 }
 
 function SectionCounts({ section }) {
@@ -308,6 +325,7 @@ export default function MultiFileDryRunStatus({
                 )}
               </div>
               <SectionCounts section={section} />
+              {databricks && section.loaded && <PlanRowSummary plan={sectionPlan(section)} />}
               <StatusBadge status={badgeStatus} size="sm" />
               {canRetry && onRetryFile && (
                 <button
@@ -365,13 +383,16 @@ export default function MultiFileDryRunStatus({
                 )}
                 {section.loaded && (
                   <div style={{ paddingTop: 12 }}>
-                    <PanelBoundary name="Target tables">
-                      <TableBindingPlan plan={section.result?.table_binding_plan} style={{ marginTop: 0, marginBottom: 12 }} />
-                    </PanelBoundary>
+                    {!(databricks && sectionPlan(section)) && (
+                      <PanelBoundary name="Target tables">
+                        <TableBindingPlan plan={section.result?.table_binding_plan} style={{ marginTop: 0, marginBottom: 12 }} />
+                      </PanelBoundary>
+                    )}
                     {databricks && sectionPlan(section) && (
                       <PanelBoundary name="Databricks plan">
                         <DatabricksPlanPanel
                           plan={sectionPlan(section)}
+                          bindingPlan={section.result?.table_binding_plan}
                           projectId={projectId}
                           rows={section.rows}
                           plannerOptions={plannerOptions}

@@ -1854,6 +1854,13 @@ export const api = {
         return handleResponse(res);
     },
 
+    // Read-only: every model's newest plan (wherever the wizard stored it) and
+    // its last verified deployment, so the project page needs no wizard state.
+    async listDatabricksPlans(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/plans`);
+        return handleResponse(res);
+    },
+
     async getDatabricksPlan(projectId, { cacheProjectId = '', modelSubdir = '' } = {}) {
         const qs = new URLSearchParams();
         if (cacheProjectId) qs.set('cache_project_id', cacheProjectId);

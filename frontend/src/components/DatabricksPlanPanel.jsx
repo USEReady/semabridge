@@ -1,17 +1,23 @@
 /**
- * DatabricksPlanPanel -- the backend's Databricks metric-view plan on the
- * dry-run screen (the planner is authoritative for final names and clashes).
+ * DatabricksPlanPanel -- the backend's Databricks metric-view plan on wizard
+ * step 5 (the planner is authoritative for final names and clashes).
  *
- * Shows: plan status (valid / stale / failed, the table check it rests on),
- * publication blockers, the views, what happened to saved names, and the
- * approximate-measure controls (approximate / strict, untick measures) with a
- * Re-plan button. Re-planning reruns only the planner from the dry run's
- * cached inputs (no new dry run, no Unity Catalog read). Responses are
- * ordered by revision: an older response never replaces a newer plan.
+ * Layout: one summary line; a "Needs attention" box with three visibly
+ * different groups (publication blockers, decisions, information); and the
+ * detail behind one "Details" toggle as tabs (Views, Tables, Left out,
+ * YAML, Saved names, About). Deploy and the Genie space are NOT here: they are
+ * operations, on the project page's Databricks tab (as Snowflake deploys after
+ * the wizard).
+ *
+ * Re-planning reruns only the planner from the dry run's cached inputs (no new
+ * dry run, no Unity Catalog read). Responses are ordered by revision: an older
+ * response never replaces a newer plan.
  *
  * Props:
  *   plan           : databricks_view_plan from the dry run (or a re-plan)
+ *   bindingPlan    : the dry run's table_binding_plan (merged into the Tables tab)
  *   projectId      : real project id, or 'preview' / 'preview-…' in the wizard
+ *   deployProjectId: the saved project the plan belongs to (for the project-page link)
  *   rows | sections: the dry-run rows (their saved names go to the planner)
  *   plannerOptions : { calculate_mode, excluded_measures } chosen on screen (optional)
  *   onPlanChange(plan)            : a newer plan arrived
@@ -21,11 +27,11 @@
 import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, ChevronRight, Info, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
-import DatabricksDeploySection from './DatabricksDeploySection';
 import {
-  approximateMeasureChoices,
   buildReplanBody,
+  classifyPlanFindings,
   excludedDependents,
+  mergedTableRows,
   planRequestProjectId,
   planStatus,
 } from '../utils/databricksPlan.js';
@@ -35,21 +41,30 @@ const BOX = {
   marginBottom: 12, fontSize: 12, color: 'var(--text-secondary)',
 };
 const ROW = { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '8px 14px', borderTop: '1px solid var(--border-subtle)' };
-const HEAD = {
-  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '10px 14px', background: 'none',
-  border: 'none', color: 'var(--text-primary)', fontWeight: 700, fontSize: 13, cursor: 'pointer', textAlign: 'left',
-};
 const BTN = {
   display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 10px', borderRadius: 6,
   border: '1px solid var(--border-main)', background: 'var(--bg-surface-raised)', color: 'var(--text-secondary)',
   fontSize: 11, fontWeight: 600, cursor: 'pointer',
 };
+const RED = '#f87171';
+const AMBER = '#fbbf24';
+const GROUP_TITLE = { fontWeight: 700, fontSize: 12, display: 'inline-flex', gap: 6, alignItems: 'center' };
 
 const TABLE_STATUS = {
   bound: 'exists (bound)',
   proposed_not_created: 'proposed — not created',
   unchecked: 'proposed — not checked (no Databricks connection)',
 };
+
+const MATCHED_BY = {
+  mapping: 'explicit mapping',
+  'exact name': 'same name and columns',
+  columns: 'matching columns',
+  'model namespace': "this model's table",
+  saved: 'saved binding',
+};
+
+const ACTION_LABEL = { bind: 'bound to an existing table', stub: 'empty placeholder table', skip: 'skipped (no source)' };
 
 const PRE = {
   margin: 0, padding: '8px 10px', background: 'var(--bg-surface-raised)', border: '1px solid var(--border-subtle)',
@@ -61,22 +76,200 @@ const REQUEST_LABEL = {
   not_placed: 'not in any view', not_applicable: 'not applicable on Databricks',
 };
 
-function Section({ title, count, children, defaultOpen = false, tone }) {
-  const [open, setOpen] = useState(defaultOpen);
+const TABS = [
+  { key: 'views', label: 'Views' },
+  { key: 'tables', label: 'Tables' },
+  { key: 'left_out', label: 'Left out' },
+  { key: 'yaml', label: 'YAML' },
+  { key: 'names', label: 'Saved names' },
+  { key: 'about', label: 'About' },
+];
+
+function TablesTab({ plan, bindingPlan }) {
+  const rows = mergedTableRows(plan, bindingPlan);
+  const sources = Array.isArray(bindingPlan?.source_schemas) ? bindingPlan.source_schemas.join(', ') : '';
+  const stubs = rows.filter((r) => r.action === 'stub');
+  return (
+    <>
+      {sources && <div style={ROW}><span>Searched: <code>{sources}</code></span></div>}
+      {bindingPlan?.error && (
+        <div style={{ ...ROW, color: AMBER }}><AlertTriangle size={13} /><span>Could not check Unity Catalog: {String(bindingPlan.error)}</span></div>
+      )}
+      {stubs.length > 0 && (
+        <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
+          <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            Tables with no matching source get an empty table at deploy, or reuse one SemaBridge created earlier (nothing is
+            created during a dry run). To use real data, point Source Schemas at your real tables; a later sync then uses them.
+          </span>
+        </div>
+      )}
+      {rows.length === 0 && <div style={ROW}><span>No tables in this plan.</span></div>}
+      {rows.map((r) => (
+        <div key={r.dataset} style={{ ...ROW, flexWrap: 'wrap' }}>
+          <span style={{ flex: '0 0 24%', overflowWrap: 'anywhere' }}><strong>{r.dataset}</strong></span>
+          <code style={{ flex: '1 1 34%', overflowWrap: 'anywhere' }}>{r.location || r.boundTo || '(no location)'}</code>
+          <span style={{ flex: '0 0 22%', color: r.planStatus && r.planStatus !== 'bound' ? AMBER : 'inherit' }}>
+            {TABLE_STATUS[r.planStatus] || r.planStatus || '—'}
+          </span>
+          <span style={{ flex: '1 1 18%', color: 'var(--text-tertiary)', overflowWrap: 'anywhere' }}>
+            {ACTION_LABEL[r.action] || r.action || ''}
+            {r.action === 'bind' ? ` (${MATCHED_BY[r.matchedBy] || r.matchedBy || 'matched'})` : ''}
+            {r.stubColumns != null && r.action === 'stub' ? ` · ${r.stubColumns} columns` : ''}
+            {r.missingColumns?.length ? ` · missing columns: ${r.missingColumns.join(', ')}` : ''}
+          </span>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Details({ plan, bindingPlan, requests }) {
+  const [tab, setTab] = useState('views');
+  const { basis } = planStatus(plan);
+  const settings = plan.settings || {};
+  const counts = {
+    views: (plan.views || []).length, tables: mergedTableRows(plan, bindingPlan).length,
+    left_out: (plan.left_out || []).length, yaml: (plan.definitions || []).length, names: requests.length,
+  };
   return (
     <div style={{ borderTop: '1px solid var(--border-subtle)' }}>
-      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} style={{ ...HEAD, fontWeight: 600, fontSize: 12 }}>
-        <ChevronRight size={13} style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
-        <span style={{ color: tone || 'var(--text-primary)' }}>{title}</span>
-        {count != null && <span style={{ color: 'var(--text-tertiary)', fontWeight: 400 }}>({count})</span>}
-      </button>
-      {open && <div>{children}</div>}
+      <div role="tablist" style={{ display: 'flex', gap: 2, padding: '6px 10px 0', flexWrap: 'wrap' }}>
+        {TABS.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
+            style={{ padding: '6px 10px', border: 'none', background: 'none', cursor: 'pointer', fontSize: 12,
+              borderBottom: `2px solid ${tab === t.key ? 'var(--accent-blue)' : 'transparent'}`,
+              color: tab === t.key ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: tab === t.key ? 600 : 500 }}>
+            {t.label}{counts[t.key] != null ? <span style={{ color: 'var(--text-tertiary)', fontWeight: 400 }}> {counts[t.key]}</span> : null}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'views' && (plan.views || []).map((v) => (
+        <div key={v.name} style={{ ...ROW, flexDirection: 'column' }}>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <code style={{ color: 'var(--text-primary)', flexShrink: 0 }}>{v.name}</code>
+            <span style={{ overflowWrap: 'anywhere' }}>
+              {v.measures.length} measure{v.measures.length === 1 ? '' : 's'} · {v.fields.length} field{v.fields.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          {v.measures.length > 0 && (
+            <details>
+              <summary style={{ cursor: 'pointer', fontSize: 11 }}>Measures with their final Databricks SQL</summary>
+              {v.measures.map((m) => (
+                <div key={m.name} style={{ fontSize: 11, padding: '3px 0', overflowWrap: 'anywhere' }}>
+                  <code style={{ color: 'var(--text-primary)' }}>{m.name}</code>
+                  <span style={{ color: 'var(--text-tertiary)' }}> ({m.source_name}) = </span>
+                  <code>{m.expr}</code>
+                </div>
+              ))}
+            </details>
+          )}
+        </div>
+      ))}
+
+      {tab === 'tables' && <TablesTab plan={plan} bindingPlan={bindingPlan} />}
+
+      {tab === 'left_out' && (
+        (plan.left_out || []).length === 0
+          ? <div style={ROW}><span>No measures were left out.</span></div>
+          : (plan.left_out || []).map((lo) => (
+            <div key={lo.measure} style={ROW}>
+              <span style={{ flex: '0 0 30%', overflowWrap: 'anywhere' }}><strong>{lo.measure}</strong></span>
+              <span style={{ flex: 1, overflowWrap: 'anywhere' }}>
+                {String(lo.reason || '').replace(/_/g, ' ')}{lo.detail ? ` — ${lo.detail}` : ''}
+              </span>
+            </div>
+          ))
+      )}
+
+      {tab === 'yaml' && (
+        <>
+          {plan.meta?.definitions?.status && plan.meta.definitions.status !== 'written' ? (
+            <div style={{ ...ROW, color: '#fca5a5' }}>
+              <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>Not written: {plan.meta.definitions.error}</span>
+            </div>
+          ) : (
+            <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
+              <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>Exactly what would be sent to Databricks. Nothing is created until deploy.</span>
+            </div>
+          )}
+          {(plan.definitions || []).map((d) => (
+            <div key={d.view} style={{ ...ROW, flexDirection: 'column' }}>
+              <details>
+                <summary style={{ cursor: 'pointer' }}>
+                  <code style={{ color: 'var(--text-primary)' }}>{d.fqn}</code>
+                  {d.warnings?.length ? <span style={{ color: AMBER }}> · {d.warnings.length} note(s)</span> : null}
+                </summary>
+                {d.warnings?.length > 0 && (
+                  <ul style={{ margin: '6px 0', paddingLeft: 18, fontSize: 11 }}>
+                    {d.warnings.map((w) => <li key={w}>{w}</li>)}
+                  </ul>
+                )}
+                <pre style={PRE}>{d.create_sql}</pre>
+              </details>
+            </div>
+          ))}
+        </>
+      )}
+
+      {tab === 'names' && (
+        requests.length === 0
+          ? <div style={ROW}><span>No saved names needed attention.</span></div>
+          : requests.map((r) => (
+            <div key={r.source_path} style={ROW}>
+              <span style={{ overflowWrap: 'anywhere', flex: '1 1 40%' }}>
+                {r.source_path.replace(/^datasets\./, '').replace('.columns.', '[').replace(/^metrics\./, '')}
+                {r.source_path.includes('.columns.') ? ']' : ''} → <code>{r.requested}</code>
+                <span style={{ color: 'var(--text-tertiary)' }}>{r.origin === 'user' ? ' (your edit)' : ' (saved earlier)'}</span>
+              </span>
+              <span style={{ flex: '1 1 60%', color: r.status === 'conflict' ? RED : r.status === 'changed' ? AMBER : 'inherit' }}>
+                {REQUEST_LABEL[r.status] || r.status}
+                {r.views?.length ? `: ${r.views.map((v) => `${v.view} → ${v.final}`).join(', ')}` : ''}
+                {r.reason ? ` — ${r.reason}` : ''}
+              </span>
+            </div>
+          ))
+      )}
+
+      {tab === 'about' && (
+        <>
+          <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
+            <Info size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>
+              The planner decides the final Databricks names per metric view; the original Power BI names stay as display names.
+              {basis?.table_check_at ? ` Based on the Unity Catalog table check of ${new Date(basis.table_check_at).toLocaleString()}` : ''}
+              {basis?.table_check === 'no_connection' ? ' (no Databricks connection: tables not checked)' : ''}
+              {basis?.table_check_at ? '; tables are checked again before deploying.' : ''}
+            </span>
+          </div>
+          <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
+            <Info size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>
+              Optional Databricks features in this plan:{' '}
+              {(settings.capabilities || []).length
+                ? settings.capabilities.map((c) => c.replace(/_/g, ' ')).join(', ')
+                : 'none'}
+              {settings.evidence?.status === 'valid'
+                ? ` — capability proof from ${String(settings.evidence.completed_at || '').slice(0, 10)}`
+                  + (settings.evidence.dbsql_version ? `, DBSQL ${settings.evidence.dbsql_version}` : '')
+                  + ' (not re-checked during preview; checked again before deploying)'
+                  + (settings.evidence.not_enabled_by_admin?.length
+                    ? `; proven but not enabled by the admin: ${settings.evidence.not_enabled_by_admin.join(', ')}` : '')
+                : settings.evidence?.reason ? ` — ${settings.evidence.reason}` : ''}
+            </span>
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
 export default function DatabricksPlanPanel({
   plan,
+  bindingPlan = null,
   projectId = 'preview',
   rows = [],
   sections = null,
@@ -89,25 +282,28 @@ export default function DatabricksPlanPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [failedRevision, setFailedRevision] = useState(0);
+  const [showDetails, setShowDetails] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
   const latestSent = useRef(0);
 
   const settings = plan?.settings || {};
   const [mode, setMode] = useState(plannerOptions?.calculate_mode || settings.calculate_mode || 'approximate');
   const [excluded, setExcluded] = useState(() => new Set(plannerOptions?.excluded_measures || settings.excluded_measures || []));
-  const choices = useMemo(() => approximateMeasureChoices(plan), [plan]);
+  const findings = useMemo(() => classifyPlanFindings(plan, bindingPlan), [plan, bindingPlan]);
   const dependents = useMemo(() => excludedDependents(plan), [plan]);
   if (!plan) return null;
 
-  const { status, basis, revision } = planStatus(plan);
-  // The saved project deploys; the plan itself may sit under the dry run's preview id.
-  const deployTarget = planRequestProjectId(deployProjectId) !== 'preview'
+  const { status, revision } = planStatus(plan);
+  // The saved project the plan belongs to (the plan itself may sit under the dry run's preview id).
+  const projectTarget = planRequestProjectId(deployProjectId) !== 'preview'
     ? planRequestProjectId(deployProjectId) : planRequestProjectId(projectId);
   const stale = status === 'stale' || (failedRevision > revision);
   const summary = plan.summary || {};
-  const blockers = plan.blockers || [];
   const requests = (plan.name_requests || []).filter((r) => r.status !== 'kept' || r.origin === 'user');
   const optionsChanged = mode !== (settings.calculate_mode || 'approximate')
     || [...excluded].sort().join('|') !== [...(settings.excluded_measures || [])].sort().join('|');
+  const { blockers, decisions, info } = findings;
+  const choices = decisions.approximate;
 
   const replan = async () => {
     const options = { calculate_mode: mode, excluded_measures: [...excluded].sort() };
@@ -145,16 +341,19 @@ export default function DatabricksPlanPanel({
     return next;
   });
 
+  const nothingToDo = blockers.length === 0 && decisions.missingTables.length === 0 && choices.length === 0;
+
   return (
     <div style={BOX} data-testid="databricks-plan-panel">
+      {/* Summary line */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', flexWrap: 'wrap' }}>
-        <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>Databricks metric-view plan</span>
+        <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>Databricks plan</span>
         <span>
-          {summary.views} view{summary.views === 1 ? '' : 's'} · {summary.measures_placed} measures placed
+          {summary.views} view{summary.views === 1 ? '' : 's'} · {summary.measures_placed} measures
           {' '}({summary.approximate} approximate) · {summary.measures_left_out} left out
         </span>
         {stale ? (
-          <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', color: '#f87171', fontWeight: 700 }}>
+          <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', color: RED, fontWeight: 700 }}>
             <AlertTriangle size={13} /> Out of date
           </span>
         ) : (
@@ -162,6 +361,11 @@ export default function DatabricksPlanPanel({
             <CheckCircle size={13} /> Current
           </span>
         )}
+        <button type="button" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}
+          style={{ ...BTN, marginLeft: 'auto' }}>
+          <ChevronRight size={12} style={{ transform: showDetails ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
+          Details
+        </button>
       </div>
       {stale && (
         <div role="alert" style={{ ...ROW, color: '#fca5a5' }}>
@@ -172,191 +376,104 @@ export default function DatabricksPlanPanel({
           </span>
         </div>
       )}
-      <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
-        <Info size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-        <span>
-          The planner decides the final Databricks names per metric view; the original Power BI names stay as display names.
-          {basis?.table_check_at ? ` Based on the Unity Catalog table check of ${new Date(basis.table_check_at).toLocaleString()}` : ''}
-          {basis?.table_check === 'no_connection' ? ' (no Databricks connection: tables not checked)' : ''}
-          {basis?.table_check_at ? '; tables are checked again before deploying.' : ''}
-        </span>
-      </div>
 
-      <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
-        <Info size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-        <span>
-          Optional Databricks features in this plan:{' '}
-          {(settings.capabilities || []).length
-            ? settings.capabilities.map((c) => c.replace(/_/g, ' ')).join(', ')
-            : 'none'}
-          {settings.evidence?.status === 'valid'
-            ? ` — capability proof from ${String(settings.evidence.completed_at || '').slice(0, 10)}`
-              + (settings.evidence.dbsql_version ? `, DBSQL ${settings.evidence.dbsql_version}` : '')
-              + ' (not re-checked during preview; checked again before deploying)'
-              + (settings.evidence.not_enabled_by_admin?.length
-                ? `; proven but not enabled by the admin: ${settings.evidence.not_enabled_by_admin.join(', ')}` : '')
-            : settings.evidence?.reason ? ` — ${settings.evidence.reason}` : ''}
-        </span>
-      </div>
+      {/* Needs attention: blockers / decisions / information */}
+      {nothingToDo && (
+        <div style={{ ...ROW, color: '#4ade80' }}><CheckCircle size={13} /><span>Nothing needs your decision in this plan.</span></div>
+      )}
 
       {blockers.length > 0 && (
-        <Section title="Publication blockers" count={blockers.length} defaultOpen tone="#f87171">
+        <div style={{ ...ROW, flexDirection: 'column', borderLeft: `3px solid ${RED}` }}>
+          <span style={{ ...GROUP_TITLE, color: RED }}><AlertTriangle size={13} /> Publication blockers ({blockers.length}) — must be fixed before deploying</span>
           {blockers.map((b, i) => (
-            <div key={`${b.code}-${i}`} style={ROW}>
-              <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1, color: '#f87171' }} />
-              <span>
-                <strong style={{ color: 'var(--text-primary)' }}>{b.code.replace(/_/g, ' ')}</strong>
-                {b.scope === 'table' && b.views?.length ? ` (table ${b.table}; views: ${b.views.join(', ')})`
-                  : b.view ? ` (${b.view})` : b.scope === 'model' ? ' (whole plan)' : ''}: {b.message}
-              </span>
-            </div>
-          ))}
-        </Section>
-      )}
-
-      <Section title="Views" count={(plan.views || []).length}>
-        {(plan.views || []).map((v) => (
-          <div key={v.name} style={{ ...ROW, flexDirection: 'column' }}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <code style={{ color: 'var(--text-primary)', flexShrink: 0 }}>{v.name}</code>
-              <span style={{ overflowWrap: 'anywhere' }}>
-                {v.measures.length} measure{v.measures.length === 1 ? '' : 's'} · {v.fields.length} field{v.fields.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            {v.measures.length > 0 && (
-              <details>
-                <summary style={{ cursor: 'pointer', fontSize: 11 }}>Measures with their final Databricks SQL</summary>
-                {v.measures.map((m) => (
-                  <div key={m.name} style={{ fontSize: 11, padding: '3px 0', overflowWrap: 'anywhere' }}>
-                    <code style={{ color: 'var(--text-primary)' }}>{m.name}</code>
-                    <span style={{ color: 'var(--text-tertiary)' }}> ({m.source_name}) = </span>
-                    <code>{m.expr}</code>
-                  </div>
-                ))}
-              </details>
-            )}
-          </div>
-        ))}
-      </Section>
-
-      {(plan.tables || []).length > 0 && (
-        <Section title="Tables" count={plan.tables.length}>
-          {plan.tables.map((t) => (
-            <div key={t.dataset} style={ROW}>
-              <span style={{ flex: '0 0 30%', overflowWrap: 'anywhere' }}><strong>{t.dataset}</strong></span>
-              <code style={{ flex: '1 1 40%', overflowWrap: 'anywhere' }}>
-                {[t.catalog, t.schema, t.name].filter(Boolean).join('.') || '(no location)'}
-              </code>
-              <span style={{ flex: '0 0 30%', color: t.status === 'bound' ? 'inherit' : '#fbbf24' }}>
-                {TABLE_STATUS[t.status] || t.status}
-              </span>
-            </div>
-          ))}
-        </Section>
-      )}
-
-      <Section title="View definitions (YAML)" count={(plan.definitions || []).length}>
-        {plan.meta?.definitions?.status && plan.meta.definitions.status !== 'written' ? (
-          <div style={{ ...ROW, color: '#fca5a5' }}>
-            <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>Not written: {plan.meta.definitions.error}</span>
-          </div>
-        ) : (
-          <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
-            <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>Exactly what would be sent to Databricks. Nothing is created until deploy.</span>
-          </div>
-        )}
-        {(plan.definitions || []).map((d) => (
-          <div key={d.view} style={{ ...ROW, flexDirection: 'column' }}>
-            <details>
-              <summary style={{ cursor: 'pointer' }}>
-                <code style={{ color: 'var(--text-primary)' }}>{d.fqn}</code>
-                {d.warnings?.length ? <span style={{ color: '#fbbf24' }}> · {d.warnings.length} note(s)</span> : null}
-              </summary>
-              {d.warnings?.length > 0 && (
-                <ul style={{ margin: '6px 0', paddingLeft: 18, fontSize: 11 }}>
-                  {d.warnings.map((w) => <li key={w}>{w}</li>)}
-                </ul>
-              )}
-              <pre style={PRE}>{d.create_sql}</pre>
-            </details>
-          </div>
-        ))}
-      </Section>
-
-      {requests.length > 0 && (
-        <Section title="Saved names" count={requests.length}>
-          {requests.map((r) => (
-            <div key={r.source_path} style={ROW}>
-              <span style={{ overflowWrap: 'anywhere', flex: '1 1 40%' }}>
-                {r.source_path.replace(/^datasets\./, '').replace('.columns.', '[').replace(/^metrics\./, '')}
-                {r.source_path.includes('.columns.') ? ']' : ''} → <code>{r.requested}</code>
-                <span style={{ color: 'var(--text-tertiary)' }}>{r.origin === 'user' ? ' (your edit)' : ' (saved earlier)'}</span>
-              </span>
-              <span style={{ flex: '1 1 60%', color: r.status === 'conflict' ? '#f87171' : r.status === 'changed' ? '#fbbf24' : 'inherit' }}>
-                {REQUEST_LABEL[r.status] || r.status}
-                {r.views?.length ? `: ${r.views.map((v) => `${v.view} → ${v.final}`).join(', ')}` : ''}
-                {r.reason ? ` — ${r.reason}` : ''}
-              </span>
-            </div>
-          ))}
-        </Section>
-      )}
-
-      <Section title="Approximate measures and mode" count={choices.length} defaultOpen={choices.length > 0}>
-        <div style={ROW}>
-          <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>CALCULATE mode:</span>
-          {['approximate', 'strict'].map((m) => (
-            <label key={m} style={{ display: 'inline-flex', gap: 4, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="radio" name="calc-mode" checked={mode === m} onChange={() => setMode(m)} />
-              {m === 'approximate' ? 'Approximate (publish with a warning)' : 'Strict (leave approximate measures out)'}
-            </label>
+            <span key={`${b.code}-${i}`} style={{ overflowWrap: 'anywhere' }}>
+              <strong style={{ color: 'var(--text-primary)' }}>{b.code.replace(/_/g, ' ')}</strong>
+              {b.scope === 'table' && b.views?.length ? ` (table ${b.table}; views: ${b.views.join(', ')})`
+                : b.view ? ` (${b.view})` : b.scope === 'model' ? ' (whole plan)' : ''}: {b.message}
+            </span>
           ))}
         </div>
-        {choices.length === 0 && (
-          <div style={ROW}><span style={{ color: 'var(--text-tertiary)' }}>No approximate measures in this plan.</span></div>
-        )}
-        {choices.map((c) => (
-          <label key={c.source_name} style={{ ...ROW, cursor: 'pointer' }}>
-            <input type="checkbox" checked={!excluded.has(c.source_name)} onChange={() => toggle(c.source_name)} />
-            <span style={{ overflowWrap: 'anywhere' }}>
-              <strong style={{ color: 'var(--text-primary)' }}>{c.source_name}</strong>
-              {c.name ? <> → <code>{c.name}</code> ({c.view})</> : ' (unticked)'}
-              {c.comment ? <span style={{ color: 'var(--text-tertiary)' }}> — {c.comment}</span> : null}
-            </span>
-          </label>
-        ))}
-        {dependents.length > 0 && (
-          <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
-            <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>
-              Also left out because they are built on an unticked measure:{' '}
-              {dependents.map((d) => d.measure).join(', ')}
-            </span>
-          </div>
-        )}
-        <div style={{ ...ROW, justifyContent: 'flex-end' }}>
-          {error && !stale && <span style={{ color: '#f87171', marginRight: 'auto' }}>{error}</span>}
-          <button type="button" onClick={replan} disabled={busy} style={{ ...BTN, opacity: busy ? 0.6 : 1 }}>
-            <RefreshCw size={11} /> {busy ? 'Re-planning…' : optionsChanged ? 'Apply and re-plan' : 'Re-plan'}
-          </button>
-        </div>
-      </Section>
+      )}
 
-      {deployTarget !== 'preview' && !stale ? (
-        <DatabricksDeploySection projectId={deployTarget}
-          cacheProjectId={plan?.meta?.cache_ref?.project_id || ''}
-          modelSubdir={plan?.meta?.cache_ref?.model_subdir || ''} />
-      ) : (
-        <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
-          <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+      {decisions.missingTables.length > 0 && (
+        <div style={{ ...ROW, flexDirection: 'column', borderLeft: `3px solid ${AMBER}` }}>
+          <span style={{ ...GROUP_TITLE, color: AMBER }}>
+            Decision: {decisions.missingTables.length} table{decisions.missingTables.length === 1 ? '' : 's'} with no source in Unity Catalog
+          </span>
           <span>
-            {stale ? 'Re-plan before deploying: the plan shown is out of date.'
-              : 'Deploying is available once the project is saved and a dry run has been made in it.'}
+            Their views can only be deployed if empty placeholder tables are created (results are then not real data).
+            You decide this when deploying, on the project page ("Create empty tables for missing sources").
+            Or point Source Schemas at the real tables and run the check again.
+          </span>
+          <span style={{ color: 'var(--text-tertiary)', overflowWrap: 'anywhere' }}>
+            {decisions.missingTables.map((t) => t.table).filter(Boolean).join(', ')}
           </span>
         </div>
       )}
+
+      {choices.length > 0 && (
+        <div style={{ ...ROW, flexDirection: 'column', borderLeft: `3px solid ${AMBER}` }}>
+          <span style={{ ...GROUP_TITLE, color: AMBER }}>Decision: {choices.length} approximate measure{choices.length === 1 ? '' : 's'} — keep or leave out</span>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>CALCULATE mode:</span>
+            {['approximate', 'strict'].map((m) => (
+              <label key={m} style={{ display: 'inline-flex', gap: 4, alignItems: 'center', cursor: 'pointer' }}>
+                <input type="radio" name="calc-mode" checked={mode === m} onChange={() => setMode(m)} />
+                {m === 'approximate' ? 'Approximate (publish with a warning)' : 'Strict (leave approximate measures out)'}
+              </label>
+            ))}
+          </div>
+          {choices.map((c) => (
+            <label key={c.source_name} style={{ display: 'flex', gap: 8, cursor: 'pointer' }}>
+              <input type="checkbox" checked={!excluded.has(c.source_name)} onChange={() => toggle(c.source_name)} />
+              <span style={{ overflowWrap: 'anywhere' }}>
+                <strong style={{ color: 'var(--text-primary)' }}>{c.source_name}</strong>
+                {c.name ? <> → <code>{c.name}</code> ({c.view})</> : ' (unticked)'}
+                {c.comment ? <span style={{ color: 'var(--text-tertiary)' }}> — {c.comment}</span> : null}
+              </span>
+            </label>
+          ))}
+          {dependents.length > 0 && (
+            <span style={{ color: 'var(--text-tertiary)' }}>
+              Also left out because they are built on an unticked measure: {dependents.map((d) => d.measure).join(', ')}
+            </span>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%', gap: 8, alignItems: 'center' }}>
+            {error && !stale && <span style={{ color: RED, marginRight: 'auto' }}>{error}</span>}
+            <button type="button" onClick={replan} disabled={busy} style={{ ...BTN, opacity: busy ? 0.6 : 1 }}>
+              <RefreshCw size={11} /> {busy ? 'Re-planning…' : optionsChanged ? 'Apply and re-plan' : 'Re-plan'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {info.length > 0 && (
+        <div style={{ ...ROW, flexDirection: 'column' }}>
+          <button type="button" aria-expanded={showInfo} onClick={() => setShowInfo((v) => !v)}
+            style={{ ...GROUP_TITLE, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-secondary)' }}>
+            <ChevronRight size={12} style={{ transform: showInfo ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
+            <Info size={13} /> Information ({info.length}) — notes only, nothing to decide
+          </button>
+          {showInfo && info.map((n, i) => (
+            <span key={i} style={{ color: 'var(--text-tertiary)', overflowWrap: 'anywhere' }}>
+              <code>{n.source}</code>: {n.text}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {showDetails && <Details plan={plan} bindingPlan={bindingPlan} requests={requests} />}
+
+      {/* Operations live on the project page */}
+      <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
+        <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+        <span>
+          Deploy and the Genie space are on the project page after you finish
+          {projectTarget !== 'preview' ? (
+            <> — <a href={`/projects/${encodeURIComponent(projectTarget)}?tab=databricks`} style={{ color: 'var(--accent-blue)' }}>open the Databricks tab</a></>
+          ) : null}.
+        </span>
+      </div>
     </div>
   );
 }

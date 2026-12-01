@@ -13,6 +13,7 @@ import ProjectConfigPage from './ProjectConfigPage';
 import ProjectOverviewTab from '../components/project/ProjectOverviewTab';
 import ProjectRunsTab from '../components/project/ProjectRunsTab';
 import ProjectMappingsTab from '../components/project/ProjectMappingsTab';
+import ProjectDatabricksTab from '../components/project/ProjectDatabricksTab';
 import { useProjectPageData, runId, scheduleText } from '../components/project/projectData';
 import { Pill, Chip } from '../components/project/projectUi';
 import { btn, btnPrimary } from '../components/project/projectStyles';
@@ -24,6 +25,7 @@ const TABS = [
   { key: 'mappings', label: 'Mappings' },
   { key: 'ontology', label: 'Ontology' },
   { key: 'reverse-sync', label: 'Reverse Sync' },
+  { key: 'databricks', label: 'Databricks', only: 'databricks' },
   { key: 'settings', label: 'Settings' },
 ];
 
@@ -85,7 +87,7 @@ export default function ProjectDetailPage() {
   const [running, setRunning] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
-  const tab = TABS.some(t => t.key === tabParam) ? tabParam : 'overview';
+  const requestedTab = TABS.some(t => t.key === tabParam) ? tabParam : 'overview';
   const setActiveProjectId = useUIStore(state => state.setActiveProjectId);
 
   useEffect(() => {
@@ -105,12 +107,18 @@ export default function ProjectDetailPage() {
   const loading = loaded.id !== id;
   const project = loading ? null : loaded.project;
 
+  // Target-specific tabs (Databricks) only for projects of that target.
+  const projectTarget = String(project?.target_type || project?.target || '').toLowerCase();
+  const visibleTabs = TABS.filter(t => !t.only || t.only === projectTarget);
+  const tab = visibleTabs.some(t => t.key === requestedTab) ? requestedTab : 'overview';
+
   const data = useProjectPageData(id, project);
   const { runs, summaries, schedule } = data;
 
   const setTab = (key) => {
     const next = new URLSearchParams(searchParams);
     if (key === 'overview') next.delete('tab'); else next.set('tab', key);
+    next.delete('finished');
     setSearchParams(next, { replace: true });
   };
 
@@ -214,7 +222,7 @@ export default function ProjectDetailPage() {
 
       {/* Tabs */}
       <div role="tablist" style={{ display: 'flex', gap: 4, marginTop: 14, marginBottom: 18, borderBottom: '1px solid var(--border-main)', overflowX: 'auto' }}>
-        {TABS.map(t => {
+        {visibleTabs.map(t => {
           const on = t.key === tab;
           return (
             <button
@@ -248,6 +256,10 @@ export default function ProjectDetailPage() {
         </div>
       )}
       {tab === 'reverse-sync' && <ReverseSyncView projectId={id} />}
+      {tab === 'databricks' && (
+        <ProjectDatabricksTab projectId={id} initialModel={searchParams.get('model')}
+          justFinished={searchParams.get('finished') === '1'} />
+      )}
       {tab === 'settings' && <ProjectConfigPage embedded />}
     </div>
   );

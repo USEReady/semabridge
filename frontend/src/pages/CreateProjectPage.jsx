@@ -1027,6 +1027,13 @@ export default function CreateProjectPage({ editMode = false, initialData = null
     }
 
     setSaving(true);
+    // Where finishing leads: Databricks projects go to their Databricks tab
+    // (deploy and the Genie space live there); every other target as before.
+    const afterFinishPath = (pid) => (
+      String([...targetConnectors][0] || '').toLowerCase() === 'databricks'
+        ? `/projects/${pid}?tab=databricks&finished=1`
+        : `/projects/${pid}/config`
+    );
     try {
       const source = buildSourceConfig();
       const targets = buildTargetConfigs();
@@ -1056,7 +1063,7 @@ export default function CreateProjectPage({ editMode = false, initialData = null
         });
         // Navigate directly to config/sync page after saving edits
         if (initialData?.id) {
-          navigate(`/projects/${initialData.id}/config`);
+          navigate(afterFinishPath(initialData.id));
         }
         setSaving(false);
         return;
@@ -1229,7 +1236,7 @@ export default function CreateProjectPage({ editMode = false, initialData = null
       }
 
       if (projectId) {
-        navigate(`/projects/${projectId}/config`);
+        navigate(afterFinishPath(projectId));
       }
 
     } catch (err) {
@@ -2263,6 +2270,7 @@ export default function CreateProjectPage({ editMode = false, initialData = null
               selectionNotice={modelSelectionNotice}
               maxSelectedModels={MAX_SELECTED_MODELS}
               pbixManualFileLabels={pbixManualFileLabels}
+              targetLabel={String([...targetConnectors][0] || '').toLowerCase() === 'databricks' ? 'Databricks' : 'Snowflake'}
               modelQuery={modelQuery} setModelQuery={setModelQuery}
               modelQueryRegex={modelQueryRegex}
               setModelQueryRegex={setModelQueryRegex}

@@ -6,7 +6,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, Info, Rocket, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
-import GenieSpacePanel from './GenieSpacePanel';
 import {
   ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, previewCounts, runFinished,
 } from '../utils/databricksDeploy';
@@ -275,7 +274,6 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
         </>
       )}
 
-      <GenieSpacePanel projectId={projectId} modelKey={modelSubdir} />
     </div>
   );
 }

@@ -15,6 +15,7 @@ import UpsertChangesView, { OntologyChangesList } from '../UpsertChangesView';
 import PanelBoundary from '../common/PanelBoundary';
 import TableBindingPlan from '../TableBindingPlan';
 import DatabricksPlanPanel from '../DatabricksPlanPanel';
+import ReadableDryRunError from '../common/ReadableDryRunError';
 import { newerPlan, plannedDetailsBySourcePath, plannedNamesBySourcePath } from '../../utils/databricksPlan.js';
 import { resolveMultiModelReadiness, flattenSectionRows } from '../../utils/multiFileDryRunReadiness';
 
@@ -510,7 +511,7 @@ export function StepMappingOptions({
   // What the user still has to decide before continuing, in plain words.
   const decisions = [];
   if (dryRunFailed && !isMultiFileRun) {
-    decisions.push({ tone: 'error', text: <><b>The check failed.</b> {dryRunError || mappingError || 'See the error above, fix the connection, then run the check again.'}</>, action: null });
+    decisions.push({ tone: 'error', text: <><b>The check failed.</b> <ReadableDryRunError error={dryRunError || mappingError} fallback="See the error above, fix the connection, then run the check again." /></>, action: null });
   }
   if (isMultiFileRun && multiJobHasFailures) {
     decisions.push({ tone: 'error', text: <><b>{multiReadiness.failedCount} model{multiReadiness.failedCount === 1 ? '' : 's'} failed the check</b></>, action: ['Review', 'grid'] });
@@ -674,7 +675,7 @@ export function StepMappingOptions({
 
       {mappingError && !mappingLoading && !dryRunFailed && (
         <div style={{ border: '1px solid rgba(239, 68, 68, 0.45)', background: 'rgba(239, 68, 68, 0.12)', color: 'var(--color-error)', borderRadius: 8, padding: '10px 12px', fontSize: 12 }}>
-          {mappingError}
+          <ReadableDryRunError error={mappingError} />
         </div>
       )}
 
@@ -719,13 +720,17 @@ export function StepMappingOptions({
       {/* ── New DryRunMappingTable — shown after a successful dry run ─────── */}
       {!multiDryRunJob?.job_id && showAllMappings && dryRunStatus === 'success' && detectedMappings.length > 0 && (
         <div ref={mappingTableRef}>
-          <PanelBoundary name="Target tables">
-            <TableBindingPlan plan={dryRunData?.table_binding_plan} style={{ marginTop: 0, marginBottom: 12 }} />
-          </PanelBoundary>
+          {/* Databricks with a plan: the table binding is shown in the plan's Tables tab. */}
+          {!(currentPlan && String(primaryTargetConnector || '').toLowerCase() === 'databricks') && (
+            <PanelBoundary name="Target tables">
+              <TableBindingPlan plan={dryRunData?.table_binding_plan} style={{ marginTop: 0, marginBottom: 12 }} />
+            </PanelBoundary>
+          )}
           {currentPlan && String(primaryTargetConnector || '').toLowerCase() === 'databricks' && (
             <PanelBoundary name="Databricks plan">
               <DatabricksPlanPanel
                 plan={currentPlan}
+                bindingPlan={dryRunData?.table_binding_plan}
                 projectId={projectId}
                 deployProjectId={deployProjectId}
                 rows={detectedMappings}

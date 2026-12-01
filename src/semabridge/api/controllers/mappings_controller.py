@@ -283,6 +283,21 @@ async def get_databricks_plan(project_id: str, request: Request, cache_project_i
     return {"plan": plan, "state": state}
 
 
+@router.get('/api/projects/{project_id}/databricks/plans')
+async def list_databricks_plans(project_id: str, request: Request):
+    """Read-only, per Power BI model: the newest plan owned by this project
+    (wherever the wizard stored it) and, separately, the last verified
+    deployment. Lets the project page work without wizard state."""
+    from semabridge.target_backends.databricks.project_plans import project_models
+
+    if _is_preview_project_id(project_id):
+        raise HTTPException(status_code=400, detail="list plans of a saved project")
+    user_id = require_request_user_id(request)
+    _assert_project_access(project_id, user_id)
+    _require_databricks(project_id, _stored_config(project_id))
+    return {"project_id": project_id, "models": project_models(project_id)}
+
+
 @router.put('/api/projects/{project_id}/databricks/planner-options')
 async def save_planner_options(project_id: str, request: Request, body: PlannerOptionsRequest):
     """Save approximate/strict and the unticked measures in the project's

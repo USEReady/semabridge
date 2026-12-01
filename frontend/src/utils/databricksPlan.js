@@ -107,3 +107,60 @@ export function newerPlan(current, incoming) {
   if (!current) return incoming;
   return Number(incoming?.meta?.revision || 0) >= Number(current?.meta?.revision || 0) ? incoming : current;
 }
+
+/** Blocker code the deploy can resolve by creating empty placeholder tables
+ * (backend: deploy/prepare.py STUB_RESOLVABLE). A decision, not a hard stop. */
+export const MISSING_SOURCE = 'source_table_missing';
+
+/**
+ * Step 5 findings in three visibly different groups:
+ *  - blockers  : stop publication until fixed;
+ *  - decisions : need a choice -- tables with no source (decided at deploy:
+ *                create empty tables?) and approximate measures (keep / leave out);
+ *  - info      : notes only (skipped relationships, view and definition notes,
+ *                table-binding warnings).
+ */
+export function classifyPlanFindings(plan, bindingPlan = null) {
+  const all = plan?.blockers || [];
+  const blockers = all.filter((b) => b.code !== MISSING_SOURCE);
+  const missingTables = all.filter((b) => b.code === MISSING_SOURCE).map((b) => ({
+    table: b.table || '', views: b.views || [], message: b.message || '',
+  }));
+  const approximate = approximateMeasureChoices(plan);
+  const info = [];
+  (plan?.notes || []).forEach((n) => info.push({ source: 'plan', text: String(n) }));
+  (plan?.views || []).forEach((v) => (v.notes || []).forEach((n) => info.push({ source: v.name, text: String(n) })));
+  (plan?.definitions || []).forEach((d) => (d.warnings || []).forEach((w) => info.push({ source: d.view, text: String(w) })));
+  (bindingPlan?.warnings || []).forEach((w) => {
+    const text = typeof w === 'string' ? w : w?.message;
+    if (text) info.push({ source: 'tables', text });
+  });
+  return { blockers, decisions: { missingTables, approximate }, info,
+    needsAttention: blockers.length + missingTables.length + approximate.length };
+}
+
+/**
+ * One row per Power BI table for the merged Tables tab: the planner's location
+ * and status, plus everything the table-binding check reported (how it was
+ * matched, missing columns, placeholder columns, skipped).
+ */
+export function mergedTableRows(plan, bindingPlan = null) {
+  const byDataset = new Map();
+  (plan?.tables || []).forEach((t) => {
+    byDataset.set(t.dataset, {
+      dataset: t.dataset,
+      location: [t.catalog, t.schema, t.name].filter(Boolean).join('.'),
+      planStatus: t.status || '',
+    });
+  });
+  (bindingPlan?.tables || []).forEach((t) => {
+    const row = byDataset.get(t.dataset) || { dataset: t.dataset, location: '', planStatus: '' };
+    row.action = t.action || '';
+    row.boundTo = t.table || '';
+    row.matchedBy = t.matched_by || '';
+    row.missingColumns = Array.isArray(t.missing_columns) ? t.missing_columns : [];
+    row.stubColumns = Array.isArray(t.stub_columns) ? t.stub_columns.length : null;
+    byDataset.set(t.dataset, row);
+  });
+  return [...byDataset.values()].sort((a, b) => a.dataset.localeCompare(b.dataset));
+}
