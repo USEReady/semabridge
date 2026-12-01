@@ -785,6 +785,36 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
     # actually be queried (and every dimension) must exist in the selected project's semantic model.
     _validate_certify_request(req, sql_metric_token)
 
+    from semabridge.ai.metric_execution.service import check_project_metric_comparable
+    is_comp_metric, comp_metric_reason = check_project_metric_comparable(req.project_id, req.metric_name)
+    if not is_comp_metric:
+        return {
+            "verification": VerificationResult(
+                metric_name=req.metric_name,
+                dimension_keys=list(req.dimensions or []),
+                total_rows_compared=0,
+                total_rows=0,
+                matched_rows=0,
+                mismatched_rows=0,
+                not_comparable_rows=0,
+                status="ERROR",
+                dax_query_executed="",
+                sql_query_executed="",
+                certification_badge="NOT COMPARABLE",
+                message=comp_metric_reason,
+            ).model_dump(),
+            "certification": None,
+            "dax_backend": None,
+            "verified_query_registered": False,
+            "verified_query": None,
+            "can_certify": False,
+            "is_upload": False,
+            "verdict": "NOT_COMPARABLE",
+            "status": "NOT_COMPARABLE",
+            "reason": comp_metric_reason,
+            "message": comp_metric_reason,
+        }
+
     from semabridge.ai.project_connection import _project_meta
     meta = _project_meta(req.project_id) if req.project_id else {}
     target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
@@ -823,6 +853,72 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         req.metric_name,
         req.pbi_dimension_columns or req.dimensions,
     )
+
+    # If live DAX is needed (no uploaded rows, no explicit PBI dimension overrides), verify every
+    # requested dimension resolves to an original Power BI 'Table'[Column] in the source model.
+    has_manual_dax = req.dax_results is not None and len(req.dax_results) > 0
+    if not has_manual_dax and not req.pbi_dimension_columns and req.dimensions and req.project_id:
+        project_domains = _get_project_domains_for_validation(req.project_id)
+        if project_domains:
+            known_concepts: Dict[str, str] = {}
+            known_attrs: Dict[str, set] = {}
+            for dom in project_domains:
+                for c in getattr(dom, "concepts", []) or []:
+                    c_src = str(getattr(c, "name", "") or "").strip()
+                    c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
+                    if not c_src:
+                        continue
+                    known_concepts[c_src.casefold()] = c_src
+                    known_concepts[c_tgt.casefold()] = c_src
+                    attr_set = known_attrs.setdefault(c_src.casefold(), set())
+                    for a in getattr(c, "attributes", []) or []:
+                        a_src = str(getattr(a, "name", "") or "").strip()
+                        a_tgt = str(getattr(a, "logical_name", None) or a_src).strip()
+                        if a_src:
+                            attr_set.add(a_src.casefold())
+                        if a_tgt:
+                            attr_set.add(a_tgt.casefold())
+            for raw_d in req.dimensions:
+                d_str = str(raw_d or "").strip()
+                if not d_str or (d_str.startswith("'") and "[" in d_str):
+                    continue
+                missing_pbi = False
+                if "." in d_str:
+                    t_p, c_p = [p.strip().strip("'\"").strip("[]") for p in d_str.split(".", 1)]
+                    src_t = known_concepts.get(t_p.casefold())
+                    if not src_t or c_p.casefold() not in known_attrs.get(src_t.casefold(), set()):
+                        missing_pbi = True
+                else:
+                    missing_pbi = True
+                if missing_pbi:
+                    msg = f"Dimension '{d_str}' has no original Power BI name in the source model and cannot be compared against the source."
+                    return {
+                        "verification": VerificationResult(
+                            metric_name=req.metric_name,
+                            dimension_keys=[d_str],
+                            total_rows_compared=0,
+                            total_rows=0,
+                            matched_rows=0,
+                            mismatched_rows=0,
+                            not_comparable_rows=0,
+                            status="ERROR",
+                            dax_query_executed="",
+                            sql_query_executed=sql_query,
+                            certification_badge="NOT COMPARABLE",
+                            message=msg,
+                        ).model_dump(),
+                        "certification": None,
+                        "dax_backend": None,
+                        "verified_query_registered": False,
+                        "verified_query": None,
+                        "can_certify": False,
+                        "is_upload": False,
+                        "verdict": "NOT_COMPARABLE",
+                        "status": "NOT_COMPARABLE",
+                        "reason": msg,
+                        "message": msg,
+                    }
+
     dax_query = verifier.generate_dax_query(
         metric_name=req.metric_name,
         dimensions=pbi_dims,
@@ -957,10 +1053,11 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
     tol = req.tolerance or verifier.tolerance
     cert_status = "SIMULATED" if mock_active else result.status
     cert_badge = "SIMULATED" if mock_active else result.certification_badge
+    is_upload = (not mock_active) and (dax_backend_used == "manual_rows")
     cert_record = None
     if mock_active:
         result = result.model_copy(update={"status": "SIMULATED", "certification_badge": "SIMULATED"})
-    elif result.status == "CERTIFIED":
+    elif result.status == "CERTIFIED" and not is_upload:
         cert_record = save_certification_record(
             metric_name=req.metric_name,
             status=cert_status,
@@ -984,7 +1081,7 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         )
 
     verified_entry = None
-    if req.register_verified_query and (not mock_active) and result.status == "CERTIFIED":
+    if req.register_verified_query and (not mock_active) and (not is_upload) and result.status == "CERTIFIED":
         question_text = (req.verified_question or "").strip() or (
             f"What is {req.metric_name}" + (f" by {', '.join(pbi_dims)}" if pbi_dims else "") + "?"
         )
@@ -1002,6 +1099,8 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         "dax_backend": dax_backend_used,
         "verified_query_registered": verified_entry is not None,
         "verified_query": verified_entry,
+        "can_certify": bool((not mock_active) and (not is_upload) and result.status == "CERTIFIED"),
+        "is_upload": is_upload,
     }
 
 
@@ -1535,6 +1634,8 @@ def get_project_reconciliation_metrics(
                 "target_kind": target_kind,
                 "concept": m.concept,
                 "dimensions": dims,
+                "origin": getattr(m, "origin", None),
+                "is_synthesized": getattr(m, "is_synthesized", None),
             })
 
     if not metrics_list and canonical_pid:
@@ -1663,6 +1764,7 @@ class GoldenDatasetReconcileRequest(BaseModel):
     target_view: Optional[str] = None
     target_platform: Optional[str] = "SNOWFLAKE"
     metric_column: Optional[str] = None
+    slice_column: Optional[str] = None
     tolerance_pct: float = 0.01
     null_policy: str = "STRICT_NULL"
     filename: Optional[str] = None
@@ -1716,6 +1818,7 @@ def reconcile_golden_dataset_endpoint(
         target_view=req.target_view,
         target_platform=req.target_platform,
         metric_column=req.metric_column,
+        slice_column=req.slice_column,
         tolerance_pct=req.tolerance_pct,
         null_policy=req.null_policy,
         owner_id=user_id,

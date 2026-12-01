@@ -1589,6 +1589,7 @@ class OSIToSMLConverter(BaseConverter):
                         aggregation=agg,
                         confidence=float(measure.get("confidence", 0.7)),
                         sync_enabled=True,
+                        is_synthesized=True,
                         complexity_tier=1,
                     )
                 )

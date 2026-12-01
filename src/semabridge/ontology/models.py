@@ -192,6 +192,7 @@ class DomainAttribute(_StrictModel):
     # Explicit binding to model column names ("Column" or "Table.Column").
     maps_to: CleanList = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
     bi_description: Optional[str] = None
 
@@ -209,6 +210,7 @@ class DomainHierarchy(_StrictModel):
     is_hidden: bool = False
     levels: List[DomainHierarchyLevel] = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
 
 
@@ -232,6 +234,7 @@ class DomainConcept(_StrictModel):
     # Explicit binding to model table names (dataset unique_name / label / source table).
     maps_to: CleanList = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
     bi_description: Optional[str] = None
 
@@ -340,6 +343,7 @@ class DomainMetric(_StrictModel):
     # Explicit binding to model measure names ("Measure" or "Table.Measure").
     maps_to: CleanList = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
     bi_description: Optional[str] = None
 
@@ -374,6 +378,7 @@ class DomainRelationship(_StrictModel):
     # Inactive relationships are skipped during automated join generation to prevent phantom/cycle joins.
     is_active: bool = True
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
 
 

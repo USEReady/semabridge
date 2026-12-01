@@ -337,6 +337,10 @@ class SMLMetric(BaseModel):
     format_string: Optional[str] = Field(default=None, description="Display format")
     folder: Optional[str] = Field(default=None, description="Display folder")
     is_hidden: bool = Field(default=False, description="Whether metric is hidden")
+    is_synthesized: bool = Field(
+        default=False,
+        description="True when auto-synthesized by measure_detector for a numeric column rather than converted from an originating source measure",
+    )
     
     # DAX Sync Metadata (Complex Measure Support)
     complexity_tier: int = Field(default=1, description="DAX complexity tier: 1=simple agg, 2=arithmetic, 3=time intel, 4=complex")

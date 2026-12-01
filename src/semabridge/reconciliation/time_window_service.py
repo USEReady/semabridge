@@ -131,23 +131,36 @@ def build_time_window_dax(
     end_date: Optional[str] = None,
     measure_name: Optional[str] = None,
 ) -> str:
-    """Build source DAX query for time-window aggregations."""
-    gran = (granularity or "MONTHLY").upper().strip()
-    table_name = "Date"
-    col_name = "Date"
-    if "." in date_dim:
-        parts = date_dim.split(".", 1)
-        table_name = parts[0].strip().strip("'").strip('"')
-        col_name = parts[1].strip().strip("[]").strip('"')
+    """Build source DAX query for time-window aggregations grouped by granularity."""
+    from semabridge.ai.metric_execution.adapters.dax_shared import normalize_measure_name
+    from semabridge.reconciliation.golden_verifier import _format_dax_dim_ref
 
-    target_measure = (measure_name or metric_name).strip().strip("[]")
+    gran = (granularity or "MONTHLY").upper().strip()
+    dim_ref = _format_dax_dim_ref(date_dim)
+    target_measure = normalize_measure_name(measure_name or metric_name)
+
+    if gran == "DAILY":
+        period_expr = f'FORMAT({dim_ref}, "yyyy-MM-dd")'
+    elif gran == "WEEKLY":
+        period_expr = f'FORMAT({dim_ref}, "yyyy") & "-W" & FORMAT(WEEKNUM({dim_ref}, 21), "00")'
+    elif gran == "QUARTERLY":
+        period_expr = f'FORMAT({dim_ref}, "yyyy") & "-Q" & FORMAT({dim_ref}, "q")'
+    elif gran == "YEARLY":
+        period_expr = f'FORMAT({dim_ref}, "yyyy")'
+    else:
+        period_expr = f'FORMAT({dim_ref}, "yyyy-MM")'
+
     dax = (
         f"EVALUATE\n"
-        f"SUMMARIZECOLUMNS(\n"
-        f"    '{table_name}'[{col_name}],\n"
-        f"    \"{metric_name}\", [{target_measure}]\n"
+        f"SUMMARIZE(\n"
+        f"    ADDCOLUMNS(\n"
+        f"        VALUES({dim_ref}),\n"
+        f'        "Period", {period_expr}\n'
+        f"    ),\n"
+        f"    [Period],\n"
+        f'    "Value", {target_measure}\n'
         f")\n"
-        f"ORDER BY '{table_name}'[{col_name}] ASC"
+        f"ORDER BY [Period] ASC"
     )
     return dax
 
@@ -225,15 +238,43 @@ def reconcile_time_window_parity_end_to_end(
         target_kind=target_kind,
     )
     pbi_measure_name = None
-    try:
-        from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
-        pbi_measure_name, _, _ = resolve_pbi_measure_and_dimensions(project_id, metric_name, [date_dimension])
-    except Exception:
-        pass
+    pbi_date_dim = date_dimension
+    if not mock_mode:
+        from semabridge.ai.metric_execution.service import is_dimension_comparable_against_source
+        from semabridge.api.routers.reconciliation_router import _get_project_domains_for_validation, resolve_pbi_measure_and_dimensions
+
+        proj_domains = _get_project_domains_for_validation(project_id) if project_id else []
+        is_dim_comp, dim_reason = is_dimension_comparable_against_source(date_dimension, proj_domains)
+        if not is_dim_comp:
+            return {
+                "success": False,
+                "project_id": project_id,
+                "metric_name": metric_name,
+                "date_dimension": date_dimension,
+                "granularity": granularity,
+                "overall_verdict": "NOT_COMPARABLE",
+                "passed": False,
+                "reason": dim_reason,
+                "dax_query": "",
+                "sql_query": sql_query,
+                "periods": [],
+                "period_count": 0,
+            }
+        pbi_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(project_id, metric_name, [date_dimension])
+        if pbi_dims:
+            pbi_date_dim = pbi_dims[0]
+    else:
+        try:
+            from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+            pbi_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(project_id, metric_name, [date_dimension])
+            if pbi_dims:
+                pbi_date_dim = pbi_dims[0]
+        except Exception:
+            pass
 
     dax_query = build_time_window_dax(
         metric_name=metric_name,
-        date_dim=date_dimension,
+        date_dim=pbi_date_dim,
         granularity=granularity,
         start_date=start_date,
         end_date=end_date,
@@ -242,6 +283,24 @@ def reconcile_time_window_parity_end_to_end(
 
     # 1. Deployment & Readiness Gate Check
     if not mock_mode:
+        from semabridge.ai.metric_execution.service import check_project_metric_comparable
+        is_comp_metric, comp_metric_reason = check_project_metric_comparable(project_id, metric_name)
+        if not is_comp_metric:
+            return {
+                "success": False,
+                "project_id": project_id,
+                "metric_name": metric_name,
+                "date_dimension": date_dimension,
+                "granularity": granularity,
+                "overall_verdict": "NOT_COMPARABLE",
+                "passed": False,
+                "reason": comp_metric_reason,
+                "dax_query": "",
+                "sql_query": "",
+                "periods": [],
+                "period_count": 0,
+            }
+
         from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
         readiness = get_metric_comparison_readiness(project_id=project_id, view=clean_view, platform=norm_plat)
         src_info = readiness.get("source", {})
@@ -417,8 +476,21 @@ def reconcile_time_window_parity_end_to_end(
 
         # Live source DAX query execution
         try:
+            from semabridge.ai.project_connection import resolve_project_source_config
             from semabridge.reconciliation.dax_executor import execute_dax
-            dax_res = execute_dax(dax_query, workspace=project_id)
+            src_cfg = resolve_project_source_config(project_id, "FABRIC")
+            if src_cfg.get("dataset_id") and src_cfg.get("tenant_id") and src_cfg.get("client_id") and src_cfg.get("client_secret"):
+                dax_res = execute_dax(
+                    dax_query,
+                    backend="rest_api",
+                    workspace_id=src_cfg.get("workspace_id"),
+                    dataset_id=src_cfg.get("dataset_id"),
+                    tenant_id=src_cfg.get("tenant_id"),
+                    client_id=src_cfg.get("client_id"),
+                    client_secret=src_cfg.get("client_secret"),
+                )
+            else:
+                dax_res = execute_dax(dax_query, workspace=project_id)
             if dax_res.success and dax_res.rows:
                 dax_rows = dax_res.rows
             else:
@@ -444,65 +516,96 @@ def reconcile_time_window_parity_end_to_end(
                 "mock_mode": False,
             }
 
-    # 3. Reconciliation and Variance Analysis
-    sql_map = {}
-    for r in sql_rows:
-        p_key = str(r.get("period") or r.get("p") or next(iter(r.values()))).strip()
-        v_val = r.get("value") or r.get("v") or list(r.values())[-1]
-        sql_map[p_key] = v_val
+    # 3. Reconciliation and Variance Analysis (via bi_truth_comparison)
+    from semabridge.ai.bi_truth_comparison import Verdict, compare_metric_execution
 
-    dax_map = {}
+    def _extract_period_and_val(row: Dict[str, Any]) -> Tuple[str, Any]:
+        p_key = None
+        for pk in ("period", "PERIOD", "p", "P", "[Period]"):
+            if pk in row and row[pk] is not None:
+                p_key = str(row[pk]).strip()
+                break
+        if p_key is None and row:
+            p_key = str(next(iter(row.values()))).strip()
+        v_val = None
+        for vk in ("value", "VALUE", "v", "V", "[Value]"):
+            if vk in row:
+                v_val = row[vk]
+                break
+        else:
+            if row:
+                v_val = list(row.values())[-1]
+        return (p_key or ""), v_val
+
+    sql_map: Dict[str, Any] = {}
+    for r in sql_rows:
+        pk, vv = _extract_period_and_val(r)
+        if pk:
+            sql_map[pk] = vv
+
+    dax_map: Dict[str, Any] = {}
     for r in dax_rows:
-        p_key = str(r.get("period") or r.get("p") or next(iter(r.values()))).strip()
-        v_val = r.get("value") or r.get("v") or list(r.values())[-1]
-        dax_map[p_key] = v_val
+        pk, vv = _extract_period_and_val(r)
+        if pk:
+            dax_map[pk] = vv
 
     all_periods = sorted(list(set(sql_map.keys()) | set(dax_map.keys())))
     periods_result: List[Dict[str, Any]] = []
     matched_count = 0
     mismatched_count = 0
+    not_comparable_count = 0
     max_abs_delta: Optional[float] = None
     max_pct_delta: Optional[float] = None
+    coalesce_zero = str(null_policy or "").strip().upper() in ("NULL_AS_ZERO", "NULL=0", "COALESCE_ZERO", "NULL_EQUALS_ZERO")
 
     for p in all_periods:
+        has_dax = p in dax_map
+        has_sql = p in sql_map
         raw_dax = dax_map.get(p)
         raw_sql = sql_map.get(p)
 
-        norm_dax = normalize_metric_value(raw_dax, null_policy=null_policy)
-        norm_sql = normalize_metric_value(raw_sql, null_policy=null_policy)
+        norm_dax = normalize_metric_value(raw_dax, null_policy=null_policy) if has_dax else None
+        norm_sql = normalize_metric_value(raw_sql, null_policy=null_policy) if has_sql else None
 
         dax_float = float(norm_dax) if norm_dax is not None else None
         sql_float = float(norm_sql) if norm_sql is not None else None
 
-        matched = False
-        abs_delta: Optional[float] = None
-        pct_delta: Optional[float] = None
-
-        if dax_float is None and sql_float is None:
-            matched = True
-        elif dax_float is not None and sql_float is not None:
-            abs_delta = abs(sql_float - dax_float)
-            max_abs_delta = abs_delta if max_abs_delta is None else max(max_abs_delta, abs_delta)
-
-            denom = abs(dax_float)
-            if denom > 0:
-                pct_delta = (abs_delta / denom) * 100.0
-            elif abs_delta == 0:
-                pct_delta = 0.0
-            else:
-                pct_delta = 100.0
-            max_pct_delta = pct_delta if max_pct_delta is None else max(max_pct_delta, pct_delta)
-
-            matched = (pct_delta <= tolerance_pct) or (abs_delta <= 1e-4)
-        else:
+        if not has_dax or not has_sql:
+            # Missing on one side: never fabricate 0.0000; report FAIL with None deltas
+            matched = False
             abs_delta = None
             pct_delta = None
-            matched = False
-
-        if matched:
-            matched_count += 1
-        else:
+            p_verdict = "FAIL"
             mismatched_count += 1
+        elif not coalesce_zero and ((dax_float is None) != (sql_float is None)):
+            # Both executed, one returned null under STRICT_NULL -> NOT_COMPARABLE
+            matched = False
+            abs_delta = None
+            pct_delta = None
+            p_verdict = "NOT_COMPARABLE"
+            not_comparable_count += 1
+        else:
+            comp = compare_metric_execution(
+                source_val=dax_float,
+                target_val=sql_float,
+                tolerance_pct=tolerance_pct,
+                null_policy="NULL_EQUALS_ZERO" if coalesce_zero else "STRICT_NULL",
+            )
+            matched = comp.passed
+            abs_delta = comp.absolute_difference
+            pct_delta = comp.variance_pct
+            p_verdict = comp.verdict.value
+            if comp.verdict == Verdict.PASS:
+                matched_count += 1
+            elif comp.verdict == Verdict.NOT_COMPARABLE:
+                not_comparable_count += 1
+            else:
+                mismatched_count += 1
+
+        if abs_delta is not None:
+            max_abs_delta = abs_delta if max_abs_delta is None else max(max_abs_delta, abs_delta)
+        if pct_delta is not None:
+            max_pct_delta = pct_delta if max_pct_delta is None else max(max_pct_delta, pct_delta)
 
         periods_result.append({
             "period": p,
@@ -511,10 +614,15 @@ def reconcile_time_window_parity_end_to_end(
             "delta": round(abs_delta, 4) if abs_delta is not None else None,
             "deltaPct": f"{pct_delta:.4f}%" if pct_delta is not None else None,
             "matched": matched,
-            "verdict": "PASS" if matched else ("NOT_COMPARABLE" if (dax_float is None or sql_float is None) else "FAIL"),
+            "verdict": p_verdict,
         })
 
-    overall_verdict = "PASS" if (mismatched_count == 0 and len(periods_result) > 0) else "FAIL"
+    if not periods_result or (mismatched_count == 0 and not_comparable_count == len(periods_result)):
+        overall_verdict = "NOT_COMPARABLE"
+    elif mismatched_count == 0 and not_comparable_count == 0:
+        overall_verdict = "PASS"
+    else:
+        overall_verdict = "FAIL"
 
     # 4. Persist Execution Record in Run History
     try:

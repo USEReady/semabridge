@@ -511,7 +511,11 @@ def run_dax(query: str, **kwargs: Any) -> List[Dict[str, Any]]:
     return res.rows
 
 
-def list_available_backends() -> Dict[str, Any]:
+def list_available_backends(
+    dataset_id: Optional[str] = None,
+    workspace: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """Return runtime availability summary for all three DAX backends."""
     ports = discover_local_pbi_ports()
     has_sp = bool(

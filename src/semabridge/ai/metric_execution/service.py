@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from semabridge.ai.bi_truth_comparison import Comparison, Verdict, compare_metric_execution, DEFAULT_TOLERANCE_PCT, DEFAULT_FLOOR
 from semabridge.ai.executors.base import get_executor
@@ -18,6 +18,101 @@ from semabridge.utils.logger import get_logger
 
 logger = get_logger(__name__)
 _EXECUTOR_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="metric_cmp")
+
+
+def is_comparable_against_source(metric: Any) -> Tuple[bool, str]:
+    """Return (is_comparable, reason) for a metric dict or DomainMetric/SMLMetric object.
+
+    Uses the explicit ``is_synthesized`` provenance flag recorded at extraction time
+    by measure_detector / osi_to_sml. A real Power BI measure (even one whose name
+    starts with ``SUM_OF_``) has ``is_synthesized=False`` and is comparable.
+    """
+    if metric is None:
+        return True, ""
+    if isinstance(metric, dict):
+        m_name = str(metric.get("name") or metric.get("unique_name") or "").strip()
+        m_label = str(metric.get("label") or metric.get("logical_name") or metric.get("raw_name") or m_name).strip()
+        is_synth = metric.get("is_synthesized")
+    else:
+        m_name = str(getattr(metric, "name", None) or getattr(metric, "unique_name", None) or "").strip()
+        m_label = str(getattr(metric, "label", None) or getattr(metric, "logical_name", None) or m_name).strip()
+        is_synth = getattr(metric, "is_synthesized", None)
+
+    if is_synth is True:
+        return (
+            False,
+            f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
+        )
+    if is_synth is False:
+        return True, ""
+
+    # Legacy fallback for already-persisted ontology JSONs synced before `is_synthesized`
+    # was recorded at extraction time. Replace/remove once all stored models are re-synced.
+    if m_name.upper().startswith("SUM_OF_") and m_label == m_name:
+        return (
+            False,
+            f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
+        )
+    return True, ""
+
+
+def check_project_metric_comparable(project_id: Optional[str], metric_name: str) -> Tuple[bool, str]:
+    """Look up ``metric_name`` in the project's ontology/reconciliation metrics and check source comparability."""
+    if not project_id or not metric_name:
+        return True, ""
+    try:
+        from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
+
+        p_metrics_data = get_project_reconciliation_metrics(project_id)
+        req_fold = str(metric_name).strip().casefold()
+        for m in p_metrics_data.get("metrics", []):
+            candidates = [m.get("name"), m.get("logical_name"), m.get("label"), m.get("raw_name")]
+            if any(str(c or "").strip().casefold() == req_fold for c in candidates if c):
+                return is_comparable_against_source(m)
+    except Exception as exc:
+        logger.debug("Could not check metric comparability for %s/%s: %s", project_id, metric_name, exc)
+    return True, ""
+
+
+def is_dimension_comparable_against_source(
+    dimension: str,
+    project_domains: Optional[List[Any]] = None,
+) -> Tuple[bool, str]:
+    """Return (is_comparable, reason) verifying ``dimension`` has an original Power BI Table/Column name."""
+    d_str = str(dimension or "").strip()
+    if not d_str or (d_str.startswith("'") and "[" in d_str):
+        return True, ""
+    if not project_domains:
+        return True, ""
+
+    known_concepts: Dict[str, str] = {}
+    known_attrs: Dict[str, set] = {}
+    for dom in project_domains:
+        for c in getattr(dom, "concepts", []) or []:
+            c_src = str(getattr(c, "name", "") or "").strip()
+            c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
+            if not c_src:
+                continue
+            known_concepts[c_src.casefold()] = c_src
+            known_concepts[c_tgt.casefold()] = c_src
+            attr_set = known_attrs.setdefault(c_src.casefold(), set())
+            for a in getattr(c, "attributes", []) or []:
+                a_src = str(getattr(a, "name", "") or "").strip()
+                a_tgt = str(getattr(a, "logical_name", None) or a_src).strip()
+                if a_src:
+                    attr_set.add(a_src.casefold())
+                if a_tgt:
+                    attr_set.add(a_tgt.casefold())
+
+    if "." in d_str:
+        t_p, c_p = [p.strip().strip("'\"").strip("[]") for p in d_str.split(".", 1)]
+        src_t = known_concepts.get(t_p.casefold())
+        if src_t and c_p.casefold() in known_attrs.get(src_t.casefold(), set()):
+            return True, ""
+    return (
+        False,
+        f"Dimension '{d_str}' has no original Power BI name in the source model and cannot be compared against the source.",
+    )
 
 
 class MetricComparisonService:
@@ -285,10 +380,14 @@ class MetricComparisonService:
         from semabridge.ai.project_connection import _project_meta
         meta = _project_meta(canonical_pid) if canonical_pid else {}
 
-        # Resolve metric's sql_expression, dax_expression, and target_view from project reconciliation metrics
+        # Resolve metric's sql_expression, dax_expression, source DAX name, target SQL name, and target_view
         sql_expr = None
         dax_expr = None
         concept_table = None
+        source_metric_name = metric_name
+        target_metric_name = metric_name
+        is_auto_generated_sum = False
+        not_comparable_reason = None
         clean_target_view = str(target_view or "").strip()
         if clean_target_view == "[object Object]":
             clean_target_view = ""
@@ -298,11 +397,21 @@ class MetricComparisonService:
             p_metrics_data = get_project_reconciliation_metrics(canonical_pid)
             if not clean_target_view:
                 clean_target_view = str(p_metrics_data.get("semantic_view") or p_metrics_data.get("view") or "").strip()
+            req_fold = str(metric_name or "").strip().casefold()
             for m in p_metrics_data.get("metrics", []):
-                if (m.get("name") or m.get("logical_name")) == metric_name:
+                candidates = [m.get("name"), m.get("logical_name"), m.get("label"), m.get("raw_name")]
+                if any(str(c or "").strip().casefold() == req_fold for c in candidates if c):
                     sql_expr = m.get("sql_expression")
                     dax_expr = m.get("dax_expression")
                     concept_table = m.get("concept")
+                    m_name = str(m.get("name") or metric_name).strip()
+                    m_label = str(m.get("label") or m.get("logical_name") or m.get("raw_name") or m_name).strip()
+                    source_metric_name = m_label
+                    target_metric_name = m_name
+                    is_comp, comp_reason = is_comparable_against_source(m)
+                    if not is_comp:
+                        is_auto_generated_sum = True
+                        not_comparable_reason = comp_reason
                     if not clean_target_view:
                         clean_target_view = str(m.get("target_table_or_view") or "").strip()
                     break
@@ -348,11 +457,37 @@ class MetricComparisonService:
         # 3. Get source adapter
         src_adapter = get_source_adapter(source_platform, resolved_src_cfg, mock_mode=mock_mode)
 
+        # Map slice_filters keys from deployed table.col to original Power BI 'Table'[Col] for source DAX
+        source_slice_filters = dict(slice_filters) if slice_filters else None
+        if source_slice_filters and not mock_mode:
+            try:
+                from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+                _, pbi_filter_dims, _ = resolve_pbi_measure_and_dimensions(
+                    canonical_pid or project_id,
+                    metric_name,
+                    list(source_slice_filters.keys()),
+                )
+                if len(pbi_filter_dims) == len(source_slice_filters):
+                    source_slice_filters = {
+                        pbi_dim: val
+                        for pbi_dim, val in zip(pbi_filter_dims, source_slice_filters.values())
+                    }
+            except Exception as exc:
+                logger.debug("Could not map slice filter dimensions to PBI names: %s", exc)
+
         # 4. Concurrently execute source DAX and target SQL
         def run_source():
+            if is_auto_generated_sum and not mock_mode:
+                return SourceResult(
+                    success=False,
+                    platform=str(source_platform or "FABRIC").upper(),
+                    query_text="-- Warehouse-only auto-generated metric (not in Power BI/Fabric source model)",
+                    error=not_comparable_reason or f"Metric '{target_metric_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
+                    execution_ms=0.0,
+                )
             return src_adapter.execute_metric(
-                metric_name=metric_name,
-                slice_filters=slice_filters,
+                metric_name=source_metric_name,
+                slice_filters=source_slice_filters,
                 timeout_seconds=timeout_seconds,
             )
 
@@ -361,7 +496,7 @@ class MetricComparisonService:
                 project_id=canonical_pid or project_id,
                 target_platform=target_platform,
                 target_view=clean_target_view,
-                metric_name=metric_name,
+                metric_name=target_metric_name,
                 target_config=target_config,
                 slice_filters=slice_filters,
                 timeout_seconds=timeout_seconds,
@@ -377,12 +512,12 @@ class MetricComparisonService:
         tgt_res: Dict[str, Any]
         src_res, tgt_res = await asyncio.gather(src_future, tgt_future)
 
-        # 4. Normalize values (Decimal-safe ROUND(val, 4); COALESCE only if NULL_EQUALS_ZERO)
-        norm_src = normalize_metric_value(src_res.raw_value, null_policy=null_policy)
-        norm_tgt = normalize_metric_value(tgt_res.get("raw_value"), null_policy=null_policy)
-
         source_executed = bool(src_res.success and src_res.query_text and not src_res.error)
         target_executed = bool(tgt_res.get("success") and tgt_res.get("query_text") and not tgt_res.get("error"))
+
+        # 4. Normalize values (Decimal-safe ROUND(val, 4); apply null_policy ONLY when side executed without error)
+        norm_src = normalize_metric_value(src_res.raw_value, null_policy=null_policy) if source_executed else None
+        norm_tgt = normalize_metric_value(tgt_res.get("raw_value"), null_policy=null_policy) if target_executed else None
 
         # 5. Evaluate comparison (Never show PASS if either query was not executed; return NOT_COMPARABLE if endpoint unavailable)
         comp = compare_metric_execution(
@@ -393,7 +528,7 @@ class MetricComparisonService:
             null_policy=null_policy,
             source_error=src_res.error,
             target_error=tgt_res.get("error"),
-            not_comparable=src_res.is_not_comparable,
+            not_comparable=(src_res.is_not_comparable or (is_auto_generated_sum and not mock_mode)),
             source_executed=source_executed,
             target_executed=target_executed,
         )
@@ -403,6 +538,8 @@ class MetricComparisonService:
             "metric_name": metric_name,
             "verdict": comp.verdict.value,
             "passed": comp.passed,
+            "source_execution_status": "SUCCESS" if source_executed else ("NOT_COMPARABLE" if src_res.is_not_comparable else "FAILED"),
+            "target_execution_status": "SUCCESS" if target_executed else "FAILED",
             "variance_pct": comp.variance_pct,
             "absolute_difference": comp.absolute_difference,
             "tolerance_pct": effective_tol,
@@ -413,8 +550,10 @@ class MetricComparisonService:
             "mock_mode": mock_mode,
             "source": {
                 "platform": src_res.platform,
+                "success": source_executed,
+                "status": "SUCCESS" if source_executed else ("NOT_COMPARABLE" if src_res.is_not_comparable else "FAILED"),
                 "query": src_res.query_text,
-                "raw_value": str(src_res.raw_value) if src_res.raw_value is not None else None,
+                "raw_value": str(src_res.raw_value) if (source_executed and src_res.raw_value is not None) else None,
                 "normalized_value": str(norm_src) if norm_src is not None else None,
                 "execution_ms": round(src_res.execution_ms, 2),
                 "error": src_res.error,
@@ -422,8 +561,10 @@ class MetricComparisonService:
             "target": {
                 "platform": target_platform,
                 "view": clean_target_view,
+                "success": target_executed,
+                "status": "SUCCESS" if target_executed else "FAILED",
                 "query": tgt_res["query_text"],
-                "raw_value": str(tgt_res["raw_value"]) if tgt_res["raw_value"] is not None else None,
+                "raw_value": str(tgt_res["raw_value"]) if (target_executed and tgt_res["raw_value"] is not None) else None,
                 "normalized_value": str(norm_tgt) if norm_tgt is not None else None,
                 "execution_ms": round(tgt_res["execution_ms"], 2),
                 "error": tgt_res["error"],
