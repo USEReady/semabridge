@@ -1,8 +1,8 @@
 # Governance Features Validation & Architecture Story Report
 
 **Branch:** `integrate/bi-truth-guards`  
-**Features Covered:** Drift Monitoring Blast Radius Simulation  BI Truth Suite  
-**Target Platforms:** Snowflake & Databricks  
+**Features Covered:** Drift Monitoring (CS-16) · Blast Radius Simulation (CS-18) · BI Truth Suite (CS-19) · Cross-Platform Parity (CS-20)  
+**Target Platforms:** Snowflake, Databricks & Microsoft Fabric  
 
 ---
 
@@ -24,10 +24,11 @@ This report documents the end-to-end implementation, verification, and hardening
   - Detailed normalization: Live expressions are canonicalized via SQLGlot (`details.baseline_normalized` vs `details.live_normalized`), ignoring superficial whitespace and case differences.
   - Idempotency: Immediate repeat execution returned the same status and did not generate duplicate open events or flip-flop event states.
 - **Databricks Live Check (`proj-ai_databricks`):**
-  - Executed `run_drift_check(project_id="proj-ai_databricks", mode="live")` -> Returned `status: "NOT_CHECKED"`, `reason_code: "NO_DEPLOY_BASELINE"`.
-  - Accurately reported that no baseline snapshot had been recorded for this view yet (safeguard preventing false alarms on un-deployed projects).
-- **Cross-Project Event Isolation:**
-  - Invoked `resolve_drift_event(event_id=ev_id, project_id="proj-other")` -> Returned `None` (strictly refused cross-project event resolution).
+  - Initial check before baseline: `run_drift_check(project_id="proj-ai_databricks", mode="live")` -> Returned `status: "NOT_CHECKED"`, `reason_code: "NO_DEPLOY_BASELINE"` (safeguard preventing false alarms on un-deployed projects).
+  - After redeploying `semabridge.public.Artificial_Intelligence_Sample_metric_view` and fixing `resolve_project_warehouse_config(project_id, connector=platform)`: executed the 9-check live Databricks drift sequence across 75 metrics — detecting expression drift (`high`), description drift (`low`), additions, no duplicates on repeat check, and Check 7 (`DELETION: 1` when `SUM_OF_MAXOPPVALUE` was dropped, returning to `IN_SYNC` on restore).
+  - **Check 7 Fix:** Separated object presence from placeholder expression comparison in `comparison.py` so dropped placeholder metrics emit `DELETION` while still-present placeholders remain exempt from `EXPRESSION_DRIFT`.
+- **Cross-Project Event Ownership:**
+  - Audited all four event-by-ID routes (`/approve`, `/ignore`, `/accept`, `/action` in `drift_router.py`): all resolve `pid` from `_find_drift_event(event_id)` and enforce `_enforce_drift_permission`. Added `Tests/drift_tests/test_drift_event_ownership.py` asserting `403` for non-owners (even with a mismatched caller-supplied `project_id`) and `200` for owners. (An earlier ad-hoc `200` was traced to a test-harness auth bypass, not a missing route check.)
 
 ### 2. Blast Radius Simulation (CS-18)
 - **Shared Column Deletion (`DROP`):**
@@ -52,6 +53,21 @@ This report documents the end-to-end implementation, verification, and hardening
 - **Deploy Gate & Injection Qualification:**
   - `check_deploy_gate` returned `INCOMPLETE` in both report and block modes when critical cases had not been fully evaluated.
   - `filter_qualifying_cases` qualified all passing benchmarked and windowed cases, safely skipping cases with failed verdicts or uncaptured benchmarks.
+  - Runs with 0 comparable benchmarks now report `accuracy_pct: None` and `status: "NOT_COMPARABLE"` rather than `0.0%`.
+
+### 4. Cross-Platform Parity (CS-20) & Shared Hardening
+- **Per-Engine Isolation & Multi-Project Support:**
+  - `SnowflakeParityEngine`, `DatabricksParityEngine`, and `FabricParityEngine` each resolve their own platform deployment independently (`_resolve_platform_deployed_view`) and support per-engine `project_ids` for split-project models.
+  - Verified live DAX vs. SQL parity on `proj-hr_new_fab` (Fabric vs. Snowflake `30 == 30`, `ACTIVES = 32401`, and AgeGroup slices).
+- **Shared Pre-Flight View Existence & Empty-View Check:**
+  - Added `check_deployed_view_exists` (`src/semabridge/ai/project_connection.py`) shared by Cross-Platform, Drift, and BI Truth, turning raw `42P01` / `TABLE_OR_VIEW_NOT_FOUND` errors into `"The deployed view '<view>' no longer exists in the <Platform> warehouse."`.
+  - Added cheap `NO_VALUE` empty-view probing in `DatabricksParityEngine` (`"The view '<view>' exists, but holds no rows."`).
+- **Known Limitation (`proj-ai_databricks`):**
+  - All 12 deployed base tables in `semabridge.public` currently hold `0` rows (structural deployment only; `artificial_intelligence_sample_metadata` holds `181` rows). `NO_VALUE` on `REVENUE_WON` and other Databricks metrics reflects empty source tables rather than engine/SQL defects.
+- **Cross-Platform UI (`GovernanceSuitePage.jsx`):**
+  - Added inline **Engine Values** in `Recent Parity Runs`, metric/verdict/`Hide mock runs` filters, pagination, per-engine in-flight progress badges + elapsed timer, unwrapped compiled query cards, single not-configured reason placement, and `scrollIntoView` on run completion.
+- **Workspace Clutter Cleanup:**
+  - Removed 78 unpinned unused project YAMLs (`114` -> `36`), keeping active, test-pinned, and Fabric-capable projects (`proj-hr_new_fab`, `proj-human-resource_fabric`, `proj-arti_fabric`). Federated linter score remained `53.1` (`246` `QL-003` collisions across `818` metrics) because the 78 clutter projects had no ontology files.
 
 ---
 
@@ -90,14 +106,17 @@ This report documents the end-to-end implementation, verification, and hardening
 
 | Suite / Check | Passed | Failed / Skipped | Notes |
 |---|---|---|---|
-| **Targeted Governance Regression (5 tests)** | **6 passed** | 0 failed | All 5 reported CI blockers resolved |
-| **Drift Suite (`Tests/drift_tests`)** | **271 passed** | 0 failed | 100% passing |
+| **CS-16..CS-20 Governance Regressions (`Tests/governance_regression`)** | **61 passed** | 0 failed | 10 defect families, zero live dependencies |
+| **Drift Suite (`Tests/drift_tests`)** | **272 passed** | 0 failed | Includes `test_drift_event_ownership.py` |
+| **Cross-Platform Suite (`Tests/cross_platform_tests`)** | **22 passed** | 0 failed | Includes `test_preflight_view_check.py` |
+| **Comparator Suite (`Tests/comparator_tests`)** | **63 passed** | 0 failed | 100% passing |
+| **Metric Execution Suite (`Tests/metric_execution_tests`)** | **27 passed** | 0 failed | 100% passing |
 | **BI Truth Suite (`Tests/bi_truth_tests`)** | **83 passed** | 11 skipped | 11 live e2e tests skipped without API URL |
 | **Blast Radius Suite (`Tests/blast_radius_tests`)** | **53 passed** | 15 skipped | 15 live e2e tests skipped without API URL |
 | **Frontend Drift UI Unit Tests** | **31 passed** | 0 failed | `npm run test:drift` |
-| **ESLint on BI Truth Components** | **0 errors** | 0 warnings | Clean code quality |
-| **Production Frontend Build (`npm run build`)** | **Succeeded** | 0 errors | Built in 19.72s |
-| **Full Pytest Suite (`pytest Tests -q`)** | **5353 passed** | 64 failed, 79 skipped | Detailed breakdown below |
+| **ESLint on `GovernanceSuitePage.jsx`** | **0 new errors** | 6 pre-existing errors | 0 warnings |
+| **Production Frontend Build (`npm run build`)** | **Succeeded** | 0 errors | Built in 45.23s |
+| **Full Pytest Suite (`pytest Tests -q`)** | **5353 passed** | 64 failed, 79 skipped | Baseline from earlier full run (see Part 5) |
 
 ---
 
