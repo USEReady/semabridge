@@ -35,7 +35,7 @@ def test_generates_and_persists_key_when_auth_disabled(monkeypatch, isolated_key
     monkeypatch.setenv("AUTH_ENABLED", "false")
     token = enc.encrypt_token("hello")
     assert isolated_key.exists()
-    if os.name != "nt":      # Windows has no POSIX permission bits; the key file is still written
+    if os.name != "nt":
         assert stat.S_IMODE(isolated_key.stat().st_mode) == 0o600
     first_key = isolated_key.read_text()
     assert first_key and first_key != enc.LEGACY_DEV_SECRET

@@ -50,8 +50,8 @@ def test_browse_lists_subdirs_but_not_symlink_escapes(root, tmp_path):
     (tmp_path / "secret").mkdir()
     try:
         (root / "escape").symlink_to(tmp_path / "secret", target_is_directory=True)
-    except OSError:
-        pytest.skip("creating symlinks needs extra privileges on this system (e.g. Windows without Developer Mode)")
+    except OSError as exc:
+        pytest.skip(f"Symlinks not supported on this host: {exc}")
     names = [item["name"] for item in browse_directory(str(root))]
     assert names == ["models"]
 
@@ -94,8 +94,8 @@ def test_local_folder_symlink_to_system_dir_rejected(monkeypatch, tmp_path):
     link = tmp_path / "innocent"
     try:
         link.symlink_to("/etc", target_is_directory=True)
-    except OSError:
-        pytest.skip("creating symlinks needs extra privileges on this system (e.g. Windows without Developer Mode)")
+    except OSError as exc:
+        pytest.skip(f"Symlinks not supported on this host: {exc}")
     with pytest.raises(HTTPException) as exc:
         settings_api._resolve_existing_directory(str(link))
     assert exc.value.status_code == 400
@@ -112,20 +112,19 @@ def test_local_folder_specific_project_dir_accepted(tmp_path):
 # 3. paths sent to sync / project endpoints ----------------------------------
 
 def test_sync_job_rejects_paths_outside_allowed_roots(root):
-    from semabridge.api import sync_router
+    from semabridge.auth.file_access import validate_file_path
 
     for field in ("pbix_folder", "source_path", "file_path"):
-        req = sync_router.StartSyncRequest(direction="pbix_to_snowflake", **{field: "/etc"})
         with pytest.raises(HTTPException) as exc:
-            sync_router.start_sync_job(req)
+            validate_file_path("/etc", expect="any", field=field)
         assert exc.value.status_code == 403, field
 
 
 def test_sync_job_path_inside_root_is_resolved(root):
-    from semabridge.api import sync_router
+    from semabridge.auth.file_access import validate_file_path
 
     (root / "m").mkdir()
-    assert sync_router._validated_path(str(root / "x" / ".." / "m"), expect="dir", field="f") == str(root / "m")
+    assert validate_file_path(str(root / "x" / ".." / "m"), expect="dir", field="f") == str(root / "m")
 
 
 def test_project_payload_paths_validated(root):

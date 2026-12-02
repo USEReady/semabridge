@@ -40,8 +40,8 @@ def test_symlink_escape_rejected(root):
     link = root / "link.pbix"
     try:
         os.symlink(outside, link)
-    except OSError:
-        pytest.skip("creating symlinks needs extra privileges on this system (e.g. Windows without Developer Mode)")
+    except OSError as exc:
+        pytest.skip(f"Symlinks not supported on this host: {exc}")
     with pytest.raises(DomainPermissionError):
         fa.resolve_allowed_path(str(link))
 
