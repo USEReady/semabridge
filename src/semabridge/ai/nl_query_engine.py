@@ -4,7 +4,7 @@ Compiles plain English questions deterministically against a per-project
 NLP lexicon built from ontology metadata, sqlglot-parsed metric filter
 predicates, and deployed semantic view artifacts (dimensions & sample values).
 
-Operates completely locally with zero Snowflake credit consumption.
+Operates completely locally with zero warehouse credit consumption.
 """
 
 from __future__ import annotations
@@ -126,8 +126,8 @@ class NLQueryEngine:
 
         Uses the alias recorded from the deployed view when known (the emitter
         may have de-duplicated it). Otherwise falls back to the same naming
-        the Snowflake emitter applies to a dimension
-        (``IdentifierSanitizer.sanitize_semantic_alias``: only real Snowflake
+        the semantic emitter applies to a dimension
+        (``IdentifierSanitizer.sanitize_semantic_alias``: only warehouse
         reserved words get ``COL_``, so ``Date`` -> ``DATE``).
         """
         c_cf = str(getattr(concept, "name", "") or "").casefold()
@@ -914,7 +914,7 @@ class NLQueryEngine:
     def resolve_query(
         self,
         prompt: str,
-        dialect: str = "SNOWFLAKE",
+        dialect: Optional[str] = None,
         semantic_view: Optional[str] = None,
         allowed_domains: Optional[List[str]] = None,
         deployment_error: Optional[str] = None,
@@ -923,11 +923,9 @@ class NLQueryEngine:
         """Parse natural language prompt against the auto-built project lexicon and compile SQL.
 
         ``offline_draft`` controls physical-table SQL when no deployed semantic
-        view is known: ``False`` refuses (no SQL is produced), ``True`` allows an
-        offline draft. ``None`` (not stated) allows it for backward
-        compatibility. Whenever physical-table SQL is produced it is labelled
-        as a draft (SQL header, warning and ``is_draft``); the ``LOCAL`` dialect
-        is itself an explicit draft request.
+        view is known: ``True`` explicitly requests an offline draft, while
+        ``False`` or ``None`` (omitted) refuses unless ``dialect`` is ``LOCAL``.
+        Whenever physical-table SQL is produced it is labelled as a draft.
         """
         if not prompt or not prompt.strip():
             raise ValueError("Prompt cannot be empty.")
@@ -1056,8 +1054,62 @@ class NLQueryEngine:
         )
         effective_deploy_error = deployment_error or (getattr(target_dom_obj, "deployment_error", None) if target_dom_obj else None)
 
+        resolved_dialect = str(dialect or "").strip().upper()
+        dom_pid = getattr(target_dom_obj, "source_project_id", None) if target_dom_obj else None
+        if not dom_pid and allowed_domains:
+            allowed_cf = {str(a).casefold() for a in allowed_domains if a}
+            for d_obj in self.ontology.domains.values():
+                if str(getattr(d_obj, "domain", "")).casefold() in allowed_cf and getattr(d_obj, "source_project_id", None):
+                    dom_pid = d_obj.source_project_id
+                    break
+
+        if not resolved_dialect and dom_pid:
+            try:
+                from semabridge.ai.project_connection import _project_meta
+                from semabridge.governance.drift.adapters.registry import resolve_project_platform
+                resolved_dialect = str(resolve_project_platform(_project_meta(dom_pid)) or "").strip().upper()
+            except Exception:
+                resolved_dialect = ""
+
+        if not resolved_dialect or resolved_dialect in ("NOT_SET", "UNKNOWN"):
+            refusal_msg = "No target warehouse dialect specified or configured for this project."
+            return QueryResolutionPlan(
+                original_prompt=prompt,
+                detected_metrics=[m.label or m.name for m in detected_metrics],
+                detected_dimensions=[],
+                resolved_tables=[],
+                generated_sql="",
+                sql=None,
+                confidence_score=0.0,
+                answerable=False,
+                refused=True,
+                reason_code="UNSUPPORTED_DIALECT",
+                reason_text=refusal_msg,
+                engine="local",
+                explanation=refusal_msg,
+                warnings=warnings + [refusal_msg],
+                view=semantic_view,
+                semantic_view=semantic_view,
+                query_path="none",
+                guard_checks=[],
+            )
+        dialect = resolved_dialect
+
         effective_semantic_view = semantic_view
-        if dialect.upper() == "SNOWFLAKE" and not effective_semantic_view:
+        if not effective_semantic_view and dom_pid and dialect != "LOCAL":
+            try:
+                from semabridge.repository.model_repository import ModelRepository
+                deps = ModelRepository().list_project_deployments(dom_pid, include_unmanaged=True)
+                plat_deps = [
+                    d for d in deps
+                    if str(d.get("platform") or d.get("target_platform") or "").strip().upper() == dialect
+                ]
+                latest = next((d for d in plat_deps if d.get("is_latest")), plat_deps[0] if plat_deps else None)
+                if latest and latest.get("semantic_view"):
+                    effective_semantic_view = latest["semantic_view"]
+            except Exception:
+                pass
+        if not effective_semantic_view:
             if detected_metrics:
                 effective_semantic_view = getattr(detected_metrics[0], "semantic_view_name", None)
             if not effective_semantic_view and target_dom_obj:
@@ -1097,9 +1149,7 @@ class NLQueryEngine:
         answerable_metrics: List[DomainMetric] = []
         has_unanswerable_metric = False
         for m in detected_metrics:
-            m_sv = effective_semantic_view or (
-                getattr(m, "semantic_view_name", None) if dialect.upper() == "SNOWFLAKE" else None
-            )
+            m_sv = effective_semantic_view or getattr(m, "semantic_view_name", None)
             bad_reason = self._metric_invalid_reason(
                 m,
                 effective_deploy_error,
@@ -1393,11 +1443,13 @@ class NLQueryEngine:
         answerable = (bool(detected_metrics) or is_distinct_dim_query) and not plan_checks_failed
 
         # Physical-table SQL (no deployed semantic view) is only ever an offline
-        # draft: refuse it unless a draft was asked for (or not ruled out).
+        # draft: refuse it unless explicitly requested via offline_draft=True or LOCAL.
         is_draft = answerable and not effective_semantic_view
-        if is_draft and offline_draft is False and dialect.upper() != "LOCAL":
+        no_view_refusal = False
+        if is_draft and offline_draft is not True and dialect.upper() != "LOCAL":
+            no_view_refusal = True
             warnings.append(
-                "No deployed semantic view is known for this project, so no governed SQL can be generated. "
+                "No deployed semantic view is configured for this project, so no governed SQL can be generated. "
                 "Deploy the semantic view, or explicitly request an offline draft against the physical tables."
             )
             answerable = False
@@ -1414,7 +1466,10 @@ class NLQueryEngine:
 
         if not answerable:
             unanswerable_warning = next((w for w in warnings if "not answerable" in str(w).lower() or "unanswerable" in str(w).lower()), None)
-            if unanswerable_warning:
+            if no_view_refusal:
+                reason_code = "NO_DEPLOYED_VIEW"
+                reason_text = "No deployed semantic view is configured for this project, so no governed SQL can be generated. Deploy the semantic view, or explicitly request an offline draft."
+            elif unanswerable_warning:
                 reason_code = "UNANSWERABLE_METRIC"
                 reason_text = unanswerable_warning
             elif fan_out_detected:
@@ -1509,6 +1564,7 @@ class NLQueryEngine:
         group_by_parts: List[str] = []
         first_metric_order_col: Optional[str] = None
 
+        sql_builder = None
         if effective_semantic_view:
             from semabridge.ai.sql_builders import get_builder
             from semabridge.ai.window_builders import get_window_builder
@@ -1609,10 +1665,8 @@ class NLQueryEngine:
             from_target = f'"{tbl_name}"' if " " in tbl_name else tbl_name
 
         target_engine = (
-            "Snowflake Cortex Analyst & Semantic View"
-            if dialect.upper() == "SNOWFLAKE"
-            else "Databricks AI/BI Genie & Unity Catalog Metric View"
-            if dialect.upper() == "DATABRICKS"
+            getattr(sql_builder, "engine_label", "SemaBridge Governed Engine")
+            if sql_builder is not None
             else "SemaBridge Local Engine"
         )
         if is_draft:

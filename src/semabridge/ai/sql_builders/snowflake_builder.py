@@ -8,6 +8,7 @@ from semabridge.reconciliation.golden_verifier import _format_sql_identifier
 
 class SnowflakeTruthSQLBuilder(TruthSQLBuilder):
     platform: str = "SNOWFLAKE"
+    engine_label: str = "Snowflake Cortex Analyst & Semantic View"
 
     def quote_identifier(self, name: str) -> str:
         s = str(name or "").strip()

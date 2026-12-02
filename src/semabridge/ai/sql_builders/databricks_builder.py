@@ -28,6 +28,7 @@ def _projection_prefix(table_name: str) -> str:
 
 class DatabricksTruthSQLBuilder(TruthSQLBuilder):
     platform: str = "DATABRICKS"
+    engine_label: str = "Databricks AI/BI Genie & Unity Catalog Metric View"
 
     def quote_identifier(self, name: str) -> str:
         s = str(name or "").strip()

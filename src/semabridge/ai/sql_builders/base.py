@@ -9,6 +9,7 @@ class TruthSQLBuilder(ABC):
     """Abstract base class for platform-specific truth SQL builders."""
 
     platform: str = "UNKNOWN"
+    engine_label: str = "SemaBridge Governed Engine"
 
     @abstractmethod
     def quote_identifier(self, name: str) -> str:
