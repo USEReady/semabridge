@@ -891,7 +891,7 @@ function CrossPlatformView({ projectId }) {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         {parity.mode === 'mock' && (
                           <span style={{ fontSize: 9.5, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.18)', color: '#f59e0b' }}>
-                            MOCK
+                            Mock · Not certifiable
                           </span>
                         )}
                         <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: st.bg, color: st.color }}>
