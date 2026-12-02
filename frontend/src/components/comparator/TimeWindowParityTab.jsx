@@ -162,7 +162,11 @@ export default function TimeWindowParityTab({
 
       setTimeRows(mapped);
       if (data.overall_verdict === 'NOT_COMPARABLE') {
-        setWarningNotice(data.reason || DEPLOYMENT_GATE_SOURCE_MESSAGE);
+        if (data.failed_side === 'target' || data.target_status === 'failed' || data.target_status === 'blocked') {
+          setError(data.reason || data.target_error || 'Target warehouse query execution failed.');
+        } else {
+          setWarningNotice(data.reason || data.source_error || DEPLOYMENT_GATE_SOURCE_MESSAGE);
+        }
       }
     } catch (e) {
       const msg = e.name === 'AbortError' ? 'Time-window reconciliation timed out after 20 seconds.' : (e.message || 'Time-window parity check failed.');
@@ -341,8 +345,48 @@ export default function TimeWindowParityTab({
       )}
 
       {error && (
-        <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: 'var(--color-error)', fontSize: 12 }}>
+        <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: 'var(--color-error)', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
           {error}
+        </div>
+      )}
+
+      {timeResult && (timeResult.source_status || timeResult.target_status) && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          {[
+            {
+              label: 'Source (DAX)',
+              status: timeResult.source_status || 'unknown',
+              err: timeResult.source_error,
+            },
+            {
+              label: `Target (${targetPlatform || 'SNOWFLAKE'})`,
+              status: timeResult.target_status || 'unknown',
+              err: timeResult.target_error,
+            },
+          ].map((side) => {
+            const isOk = side.status === 'ok';
+            const isFail = side.status === 'failed' || side.status === 'blocked';
+            const badgeColor = isOk ? '#22c55e' : (isFail ? '#ef4444' : 'var(--text-tertiary)');
+            const badgeBg = isOk ? 'rgba(34, 197, 94, 0.12)' : (isFail ? 'rgba(239, 68, 68, 0.12)' : 'rgba(148, 163, 184, 0.12)');
+            const statusText = side.status === 'ok'
+              ? 'OK'
+              : (side.status === 'not_run' ? 'Not run' : side.status.toUpperCase());
+            return (
+              <div key={side.label} style={{ padding: '10px 12px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)' }}>{side.label}</span>
+                  <span style={{ padding: '2px 7px', borderRadius: 4, fontSize: 10.5, fontWeight: 700, background: badgeBg, color: badgeColor }}>
+                    {statusText}
+                  </span>
+                </div>
+                {side.err && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: '#ef4444', fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                    {side.err}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -379,7 +423,11 @@ export default function TimeWindowParityTab({
                   : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
               }}>
                 {timeResult.overall_verdict === 'NOT_COMPARABLE'
-                  ? `NOT COMPARABLE (Source endpoint blocked • ${timeResult.total_periods} target periods retrieved)`
+                  ? (timeResult.failed_side === 'target' || timeResult.target_status === 'failed' || timeResult.target_status === 'blocked'
+                    ? `NOT COMPARABLE (Target ${targetPlatform || 'warehouse'} ${timeResult.target_status === 'blocked' ? 'blocked' : 'failed'} • Source ${timeResult.source_status === 'ok' ? 'ready' : 'not run'})`
+                    : (timeResult.failed_side === 'source' || timeResult.source_status === 'blocked' || timeResult.source_status === 'failed'
+                      ? `NOT COMPARABLE (Source endpoint ${timeResult.source_status === 'failed' ? 'failed' : 'blocked'} • ${timeResult.target_periods ?? timeResult.total_periods ?? 0} target periods retrieved)`
+                      : `NOT COMPARABLE (${timeResult.matched_periods ?? 0}/${timeResult.total_periods ?? 0} periods comparable)`))
                   : `${timeResult.overall_verdict} (${timeResult.matched_periods}/${timeResult.total_periods} periods matched)`}
               </span>
             )}

@@ -355,6 +355,14 @@ def reconcile_time_window_parity_end_to_end(
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
+                "failed_side": "source",
+                "source_status": "blocked",
+                "target_status": "ok" if target_periods else "empty",
+                "source_error": (
+                    "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. "
+                    "To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings."
+                ),
+                "target_error": None,
                 "reason": (
                     "Deployment Gate: Source model is extracted from PBIX metadata but has not been deployed to a live Fabric/Power BI workspace endpoint. "
                     "To run live cross-platform parity checks, publish the dataset to Fabric or configure workspace_id and dataset_id in project settings."
@@ -372,10 +380,16 @@ def reconcile_time_window_parity_end_to_end(
             }
 
         if not tgt_info.get("warehouse_connected") or not tgt_info.get("is_deployed"):
+            tgt_msg = f"Deployment Gate: Target model has not been deployed to {norm_plat} or warehouse endpoint is disconnected."
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
-                "reason": f"Deployment Gate: Target model has not been deployed to {norm_plat} or warehouse endpoint is disconnected.",
+                "failed_side": "target",
+                "source_status": "ok" if src_info.get("source_connected") else "blocked",
+                "target_status": "blocked",
+                "source_error": None,
+                "target_error": tgt_msg,
+                "reason": tgt_msg,
                 "periods": [],
                 "total_periods": 0,
                 "matched_periods": 0,
@@ -431,10 +445,16 @@ def reconcile_time_window_parity_end_to_end(
             from semabridge.ai.project_connection import resolve_project_warehouse_config
             wh_cfg = resolve_project_warehouse_config(project_id, norm_plat, owner_id=owner_id)
             if not wh_cfg:
+                no_cfg_msg = f"No {norm_plat} connection configured for project '{project_id}'."
                 return {
                     "success": False,
                     "overall_verdict": "NOT_COMPARABLE",
-                    "reason": f"No {norm_plat} connection configured for project '{project_id}'.",
+                    "failed_side": "target",
+                    "source_status": "not_run",
+                    "target_status": "blocked",
+                    "source_error": None,
+                    "target_error": no_cfg_msg,
+                    "reason": no_cfg_msg,
                     "periods": [],
                     "total_periods": 0,
                     "dax_query_executed": dax_query,
@@ -451,10 +471,16 @@ def reconcile_time_window_parity_end_to_end(
             with executor:
                 res = executor.execute(sql_query, timeout=60)
                 if res.error:
+                    err_text = str(res.error)
                     return {
                         "success": False,
                         "overall_verdict": "NOT_COMPARABLE",
-                        "reason": f"Warehouse SQL execution failed: {res.error}",
+                        "failed_side": "target",
+                        "source_status": "not_run",
+                        "target_status": "failed",
+                        "source_error": None,
+                        "target_error": err_text,
+                        "reason": f"Warehouse SQL execution failed: {err_text}",
                         "periods": [],
                         "total_periods": 0,
                         "dax_query_executed": dax_query,
@@ -463,10 +489,16 @@ def reconcile_time_window_parity_end_to_end(
                     }
                 sql_rows = res.rows or []
         except Exception as exc:
+            err_text = str(exc)
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
-                "reason": f"Target warehouse execution error: {str(exc)}",
+                "failed_side": "target",
+                "source_status": "not_run",
+                "target_status": "failed",
+                "source_error": None,
+                "target_error": err_text,
+                "reason": f"Target warehouse execution error: {err_text}",
                 "periods": [],
                 "total_periods": 0,
                 "dax_query_executed": dax_query,
@@ -494,10 +526,17 @@ def reconcile_time_window_parity_end_to_end(
             if dax_res.success and dax_res.rows:
                 dax_rows = dax_res.rows
             else:
+                src_err = str(dax_res.error or "No rows returned")
                 return {
                     "success": False,
                     "overall_verdict": "NOT_COMPARABLE",
-                    "reason": f"Source DAX query failed or returned no rows: {dax_res.error or 'unknown'}",
+                    "failed_side": "source",
+                    "source_status": "failed",
+                    "target_status": "ok",
+                    "source_error": src_err,
+                    "target_error": None,
+                    "target_periods": len(sql_rows),
+                    "reason": f"Source DAX query failed or returned no rows: {src_err}",
                     "periods": [],
                     "total_periods": 0,
                     "dax_query_executed": dax_query,
@@ -505,10 +544,17 @@ def reconcile_time_window_parity_end_to_end(
                     "mock_mode": False,
                 }
         except Exception as exc:
+            src_err = str(exc)
             return {
                 "success": False,
                 "overall_verdict": "NOT_COMPARABLE",
-                "reason": f"Source DAX execution error: {str(exc)}",
+                "failed_side": "source",
+                "source_status": "failed",
+                "target_status": "ok",
+                "source_error": src_err,
+                "target_error": None,
+                "target_periods": len(sql_rows),
+                "reason": f"Source DAX execution error: {src_err}",
                 "periods": [],
                 "total_periods": 0,
                 "dax_query_executed": dax_query,
@@ -656,6 +702,11 @@ def reconcile_time_window_parity_end_to_end(
     return {
         "success": True,
         "overall_verdict": overall_verdict,
+        "failed_side": None,
+        "source_status": "ok",
+        "target_status": "ok",
+        "source_error": None,
+        "target_error": None,
         "periods": periods_result,
         "total_periods": len(periods_result),
         "matched_periods": matched_count,

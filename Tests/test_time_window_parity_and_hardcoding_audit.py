@@ -154,6 +154,57 @@ def test_time_window_live_gate_when_mock_disabled():
         tws.is_mock_parity_enabled = orig
 
 
+def test_time_window_target_failure_reports_failed_side_target_and_verbatim_error(monkeypatch):
+    """When Snowflake refuses the query, failed_side is 'target' and the error is preserved verbatim."""
+    from types import SimpleNamespace
+    import semabridge.reconciliation.time_window_service as tws
+    import semabridge.api.routers.bi_truth_router as btr
+    import semabridge.api.routers.reconciliation_router as rr
+    import semabridge.ai.metric_execution.service as mes
+    import semabridge.ai.project_connection as pc
+    import semabridge.ai.executors.snowflake_executor as sf_exec
+
+    sf_err = "000002 (0A000): Unsupported feature 'Multi-path in many-to-many relationship'"
+
+    monkeypatch.setattr(tws, "is_mock_parity_enabled", lambda: False)
+    monkeypatch.setattr(rr, "_get_project_domains_for_validation", lambda *a, **kw: [])
+    monkeypatch.setattr(mes, "is_dimension_comparable_against_source", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(rr, "resolve_pbi_measure_and_dimensions", lambda *a, **kw: ("Revenue Won", ["'OPPORTUNITY_CALENDAR'[DAY]"], []))
+    monkeypatch.setattr(mes, "check_project_metric_comparable", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(btr, "get_metric_comparison_readiness", lambda *a, **kw: {
+        "source": {"source_connected": True, "is_deployed": True},
+        "target": {"warehouse_connected": True, "is_deployed": True},
+    })
+    monkeypatch.setattr(pc, "resolve_project_warehouse_config", lambda *a, **kw: {"account": "acct"})
+
+    class _FakeExecutor:
+        def __init__(self, *a, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def execute(self, sql, timeout=60):
+            return SimpleNamespace(error=sf_err, rows=[])
+
+    monkeypatch.setattr(sf_exec, "SnowflakeTruthExecutor", _FakeExecutor)
+
+    res = tws.reconcile_time_window_parity_end_to_end(
+        project_id="proj-hr_new_fab",
+        metric_name="REVENUE_WON",
+        date_dimension="CASE_CALENDAR.DAY",
+        granularity="MONTHLY",
+        target_platform="SNOWFLAKE",
+        target_view="DB.SCH.VIEW",
+    )
+    assert res["overall_verdict"] == "NOT_COMPARABLE"
+    assert res["failed_side"] == "target"
+    assert res["target_status"] == "failed"
+    assert res["source_status"] == "not_run"
+    assert res["target_error"] == sf_err
+    assert sf_err in res["reason"]
+
+
 # ---------------------------------------------------------------------------
 # 3. Codebase Anti-Hardcoding Audit Test
 # ---------------------------------------------------------------------------
