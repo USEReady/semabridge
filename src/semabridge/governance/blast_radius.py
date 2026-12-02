@@ -110,6 +110,7 @@ class ImpactedItem(BaseModel):
     # expression kind(s) that carry the dependency ('SQL', 'DAX', 'derives_from', 'verified_query').
     source: Optional[str] = None
     risk: str = "INFO"  # 'BREAKING', 'ADVISORY', 'INFO'
+    domain: Optional[str] = None
 
 
 class BlastRadiusReport(BaseModel):
@@ -367,6 +368,7 @@ class BlastRadiusSimulator:
         consumer_resolver=None,
         adapter=None,
         platform: Optional[str] = None,
+        connection_config: Optional[Any] = None,
         max_depth: int = 5,
         max_nodes: int = 300,
         **kwargs: Any,
@@ -382,6 +384,7 @@ class BlastRadiusSimulator:
         self.consumer_resolver = consumer_resolver
         self.adapter = adapter
         self.platform = platform
+        self.connection_config = connection_config
         self.max_depth = max_depth
         self.max_nodes = max_nodes
 
@@ -408,7 +411,10 @@ class BlastRadiusSimulator:
             return assets, None
         if self.adapter is not None and hasattr(self.adapter, "list_consumers"):
             try:
-                assets = list(self.adapter.list_consumers(view_name) or [])
+                try:
+                    assets = list(self.adapter.list_consumers(view_name, connection_config=self.connection_config) or [])
+                except TypeError:
+                    assets = list(self.adapter.list_consumers(view_name) or [])
             except Exception as exc:  # noqa: BLE001
                 return [], f"consumers could not be listed: {exc}"
             if not assets:
@@ -870,8 +876,18 @@ class BlastRadiusSimulator:
         affected_bi: List[ImpactedItem] = []
         affected_ai: List[ImpactedItem] = []
         edges: List[Dict[str, str]] = []
-        seen_metric_keys: Set[str] = set()
-        direct_metric_keys: Set[str] = set()
+        seen_metric_keys: Set[Tuple[str, str]] = set()
+        direct_metric_keys: Set[Tuple[str, str]] = set()
+        metric_domain_by_id: Dict[int, str] = {}
+
+        def _metric_dom(m_obj: Any) -> str:
+            return metric_domain_by_id.get(id(m_obj)) or str(getattr(m_obj, "domain", None) or "").strip()
+
+        def _mkey(m_obj: Any) -> Tuple[str, str]:
+            return (_metric_dom(m_obj).casefold(), str(getattr(m_obj, "name", "") or "").casefold())
+
+        def _item_key(it: ImpactedItem) -> Tuple[str, str]:
+            return (str(it.domain or "").casefold(), it.name.casefold())
 
         allowed_cf = {d.casefold() for d in (allowed_domains or []) if d}
 
@@ -897,6 +913,7 @@ class BlastRadiusSimulator:
                         attr_names_lower.add(a.name.casefold())
                 for m in dom.metrics:
                     if not getattr(m, "stale", False):
+                        metric_domain_by_id[id(m)] = getattr(m, "domain", None) or dom.domain or ""
                         all_metrics.append(m)
         elif self.ontology:
             for c in self.ontology.concepts.values():
@@ -974,7 +991,8 @@ class BlastRadiusSimulator:
                     continue
                 expr = m.expression or ""
                 if any(_ident_in_expr(expr, alias, tbl_clean or None) for alias in target_aliases):
-                    key = m.unique_name.casefold()
+                    osi_dom = str(getattr(m, "dataset", None) or "").strip()
+                    key = (osi_dom.casefold(), m.unique_name.casefold())
                     if key not in seen_metric_keys:
                         seen_metric_keys.add(key)
                         direct_metric_keys.add(key)
@@ -986,9 +1004,13 @@ class BlastRadiusSimulator:
                                 steward=getattr(m, "business_owner", None),
                                 details=f"Calculation relies on column '{target_clean}': {expr}",
                                 source="SQL",
+                                domain=osi_dom or None,
                             )
                         )
-                        edges.append({"from": target_clean, "to": m.unique_name, "relationship": "computed_from"})
+                        edge = {"from": target_clean, "to": m.unique_name, "relationship": "computed_from"}
+                        if osi_dom:
+                            edge["to_domain"] = osi_dom
+                        edges.append(edge)
 
             for m in all_metrics:
                 expr = m.sql_expression or ""
@@ -1007,7 +1029,8 @@ class BlastRadiusSimulator:
                 sql_hit = any(_ident_in_expr(expr, alias, tbl_clean or None) for alias in target_aliases)
                 dax_hit = any(_ident_in_expr(dax_expr, alias, tbl_clean or None) for alias in target_aliases)
                 if sql_hit or dax_hit:
-                    key = m.name.casefold()
+                    m_dom = _metric_dom(m)
+                    key = _mkey(m)
                     if key not in seen_metric_keys:
                         seen_metric_keys.add(key)
                         direct_metric_keys.add(key)
@@ -1019,16 +1042,21 @@ class BlastRadiusSimulator:
                                 steward=m.data_steward,
                                 details=f"Formula relies on column '{target_clean}': {expr}",
                                 source=" + ".join(t for t, hit in (("DAX", dax_hit), ("SQL", sql_hit)) if hit),
+                                domain=m_dom or None,
                             )
                         )
-                        edges.append({"from": target_clean, "to": m.name, "relationship": "computed_from"})
+                        edge = {"from": target_clean, "to": m.name, "relationship": "computed_from"}
+                        if m_dom:
+                            edge["to_domain"] = m_dom
+                        edges.append(edge)
 
         elif ttype_upper == "TABLE":
             table_exists_in_schema = any(self._concept_matches_table(c, target_clean) for c in active_concepts)
             for m in osi_metrics:
                 if getattr(m, "dataset", None) and _norm_ident(m.dataset) == target_norm:
                     table_exists_in_schema = True
-                    key = m.unique_name.casefold()
+                    osi_dom = str(getattr(m, "dataset", None) or "").strip()
+                    key = (osi_dom.casefold(), m.unique_name.casefold())
                     if key not in seen_metric_keys:
                         seen_metric_keys.add(key)
                         direct_metric_keys.add(key)
@@ -1040,16 +1068,21 @@ class BlastRadiusSimulator:
                                 steward=getattr(m, "business_owner", None),
                                 details=f"Metric belongs to table '{target_clean}'.",
                                 source="table",
+                                domain=osi_dom or None,
                             )
                         )
-                        edges.append({"from": target_clean, "to": m.unique_name, "relationship": "computed_from"})
+                        edge = {"from": target_clean, "to": m.unique_name, "relationship": "computed_from"}
+                        if osi_dom:
+                            edge["to_domain"] = osi_dom
+                        edges.append(edge)
 
             for m in all_metrics:
                 if _metric_belongs_to_table(m, target_clean) or re.search(
                     r'(?:"?' + re.escape(target_clean) + r'"?\s*\.)', m.sql_expression or "", re.IGNORECASE
                 ):
                     table_exists_in_schema = True
-                    key = m.name.casefold()
+                    m_dom = _metric_dom(m)
+                    key = _mkey(m)
                     if key not in seen_metric_keys:
                         seen_metric_keys.add(key)
                         direct_metric_keys.add(key)
@@ -1061,9 +1094,13 @@ class BlastRadiusSimulator:
                                 steward=m.data_steward,
                                 details=f"Metric depends on table '{target_clean}'.",
                                 source="table" if _metric_belongs_to_table(m, target_clean) else "SQL",
+                                domain=m_dom or None,
                             )
                         )
-                        edges.append({"from": target_clean, "to": m.name, "relationship": "computed_from"})
+                        edge = {"from": target_clean, "to": m.name, "relationship": "computed_from"}
+                        if m_dom:
+                            edge["to_domain"] = m_dom
+                        edges.append(edge)
 
         elif ttype_upper == "METRIC":
             for m in all_metrics:
@@ -1072,7 +1109,8 @@ class BlastRadiusSimulator:
                     cand and (cand.casefold() == target_clean.casefold() or _norm_ident(cand) == target_norm)
                     for cand in m_candidates
                 ):
-                    key = m.name.casefold()
+                    m_dom = _metric_dom(m)
+                    key = _mkey(m)
                     if key not in seen_metric_keys:
                         seen_metric_keys.add(key)
                         direct_metric_keys.add(key)
@@ -1084,9 +1122,13 @@ class BlastRadiusSimulator:
                                 steward=m.data_steward,
                                 details=f"Target metric '{m.name}' modified/dropped directly.",
                                 source="target",
+                                domain=m_dom or None,
                             )
                         )
-                        edges.append({"from": target_clean, "to": m.name, "relationship": "target"})
+                        edge = {"from": target_clean, "to": m.name, "relationship": "target"}
+                        if m_dom:
+                            edge["to_domain"] = m_dom
+                        edges.append(edge)
 
             for m in osi_metrics:
                 m_candidates = [m.unique_name, getattr(m, "label", None)]
@@ -1094,7 +1136,8 @@ class BlastRadiusSimulator:
                     cand and (cand.casefold() == target_clean.casefold() or _norm_ident(cand) == target_norm)
                     for cand in m_candidates
                 ):
-                    key = m.unique_name.casefold()
+                    osi_dom = str(getattr(m, "dataset", None) or "").strip()
+                    key = (osi_dom.casefold(), m.unique_name.casefold())
                     if key not in seen_metric_keys:
                         seen_metric_keys.add(key)
                         direct_metric_keys.add(key)
@@ -1106,25 +1149,36 @@ class BlastRadiusSimulator:
                                 steward=getattr(m, "business_owner", None),
                                 details=f"Target metric '{m.unique_name}' modified/dropped directly.",
                                 source="target",
+                                domain=osi_dom or None,
                             )
                         )
-                        edges.append({"from": target_clean, "to": m.unique_name, "relationship": "target"})
+                        edge = {"from": target_clean, "to": m.unique_name, "relationship": "target"}
+                        if osi_dom:
+                            edge["to_domain"] = osi_dom
+                        edges.append(edge)
 
-        # 2. Build metric dependency graph (derives_from + unqualified [Metric] refs in SQL/DAX; bare idents if non-column)
-        metric_by_key: Dict[str, DomainMetric] = {}
-        downstream_adj: Dict[str, List[DomainMetric]] = {}
-        upstream_deps: Dict[str, Set[str]] = {}
-        dep_sources: Dict[Tuple[str, str], Set[str]] = {}
+        # 2. Build metric dependency graph keyed by (domain, name) to prevent cross-model merging
+        metric_by_key: Dict[Tuple[str, str], DomainMetric] = {}
+        metric_by_dom_alias: Dict[Tuple[str, str], DomainMetric] = {}
+        metrics_by_alias_global: Dict[str, List[DomainMetric]] = {}
+        downstream_adj: Dict[Tuple[str, str], List[DomainMetric]] = {}
+        upstream_deps: Dict[Tuple[str, str], Set[Tuple[str, str]]] = {}
+        dep_sources: Dict[Tuple[Tuple[str, str], Tuple[str, str]], Set[str]] = {}
         for m in all_metrics:
-            metric_by_key[m.name.casefold()] = m
-            if getattr(m, "logical_name", None):
-                metric_by_key[m.logical_name.casefold()] = m
-            if m.label:
-                metric_by_key[m.label.casefold()] = m
+            m_dom_cf = _metric_dom(m).casefold()
+            m_key = _mkey(m)
+            metric_by_key[m_key] = m
+            for alias in (m.name, getattr(m, "logical_name", None), m.label):
+                if alias:
+                    acf = alias.casefold()
+                    metric_by_dom_alias[(m_dom_cf, acf)] = m
+                    metrics_by_alias_global.setdefault(acf, []).append(m)
 
         # Unqualified [Metric] references skip qualified table columns like Table[Col] or 'Table'[Col]
         unqual_bracket_re = re.compile(r"(?<![A-Za-z0-9_'\.\]])\[([^\[\]]+)\]")
         for m in all_metrics:
+            m_dom_cf = _metric_dom(m).casefold()
+            mk_tuple = _mkey(m)
             mk = m.name.casefold()
             deps_with_src: Dict[str, Set[str]] = {}
 
@@ -1142,27 +1196,30 @@ class BlastRadiusSimulator:
             # Bare identifiers only when matching a known metric AND NOT a physical attribute name
             for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql_expr):
                 tk = tok.casefold()
-                if tk in metric_by_key and tk not in attr_names_lower:
+                if tk in metrics_by_alias_global and tk not in attr_names_lower:
                     _add_dep(tk, "SQL")
             # Metric comment references: if m.description references a known metric
             desc_text = getattr(m, "description", None) or ""
             if desc_text:
                 for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", desc_text):
                     tk = tok.casefold()
-                    if tk in metric_by_key and tk != mk and tk not in attr_names_lower:
+                    if tk in metrics_by_alias_global and tk != mk and tk not in attr_names_lower:
                         _add_dep(tk, "comment")
-            resolved_up: Set[str] = set()
+            resolved_up: Set[Tuple[str, str]] = set()
             for dep_k, src_tags in deps_with_src.items():
-                dep_m = metric_by_key.get(dep_k)
-                if dep_m and dep_m.name.casefold() != mk:
-                    dep_key = dep_m.name.casefold()
+                dep_m = metric_by_dom_alias.get((m_dom_cf, dep_k))
+                if not dep_m:
+                    cands = metrics_by_alias_global.get(dep_k, [])
+                    dep_m = cands[0] if cands else None
+                if dep_m and _mkey(dep_m) != mk_tuple:
+                    dep_key = _mkey(dep_m)
                     resolved_up.add(dep_key)
-                    dep_sources.setdefault((dep_key, mk), set()).update(src_tags)
+                    dep_sources.setdefault((dep_key, mk_tuple), set()).update(src_tags)
                     children = downstream_adj.setdefault(dep_key, [])
-                    if all(c.name.casefold() != mk for c in children):
+                    if all(_mkey(c) != mk_tuple for c in children):
                         children.append(m)
             if resolved_up:
-                upstream_deps[mk] = resolved_up
+                upstream_deps[mk_tuple] = resolved_up
 
         # Reclassify derived metrics whose SQL was inlined from impacted base metrics cleanly as TRANSITIVE
         if ttype_upper == "COLUMN":
@@ -1171,23 +1228,27 @@ class BlastRadiusSimulator:
             if leaf_direct and demote_keys:
                 direct_metric_keys -= demote_keys
                 seen_metric_keys -= demote_keys
-                affected_metrics = [item for item in affected_metrics if item.name.casefold() not in demote_keys]
+                affected_metrics = [item for item in affected_metrics if _item_key(item) not in demote_keys]
                 edges = [
                     e for e in edges
-                    if not (e.get("relationship") == "computed_from" and str(e.get("to", "")).casefold() in demote_keys)
+                    if not (
+                        e.get("relationship") == "computed_from"
+                        and (str(e.get("to_domain") or "").casefold(), str(e.get("to", "")).casefold()) in demote_keys
+                    )
                 ]
 
         # 3. Traverse TRANSITIVE downstream metrics with cycle-safe visited tracking (B8)
-        queue: deque[Tuple[str, str]] = deque(
-            (item.name.casefold(), item.name) for item in affected_metrics
+        queue: deque[Tuple[Tuple[str, str], str, str]] = deque(
+            (_item_key(item), item.name, str(item.domain or "")) for item in affected_metrics
         )
         while queue:
-            cur_key, cur_name = queue.popleft()
+            cur_key, cur_name, cur_dom = queue.popleft()
             for child in downstream_adj.get(cur_key, []):
-                ck = child.name.casefold()
+                ck = _mkey(child)
                 if ck in seen_metric_keys:
                     continue
                 seen_metric_keys.add(ck)
+                child_dom = _metric_dom(child)
                 src_tags = dep_sources.get((cur_key, ck), {"derives_from"})
                 src_label = " + ".join(sorted(src_tags))
                 affected_metrics.append(
@@ -1198,10 +1259,18 @@ class BlastRadiusSimulator:
                         steward=child.data_steward,
                         details=f"Transitively depends on '{cur_name}' [Source: {src_label}]: {child.sql_expression or ''}",
                         source=src_label,
+                        domain=child_dom or None,
                     )
                 )
-                edges.append({"from": cur_name, "to": child.name, "relationship": "derives_from", "source": src_label})
-                queue.append((ck, child.name))
+                edge: Dict[str, str] = {"from": cur_name, "to": child.name, "relationship": "derives_from", "source": src_label}
+                if cur_dom:
+                    edge["from_domain"] = cur_dom
+                if child_dom:
+                    edge["to_domain"] = child_dom
+                if cur_dom and child_dom and cur_dom.casefold() != child_dom.casefold():
+                    edge["cross_domain"] = "true"
+                edges.append(edge)
+                queue.append((ck, child.name, child_dom))
 
         # 4. Downstream AI Tools: match against real saved verified queries whose SQL references impacted metrics
         impacted_metric_objs = [metric_by_key[k] for k in seen_metric_keys if k in metric_by_key]
@@ -1329,19 +1398,42 @@ class BlastRadiusSimulator:
                 consumers_reason = "Not checked — no deployed view"
             elif not (self.adapter and hasattr(self.adapter, "list_consumers")):
                 consumers_reason = "Not checked — no consumer resolver for this platform"
-            elif (self.platform or getattr(self.adapter, "platform_name", "") or "").upper() == "SNOWFLAKE":
+            elif (
+                (self.platform or getattr(self.adapter, "platform_name", "") or "").upper() == "SNOWFLAKE"
+                and self.connection_config is None
+            ):
                 # SnowflakeAdapter.list_consumers skips warehouse queries when connection_config is None
                 consumers_reason = "Not checked — Snowflake consumer discovery requires project connection config"
             else:
                 seen_bi_names: Set[str] = {b.name.casefold() for b in affected_bi}
+                seen_ai_live: Set[str] = {a.name.casefold() for a in affected_ai}
                 try:
-                    live_assets = self.adapter.list_consumers(target_view)
+                    try:
+                        live_assets = self.adapter.list_consumers(target_view, connection_config=self.connection_config)
+                    except TypeError:
+                        live_assets = self.adapter.list_consumers(target_view)
                     warehouse_consumers_checked = True
                     if not live_assets:
                         consumers_reason = "No downstream warehouse assets found"
                     for la in live_assets:
                         la_name = la.get("name") if isinstance(la, dict) else str(la)
-                        if la_name.casefold() not in seen_bi_names:
+                        la_cat = str(la.get("category") or "").upper() if isinstance(la, dict) else ""
+                        is_ai_asset = la_cat in ("CORTEX_ANALYST", "GENIE_SPACE")
+                        if is_ai_asset:
+                            if la_name.casefold() not in seen_ai_live:
+                                seen_ai_live.add(la_name.casefold())
+                                affected_ai.append(
+                                    ImpactedItem(
+                                        name=la_name,
+                                        item_type="AI_TOOL",
+                                        impact_level="TRANSITIVE",
+                                        steward=la.get("steward", "Platform Administrator") if isinstance(la, dict) else "Platform Administrator",
+                                        details=la.get("details", f"Downstream AI consumer on {getattr(self.adapter, 'platform_name', 'warehouse')}.") if isinstance(la, dict) else "Downstream AI consumer.",
+                                        source=la.get("platform", getattr(self.adapter, "platform_name", "WAREHOUSE")) if isinstance(la, dict) else "WAREHOUSE",
+                                    )
+                                )
+                                edges.append({"from": target_clean, "to": la_name, "relationship": "consumed_by", "source": "adapter"})
+                        elif la_name.casefold() not in seen_bi_names:
                             seen_bi_names.add(la_name.casefold())
                             affected_bi.append(
                                 ImpactedItem(
@@ -1526,10 +1618,10 @@ class BlastRadiusSimulator:
             for m in affected_metrics
             if m.name.casefold() in self.certified_metrics
             or (
-                m.name.casefold() in metric_by_key
+                _item_key(m) in metric_by_key
                 and (
-                    (getattr(metric_by_key[m.name.casefold()], "label", None) or "").casefold() in self.certified_metrics
-                    or (getattr(metric_by_key[m.name.casefold()], "logical_name", None) or "").casefold() in self.certified_metrics
+                    (getattr(metric_by_key[_item_key(m)], "label", None) or "").casefold() in self.certified_metrics
+                    or (getattr(metric_by_key[_item_key(m)], "logical_name", None) or "").casefold() in self.certified_metrics
                 )
             )
         ]

@@ -104,7 +104,7 @@ def _enforce_governance_project_access(request: Optional[Request], project_id: O
 @router.post("/blast-radius", response_model=BlastRadiusReport)
 def simulate_blast_radius(req: BlastRadiusRequest, request: Request = None) -> BlastRadiusReport:
     """Calculate the downstream impact of changing a data layer column, table, or metric."""
-    _enforce_governance_project_access(request, req.project_id)
+    caller_uid = _enforce_governance_project_access(request, req.project_id)
     target_clean = req.get_target_name()
     if not target_clean:
         raise HTTPException(status_code=422, detail="Field 'target_name' or 'target_object' is required.")
@@ -147,6 +147,7 @@ def simulate_blast_radius(req: BlastRadiusRequest, request: Request = None) -> B
                 cfg_exc,
             )
 
+    connection_config = None
     if resolved_platform:
         try:
             from semabridge.governance.drift.adapters.registry import get_adapter
@@ -157,6 +158,21 @@ def simulate_blast_radius(req: BlastRadiusRequest, request: Request = None) -> B
                 resolved_platform,
                 adapter_exc,
             )
+        if req.project_id and req.project_id.strip():
+            try:
+                from semabridge.ai.project_connection import resolve_project_warehouse_config
+                connection_config = resolve_project_warehouse_config(
+                    req.project_id.strip(),
+                    connector=resolved_platform,
+                    owner_id=caller_uid,
+                )
+            except Exception as conn_exc:
+                logger.warning(
+                    "Failed to resolve warehouse connection_config for %s (%s): %s",
+                    req.project_id,
+                    resolved_platform,
+                    conn_exc,
+                )
     resolved_view = req.view
     if req.project_id and req.project_id.strip() and not resolved_view:
         try:
@@ -175,6 +191,7 @@ def simulate_blast_radius(req: BlastRadiusRequest, request: Request = None) -> B
         mock_mode=bool(is_mock),
         adapter=adapter,
         platform=resolved_platform,
+        connection_config=connection_config,
     )
     try:
         report = simulator.simulate_impact(
@@ -236,7 +253,7 @@ class AIImpactRequest(BaseModel):
 @router.post("/ai-impact-check", response_model=Dict[str, Any])
 def run_governance_ai_impact_check(req: AIImpactRequest, request: Request = None) -> Dict[str, Any]:
     """Simulate AI query resolution impact under baseline vs warehouse comment without warehouse writes."""
-    _enforce_governance_project_access(request, req.project_id)
+    caller_uid = _enforce_governance_project_access(request, req.project_id)
     from semabridge.governance.ai_impact_service import run_ai_impact_check
     target = req.object_name or req.metric_name
     if not target or not target.strip():

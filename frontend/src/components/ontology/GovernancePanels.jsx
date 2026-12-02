@@ -304,29 +304,34 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
       )}
 
       {sev !== 'NOT_FOUND' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, minWidth: 0, flexShrink: 0 }}>
-          <ImpactGroup
-            title="Downstream Metrics"
-            subtitle="Derived measures & calculation items"
-            items={report.affected_metrics || []}
-            tone="var(--color-warning)"
-            emptyText="No downstream metrics affected"
-            onOpenParity={onOpenParity}
-          />
-          <ImpactGroup
-            title="BI Reports & Dashboards"
-            subtitle="Reports consuming affected metrics"
-            items={report.affected_bi_reports || []}
-            tone="var(--color-error)"
-            emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream BI reports affected')}
-          />
-          <ImpactGroup
-            title="AI Agents & Semantic Tools"
-            subtitle="Cortex & Genie tools using this view"
-            items={report.affected_ai_tools || []}
-            tone="var(--accent-purple)"
-            emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream AI tools or agents affected')}
-          />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, minWidth: 0 }}>
+            <ImpactGroup
+              title="Downstream Metrics"
+              subtitle="Derived measures & calculation items"
+              items={report.affected_metrics || []}
+              tone="var(--color-warning)"
+              emptyText="No downstream metrics affected"
+              onOpenParity={onOpenParity}
+            />
+            <ImpactGroup
+              title="BI Reports & Dashboards"
+              subtitle="Reports consuming affected metrics"
+              items={report.affected_bi_reports || []}
+              tone="var(--color-error)"
+              emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream BI reports affected')}
+            />
+            <ImpactGroup
+              title="AI Agents & Semantic Tools"
+              subtitle="Cortex & Genie tools using this view"
+              items={report.affected_ai_tools || []}
+              tone="var(--accent-purple)"
+              emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream AI tools or agents affected')}
+            />
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', lineHeight: 1.4 }}>
+            <strong>Discovery scope:</strong> Checks SemaBridge verified/certified queries, Snowflake outbound shares &amp; staged Cortex YAML, and Databricks Unity Catalog table lineage &amp; Genie spaces. Cannot see external BI dashboards (Power BI/Tableau/Looker) built directly on the warehouse, Databricks Lakeview dashboards, materialized tables outside UC lineage, or ad-hoc queries.
+          </div>
         </div>
       )}
 
