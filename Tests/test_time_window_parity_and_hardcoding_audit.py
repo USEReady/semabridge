@@ -205,6 +205,97 @@ def test_time_window_target_failure_reports_failed_side_target_and_verbatim_erro
     assert sf_err in res["reason"]
 
 
+def test_time_window_empty_periods_pass_and_partition_counts_sum(monkeypatch):
+    """7 matching months + 17 empty-on-both-sides months -> PASS, 7 matched, 17 empty; 1 differing -> FAIL."""
+    from types import SimpleNamespace
+    import semabridge.reconciliation.time_window_service as tws
+    import semabridge.api.routers.bi_truth_router as btr
+    import semabridge.api.routers.reconciliation_router as rr
+    import semabridge.ai.metric_execution.service as mes
+    import semabridge.ai.project_connection as pc
+    import semabridge.ai.executors.snowflake_executor as sf_exec
+    import semabridge.reconciliation.dax_executor as dax_exec
+
+    populated = [
+        ("2020-11", 4),
+        ("2020-12", 1807),
+        ("2021-01", 1683),
+        ("2021-02", 1603),
+        ("2021-03", 1824),
+        ("2021-04", 1750),
+        ("2021-05", 1329),
+    ]
+    empty_months = [f"2020-{m:02d}" for m in range(1, 11)] + [f"2021-{m:02d}" for m in range(6, 13)]
+    dax_rows = [{"period": p, "value": v} for p, v in populated] + [{"period": p, "value": None} for p in empty_months]
+    sql_rows_match = [{"period": p, "value": v} for p, v in populated]
+
+    monkeypatch.setattr(tws, "is_mock_parity_enabled", lambda: False)
+    monkeypatch.setattr(rr, "_get_project_domains_for_validation", lambda *a, **kw: [])
+    monkeypatch.setattr(mes, "is_dimension_comparable_against_source", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(rr, "resolve_pbi_measure_and_dimensions", lambda *a, **kw: ("CASE_COUNT", ["'CASE_CALENDAR'[DATE]"], []))
+    monkeypatch.setattr(mes, "check_project_metric_comparable", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(btr, "get_metric_comparison_readiness", lambda *a, **kw: {
+        "source": {"source_connected": True, "is_deployed": True},
+        "target": {"warehouse_connected": True, "is_deployed": True},
+    })
+    monkeypatch.setattr(pc, "resolve_project_warehouse_config", lambda *a, **kw: {"account": "acct"})
+    monkeypatch.setattr(pc, "resolve_project_source_config", lambda *a, **kw: {})
+    monkeypatch.setattr(dax_exec, "execute_dax", lambda *a, **kw: SimpleNamespace(success=True, rows=dax_rows, error=None))
+
+    current_sql_rows = list(sql_rows_match)
+
+    class _FakeExecutor:
+        def __init__(self, *a, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def execute(self, sql, timeout=60):
+            return SimpleNamespace(error=None, rows=current_sql_rows)
+
+    monkeypatch.setattr(sf_exec, "SnowflakeTruthExecutor", _FakeExecutor)
+
+    res = tws.reconcile_time_window_parity_end_to_end(
+        project_id="proj-arti_fabric",
+        metric_name="CASE_COUNT",
+        date_dimension="CASE_CALENDAR.DATE",
+        granularity="MONTHLY",
+        target_platform="SNOWFLAKE",
+        target_view="SEMABRIDGE.ARTIFICIAL_INTELLIGENCE.ARTIFICIAL_INTELLIGENCE_SAMPLE_1_SEMANTIC",
+    )
+    assert res["overall_verdict"] == "PASS"
+    assert res["total_periods"] == 24
+    assert res["matched_periods"] == 7
+    assert res["differing_periods"] == 0
+    assert res["one_sided_periods"] == 0
+    assert res["empty_periods"] == 17
+    empties = [p for p in res["periods"] if p["empty"]]
+    assert len(empties) == 17
+    assert all(p["verdict"] == "PASS" and p["dax"] is None and p["sql"] is None and p["delta"] is None and p["deltaPct"] is None for p in empties)
+
+    # Now change one month's value in the warehouse -> only that month fails
+    current_sql_rows[1] = {"period": "2020-12", "value": 1800}
+    res2 = tws.reconcile_time_window_parity_end_to_end(
+        project_id="proj-arti_fabric",
+        metric_name="CASE_COUNT",
+        date_dimension="CASE_CALENDAR.DATE",
+        granularity="MONTHLY",
+        target_platform="SNOWFLAKE",
+        target_view="SEMABRIDGE.ARTIFICIAL_INTELLIGENCE.ARTIFICIAL_INTELLIGENCE_SAMPLE_1_SEMANTIC",
+    )
+    assert res2["overall_verdict"] == "FAIL"
+    assert res2["total_periods"] == 24
+    assert res2["matched_periods"] == 6
+    assert res2["differing_periods"] == 1
+    assert res2["one_sided_periods"] == 0
+    assert res2["empty_periods"] == 17
+    failed = [p for p in res2["periods"] if p["verdict"] == "FAIL"]
+    assert len(failed) == 1
+    assert failed[0]["period"] == "2020-12"
+    assert failed[0]["delta"] == 7.0
+
+
 # ---------------------------------------------------------------------------
 # 3. Codebase Anti-Hardcoding Audit Test
 # ---------------------------------------------------------------------------

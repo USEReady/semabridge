@@ -78,6 +78,7 @@ export default function TimeWindowParityTab({
   const effectiveDateDim = (dateDim && dateDimOptions.includes(dateDim)) ? dateDim : (dateDimOptions[0] || '');
 
   const [timeResult, setTimeResult] = useState(null);
+  const [showEmptyPeriods, setShowEmptyPeriods] = useState(false);
 
   const isSourceReady = Boolean(readiness?.source?.source_connected || readiness?.source?.is_deployed || readiness?.source?.live_desktop_active);
   const isTargetReady = Boolean(readiness?.target?.is_deployed || readiness?.target?.semantic_view || targetView);
@@ -148,6 +149,7 @@ export default function TimeWindowParityTab({
 
         const isMatch = Boolean(p.matched ?? p.is_match);
         const verdict = p.verdict ?? (isMatch ? 'PASS' : (!hasBoth ? 'NOT_COMPARABLE' : 'FAIL'));
+        const isEmpty = Boolean(p.empty ?? (daxVal === null && sqlVal === null));
 
         return {
           period: p.period,
@@ -157,10 +159,13 @@ export default function TimeWindowParityTab({
           deltaPct,
           matched: isMatch,
           verdict,
+          empty: isEmpty,
+          reason: p.reason || null,
         };
       });
 
       setTimeRows(mapped);
+      setShowEmptyPeriods(mapped.every((r) => r.empty));
       if (data.overall_verdict === 'NOT_COMPARABLE') {
         if (data.failed_side === 'target' || data.target_status === 'failed' || data.target_status === 'blocked') {
           setError(data.reason || data.target_error || 'Target warehouse query execution failed.');
@@ -193,6 +198,20 @@ export default function TimeWindowParityTab({
 
   const groupedMetricItems = useMemo(() => buildGroupedMetricItems(projectMetrics), [projectMetrics]);
   const groupedDateDimItems = useMemo(() => buildGroupedDimensionItems(dateDimOptions), [dateDimOptions]);
+
+  const partitionCounts = useMemo(() => {
+    const empty = timeResult?.empty_periods ?? timeRows.filter((r) => r.empty).length;
+    const oneSided = timeResult?.one_sided_periods ?? timeRows.filter((r) => !r.empty && ((r.dax === '–') !== (r.sql === '–'))).length;
+    const differing = timeResult?.differing_periods ?? timeRows.filter((r) => !r.empty && r.dax !== '–' && r.sql !== '–' && !r.matched && r.verdict === 'FAIL').length;
+    const matched = timeResult?.matched_periods ?? timeRows.filter((r) => !r.empty && r.matched).length;
+    const total = timeResult?.total_periods ?? (matched + differing + oneSided + empty);
+    return { matched, differing, oneSided, empty, total };
+  }, [timeResult, timeRows]);
+
+  const visibleTimeRows = useMemo(() => {
+    const filtered = showEmptyPeriods ? timeRows : timeRows.filter((r) => !r.empty);
+    return [...filtered].sort((a, b) => Number(a.empty) - Number(b.empty));
+  }, [timeRows, showEmptyPeriods]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -410,32 +429,50 @@ export default function TimeWindowParityTab({
               Time-Window Aggregations: {metricName || 'Metric'} ({granularity})
             </span>
             {timeResult && (
-              <span style={{
-                padding: '2px 8px',
-                borderRadius: 4,
-                fontSize: 10.5,
-                fontWeight: 700,
-                background: timeResult.overall_verdict === 'PASS'
-                  ? 'rgba(34, 197, 94, 0.15)'
-                  : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)'),
-                color: timeResult.overall_verdict === 'PASS'
-                  ? '#22c55e'
-                  : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
-              }}>
-                {timeResult.overall_verdict === 'NOT_COMPARABLE'
-                  ? (timeResult.failed_side === 'target' || timeResult.target_status === 'failed' || timeResult.target_status === 'blocked'
-                    ? `NOT COMPARABLE (Target ${targetPlatform || 'warehouse'} ${timeResult.target_status === 'blocked' ? 'blocked' : 'failed'} • Source ${timeResult.source_status === 'ok' ? 'ready' : 'not run'})`
-                    : (timeResult.failed_side === 'source' || timeResult.source_status === 'blocked' || timeResult.source_status === 'failed'
-                      ? `NOT COMPARABLE (Source endpoint ${timeResult.source_status === 'failed' ? 'failed' : 'blocked'} • ${timeResult.target_periods ?? timeResult.total_periods ?? 0} target periods retrieved)`
-                      : `NOT COMPARABLE (${timeResult.matched_periods ?? 0}/${timeResult.total_periods ?? 0} periods comparable)`))
-                  : `${timeResult.overall_verdict} (${timeResult.matched_periods}/${timeResult.total_periods} periods matched)`}
-              </span>
+              <>
+                <span style={{
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  background: timeResult.overall_verdict === 'PASS'
+                    ? 'rgba(34, 197, 94, 0.15)'
+                    : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)'),
+                  color: timeResult.overall_verdict === 'PASS'
+                    ? '#22c55e'
+                    : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
+                }}>
+                  {timeResult.overall_verdict === 'NOT_COMPARABLE'
+                    ? (timeResult.failed_side === 'target' || timeResult.target_status === 'failed' || timeResult.target_status === 'blocked'
+                      ? `NOT COMPARABLE (Target ${targetPlatform || 'warehouse'} ${timeResult.target_status === 'blocked' ? 'blocked' : 'failed'} • Source ${timeResult.source_status === 'ok' ? 'ready' : 'not run'})`
+                      : (timeResult.failed_side === 'source' || timeResult.source_status === 'blocked' || timeResult.source_status === 'failed'
+                        ? `NOT COMPARABLE (Source endpoint ${timeResult.source_status === 'failed' ? 'failed' : 'blocked'} • ${timeResult.target_periods ?? timeResult.total_periods ?? 0} target periods retrieved)`
+                        : `NOT COMPARABLE (${partitionCounts.matched}/${partitionCounts.total} periods comparable)`))
+                    : timeResult.overall_verdict}
+                </span>
+                {timeResult.overall_verdict !== 'NOT_COMPARABLE' && (
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                    {partitionCounts.matched} matched &bull; {partitionCounts.differing} differing &bull; {partitionCounts.oneSided} one-sided &bull; {partitionCounts.empty} empty ({partitionCounts.total} total)
+                  </span>
+                )}
+              </>
             )}
           </div>
           {timeRows.length > 0 && (
-            <button type="button" onClick={exportTimeCsv} style={BTN_SECONDARY}>
-              <Download size={12} /> Export CSV
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {partitionCounts.empty > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowEmptyPeriods((v) => !v)}
+                  style={{ ...BTN_SECONDARY, padding: '4px 10px', fontSize: 11 }}
+                >
+                  {showEmptyPeriods ? `Hide empty (${partitionCounts.empty})` : `Show empty (${partitionCounts.empty})`}
+                </button>
+              )}
+              <button type="button" onClick={exportTimeCsv} style={BTN_SECONDARY}>
+                <Download size={12} /> Export CSV
+              </button>
+            </div>
           )}
         </div>
 
@@ -453,9 +490,16 @@ export default function TimeWindowParityTab({
                 </tr>
               </thead>
               <tbody>
-                {timeRows.map((r, i) => (
+                {visibleTimeRows.map((r, i) => (
                   <tr key={i} style={{ borderBottom: '1px solid var(--border-main)' }}>
-                    <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text-primary)' }}>{r.period}</td>
+                    <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                      <div>{r.period}</div>
+                      {r.reason && !r.matched && (
+                        <div style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                          {r.reason}
+                        </div>
+                      )}
+                    </td>
                     <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: 'var(--accent-blue)' }}>
                       {typeof r.dax === 'number' ? r.dax.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : r.dax}
                     </td>

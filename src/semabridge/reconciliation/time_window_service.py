@@ -598,7 +598,9 @@ def reconcile_time_window_parity_end_to_end(
     all_periods = sorted(list(set(sql_map.keys()) | set(dax_map.keys())))
     periods_result: List[Dict[str, Any]] = []
     matched_count = 0
-    mismatched_count = 0
+    differing_count = 0
+    one_sided_count = 0
+    empty_count = 0
     not_comparable_count = 0
     max_abs_delta: Optional[float] = None
     max_pct_delta: Optional[float] = None
@@ -616,37 +618,43 @@ def reconcile_time_window_parity_end_to_end(
         dax_float = float(norm_dax) if norm_dax is not None else None
         sql_float = float(norm_sql) if norm_sql is not None else None
 
-        if not has_dax or not has_sql:
-            # Missing on one side: never fabricate 0.0000; report FAIL with None deltas
-            matched = False
+        both_empty = (dax_float is None and sql_float is None)
+        one_sided = ((dax_float is None) != (sql_float is None))
+
+        comp = compare_metric_execution(
+            source_val=dax_float,
+            target_val=sql_float,
+            tolerance_pct=tolerance_pct,
+            null_policy="NULL_EQUALS_ZERO" if coalesce_zero else "STRICT_NULL",
+        )
+        matched = comp.passed
+        p_verdict = comp.verdict.value
+        period_reason = comp.reason
+
+        if both_empty and not coalesce_zero:
+            # Both sides agree there is no data: PASS via compare_metric_execution, keep dashes (None) in UI
             abs_delta = None
             pct_delta = None
-            p_verdict = "FAIL"
-            mismatched_count += 1
-        elif not coalesce_zero and ((dax_float is None) != (sql_float is None)):
-            # Both executed, one returned null under STRICT_NULL -> NOT_COMPARABLE
-            matched = False
+            empty_count += 1
+        elif one_sided and not coalesce_zero:
+            # Present on one side only: FAIL and name which side was missing
             abs_delta = None
             pct_delta = None
-            p_verdict = "NOT_COMPARABLE"
-            not_comparable_count += 1
-        else:
-            comp = compare_metric_execution(
-                source_val=dax_float,
-                target_val=sql_float,
-                tolerance_pct=tolerance_pct,
-                null_policy="NULL_EQUALS_ZERO" if coalesce_zero else "STRICT_NULL",
+            one_sided_count += 1
+            period_reason = (
+                f"Present on {norm_plat} only (missing in source DAX)"
+                if dax_float is None
+                else f"Present on source DAX only (missing in {norm_plat})"
             )
-            matched = comp.passed
+        else:
             abs_delta = comp.absolute_difference
             pct_delta = comp.variance_pct
-            p_verdict = comp.verdict.value
             if comp.verdict == Verdict.PASS:
                 matched_count += 1
             elif comp.verdict == Verdict.NOT_COMPARABLE:
                 not_comparable_count += 1
             else:
-                mismatched_count += 1
+                differing_count += 1
 
         if abs_delta is not None:
             max_abs_delta = abs_delta if max_abs_delta is None else max(max_abs_delta, abs_delta)
@@ -661,8 +669,11 @@ def reconcile_time_window_parity_end_to_end(
             "deltaPct": f"{pct_delta:.4f}%" if pct_delta is not None else None,
             "matched": matched,
             "verdict": p_verdict,
+            "empty": both_empty and not coalesce_zero,
+            "reason": period_reason,
         })
 
+    mismatched_count = differing_count + one_sided_count
     if not periods_result or (mismatched_count == 0 and not_comparable_count == len(periods_result)):
         overall_verdict = "NOT_COMPARABLE"
     elif mismatched_count == 0 and not_comparable_count == 0:
@@ -710,6 +721,9 @@ def reconcile_time_window_parity_end_to_end(
         "periods": periods_result,
         "total_periods": len(periods_result),
         "matched_periods": matched_count,
+        "differing_periods": differing_count,
+        "one_sided_periods": one_sided_count,
+        "empty_periods": empty_count,
         "mismatched_periods": mismatched_count,
         "max_absolute_delta": round(max_abs_delta, 4) if max_abs_delta is not None else None,
         "max_percentage_delta": round(max_pct_delta, 4) if max_pct_delta is not None else None,
