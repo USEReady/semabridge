@@ -389,6 +389,7 @@ def _resolve_engine_targets(
                     "view": "",
                     "deployment_id": "",
                     "ambiguous_reason": f"Ambiguous {eng} deployment for logical model '{base_logical_name}': found in {len(lm_matches)} projects ({pids_str}). Select a project explicitly.",
+                    "candidate_projects": [m["project_id"] for m in lm_matches],
                     "resolution_source": "unresolved",
                     "logical_model_id": base_logical_id,
                     "logical_model_name": base_logical_name,
@@ -853,6 +854,7 @@ def compile_cross_platform_queries(
         ambig_reason = eng_meta.get("ambiguous_reason") or ""
 
         if ambig_reason:
+            cand_pids = eng_meta.get("candidate_projects") or []
             compiled[eng] = {
                 "project_id": eng_project_id,
                 "view": eng_view,
@@ -863,6 +865,7 @@ def compile_cross_platform_queries(
                 "query": "",
                 "configured": False,
                 "reason": ambig_reason,
+                **({"available_projects": cand_pids} if cand_pids else {}),
             }
             continue
 

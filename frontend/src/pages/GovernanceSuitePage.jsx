@@ -984,8 +984,34 @@ function CrossPlatformView({ projectId, projects = [] }) {
                       </div>
                     )}
                     {!info?.configured && info?.reason && (
-                      <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
-                        {info.reason}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
+                          {info.reason}
+                        </div>
+                        {info?.available_projects?.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {info.available_projects.map((candPid) => (
+                              <button
+                                key={candPid}
+                                type="button"
+                                onClick={() => handleEngineProjectChange(eng, candPid)}
+                                style={{
+                                  fontSize: 10,
+                                  padding: '2px 7px',
+                                  borderRadius: 4,
+                                  border: '1px solid var(--border-focus, rgba(99, 102, 241, 0.45))',
+                                  background: 'rgba(99, 102, 241, 0.12)',
+                                  color: 'var(--accent-blue, #818cf8)',
+                                  cursor: 'pointer',
+                                  fontWeight: 600,
+                                }}
+                                title={`Use ${candPid} for ${eng}`}
+                              >
+                                Use {candPid}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                     {showCompiledQueries && (

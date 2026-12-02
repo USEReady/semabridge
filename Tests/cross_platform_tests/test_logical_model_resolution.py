@@ -64,6 +64,7 @@ def test_ambiguous_logical_model_across_projects_refuses_with_not_configured():
         assert sf["configured"] is False
         assert "Ambiguous snowflake deployment" in sf["reason"]
         assert "proj-hr" in sf["reason"] and "proj-hr_t" in sf["reason"]
+        assert sf["available_projects"] == ["proj-hr", "proj-hr_t"]
 
 
 def test_deliberate_cross_project_selection_marks_result_and_history():
