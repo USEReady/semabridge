@@ -188,7 +188,7 @@ class DatabricksParityEngine(ParityEngineAdapter):
                         raw_val = first_row[0] if len(first_row) > 0 else None
 
                 norm_val = normalize_metric_value(raw_val)
-                return classify_executed_value(
+                res = classify_executed_value(
                     platform=self.platform,
                     query_text=query,
                     rows=qres.rows,
@@ -197,6 +197,14 @@ class DatabricksParityEngine(ParityEngineAdapter):
                     execution_ms=duration_ms,
                     columns=qres.columns,
                 )
+                if res.status == "NO_VALUE" and clean_view and not (custom_query or "").strip():
+                    try:
+                        probe = executor.execute(f"SELECT 1 FROM {clean_view} LIMIT 1", timeout=15)
+                        if probe.executed and not probe.error and not probe.rows:
+                            res.error = f"The view '{clean_view}' exists, but holds no rows."
+                    except Exception:
+                        pass
+                return res
         except Exception as exc:
             return EngineResult(
                 platform=self.platform,
