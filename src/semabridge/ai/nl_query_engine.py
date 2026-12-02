@@ -90,6 +90,10 @@ class QueryResolutionPlan(BaseModel):
     assumptions: List[str] = Field(default_factory=list)
     guard_checks: List[Dict[str, Any]] = Field(default_factory=list)
     suggested_metrics: List[str] = Field(default_factory=list)
+    verified_query_reused: bool = False
+    verified_query_id: Optional[str] = None
+    verified_query_name: Optional[str] = None
+    verified_query_question: Optional[str] = None
 
 
 class NLQueryEngine:

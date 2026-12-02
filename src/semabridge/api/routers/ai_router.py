@@ -612,6 +612,44 @@ def _with_answer_source(plan: QueryResolutionPlan, scope: ProjectScope) -> Query
 
 
 def _resolve_nl(req: NLQueryRequest, engine: Any, dialect: str, scope: ProjectScope) -> QueryResolutionPlan:
+    if scope.project_id:
+        try:
+            from semabridge.ai.verified_queries_service import find_matching_verified_query
+
+            matched_vqr = find_matching_verified_query(
+                scope.project_id,
+                req.prompt,
+                view_name=scope.semantic_view,
+                target=req.target or dialect,
+                exclude_failed_certification=True,
+            )
+            if matched_vqr and matched_vqr.get("sql"):
+                v_sql = str(matched_vqr["sql"]).strip()
+                v_name = str(matched_vqr.get("name") or matched_vqr.get("question") or matched_vqr.get("id") or "")
+                return QueryResolutionPlan(
+                    original_prompt=req.prompt,
+                    generated_sql=v_sql,
+                    sql=v_sql,
+                    confidence_score=1.0,
+                    explanation=f"Reused verified query '{v_name}'.",
+                    answerable=True,
+                    refused=False,
+                    engine=(req.target or dialect or "local").lower(),
+                    is_draft=False,
+                    answered_by_view=matched_vqr.get("view_name") or scope.semantic_view,
+                    answered_by_domain=matched_vqr.get("domain"),
+                    view=matched_vqr.get("view_name") or scope.semantic_view,
+                    semantic_view=matched_vqr.get("view_name") or scope.semantic_view,
+                    query_path="verified_query",
+                    is_certified=True,
+                    verified_query_reused=True,
+                    verified_query_id=str(matched_vqr.get("id") or ""),
+                    verified_query_name=v_name,
+                    verified_query_question=str(matched_vqr.get("question") or ""),
+                )
+        except Exception as vqr_exc:
+            logger.debug("Verified query lookup skipped: %s", vqr_exc)
+
     explicit_local = (req.target or "").upper() == "LOCAL"
     if dialect == "SNOWFLAKE" and not explicit_local:
         cortex_plan, cortex_error = _try_cortex(req.prompt, scope)
@@ -1201,7 +1239,7 @@ def get_verified_queries(request: Request, project_id: Optional[str] = None) -> 
     if not pid:
         raise HTTPException(status_code=400, detail="project_id query parameter is required.")
     _require_project_access(pid, request)
-    queries = list_verified_queries_for_project(pid)
+    queries = list_verified_queries_for_project(pid, exclude_failed_certification=True)
     return {"project_id": pid, "count": len(queries), "queries": queries}
 
 

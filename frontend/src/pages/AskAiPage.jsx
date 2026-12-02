@@ -115,6 +115,8 @@ export default function AskAiPage() {
 
   const threadEndRef = useRef(null);
   const autoAskedRef = useRef('');
+  const scopeSeqRef = useRef(0);
+  const prevScopeRef = useRef({ projectId, selectedView });
   const narrow = useNarrow();
   const busy = thread.some((e) => e.status === 'loading');
 
@@ -123,19 +125,36 @@ export default function AskAiPage() {
   useEffect(() => writeStore(window.localStorage, TARGET_KEY, target), [target]);
 
   useEffect(() => {
+    const scopeChanged =
+      prevScopeRef.current.projectId !== projectId ||
+      prevScopeRef.current.selectedView !== selectedView;
+    if (scopeChanged) {
+      prevScopeRef.current = { projectId, selectedView };
+      scopeSeqRef.current += 1;
+      setThread([]);
+      setSuggestedQuestions([]);
+      setCertified([]);
+    }
+    const seq = scopeSeqRef.current;
     let alive = true;
     fetchDynamicSuggestedQuestions(projectId)
-      .then((list) => alive && setSuggestedQuestions(list))
-      .catch(() => alive && setSuggestedQuestions([]));
+      .then((list) => {
+        if (alive && scopeSeqRef.current === seq) setSuggestedQuestions(list);
+      })
+      .catch(() => {
+        if (alive && scopeSeqRef.current === seq) setSuggestedQuestions([]);
+      });
     if (projectId) {
       fetchVerifiedQueries(projectId)
-        .then((list) => alive && setCertified(list))
+        .then((list) => {
+          if (alive && scopeSeqRef.current === seq) setCertified(list);
+        })
         .catch(() => {});
     }
     return () => {
       alive = false;
     };
-  }, [projectId]);
+  }, [projectId, selectedView]);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -144,6 +163,7 @@ export default function AskAiPage() {
   const patch = (id, changes) => setThread((t) => t.map((e) => (e.id === id ? { ...e, ...changes } : e)));
 
   const runEntry = useCallback(async (id, question, engine, project, allowOfflineDraft = false, semanticView = null) => {
+    const seq = scopeSeqRef.current;
     try {
       const { plan, result } = await askQuestion({
         question,
@@ -152,6 +172,7 @@ export default function AskAiPage() {
         allowOfflineDraft,
         semanticView,
       });
+      if (scopeSeqRef.current !== seq) return;
       patch(id, {
         status: plan?.refused ? 'refused' : 'done',
         plan,
@@ -161,6 +182,7 @@ export default function AskAiPage() {
         semanticView,
       });
     } catch (err) {
+      if (scopeSeqRef.current !== seq) return;
       patch(id, {
         status: 'error',
         error: err?.message || String(err),
@@ -382,29 +404,53 @@ export default function AskAiPage() {
           </div>
 
           {/* Composer */}
-          <div style={{ padding: '12px 24px 18px' }}>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!busy) ask(draft);
-              }}
-              style={{ maxWidth: 860, margin: '0 auto', display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 14px', borderRadius: 12, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}
-            >
-              <textarea
-                aria-label="Ask a business question"
-                className="ask-composer-input"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onKeyDown}
-                rows={1}
-                placeholder="Ask a business question…"
-                style={{ flex: 1, resize: 'none', border: 'none', outline: 'none', background: 'transparent', color: 'var(--text-primary)', fontSize: 13.5, lineHeight: 1.5, padding: '5px 0', maxHeight: 140, fontFamily: 'inherit' }}
-              />
-              <button type="submit" disabled={busy || !draft.trim()} style={{ ...BTN_PRIMARY, padding: '7px 14px', opacity: busy || !draft.trim() ? 0.55 : 1, cursor: busy || !draft.trim() ? 'default' : 'pointer' }}>
-                <ArrowUp size={14} /> {busy ? 'Asking…' : 'Ask'}
-              </button>
-            </form>
-          </div>
+          {(() => {
+            const engBlocked = engineDisabledReason(target);
+            const composerDisabledReason = !projectId
+              ? 'Select a project to ask a question.'
+              : engBlocked
+                ? engBlocked
+                : busy
+                  ? 'A question is currently running…'
+                  : '';
+            const askDisabled = Boolean(composerDisabledReason) || !draft.trim();
+            return (
+              <div style={{ padding: '12px 24px 18px' }}>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!composerDisabledReason) ask(draft);
+                  }}
+                  style={{ maxWidth: 860, margin: '0 auto', display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 14px', borderRadius: 12, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}
+                >
+                  <textarea
+                    aria-label="Ask a business question"
+                    className="ask-composer-input"
+                    value={draft}
+                    disabled={!projectId}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={onKeyDown}
+                    rows={1}
+                    placeholder={projectId ? 'Ask a business question…' : 'Select a project first…'}
+                    style={{ flex: 1, resize: 'none', border: 'none', outline: 'none', background: 'transparent', color: 'var(--text-primary)', fontSize: 13.5, lineHeight: 1.5, padding: '5px 0', maxHeight: 140, fontFamily: 'inherit' }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={askDisabled}
+                    title={composerDisabledReason || 'Ask question'}
+                    style={{ ...BTN_PRIMARY, padding: '7px 14px', opacity: askDisabled ? 0.55 : 1, cursor: askDisabled ? 'not-allowed' : 'pointer' }}
+                  >
+                    <ArrowUp size={14} /> {busy ? 'Asking…' : 'Ask'}
+                  </button>
+                </form>
+                {composerDisabledReason && (
+                  <div style={{ maxWidth: 860, margin: '6px auto 0', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                    {composerDisabledReason}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {!narrow && <AskRail suggestions={suggestedQuestions} certified={certified} onPick={ask} disabled={busy} />}

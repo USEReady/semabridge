@@ -184,6 +184,14 @@ function HowAnswered({ plan, result, target }) {
             </Step>
           )}
           <Step label="SQL">
+            {plan?.verified_query_reused && (
+              <span
+                style={{ ...CHIP, color: 'var(--color-success, #10b981)', fontWeight: 600 }}
+                title={plan?.verified_query_question || plan?.verified_query_name || 'Verified query'}
+              >
+                VQR reused: {plan?.verified_query_name || plan?.verified_query_question || plan?.verified_query_id}
+              </span>
+            )}
             {plan?.is_draft && (
               <span
                 style={{ ...CHIP, color: 'var(--color-warning)' }}
@@ -233,22 +241,26 @@ function HowAnswered({ plan, result, target }) {
 
 const viewTail = (v) => String(v || '').split('.').pop().replace(/"/g, '');
 
-/** Which deployed semantic view or base table path answered. */
+/** Which deployed semantic view, verified query, or base table path answered. */
 function AnsweredBy({ plan, result }) {
   const view = plan?.answered_by_view || plan?.view || plan?.semantic_view;
   const path = result?.query_path || plan?.query_path || (plan?.is_draft ? 'free-form' : '');
   const isFreeForm = path.includes('free-form') || path.includes('not governed') || plan?.is_draft;
   const isRewritten = path === 'rewritten to governed' || path === 'rewritten';
-  if (!view && !isFreeForm) return null;
+  const vqrReused = Boolean(plan?.verified_query_reused);
+  if (!view && !isFreeForm && !vqrReused) return null;
   return (
     <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }} title={view}>
-      {isFreeForm ? (
+      {vqrReused ? (
+        <>Reused verified query <b style={{ fontFamily: 'var(--font-mono, monospace)', color: 'var(--color-success, #10b981)' }}>{plan?.verified_query_name || plan?.verified_query_question || plan?.verified_query_id}</b></>
+      ) : isFreeForm ? (
         <>Answered from <b style={{ fontFamily: 'var(--font-mono, monospace)', color: 'var(--text-secondary)' }}>base tables (free-form SQL)</b></>
       ) : isRewritten ? (
         <>Rewritten to semantic view <b style={{ fontFamily: 'var(--font-mono, monospace)', color: 'var(--text-secondary)' }}>{viewTail(view)}</b></>
       ) : (
         <>Answered from semantic view <b style={{ fontFamily: 'var(--font-mono, monospace)', color: 'var(--text-secondary)' }}>{viewTail(view)}</b></>
       )}
+      {vqrReused && view ? <> · view <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{viewTail(view)}</span></> : null}
       {plan?.answered_by_domain ? <> · domain {plan.answered_by_domain}</> : null}
     </div>
   );
@@ -448,9 +460,9 @@ export default function AnswerCard({ entry, onCertify, onRetry, onOfflineDraft, 
       )}
       {certifyError && <div style={{ fontSize: 12, color: 'var(--color-error)' }}>{certifyError}</div>}
 
-      <AnsweredBy plan={plan} result={result} />
-
       <AnswerResult columns={result?.columns} rows={result?.rows} />
+
+      <AnsweredBy plan={plan} result={result} />
 
       <HowAnswered plan={plan} result={result} target={target} />
     </div>

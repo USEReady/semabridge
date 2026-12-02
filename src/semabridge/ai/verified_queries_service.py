@@ -314,10 +314,18 @@ def save_verified_query_record(
     return {"verified_item": _row_to_dict(row), "artifact_path": f"database:ai_verified_queries/{row.id}"}
 
 
+def _normalize_question(text: Optional[str]) -> str:
+    """Normalize a natural-language question for exact-intent VQR matching."""
+    import re
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", str(text or "").casefold())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def list_verified_queries_for_project(
     project_id: str,
     domain: Optional[str] = None,
     view_name: Optional[str] = None,
+    exclude_failed_certification: bool = False,
 ) -> List[Dict[str, Any]]:
     """Return verified queries strictly scoped to ``project_id`` (and optionally ``domain`` / ``view_name``)."""
     pid = _clean_project_id(project_id)
@@ -333,7 +341,55 @@ def list_verified_queries_for_project(
         rows = session.execute(
             stmt.order_by(AIVerifiedQueryRow.created_at.asc())
         ).scalars().all()
-        return [_row_to_dict(r) for r in rows]
+        items = [_row_to_dict(r) for r in rows]
+
+    if not exclude_failed_certification or not items:
+        return items
+
+    try:
+        from semabridge.reconciliation.certification_service import check_sql_certification_status
+        filtered: List[Dict[str, Any]] = []
+        for item in items:
+            sql_text = str(item.get("sql") or "")
+            if sql_text:
+                status = check_sql_certification_status(sql_text, project_id=pid)
+                if status.get("failed"):
+                    continue
+            filtered.append(item)
+        return filtered
+    except Exception:
+        return items
+
+
+def find_matching_verified_query(
+    project_id: str,
+    question: str,
+    *,
+    view_name: Optional[str] = None,
+    target: Optional[str] = None,
+    exclude_failed_certification: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Return a saved verified query whose normalized question matches ``question``."""
+    q_norm = _normalize_question(question)
+    if not q_norm or not project_id:
+        return None
+    items = list_verified_queries_for_project(
+        project_id,
+        exclude_failed_certification=exclude_failed_certification,
+    )
+    t_norm = str(target or "").strip().upper()
+    v_norm = str(view_name or "").strip().casefold()
+    for item in items:
+        if _normalize_question(item.get("question")) != q_norm:
+            continue
+        item_view = str(item.get("view_name") or "").strip().casefold()
+        if v_norm and item_view and item_view != v_norm:
+            continue
+        item_target = str(item.get("target") or "").strip().upper()
+        if t_norm and t_norm != "LOCAL" and item_target and item_target != t_norm:
+            continue
+        return item
+    return None
 
 
 def delete_verified_query(project_id: str, query_id_or_name: str) -> bool:

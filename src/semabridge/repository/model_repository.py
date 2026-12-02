@@ -825,6 +825,84 @@ class ModelRepository:
                 row.target_schema = str(target_schema).strip()
             if view_name:
                 row.view_name = str(view_name).strip()
+
+            # Supersede any other project's latest record for the same view on the same platform
+            try:
+                from sqlalchemy import text
+
+                proj_info = session.execute(
+                    select(Project.database, Project.schema, Project.adapter).where(
+                        Project.project_id == row.project_id
+                    )
+                ).first()
+                eff_db = (row.target_database or (proj_info[0] if proj_info else "") or "").strip().strip('"').strip('`').upper()
+                eff_schema = (row.target_schema or (proj_info[1] if proj_info else "") or "").strip().strip('"').strip('`').upper()
+                eff_view = (row.view_name or "").strip().strip('"').strip('`')
+                eff_plat = (
+                    (session.execute(select(Run.target_type).where(Run.run_id == row.run_id)).scalar_one_or_none() if row.run_id else None)
+                    or (proj_info[2] if proj_info else None)
+                    or "snowflake"
+                ).strip().lower()
+
+                def _split_view(v: str, d: str, s: str) -> tuple[str, str, str]:
+                    parts = [p.strip().strip('"').strip('`').upper() for p in str(v or "").split(".") if p.strip()]
+                    if len(parts) == 3:
+                        return parts[0], parts[1], parts[2]
+                    if len(parts) == 2:
+                        return d, parts[0], parts[1]
+                    return d, s, (parts[0] if parts else "")
+
+                t_db, t_sch, t_view = _split_view(eff_view, eff_db, eff_schema)
+                if t_view:
+                    others = session.execute(
+                        select(SnapshotRow, Project.database, Project.schema, Project.adapter, Run.target_type)
+                        .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
+                        .outerjoin(Run, Run.run_id == SnapshotRow.run_id)
+                        .where(
+                            SnapshotRow.project_id != row.project_id,
+                            SnapshotRow.deleted_at.is_(None),
+                            SnapshotRow.deployed_at.isnot(None),
+                        )
+                    ).all()
+                    superseded_pids: set[str] = set()
+                    for o_row, o_pdb, o_psch, o_padapt, o_rplat in others:
+                        o_plat = str(o_rplat or o_padapt or "snowflake").strip().lower()
+                        if o_plat != eff_plat:
+                            continue
+                        o_db, o_sch, o_view = _split_view(
+                            o_row.view_name or "",
+                            (o_row.target_database or o_pdb or "").strip().strip('"').strip('`').upper(),
+                            (o_row.target_schema or o_psch or "").strip().strip('"').strip('`').upper(),
+                        )
+                        if (o_db, o_sch, o_view) == (t_db, t_sch, t_view):
+                            o_row.deployed_at = None
+                            o_row.status = "superseded"
+                            superseded_pids.add(o_row.project_id)
+
+                    if superseded_pids:
+                        full_label = ".".join(p for p in (t_db, t_sch, t_view) if p)
+                        for s_pid in superseded_pids:
+                            try:
+                                session.execute(
+                                    text(
+                                        "UPDATE run_model_results SET status = 'superseded' "
+                                        "WHERE project_id = :pid AND LOWER(status) = 'success' "
+                                        "AND UPPER(COALESCE(view_name, '')) LIKE :vpat"
+                                    ),
+                                    {"pid": s_pid, "vpat": f"%{t_view}"},
+                                )
+                            except Exception:
+                                pass
+                        logger.warning(
+                            "Deploy of %s (%s) by project '%s' superseded earlier deployment record(s) held by project(s): %s",
+                            full_label,
+                            eff_plat,
+                            row.project_id,
+                            ", ".join(sorted(superseded_pids)),
+                        )
+            except Exception as sup_exc:
+                logger.debug("Non-fatal error checking superseded deployments: %s", sup_exc)
+
             session.commit()
             return True
 
