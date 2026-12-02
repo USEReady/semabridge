@@ -10,6 +10,7 @@ from semabridge.ai.metric_execution.sql_builders.databricks import DatabricksMet
 from semabridge.sync.parity_engines.base import (
     EngineResult,
     ParityEngineAdapter,
+    _resolve_platform_deployed_view,
     _resolve_warehouse_executor_config,
     classify_executed_value,
 )
@@ -32,8 +33,13 @@ class DatabricksParityEngine(ParityEngineAdapter):
         view: str,
         metric: str,
         filters: Optional[Dict[str, Any]] = None,
+        project_id: Optional[str] = None,
     ) -> str:
         clean_view = str(view or "").strip()
+        if not clean_view and project_id:
+            clean_view = _resolve_platform_deployed_view(project_id, self.platform)
+        if not clean_view:
+            return ""
         return self._builder.build_metric_query(clean_view, metric, slice_filters=filters)
 
     def is_configured(
@@ -41,23 +47,31 @@ class DatabricksParityEngine(ParityEngineAdapter):
         project_id: str,
         owner_id: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
+        view: Optional[str] = None,
     ) -> Tuple[bool, str]:
+        has_creds = False
         if config:
             if not isinstance(config, dict) or any(k in config for k in ("host", "warehouse_id", "token")):
-                return True, ""
-            resolved = _resolve_warehouse_executor_config(project_id, "DATABRICKS", owner_id=owner_id, config=config)
-            if resolved is not None:
-                return True, ""
-        if not project_id:
-            return False, "No project_id provided"
-        try:
-            from semabridge.ai.project_connection import resolve_project_warehouse_config
-            wh_cfg = resolve_project_warehouse_config(project_id, "DATABRICKS", owner_id=owner_id)
-            if not wh_cfg:
-                return False, f"No Databricks warehouse connection configured for project '{project_id}'."
-            return True, ""
-        except Exception as exc:
-            return False, f"Error checking Databricks configuration: {exc}"
+                has_creds = True
+            else:
+                resolved = _resolve_warehouse_executor_config(project_id, "DATABRICKS", owner_id=owner_id, config=config)
+                has_creds = resolved is not None
+
+        if not has_creds:
+            if not project_id:
+                return False, "No project_id provided"
+            try:
+                from semabridge.ai.project_connection import resolve_project_warehouse_config
+                wh_cfg = resolve_project_warehouse_config(project_id, "DATABRICKS", owner_id=owner_id)
+                if not wh_cfg:
+                    return False, f"No Databricks warehouse connection configured for project '{project_id}'."
+            except Exception as exc:
+                return False, f"Error checking Databricks configuration: {exc}"
+
+        deployed_view = str(view or "").strip() or (_resolve_platform_deployed_view(project_id, self.platform) if project_id else "")
+        if not deployed_view:
+            return False, f"No deployed Databricks metric view configured for project '{project_id}'."
+        return True, ""
 
     def run(
         self,
@@ -72,10 +86,15 @@ class DatabricksParityEngine(ParityEngineAdapter):
     ) -> EngineResult:
         t0 = time.perf_counter()
 
-        # Check configuration first
-        is_ok, reason = self.is_configured(project_id, owner_id=owner_id, config=config)
+        # Check configuration (credentials + platform deployment) first
+        is_ok, reason = self.is_configured(
+            project_id,
+            owner_id=owner_id,
+            config=config,
+            view=view if not (custom_query or "").strip() else (view or "__custom_query__"),
+        )
         if not is_ok:
-            query = (custom_query or "").strip() or self.compile(view, metric, filters)
+            query = (custom_query or "").strip() or self.compile(view, metric, filters, project_id=project_id)
             return EngineResult(
                 platform=self.platform,
                 query_text=query,
@@ -85,7 +104,7 @@ class DatabricksParityEngine(ParityEngineAdapter):
                 error=f"NOT_CONFIGURED: {reason}",
             )
 
-        # Resolve view qualification (catalog.schema.view) if needed
+        # Resolve view qualification (catalog.schema.view) strictly from Databricks' own deployment
         clean_view = str(view or "").strip()
         if clean_view and clean_view != "[object Object]":
             parts = [p.strip().strip('"`') for p in clean_view.split(".") if p.strip()]
@@ -99,15 +118,7 @@ class DatabricksParityEngine(ParityEngineAdapter):
                 except Exception as exc:
                     logger.debug("Could not resolve fully-qualified view for %s: %s", clean_view, exc)
         elif not clean_view and project_id:
-            try:
-                from semabridge.repository.model_repository import ModelRepository
-                repo = ModelRepository()
-                deps = repo.list_project_deployments(project_id, include_unmanaged=True)
-                latest = next((d for d in deps if d.get("is_latest")), None) or (deps[0] if deps else None)
-                if latest and latest.get("semantic_view"):
-                    clean_view = latest["semantic_view"]
-            except Exception as exc:
-                logger.debug("Could not resolve default deployment view for %s: %s", project_id, exc)
+            clean_view = _resolve_platform_deployed_view(project_id, self.platform)
 
         if not (custom_query or "").strip() and not clean_view:
             return EngineResult(

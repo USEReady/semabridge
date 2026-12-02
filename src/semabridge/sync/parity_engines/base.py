@@ -86,6 +86,29 @@ def _resolve_warehouse_executor_config(
     return None
 
 
+def _resolve_platform_deployed_view(project_id: Optional[str], platform: str) -> str:
+    """Resolve the deployed semantic/metric view strictly for the given platform."""
+    if not project_id or not platform:
+        return ""
+    norm_plat = platform.strip().lower()
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+
+        repo = ModelRepository()
+        deps = repo.list_project_deployments(project_id, include_unmanaged=True) or []
+        matching = [
+            d for d in deps
+            if (d.get("platform") or d.get("target_platform") or "").strip().lower() == norm_plat
+            and d.get("semantic_view")
+        ]
+        if not matching:
+            return ""
+        latest = next((d for d in matching if d.get("is_latest")), None) or matching[0]
+        return str(latest["semantic_view"]).strip()
+    except Exception:
+        return ""
+
+
 def classify_executed_value(
     platform: str,
     query_text: str,

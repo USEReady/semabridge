@@ -679,17 +679,33 @@ function CrossPlatformView({ projectId }) {
           {['snowflake', 'databricks'].map((eng) => {
             const engAccounts = accountsForEngine(eng);
             const title = `${eng.charAt(0).toUpperCase()}${eng.slice(1)} Account`;
+            const compiledInfo = compiledQueries?.[eng];
+            const isEngineUnavailable = Boolean(compiledQueries && compiledInfo && !compiledInfo.configured);
+            const unavailReason = compiledInfo?.reason || `No ${eng} deployment for this project`;
             return (
               <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
                 {title}
                 <select
-                  style={INPUT}
+                  style={{
+                    ...INPUT,
+                    opacity: isEngineUnavailable ? 0.55 : 1,
+                    cursor: isEngineUnavailable ? 'not-allowed' : 'pointer',
+                  }}
+                  disabled={isEngineUnavailable}
+                  title={isEngineUnavailable ? unavailReason : title}
                   value={accountIdsByEngine[eng] || ''}
                   onChange={(e) => setAccountIdsByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
                 >
-                  <option value="">{engAccounts.length ? `Select ${eng}…` : `No ${eng} connected`}</option>
+                  <option value="">
+                    {isEngineUnavailable
+                      ? `Unavailable — no ${eng} deployment`
+                      : (engAccounts.length ? `Select ${eng}…` : `No ${eng} connected`)}
+                  </option>
                   {engAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
                 </select>
+                {isEngineUnavailable && (
+                  <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{unavailReason}</span>
+                )}
               </label>
             );
           })}

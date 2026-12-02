@@ -389,7 +389,7 @@ def compile_cross_platform_queries(
     from semabridge.sync.parity_engines import get_engine_adapter, list_registered_engines
 
     target_engines = [e.lower().strip() for e in (engines or list_registered_engines())]
-    resolved_view = str(view or "").strip() or _resolve_default_view(project_id)
+    explicit_view = str(view or "").strip()
     compiled: Dict[str, Dict[str, Any]] = {}
 
     for eng in target_engines:
@@ -397,18 +397,21 @@ def compile_cross_platform_queries(
         if not adapter:
             compiled[eng] = {"query": "", "configured": False, "reason": f"Unsupported parity engine: {eng}"}
             continue
-        is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id)
-        if getattr(adapter, "requires_view", False) and not resolved_view:
+        try:
+            is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id, view=explicit_view or None)
+        except TypeError:
+            is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id)
+        try:
+            query = adapter.compile(explicit_view, metric_name, project_id=project_id)
+        except TypeError:
+            query = adapter.compile(explicit_view, metric_name)
+        if getattr(adapter, "requires_view", False) and not query:
             compiled[eng] = {
                 "query": "",
                 "configured": False,
-                "reason": f"No deployed {eng} semantic view configured for project '{project_id or ''}'.",
+                "reason": reason or f"No deployed {eng} view configured for project '{project_id or ''}'.",
             }
             continue
-        try:
-            query = adapter.compile(resolved_view, metric_name, project_id=project_id)
-        except TypeError:
-            query = adapter.compile(resolved_view, metric_name)
         compiled[eng] = {
             "query": query,
             "configured": bool(is_ok),
@@ -418,7 +421,7 @@ def compile_cross_platform_queries(
     return {
         "project_id": project_id,
         "metric_name": metric_name,
-        "view": resolved_view,
+        "view": explicit_view,
         "engines": compiled,
     }
 
