@@ -1,55 +1,60 @@
-# Deployment Security Finding: Warehouse Credentials Hold Deploy / DDL Privileges
+# Deployment Security Finding: Warehouse Credentials Hold Ownership / DDL Privileges
 
 **Date:** 2026-12-02  
-**Severity:** High (Defense-in-Depth / Least-Privilege Gap)  
+**Severity:** High (Least-Privilege & Account-Ownership Gap)  
 **Scope:** Snowflake & Databricks execution paths
 
 ---
 
 ## Summary
 
-SemaBridge's deploy pipeline legitimately requires DDL and ownership privileges to create and manage semantic views, metric views, and schemas. However, the **read-only query execution paths** (Ask AI `/api/ai/execute-query`, BI Truth Comparator, and Cross-Platform Parity) currently connect using the **same** configured Snowflake and Databricks principals.
+SemaBridge's deploy pipeline legitimately requires DDL and ownership privileges to create and manage semantic views, metric views, and schemas. However, the **read-only query execution paths** (Ask AI `/api/ai/execute-query`, BI Truth Comparator, and Cross-Platform Parity) currently connect using the **same** configured Snowflake and Databricks credentials.
 
-As a result, the only control preventing a destructive SQL statement from modifying or dropping warehouse objects is application-side Python validation (`sql_validator.WRITE_START` and `connectors/sql_guard.py:validate_read_only_sql` SQLGlot AST checks). If either Python guard is bypassed or misconfigured, the database connection itself has full write rights.
+This is worse than missing least privilege: **both connections hold full ownership**, and **both are named individual accounts** (`MANOJ.S@USEREADY.COM` / `manoj.s@useready.com`) rather than dedicated service principals. Consequently, the **only** control preventing a generated or injected query from dropping a schema or database is two Python functions (`sql_validator.WRITE_START` and `connectors/sql_guard.py:validate_read_only_sql` SQLGlot AST check), neither of which is a warehouse security boundary.
 
 ---
 
 ## Observed Warehouse Grants (2026-12-02)
 
 ### Snowflake
-- **Context:** `CURRENT_USER() = MANOJ.S@USEREADY.COM`, `CURRENT_ROLE() = SEMABRIDGE_DEVELOPER`, `CURRENT_WAREHOUSE() = DI_OTH_POC_WH`, `CURRENT_DATABASE() = SEMABRIDGE`
+- **Connected as:** `MANOJ.S@USEREADY.COM`, role `SEMABRIDGE_DEVELOPER`, warehouse `DI_OTH_POC_WH`, database `SEMABRIDGE`
 - **Grants (`SHOW GRANTS TO ROLE SEMABRIDGE_DEVELOPER`):** **838 rows**, including:
   - `OWNERSHIP | DATABASE | SEMABRIDGE`
   - `OWNERSHIP | SCHEMA | SEMABRIDGE.ARTIFICIAL_INTELLIGENCE`
   - `OWNERSHIP | SCHEMA | SEMABRIDGE.HUMAN_RESOURCES`
-  - `OWNERSHIP` across all SemaBridge-managed schemas in `SEMABRIDGE`
+  - `OWNERSHIP` across SemaBridge-managed schemas in `SEMABRIDGE` (full DDL + DML + DROP rights)
 
 ### Databricks
-- **Context:** `CURRENT_USER() = manoj.s@useready.com`, `CURRENT_CATALOG() = semabridge`, `CURRENT_SCHEMA() = public`
+- **Connected as:** `manoj.s@useready.com` (`semabridge.public`)
 - **Grants (`DESCRIBE CATALOG semabridge` / `SHOW GRANTS ON CATALOG semabridge`):**
-  - `Owner: manoj.s@useready.com`
+  - `Owner: manoj.s@useready.com` on catalog `semabridge`
   - `account users | BROWSE | CATALOG | semabridge`
+
+---
+
+## The Ask (For Account Owners)
+
+Create a **second, read-only role/principal** for Ask AI (`/api/ai/execute-query`) and all other read-only query paths (BI Truth Comparator, Cross-Platform Parity):
+
+1. **Snowflake:** Create role `SEMABRIDGE_READER` (on a service user rather than a named individual) with:
+   - `USAGE` on warehouse `DI_OTH_POC_WH`, `USAGE` on database `SEMABRIDGE` and target schemas
+   - `SELECT` / `REFERENCES` on deployed semantic views and underlying tables (no `OWNERSHIP`, `CREATE`, `ALTER`, or `DROP`)
+2. **Databricks:** Create a read-only Service Principal with:
+   - `USE CATALOG` on `semabridge`, `USE SCHEMA` on target schemas, `SELECT` on deployed metric views/tables, and `CAN USE` on the SQL Warehouse
+
+**Cost:** Zero additional license cost (~15 minutes per platform for role + grant + second credential in SemaBridge).
+
+---
+
+## Connection Store Assessment (`project_connection.py`)
+
+- **Can the connection store hold two credentials per platform today?** **Yes** — the `accounts` table supports multiple credentials per `connector_type` (Snowflake / Databricks), each with its own `id`, `tag`, and role.
+- **What still needs wiring:** Today, a project links only a **single** target/warehouse account via `_candidate_account_ids(meta)` in `src/semabridge/ai/project_connection.py` (`resolve_project_warehouse_config`). Routing query execution to a separate read-only account requires adding an optional `read_only_account_id` / `query_account_id` field on project metadata (and a `purpose="query"` flag on `resolve_project_warehouse_config` / `get_executor`) — roughly **30–50 lines of code** once the read-only role/principal exists.
 
 ---
 
 ## Audit of User-Influenced Warehouse SQL Paths
 
-1. **Ask AI (`/api/ai/execute-query` in `src/semabridge/api/routers/ai_router.py`):**
-   - Guarded by `_guard_statements(exec_sql)` and `validate_read_only_sql(exec_sql)` before `get_executor`.
-2. **BI Truth Comparator (`src/semabridge/ai/bi_truth_service.py`):**
-   - Guarded by `validate_read_only_sql(...)` before `get_executor` (golden queries, custom SQL, slice clauses).
-3. **Cross-Platform Parity (`src/semabridge/sync/cross_platform.py` + `parity_engines/`):**
-   - **Gap found and fixed:** `custom_queries` / `sql_snowflake` / `sql_databricks` previously passed straight to `adapter.run()` → `get_executor()` without `validate_read_only_sql`. Added `validate_read_only_sql(custom_sql, warn_only=False)` in `cross_platform.py` before `adapter.run()`.
-
----
-
-## Feasibility & Cost of a Second Read-Only Role
-
-A separate read-only role is **feasible with zero additional license cost** on both platforms:
-
-- **Snowflake (~15 min setup):**
-  - Create role `SEMABRIDGE_READER` with `USAGE` on warehouse `DI_OTH_POC_WH`, `USAGE` on database `SEMABRIDGE` and target schemas, and `SELECT` / `REFERENCES` on deployed semantic views and underlying tables.
-  - Configure a dedicated read-only account entry in SemaBridge for Ask AI / Comparator / Parity query execution while keeping `SEMABRIDGE_DEVELOPER` for deploy/sync jobs.
-- **Databricks (~15 min setup):**
-  - Create a read-only Service Principal (or group) with `USE CATALOG` on `semabridge`, `USE SCHEMA` on target schemas, `SELECT` on deployed metric views/tables, and `CAN USE` on the SQL Warehouse.
-  - Configure that Service Principal's PAT/OAuth token for query execution paths.
+1. **Ask AI (`/api/ai/execute-query` in `src/semabridge/api/routers/ai_router.py`):** Guarded by `_guard_statements(exec_sql)` + `validate_read_only_sql(exec_sql)`.
+2. **BI Truth Comparator (`src/semabridge/ai/bi_truth_service.py`):** Guarded by `validate_read_only_sql(...)` before `get_executor`.
+3. **Cross-Platform Parity (`src/semabridge/sync/cross_platform.py`):** Guarded by `validate_read_only_sql(custom_sql, warn_only=False)` before `adapter.run()`.
