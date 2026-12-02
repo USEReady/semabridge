@@ -202,8 +202,30 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
           </strong>
         </div>
         <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-          {sev === 'NOT_FOUND' ? (report.not_found_reason || `Object '${report.target_object}' is not deployed in SemaBridge baseline.`) : `${plural(report.total_impacted_items || 0, 'downstream item')} affected`}
+          {sev === 'NOT_FOUND'
+            ? (report.not_found_reason || `No such object '${report.target_object}' in this project.`)
+            : (report.total_impacted_items === 0
+              ? `Found in scope — 0 downstream dependants`
+              : `${plural(report.total_impacted_items || 0, 'downstream item')} affected`)}
         </span>
+      </div>
+
+      {/* Trace Scope & Warehouse Context */}
+      <div style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '6px 14px',
+        fontSize: 11.5,
+        color: 'var(--text-secondary)',
+        padding: '6px 10px',
+        borderRadius: 6,
+        background: 'var(--bg-app)',
+        border: '1px solid var(--border-subtle)',
+      }}>
+        <span><strong>Object:</strong> <code>{report.target_object}</code> ({report.target_type})</span>
+        <span><strong>Scope:</strong> {report.scope === 'project' || report.project_id ? `Project (${report.project_id})` : 'Federated (All loaded domains)'}</span>
+        {report.platform && <span><strong>Warehouse:</strong> {String(report.platform).toUpperCase()}</span>}
+        {report.view && <span><strong>Deployed View:</strong> <code style={{ fontSize: 11 }}>{report.view}</code></span>}
       </div>
 
       {sev === 'NOT_FOUND' && (
@@ -459,7 +481,7 @@ export function WhatIfSimulator({ gov, metricOptions, onOpenParity }) {
               style={{ ...SELECT_STYLE, fontSize: 12 }}
               aria-label="Governance scope"
             >
-              <option value="">All loaded domains</option>
+              <option value="">All loaded domains (Federated)</option>
               {(projectsList || [])
                 .filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0))
                 .map((p) => {

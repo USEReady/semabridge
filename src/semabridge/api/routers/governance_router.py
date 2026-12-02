@@ -142,6 +142,17 @@ def simulate_blast_radius(req: BlastRadiusRequest) -> BlastRadiusReport:
                 resolved_platform,
                 adapter_exc,
             )
+    resolved_view = req.view
+    if req.project_id and req.project_id.strip() and not resolved_view:
+        try:
+            from semabridge.repository.model_repository import ModelRepository
+            deps = ModelRepository().list_project_deployments(req.project_id.strip(), include_unmanaged=True)
+            latest = next((d for d in deps if d.get("is_latest")), deps[0] if deps else None)
+            if latest:
+                resolved_view = latest.get("semantic_view")
+        except Exception:
+            pass
+
     simulator = BlastRadiusSimulator(
         ontology=fed,
         verified_queries=verified_queries,
@@ -159,12 +170,16 @@ def simulate_blast_radius(req: BlastRadiusRequest) -> BlastRadiusReport:
             allowed_domains=allowed_domains,
             expression=req.get_expression(),
             project_id=req.project_id,
-            view=req.view,
+            view=resolved_view,
             mock_mode=bool(is_mock),
             category=req.get_category(),
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
+    report.project_id = req.project_id.strip() if (req.project_id and req.project_id.strip()) else None
+    report.platform = resolved_platform
+    report.view = resolved_view
+    report.scope = "project" if report.project_id else "federated"
     return report
 
 

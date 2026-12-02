@@ -177,6 +177,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   const [bootstrapDomain, setBootstrapDomain] = useState('');
   const [bootstrapProjectSearch, setBootstrapProjectSearch] = useState('');
   const [scopeSearch, setScopeSearch] = useState('');
+  const [warehouseFilter, setWarehouseFilter] = useState('ALL');
   const [bootstrapping, setBootstrapping] = useState(false);
 
   // Domains: every domain's detail (for overview counts and Run all checks), and the drawer
@@ -302,6 +303,18 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
       setGovProjectId(propProjectId);
     }
   }, [propProjectId]);
+
+  // Default Blast Radius to project scope (first project with an ontology) instead of federated
+  useEffect(() => {
+    if (mode !== 'blast-radius' || propProjectId || selectedProjectSlug || !projectsList?.length) return;
+    const withOnt = projectsList.find((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0));
+    const first = withOnt || projectsList[0];
+    const pid = first?.id || first?.project_id || first?.name || '';
+    if (pid) {
+      setSelectedProjectSlug(pid);
+      setGovProjectId(pid);
+    }
+  }, [mode, propProjectId, selectedProjectSlug, projectsList]);
 
   const resetParityState = () => {
     setReconSliceRows([]);
@@ -620,7 +633,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
         target_type: type,
         change_type: changeType,
         table_context: tableCtx || undefined,
-        project_id: effectiveGovProjectId || undefined,
+        project_id: govProjectId || undefined,
         view: selectedView || undefined,
       }),
     });
@@ -1492,46 +1505,77 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            {!propProjectId && mode !== 'comparator' && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                {projectsList.filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0)).length > 8 && (
+            {!propProjectId && mode !== 'comparator' && (() => {
+              const ontologyProjects = projectsList.filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0));
+              const platOf = (p) => String(p.platform || p.target_warehouse || 'NOT_SET').toUpperCase();
+              const whCounts = { ALL: ontologyProjects.length, SNOWFLAKE: 0, DATABRICKS: 0, FABRIC: 0 };
+              ontologyProjects.forEach((p) => {
+                const pl = platOf(p);
+                if (pl in whCounts) whCounts[pl] += 1;
+              });
+              const whFiltered = ontologyProjects.filter((p) => warehouseFilter === 'ALL' || platOf(p) === warehouseFilter);
+              return (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <select
+                    value={warehouseFilter}
+                    onChange={(e) => {
+                      const nextWh = e.target.value;
+                      setWarehouseFilter(nextWh);
+                      if (nextWh !== 'ALL' && selectedProjectSlug) {
+                        const cur = ontologyProjects.find((p) => (p.id || p.project_id || p.name) === selectedProjectSlug);
+                        if (cur && platOf(cur) !== nextWh) {
+                          const firstMatch = ontologyProjects.find((p) => platOf(p) === nextWh);
+                          const nextPid = firstMatch ? (firstMatch.id || firstMatch.project_id || firstMatch.name) : '';
+                          setSelectedProjectSlug(nextPid);
+                        }
+                      }
+                    }}
+                    style={SELECT_STYLE}
+                    aria-label="Warehouse filter"
+                  >
+                    <option value="ALL">All warehouses ({whCounts.ALL})</option>
+                    <option value="SNOWFLAKE">Snowflake ({whCounts.SNOWFLAKE})</option>
+                    <option value="DATABRICKS">Databricks ({whCounts.DATABRICKS})</option>
+                    <option value="FABRIC">Fabric ({whCounts.FABRIC})</option>
+                  </select>
                   <input
                     type="text"
                     placeholder="Search projects…"
+                    aria-label="Search projects"
                     value={scopeSearch}
                     onChange={(e) => setScopeSearch(e.target.value)}
-                    style={{ ...INPUT_STYLE, padding: '4px 8px', fontSize: 11.5, width: 120 }}
+                    style={{ ...INPUT_STYLE, padding: '5px 9px', fontSize: 12, width: 140 }}
                   />
-                )}
-                <select
-                  value={selectedProjectSlug}
-                  onChange={(e) => setSelectedProjectSlug(e.target.value)}
-                  style={SELECT_STYLE}
-                  aria-label="Project scope"
-                >
-                  <option value="">All loaded domains</option>
-                  {projectsList
-                    .filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0))
-                    .filter((p) => {
-                      if (!scopeSearch.trim()) return true;
-                      const q = scopeSearch.toLowerCase();
-                      const name = String(p.name || '').toLowerCase();
-                      const id = String(p.id || p.project_id || '').toLowerCase();
-                      const doms = (p.domain_names || []).join(' ').toLowerCase();
-                      return name.includes(q) || id.includes(q) || doms.includes(q);
-                    })
-                    .map((p) => {
-                      const pid = p.id || p.project_id || p.name;
-                      const domStr = p.domain_names?.length ? ` · ${p.domain_names.join(', ')}` : '';
-                      return (
-                        <option key={pid} value={pid}>
-                          {p.name || pid} ({pid}){domStr}
-                        </option>
-                      );
-                    })}
-                </select>
-              </div>
-            )}
+                  <select
+                    value={selectedProjectSlug}
+                    onChange={(e) => setSelectedProjectSlug(e.target.value)}
+                    style={SELECT_STYLE}
+                    aria-label="Project scope"
+                  >
+                    <option value="">All loaded domains (Federated)</option>
+                    {whFiltered
+                      .filter((p) => {
+                        if (!scopeSearch.trim()) return true;
+                        const q = scopeSearch.toLowerCase();
+                        const name = String(p.name || '').toLowerCase();
+                        const id = String(p.id || p.project_id || '').toLowerCase();
+                        const doms = (p.domain_names || []).join(' ').toLowerCase();
+                        return name.includes(q) || id.includes(q) || doms.includes(q);
+                      })
+                      .map((p) => {
+                        const pid = p.id || p.project_id || p.name;
+                        const domStr = p.domain_names?.length ? ` · ${p.domain_names.join(', ')}` : '';
+                        const platTag = platOf(p) !== 'NOT_SET' ? ` [${platOf(p)}]` : '';
+                        return (
+                          <option key={pid} value={pid}>
+                            {p.name || pid} ({pid}){platTag}{domStr}
+                          </option>
+                        );
+                      })}
+                  </select>
+                </div>
+              );
+            })()}
 
             {mode !== 'comparator' && (propProjectId || selectedProjectSlug) && (
               <DeployedViewSelector

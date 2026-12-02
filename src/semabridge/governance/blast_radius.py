@@ -133,6 +133,10 @@ class BlastRadiusReport(BaseModel):
     bi_truth_cases: List[Dict[str, Any]] = Field(default_factory=list)
     source_model_difference: Optional[Dict[str, Any]] = None
     empty_messages: Dict[str, str] = Field(default_factory=dict)
+    project_id: Optional[str] = None
+    view: Optional[str] = None
+    platform: Optional[str] = None
+    scope: str = "federated"
 
     _nodes_cache: List[ImpactNode] = PrivateAttr(default_factory=list)
     _model_source: str = PrivateAttr(default="ontology")
@@ -1569,7 +1573,7 @@ class BlastRadiusSimulator:
                 not_found_reason = f"Object '{target_clean}' is not deployed in SemaBridge baseline."
                 suggestions = []  # Drop did-you-mean on this path
             else:
-                not_found_reason = f"Object '{target_clean}' is not deployed in SemaBridge baseline."
+                not_found_reason = f"No {ttype_upper.lower()} named '{target_clean}' exists in this project."
         elif is_addition:
             status_str = "ok"
             severity = "SAFE"
