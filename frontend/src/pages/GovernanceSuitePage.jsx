@@ -1034,7 +1034,7 @@ export default function GovernanceSuitePage({ mode = 'drift' }) {
                 const pid = p.id || p.project_id || p.name;
                 return (
                   <option key={pid} value={pid}>
-                    {p.name || pid} {p.platform ? `[${p.platform}]` : ''}
+                    {p.name && p.name !== pid ? `${p.name} (${pid})` : pid} {p.platform ? `[${p.platform}]` : ''}
                   </option>
                 );
               })}
