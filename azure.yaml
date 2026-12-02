@@ -1,0 +1,16 @@
+# Azure Developer CLI (azd up) — Single-Command Production Deployment
+name: semabridge
+metadata:
+  template: semabridge-azure@2.0.0
+infra:
+  provider: bicep
+  path: deploy/azure
+services:
+  api:
+    project: .
+    host: containerapp
+    language: python
+    docker:
+      path: Dockerfile
+      remoteBuild: true
+

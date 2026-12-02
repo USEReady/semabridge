@@ -1,0 +1,258 @@
+"""Bidirectional Drift Detection + Alerts, View-Merge Overlap Recommender & Canonical Metrics."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
+import httpx
+from sqlalchemy import select
+
+from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models
+from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, ProjectRow
+
+
+def detect_and_alert_drift(
+    store: ControlPlaneStore,
+    *,
+    project_id: str,
+    live_model: SIRModel,
+    direction: str = "bi_side",  # "bi_side" | "data_side"
+    webhook_url: str = "",
+    slack_webhook_url: str = "",
+    notifier: Optional[Callable[[Dict[str, Any]], None]] = None,
+    tenant_id: str = "default",
+) -> Dict[str, Any]:
+    """Compare live BI or Warehouse SIR against latest synced snapshot and dispatch alerts."""
+    latest = store.get_latest_snapshot(project_id, tenant_id)
+    if latest is None:
+        return {
+            "project_id": project_id,
+            "drifted": False,
+            "severity": "info",
+            "summary": "No deployed SIR baseline snapshot yet — run Sync first.",
+            "reason": "no_baseline_snapshot",
+        }
+
+    baseline = SIRModel.model_validate_json(latest.sir_json)
+    diff = diff_sir_models(baseline, live_model)
+    if diff.is_clean:
+        eid = f"drift-{uuid.uuid4().hex[:10]}"
+        clean_summary = f"Zero drift ({direction}) — live model matches deployed SIR snapshot v{latest.version_tag}."
+        with store.session(tenant_id) as sess:
+            sess.add(
+                DriftEventRow(
+                    event_id=eid,
+                    tenant_id=tenant_id,
+                    project_id=project_id,
+                    direction=direction,
+                    severity="clean",
+                    summary=clean_summary,
+                    details_json="{}",
+                    resolved=True,
+                )
+            )
+        return {
+            "event_id": eid,
+            "project_id": project_id,
+            "drifted": False,
+            "direction": direction,
+            "severity": "clean",
+            "summary": clean_summary,
+        }
+
+    details = {
+        "changed_tables": sorted(diff.changed_tables),
+        "removed_tables": sorted(diff.removed_tables),
+        "changed_joins": sorted(diff.changed_joins),
+        "dirty_metrics": sorted(diff.dirty_metrics),
+        "removed_metrics": sorted(diff.removed_metrics),
+    }
+    severity = "critical" if (diff.removed_tables or diff.removed_metrics) else "warning"
+    summary = (
+        f"Drift detected ({direction}): {len(diff.dirty_metrics)} changed metric(s), "
+        f"{len(diff.removed_metrics)} removed metric(s), {len(diff.changed_tables)} changed table(s)."
+    )
+
+    alert_dispatched = False
+    alert_payload = {
+        "project_id": project_id,
+        "direction": direction,
+        "severity": severity,
+        "summary": summary,
+        "details": details,
+    }
+    if notifier is not None:
+        notifier(alert_payload)
+        alert_dispatched = True
+    if webhook_url:
+        httpx.post(webhook_url, json=alert_payload, timeout=10.0)
+        alert_dispatched = True
+    if slack_webhook_url:
+        httpx.post(slack_webhook_url, json={"text": f"*SemaBridge Drift Alert* [{severity.upper()}]: {summary}"}, timeout=10.0)
+        alert_dispatched = True
+
+    eid = f"drift-{uuid.uuid4().hex[:10]}"
+    with store.session(tenant_id) as sess:
+        sess.add(
+            DriftEventRow(
+                event_id=eid,
+                tenant_id=tenant_id,
+                project_id=project_id,
+                direction=direction,
+                severity=severity,
+                summary=summary,
+                details_json=json.dumps(details),
+                alert_sent=alert_dispatched,
+            )
+        )
+    return {"event_id": eid, **alert_payload, "drifted": True, "alert_sent": alert_dispatched}
+
+
+def suggest_merging_views(
+    store: ControlPlaneStore,
+    *,
+    overlap_threshold: float = 0.5,
+    tenant_id: str = "default",
+) -> List[Dict[str, Any]]:
+    """Recommend merging deployed semantic/metric views whose tables & metrics overlap past threshold."""
+    projects = store.list_projects(tenant_id=tenant_id)
+    loaded: List[tuple[Dict[str, Any], SIRModel]] = []
+    for p in projects:
+        snap = store.get_latest_snapshot(p["project_id"], tenant_id)
+        if snap:
+            loaded.append((p, SIRModel.model_validate_json(snap.sir_json)))
+
+    suggestions: List[Dict[str, Any]] = []
+    for i in range(len(loaded)):
+        for j in range(i + 1, len(loaded)):
+            p1, m1 = loaded[i]
+            p2, m2 = loaded[j]
+            if p1["target_plugin"] != p2["target_plugin"]:
+                continue
+            t1, t2 = {t.table_id for t in m1.tables}, {t.table_id for t in m2.tables}
+            k1, k2 = {m.metric_id for m in m1.metrics if m.is_deployable}, {m.metric_id for m in m2.metrics if m.is_deployable}
+            union_items = (t1 | t2) | (k1 | k2)
+            if not union_items:
+                continue
+            shared_items = (t1 & t2) | (k1 & k2)
+            jaccard = len(shared_items) / len(union_items)
+            if jaccard >= overlap_threshold:
+                suggestions.append(
+                    {
+                        "left_project_id": p1["project_id"],
+                        "left_project_name": p1["name"],
+                        "right_project_id": p2["project_id"],
+                        "right_project_name": p2["name"],
+                        "target_plugin": p1["target_plugin"],
+                        "overlap_score": round(jaccard, 3),
+                        "shared_tables": sorted(t1 & t2),
+                        "shared_metrics": sorted(k1 & k2),
+                        "merged_tables_preview": sorted(t1 | t2),
+                        "merged_metrics_preview": sorted(k1 | k2),
+                    }
+                )
+    return sorted(suggestions, key=lambda s: s["overlap_score"], reverse=True)
+
+
+def promote_canonical_metric(
+    store: ControlPlaneStore,
+    *,
+    project_id: str,
+    metric_id: str,
+    actor: str = "local_admin",
+    tenant_id: str = "default",
+) -> Dict[str, Any]:
+    """Mark a project's metric definition as the enterprise canonical KPI across all projects."""
+    snap = store.get_latest_snapshot(project_id, tenant_id)
+    if snap is None:
+        raise ValueError(f"Project '{project_id}' has no snapshot.")
+    model = SIRModel.model_validate_json(snap.sir_json)
+    m = model.metric_map().get(metric_id)
+    if m is None:
+        raise KeyError(f"Metric '{metric_id}' not found in project '{project_id}'.")
+    expr_hash = compute_merkle_snapshot(model).metric_hashes[metric_id]
+
+    with store.session(tenant_id, actor) as sess:
+        existing = sess.scalar(
+            select(CanonicalMetricRow).where(
+                CanonicalMetricRow.metric_id == metric_id,
+                CanonicalMetricRow.tenant_id == tenant_id,
+            )
+        )
+        if existing:
+            existing.canonical_expr_hash = expr_hash
+            existing.source_project_id = project_id
+            existing.promoted_by = actor
+        else:
+            sess.add(
+                CanonicalMetricRow(
+                    metric_id=metric_id,
+                    tenant_id=tenant_id,
+                    label=m.presentation.label or m.source_name,
+                    canonical_expr_hash=expr_hash,
+                    source_project_id=project_id,
+                    promoted_by=actor,
+                )
+            )
+        store.record_audit(
+            sess,
+            tenant_id=tenant_id,
+            project_id=project_id,
+            actor=actor,
+            action="canonical_metric.promoted",
+            object_type="metric",
+            object_id=metric_id,
+            diff={"canonical_expr_hash": expr_hash},
+        )
+    return {"metric_id": metric_id, "canonical_expr_hash": expr_hash, "source_project_id": project_id}
+
+
+def check_enterprise_metric_conformance(
+    store: ControlPlaneStore,
+    *,
+    tenant_id: str = "default",
+) -> Dict[str, Any]:
+    """Audit all projects against canonical enterprise metrics + check for duplicate model domains."""
+    with store.session(tenant_id) as sess:
+        canonicals = {
+            c.metric_id: c
+            for c in sess.scalars(select(CanonicalMetricRow).where(CanonicalMetricRow.tenant_id == tenant_id)).all()
+        }
+        all_projects = sess.scalars(select(ProjectRow).where(ProjectRow.tenant_id == tenant_id)).all()
+
+    divergences: List[Dict[str, Any]] = []
+    by_model_and_target: Dict[tuple[str, str], List[str]] = {}
+    for p in all_projects:
+        if p.source_model_key:
+            by_model_and_target.setdefault((p.source_model_key, p.target_plugin), []).append(p.name)
+        snap = store.get_latest_snapshot(p.project_id, tenant_id)
+        if not snap or not canonicals:
+            continue
+        model = SIRModel.model_validate_json(snap.sir_json)
+        mhashes = compute_merkle_snapshot(model).metric_hashes
+        for mid, can in canonicals.items():
+            if mid in mhashes and mhashes[mid] != can.canonical_expr_hash:
+                divergences.append(
+                    {
+                        "project_id": p.project_id,
+                        "project_name": p.name,
+                        "metric_id": mid,
+                        "canonical_source_project": can.source_project_id,
+                        "status": "diverged_from_canonical",
+                    }
+                )
+
+    duplicate_domains = [
+        {"source_model_key": k[0], "target_plugin": k[1], "projects": names}
+        for k, names in by_model_and_target.items()
+        if len(names) > 1
+    ]
+    return {
+        "healthy": not divergences and not duplicate_domains,
+        "canonical_count": len(canonicals),
+        "divergences": divergences,
+        "duplicate_model_domains": duplicate_domains,
+    }
+

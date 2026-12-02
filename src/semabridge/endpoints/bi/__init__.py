@@ -1,0 +1,2 @@
+"""BI Semantic Layer Endpoints."""
+

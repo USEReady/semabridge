@@ -1,47 +1,8 @@
-"""
-Semabridge - Snowflake to Fabric Semantic Model Pipeline
+"""SemaBridge — Universal Bidirectional BI <-> Data Warehouse Semantic Compiler."""
 
-Automates building Fabric Power BI semantic models from Snowflake metadata.
-Pipeline: Source (Snowflake) → Extract → SML (YAML) → Emit (Fabric TMSL)
-"""
+from __future__ import annotations
 
-__version__ = "1.0.0"
-__author__ = "Platform Engineering Team"
+__all__ = ["__version__"]
 
-try:
-    from semabridge.sml.models import (
-        SMLModel,
-        SMLDataset,
-        SMLColumn,
-        SMLDimension,
-        SMLAttribute,
-        SMLHierarchy,
-        SMLLevel,
-        SMLMetric,
-        SMLRelationship,
-    )
-except ImportError:
-    # For development when running directly
-    from .sml.models import (
-        SMLModel,
-        SMLDataset,
-        SMLColumn,
-        SMLDimension,
-        SMLAttribute,
-        SMLHierarchy,
-        SMLLevel,
-        SMLMetric,
-        SMLRelationship,
-    )
+__version__ = "2.0.0"
 
-__all__ = [
-    "SMLModel",
-    "SMLDataset",
-    "SMLColumn",
-    "SMLDimension",
-    "SMLAttribute",
-    "SMLHierarchy",
-    "SMLLevel",
-    "SMLMetric",
-    "SMLRelationship",
-]

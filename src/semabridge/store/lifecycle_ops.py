@@ -1,0 +1,290 @@
+"""Drift Schedules, Verified Queries & Snapshot Diff/Rollback Store Operations."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Dict, List
+
+from sqlalchemy import select
+
+from semabridge.sir import SIRModel, diff_sir_models
+from semabridge.store.models import (
+    DriftEventRow,
+    DriftScheduleRow,
+    ProjectRow,
+    SirSnapshotRow,
+    VerifiedQueryRow,
+)
+from semabridge.store.repository import ControlPlaneStore
+
+
+class LifecycleStoreService:
+    """Manages persistent drift schedules, verified Ask AI queries, and snapshot rollbacks."""
+
+    def __init__(self, store: ControlPlaneStore) -> None:
+        self.store = store
+
+    def save_drift_schedule(
+        self,
+        *,
+        project_id: str,
+        cron_expr: str = "0 */6 * * *",
+        direction: str = "both",
+        webhook_url: str = "",
+        slack_webhook_url: str = "",
+        email_to: str = "",
+        tenant_id: str = "default",
+    ) -> Dict[str, Any]:
+        sid = f"sched-{uuid.uuid4().hex[:8]}"
+        with self.store.session(tenant_id) as sess:
+            row = DriftScheduleRow(
+                schedule_id=sid,
+                tenant_id=tenant_id,
+                project_id=project_id,
+                cron_expr=cron_expr,
+                direction=direction,
+                webhook_url=webhook_url,
+                slack_webhook_url=slack_webhook_url,
+                email_to=email_to,
+            )
+            sess.add(row)
+            return {
+                "schedule_id": sid,
+                "project_id": project_id,
+                "cron_expr": cron_expr,
+                "direction": direction,
+                "enabled": True,
+                "webhook_url": webhook_url,
+                "slack_webhook_url": slack_webhook_url,
+                "email_to": email_to,
+            }
+
+    def delete_drift_schedule(self, schedule_id: str, tenant_id: str = "default") -> None:
+        with self.store.session(tenant_id) as sess:
+            row = sess.scalar(
+                select(DriftScheduleRow).where(
+                    DriftScheduleRow.schedule_id == schedule_id,
+                    DriftScheduleRow.tenant_id == tenant_id,
+                )
+            )
+            if row:
+                sess.delete(row)
+
+    def list_drift_schedules(self, project_id: str = "", tenant_id: str = "default") -> List[Dict[str, Any]]:
+        with self.store.session(tenant_id) as sess:
+            stmt = select(DriftScheduleRow).where(DriftScheduleRow.tenant_id == tenant_id)
+            if project_id:
+                stmt = stmt.where(DriftScheduleRow.project_id == project_id)
+            rows = sess.scalars(stmt.order_by(DriftScheduleRow.created_at.desc())).all()
+            return [
+                {
+                    "schedule_id": r.schedule_id,
+                    "project_id": r.project_id,
+                    "cron_expr": r.cron_expr,
+                    "direction": r.direction,
+                    "enabled": r.enabled,
+                    "webhook_url": r.webhook_url,
+                    "slack_webhook_url": r.slack_webhook_url,
+                    "email_to": r.email_to,
+                }
+                for r in rows
+            ]
+
+    def list_drift_events(self, project_id: str = "", tenant_id: str = "default") -> List[Dict[str, Any]]:
+        with self.store.session(tenant_id) as sess:
+            stmt = select(DriftEventRow).where(DriftEventRow.tenant_id == tenant_id)
+            if project_id:
+                stmt = stmt.where(DriftEventRow.project_id == project_id)
+            rows = sess.scalars(stmt.order_by(DriftEventRow.created_at.desc()).limit(50)).all()
+            return [
+                {
+                    "event_id": r.event_id,
+                    "project_id": r.project_id,
+                    "direction": r.direction,
+                    "severity": r.severity,
+                    "summary": r.summary,
+                    "details": json.loads(r.details_json or "{}"),
+                    "resolved": r.resolved,
+                    "alert_sent": r.alert_sent,
+                    "created_at": r.created_at.isoformat(),
+                }
+                for r in rows
+            ]
+
+    def resolve_drift_event(self, event_id: str, tenant_id: str = "default") -> None:
+        with self.store.session(tenant_id) as sess:
+            row = sess.scalar(
+                select(DriftEventRow).where(
+                    DriftEventRow.event_id == event_id,
+                    DriftEventRow.tenant_id == tenant_id,
+                )
+            )
+            if row:
+                row.resolved = True
+
+    def save_verified_query(
+        self,
+        project_id: str,
+        question: str,
+        sql_text: str,
+        actor: str,
+        tenant_id: str = "default",
+    ) -> Dict[str, Any]:
+        qid = f"vq-{uuid.uuid4().hex[:8]}"
+        with self.store.session(tenant_id, actor) as sess:
+            sess.add(
+                VerifiedQueryRow(
+                    query_id=qid,
+                    tenant_id=tenant_id,
+                    project_id=project_id,
+                    question=question.strip(),
+                    sql_text=sql_text.strip(),
+                    verified_by=actor,
+                )
+            )
+        return {
+            "query_id": qid,
+            "project_id": project_id,
+            "question": question.strip(),
+            "sql_text": sql_text.strip(),
+            "verified_by": actor,
+        }
+
+    def list_verified_queries(self, project_id: str, tenant_id: str = "default") -> List[Dict[str, Any]]:
+        with self.store.session(tenant_id) as sess:
+            rows = sess.scalars(
+                select(VerifiedQueryRow)
+                .where(VerifiedQueryRow.project_id == project_id, VerifiedQueryRow.tenant_id == tenant_id)
+                .order_by(VerifiedQueryRow.created_at.desc())
+            ).all()
+            return [
+                {
+                    "query_id": r.query_id,
+                    "question": r.question,
+                    "sql_text": r.sql_text,
+                    "verified_by": r.verified_by,
+                    "created_at": r.created_at.isoformat(),
+                }
+                for r in rows
+            ]
+
+    def compare_snapshots(self, left_snapshot_id: str, right_snapshot_id: str, tenant_id: str = "default") -> Dict[str, Any]:
+        with self.store.session(tenant_id) as sess:
+            left = sess.scalar(
+                select(SirSnapshotRow).where(
+                    SirSnapshotRow.snapshot_id == left_snapshot_id,
+                    SirSnapshotRow.tenant_id == tenant_id,
+                )
+            )
+            right = sess.scalar(
+                select(SirSnapshotRow).where(
+                    SirSnapshotRow.snapshot_id == right_snapshot_id,
+                    SirSnapshotRow.tenant_id == tenant_id,
+                )
+            )
+            if not left or not right:
+                raise KeyError("Snapshot not found.")
+            m_left = SIRModel.model_validate_json(left.sir_json)
+            m_right = SIRModel.model_validate_json(right.sir_json)
+            diff = diff_sir_models(m_left, m_right)
+            return {
+                "left_version": left.version_tag,
+                "right_version": right.version_tag,
+                "is_clean": diff.is_clean,
+                "changed_tables": sorted(diff.changed_tables),
+                "removed_tables": sorted(diff.removed_tables),
+                "dirty_metrics": sorted(diff.dirty_metrics),
+                "removed_metrics": sorted(diff.removed_metrics),
+            }
+
+    def rollback_to_snapshot(
+        self,
+        project_id: str,
+        snapshot_id: str,
+        actor: str = "local_admin",
+        tenant_id: str = "default",
+    ) -> Dict[str, Any]:
+        with self.store.session(tenant_id, actor) as sess:
+            target = sess.scalar(
+                select(SirSnapshotRow).where(
+                    SirSnapshotRow.snapshot_id == snapshot_id,
+                    SirSnapshotRow.project_id == project_id,
+                )
+            )
+            if target is None:
+                raise KeyError(f"Snapshot '{snapshot_id}' not found.")
+            model = SIRModel.model_validate_json(target.sir_json)
+            drop_data = json.loads(target.drop_ledger_json or "{}")
+            arts_data = json.loads(target.artifacts_json or "{}")
+            model_hash = target.model_hash
+
+        restored = self.store.save_snapshot(
+            project_id=project_id,
+            model=model,
+            model_hash=model_hash,
+            drop_ledger=drop_data,
+            artifacts=arts_data,
+            actor=actor,
+            tenant_id=tenant_id,
+        )
+        with self.store.session(tenant_id, actor) as sess:
+            prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id))
+            if prow:
+                prow.readiness_status = "rolled_back"
+        return {"restored_from": snapshot_id, **restored}
+
+    def delete_project(self, project_id: str, actor: str = "local_admin", tenant_id: str = "default") -> None:
+        with self.store.session(tenant_id, actor) as sess:
+            prow = sess.scalar(
+                select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id)
+            )
+            if prow:
+                sess.delete(prow)
+                self.store.record_audit(
+                    sess,
+                    tenant_id=tenant_id,
+                    project_id=project_id,
+                    actor=actor,
+                    action="project.deleted",
+                    object_type="project",
+                    object_id=project_id,
+                )
+
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        name: str,
+        description: str,
+        source_plugin: str,
+        target_plugin: str,
+        source_account_id: str,
+        target_account_id: str,
+        source_model_key: str,
+        source_config: Dict[str, Any],
+        target_config: Dict[str, Any],
+        actor: str = "local_admin",
+        tenant_id: str = "default",
+    ) -> Dict[str, Any]:
+        with self.store.session(tenant_id, actor) as sess:
+            prow = sess.scalar(
+                select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id)
+            )
+            if prow is None:
+                raise KeyError(f"Project '{project_id}' not found.")
+            existing_tcfg = json.loads(prow.target_config_json or "{}")
+            merged_tcfg = {
+                **{k: v for k, v in existing_tcfg.items() if k in {"ontology_overrides", "field_overrides"}},
+                **target_config,
+            }
+            prow.name = name.strip()
+            prow.description = description.strip()
+            prow.source_plugin = source_plugin.lower()
+            prow.target_plugin = target_plugin.lower()
+            prow.source_account_id = source_account_id
+            prow.target_account_id = target_account_id
+            prow.source_model_key = source_model_key.strip().lower()
+            prow.source_config_json = json.dumps(source_config)
+            prow.target_config_json = json.dumps(merged_tcfg)
+            return self.store._project_dict(prow)

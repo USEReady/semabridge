@@ -1,0 +1,40 @@
+# Databricks Asset Bundle (databricks bundle deploy -t prod)
+# Builds the self-contained <10 MB wheel (with bundled React SPA) and binds
+# Lakebase PostgreSQL, SQL Warehouse, and Mosaic AI Model Serving natively!
+bundle:
+  name: semabridge
+
+artifacts:
+  semabridge_wheel:
+    type: whl
+    build: make wheel
+    path: .
+
+resources:
+  apps:
+    semabridge:
+      name: semabridge
+      description: "Universal Bidirectional BI <-> Unity Catalog Metric View Compiler & Verifier"
+      source_code_path: deploy/databricks-app
+      resources:
+        - name: sql-warehouse
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+        - name: mosaic-llm
+          serving_endpoint:
+            name: ${var.llm_endpoint}
+            permission: CAN_QUERY
+
+variables:
+  warehouse_id:
+    description: "SQL Warehouse ID for Metric View deployment and parity verification."
+    default: ""
+  llm_endpoint:
+    description: "Mosaic AI Serving Endpoint for Neuro-Symbolic SIR lifting."
+    default: "databricks-meta-llama-3-3-70b-instruct"
+
+targets:
+  prod:
+    mode: production
+

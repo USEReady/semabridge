@@ -1,0 +1,18 @@
+# Snowflake CLI v3 Project Definition (snow app run -c prod)
+definition_version: 2
+entities:
+  semabridge_pkg:
+    type: application package
+    manifest: deploy/snowflake-native/manifest.yml
+    artifacts:
+      - src: deploy/snowflake-native/setup_script.sql
+        dest: setup_script.sql
+      - src: deploy/snowflake-native/service.yaml
+        dest: service.yaml
+      - src: README.md
+        dest: README.md
+  semabridge_app:
+    type: application
+    from:
+      target: semabridge_pkg
+

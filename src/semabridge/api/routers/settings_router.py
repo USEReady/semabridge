@@ -1,0 +1,261 @@
+"""Settings Router: Saved Accounts (Connections), Local Folders, AI Providers, Preferences & Storage."""
+
+from __future__ import annotations
+
+import pathlib
+from typing import Any, Dict, List
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from semabridge.api.deps import AppContainer, RequestActor, get_actor
+from semabridge.store import import_accounts_from_dotenv
+
+router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+
+class SaveAccountPayload(BaseModel):
+    account_id: str = ""
+    name: str = Field(..., min_length=1)
+    plugin_id: str
+    auth_mode: str = "pat"
+    config: Dict[str, Any] = Field(default_factory=dict)
+    secrets: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AddFolderPayload(BaseModel):
+    label: str = ""
+    folder_path: str
+
+
+class SaveAiProviderPayload(BaseModel):
+    provider_kind: str
+    display_name: str
+    model_name: str
+    endpoint_url: str = ""
+    api_key: str = ""
+    is_default: bool = True
+
+
+def _container(request: Request) -> AppContainer:
+    return request.app.state.container
+
+
+@router.get("/accounts")
+def list_accounts(request: Request, actor: RequestActor = Depends(get_actor)) -> List[Dict[str, Any]]:
+    return _container(request).settings.list_accounts(tenant_id=actor.tenant_id)
+
+
+@router.post("/accounts/import-env")
+def import_env_accounts(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
+    imported = import_accounts_from_dotenv(
+        _container(request).settings,
+        actor=actor.user_id,
+        tenant_id=actor.tenant_id,
+    )
+    return {"imported_count": len(imported), "accounts": imported}
+
+
+@router.post("/oauth/{plugin_id}/device-start")
+def start_plugin_device_oauth(
+    plugin_id: str,
+    payload: Dict[str, Any],
+    request: Request,
+) -> Dict[str, Any]:
+    plugin = _container(request).registry.get(plugin_id)
+    if not hasattr(plugin, "start_interactive_auth"):
+        raise HTTPException(status_code=400, detail=f"Plugin '{plugin_id}' does not support device OAuth.")
+    try:
+        return plugin.start_interactive_auth(payload or {})
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/oauth/{plugin_id}/device-poll/{flow_id}")
+def poll_plugin_device_oauth(
+    plugin_id: str,
+    flow_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    plugin = c.registry.get(plugin_id)
+    if not hasattr(plugin, "poll_interactive_auth"):
+        raise HTTPException(status_code=400, detail=f"Plugin '{plugin_id}' does not support device OAuth.")
+    try:
+        state = plugin.poll_interactive_auth(flow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if state.get("status") == "succeeded" and "saved_account" not in state:
+        username = str(state.get("username") or "fabric_user")
+        saved = c.settings.save_account(
+            account_id=f"acc-msal-{username.split('@')[0].lower()[:16]}",
+            name=f"Microsoft Fabric ({username})",
+            plugin_id=plugin_id,
+            auth_mode="oauth",
+            config={"user": username, "tenant_id": state.get("tenant_id", "organizations")},
+            secrets={
+                "access_token": state.get("access_token", ""),
+                "refresh_token": state.get("refresh_token", ""),
+            },
+            actor=actor.user_id,
+            tenant_id=actor.tenant_id,
+        )
+        return {"status": "succeeded", "username": username, "account": saved}
+
+    return {
+        "status": state.get("status", "pending"),
+        "error": state.get("error", ""),
+    }
+
+
+@router.post("/accounts")
+def save_account(
+    payload: SaveAccountPayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    return _container(request).settings.save_account(
+        account_id=payload.account_id,
+        name=payload.name,
+        plugin_id=payload.plugin_id,
+        auth_mode=payload.auth_mode,
+        config=payload.config,
+        secrets=payload.secrets,
+        actor=actor.user_id,
+        tenant_id=actor.tenant_id,
+    )
+
+
+@router.post("/accounts/{account_id}/test")
+def test_account(
+    account_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    try:
+        return _container(request).settings.test_account_connection(account_id, tenant_id=actor.tenant_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/accounts/{account_id}")
+def delete_account(
+    account_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, str]:
+    _container(request).settings.delete_account(account_id, actor=actor.user_id, tenant_id=actor.tenant_id)
+    return {"status": "deleted"}
+
+
+@router.get("/folders")
+def list_folders(request: Request, actor: RequestActor = Depends(get_actor)) -> List[Dict[str, Any]]:
+    return _container(request).settings.list_local_folders(tenant_id=actor.tenant_id)
+
+
+@router.post("/folders")
+def add_folder(
+    payload: AddFolderPayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    try:
+        return _container(request).settings.add_local_folder(
+            payload.label, payload.folder_path, tenant_id=actor.tenant_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/folders/{folder_id}")
+def remove_folder(
+    folder_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, str]:
+    _container(request).settings.delete_local_folder(folder_id, tenant_id=actor.tenant_id)
+    return {"status": "deleted"}
+
+
+@router.get("/ai-providers")
+def list_ai_providers(request: Request, actor: RequestActor = Depends(get_actor)) -> List[Dict[str, Any]]:
+    return _container(request).settings.list_ai_providers(tenant_id=actor.tenant_id)
+
+
+@router.post("/ai-providers")
+def save_ai_provider(
+    payload: SaveAiProviderPayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    return _container(request).settings.save_ai_provider(
+        provider_kind=payload.provider_kind,
+        display_name=payload.display_name,
+        model_name=payload.model_name,
+        endpoint_url=payload.endpoint_url,
+        api_key=payload.api_key,
+        is_default=payload.is_default,
+        tenant_id=actor.tenant_id,
+    )
+
+
+@router.delete("/ai-providers/{provider_id}")
+def delete_ai_provider(
+    provider_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, str]:
+    _container(request).settings.delete_ai_provider(provider_id, tenant_id=actor.tenant_id)
+    return {"status": "deleted"}
+
+
+@router.get("/preferences")
+def get_preferences(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
+    return _container(request).settings.get_preferences(tenant_id=actor.tenant_id)
+
+
+@router.put("/preferences")
+def update_preferences(
+    payload: Dict[str, Any],
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    updates = payload["preferences"] if isinstance(payload.get("preferences"), dict) else payload
+    return _container(request).settings.update_preferences(updates, tenant_id=actor.tenant_id)
+
+
+@router.get("/storage")
+def get_storage_stats(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
+    c = _container(request)
+    projects = c.store.list_projects(user_id=actor.user_id, tenant_id=actor.tenant_id)
+    total_snaps = sum(len(c.store.list_snapshots(p["project_id"], actor.tenant_id)) for p in projects)
+    accounts = c.settings.list_accounts(tenant_id=actor.tenant_id)
+    ai_provs = c.settings.list_ai_providers(tenant_id=actor.tenant_id)
+    runs = c.engine.list_runs(tenant_id=actor.tenant_id)
+    drifts = c.lifecycle.list_drift_events(tenant_id=actor.tenant_id)
+    audits = c.store.list_audit_events(tenant_id=actor.tenant_id)
+    uploads_dir = pathlib.Path(".semabridge_runtime") / "uploads"
+    upload_bytes = (
+        sum(f.stat().st_size for f in uploads_dir.rglob("*") if f.is_file())
+        if uploads_dir.exists()
+        else 0
+    )
+    engine_label = "PostgreSQL" if c.store._is_postgres else "SQLite"
+    return {
+        "database_backend": engine_label.lower(),
+        "database_engine": engine_label,
+        "encryption": "Fernet-AES128-HMAC",
+        "deployment_profile": c.runtime.profile.value,
+        "upload_cache_bytes": upload_bytes,
+        "counts": {
+            "projects": len(projects),
+            "saved_accounts": len(accounts),
+            "sir_snapshots": total_snaps,
+            "runs": len(runs),
+            "drift_events": len(drifts),
+            "ai_providers": len(ai_provs),
+            "audit_events": len(audits),
+        },
+    }

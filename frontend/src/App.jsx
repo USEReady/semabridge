@@ -1,159 +1,194 @@
-import { useEffect, lazy, Suspense } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { LogsProvider } from './context/LogsContext';
-import { WorkspaceProvider } from './context/WorkspaceContext';
-import { SyncStatusProvider } from './context/SyncStatusContext';
-import { useUIStore } from './store/uiStore';
-import MobileGate from './components/MobileGate';
-import { useState } from 'react';
-import ProtectedRoute from './components/common/ProtectedRoute';
-import { ConfigurationProvider } from './context/ConfigurationContext';
-import ErrorBoundary from './components/ErrorBoundary';
-import { api } from './utils/api';
-import { setDatabricksPlannerOn } from './utils/targetNaming';
-
-// Layouts
-import DashboardLayout from './layouts/DashboardLayout';
-
-// Pages — eagerly load the two most-visited routes; lazy-load the rest
-import ProjectsPage     from './pages/ProjectsPage';
-import LoginPage        from './pages/LoginPage';
-
-const ExplorePage        = lazy(() => import('./pages/ExplorePage'));
-const OntologyPage       = lazy(() => import('./pages/OntologyPage'));
-const CreateProjectPage  = lazy(() => import('./pages/CreateProjectPage'));
-const EditProjectPage    = lazy(() => import('./pages/EditProjectPage'));
-const ProjectConfigPage  = lazy(() => import('./pages/ProjectConfigPage'));
-const ProjectJobsPage    = lazy(() => import('./pages/ProjectJobsPage'));
-const SettingsPage       = lazy(() => import('./pages/SettingsPage'));
-const GlobalConfigPage   = lazy(() => import('./pages/GlobalConfigPage'));
-const ProjectDetailPage  = lazy(() => import('./pages/ProjectDetailPage'));
-const ComparatorPage     = lazy(() => import('./pages/ComparatorPage'));
-const VersionControlPage = lazy(() => import('./pages/VersionControlPage'));
-const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
-const ResetPasswordPage  = lazy(() => import('./pages/ResetPasswordPage'));
-const UnauthorizedPage   = lazy(() => import('./pages/UnauthorizedPage'));
-const AskAiPage          = lazy(() => import('./pages/AskAiPage'));
-const GovernanceSuitePage = lazy(() => import('./pages/GovernanceSuitePage'));
-const DriftMonitoringPage = lazy(() => import('./pages/DriftMonitoringPage'));
-
-// Old route names redirect to the new ones, keeping any ?query (bookmarks, links in run reports).
-function RedirectKeepQuery({ to }) {
-  const { search } = useLocation();
-  return <Navigate to={`${to}${search}`} replace />;
-}
-
-function PageFallback() {
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-tertiary)', fontSize: 13 }}>
-      Loading…
-    </div>
-  );
-}
+import React, { useCallback, useEffect, useState } from "react";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { api } from "./lib/api";
+import { AppShell } from "./components/AppShell";
+import { ProjectsOverviewPage } from "./pages/ProjectsOverviewPage";
+import { CreateProjectWizardPage } from "./pages/CreateProjectWizardPage";
+import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import { RunsPage } from "./pages/RunsPage";
+import { DriftMonitoringPage } from "./pages/DriftMonitoringPage";
+import { OntologyExplorerPage } from "./pages/OntologyExplorerPage";
+import { SemanticMapPage } from "./pages/SemanticMapPage";
+import { GovernancePage } from "./pages/GovernancePage";
+import { HistoryAndComparePage } from "./pages/HistoryAndComparePage";
+import { AiAndAuditPage } from "./pages/AiAndAuditPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
 export default function App() {
-  const [isMobile, setIsMobile] = useState(false);
-  const location = useLocation();
-  const hasHydrated = useUIStore(state => state.hasHydrated);
-  const lastNavigatedPath = useUIStore(state => state.lastNavigatedPath);
-  const setLastNavigatedPath = useUIStore(state => state.setLastNavigatedPath);
+  const [runtime, setRuntime] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [activeProjectId, setActiveProjectId] = useState("");
 
-  // Databricks names on screen follow the rule that will deploy (planner path
-  // or the existing publisher): ask the server once.
-  useEffect(() => {
-    api.getDatabricksPlannerStatus()
-      .then((s) => setDatabricksPlannerOn(Boolean(s?.use_planner_path)))
-      .catch(() => {});
+  const refreshProjects = useCallback(async (preferredId = "") => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      if (preferredId) {
+        setActiveProjectId(preferredId);
+      } else if (list.length > 0) {
+        setActiveProjectId((prev) =>
+          prev && list.some((p) => p.project_id === prev) ? prev : list[0].project_id
+        );
+      } else {
+        setActiveProjectId("");
+      }
+    } catch {
+      // API offline during static preview
+    }
   }, []);
 
   useEffect(() => {
-    const checkMobile = () => {
-      // Basic mobile detection: checking width and user agent
-      const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-      setIsMobile(isMobileDevice);
-    };
-
-    checkMobile();
-    window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
-  }, []);
-
-  useEffect(() => {
-    if (!hasHydrated) return;
-    const nextPath = `${location.pathname}${location.search}${location.hash}`;
-    if (nextPath === lastNavigatedPath) return;
-    setLastNavigatedPath(nextPath || '/projects');
-  }, [
-    hasHydrated,
-    location.pathname,
-    location.search,
-    location.hash,
-    lastNavigatedPath,
-    setLastNavigatedPath,
-  ]);
-
-  if (isMobile) {
-    return <MobileGate />;
-  }
+    api.getRuntime().then(setRuntime).catch(() => {});
+    refreshProjects();
+  }, [refreshProjects]);
 
   return (
-    <div style={{ minHeight: '100vh' }}>
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
+    <BrowserRouter>
+      <AppShell
+        runtime={runtime}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onSelectProject={setActiveProjectId}
+      >
+        <Routes>
+          <Route path="/" element={<Navigate to="/projects" replace />} />
+          <Route
+            path="/projects"
+            element={
+              <ProjectsOverviewPage
+                projects={projects}
+                onRefresh={refreshProjects}
+                onSelectProject={setActiveProjectId}
+              />
+            }
+          />
+          <Route
+            path="/projects/new"
+            element={
+              <CreateProjectWizardPage runtime={runtime} onCreated={refreshProjects} />
+            }
+          />
+          <Route
+            path="/projects/:projectId/wizard"
+            element={
+              <CreateProjectWizardPage runtime={runtime} onCreated={refreshProjects} />
+            }
+          />
+          <Route path="/new" element={<Navigate to="/projects/new" replace />} />
+          <Route
+            path="/projects/:projectId"
+            element={
+              <ProjectDetailPage
+                onRefresh={refreshProjects}
+                onSelectProject={setActiveProjectId}
+              />
+            }
+          />
 
-        {/* Public: Password reset flow */}
-        <Route path="/auth/forgot-password" element={<Suspense fallback={<PageFallback />}><ForgotPasswordPage /></Suspense>} />
-        <Route path="/auth/reset-password/:token" element={<Suspense fallback={<PageFallback />}><ResetPasswordPage /></Suspense>} />
-        <Route path="/unauthorized" element={<Suspense fallback={<PageFallback />}><UnauthorizedPage /></Suspense>} />
+          <Route
+            path="/runs"
+            element={<RunsPage activeProjectId={activeProjectId} projects={projects} />}
+          />
+          <Route
+            path="/drift"
+            element={
+              <DriftMonitoringPage
+                activeProjectId={activeProjectId}
+                projects={projects}
+              />
+            }
+          />
+          <Route path="/drift-monitoring" element={<Navigate to="/drift" replace />} />
 
-        {/* Protected: All app routes — auto-login handles auth transparently */}
-        <Route element={<ProtectedRoute />}>
-          <Route element={
-            <ConfigurationProvider>
-              <WorkspaceProvider>
-                <LogsProvider>
-                  <SyncStatusProvider>
-                    <DashboardLayout />
-                  </SyncStatusProvider>
-                </LogsProvider>
-              </WorkspaceProvider>
-            </ConfigurationProvider>
-          }>
-            <Route index element={<Navigate to="/projects" replace />} />
-            <Route path="/map"           element={<ErrorBoundary><Suspense fallback={<PageFallback />}><ExplorePage /></Suspense></ErrorBoundary>} />
-            <Route path="/explore"       element={<RedirectKeepQuery to="/map" />} />
-            <Route path="/ask"           element={<ErrorBoundary><Suspense fallback={<PageFallback />}><AskAiPage /></Suspense></ErrorBoundary>} />
-            <Route path="/ontology"          element={<ErrorBoundary><Suspense fallback={<PageFallback />}><OntologyPage mode="explorer" /></Suspense></ErrorBoundary>} />
-            <Route path="/metric-comparator" element={<ErrorBoundary><Suspense fallback={<PageFallback />}><OntologyPage mode="comparator" /></Suspense></ErrorBoundary>} />
-            <Route path="/blast-radius"      element={<ErrorBoundary><Suspense fallback={<PageFallback />}><OntologyPage mode="blast-radius" /></Suspense></ErrorBoundary>} />
-            <Route path="/drift"             element={<ErrorBoundary><Suspense fallback={<PageFallback />}><DriftMonitoringPage /></Suspense></ErrorBoundary>} />
-            <Route path="/drift-monitoring"  element={<RedirectKeepQuery to="/drift" />} />
-            <Route path="/data-monitoring"   element={<RedirectKeepQuery to="/drift" />} />
-            <Route path="/reverse-sync"      element={<ErrorBoundary><Suspense fallback={<PageFallback />}><GovernanceSuitePage mode="reverse-sync" /></Suspense></ErrorBoundary>} />
-            <Route path="/bi-truth"          element={<ErrorBoundary><Suspense fallback={<PageFallback />}><GovernanceSuitePage mode="bi-truth" /></Suspense></ErrorBoundary>} />
-            <Route path="/cross-platform"    element={<ErrorBoundary><Suspense fallback={<PageFallback />}><GovernanceSuitePage mode="cross-platform" /></Suspense></ErrorBoundary>} />
-            <Route path="/projects"      element={<ProjectsPage />} />
-            <Route path="/projects/new"  element={<ErrorBoundary><Suspense fallback={<PageFallback />}><CreateProjectPage /></Suspense></ErrorBoundary>} />
-            <Route path="/projects/:id" element={<ErrorBoundary><Suspense fallback={<PageFallback />}><ProjectDetailPage /></Suspense></ErrorBoundary>} />
-            <Route path="/projects/:id/edit" element={<ErrorBoundary><Suspense fallback={<PageFallback />}><EditProjectPage /></Suspense></ErrorBoundary>} />
-            <Route path="/projects/:id/config" element={<ErrorBoundary><Suspense fallback={<PageFallback />}><ProjectConfigPage /></Suspense></ErrorBoundary>} />
-            <Route path="/runs"          element={<ErrorBoundary><Suspense fallback={<PageFallback />}><ProjectJobsPage /></Suspense></ErrorBoundary>} />
-            <Route path="/jobs"          element={<RedirectKeepQuery to="/runs" />} />
-            <Route path="/model-mapping" element={<Navigate to="/projects/new" replace />} />
-            <Route path="/compare"       element={<ErrorBoundary><Suspense fallback={<PageFallback />}><ComparatorPage /></Suspense></ErrorBoundary>} />
-            <Route path="/comparator"    element={<RedirectKeepQuery to="/compare" />} />
-            <Route element={<ProtectedRoute requiredRole="admin" />}>
-              <Route path="/settings"      element={<ErrorBoundary><Suspense fallback={<PageFallback />}><SettingsPage /></Suspense></ErrorBoundary>} />
-              <Route path="/global-config" element={<ErrorBoundary><Suspense fallback={<PageFallback />}><GlobalConfigPage /></Suspense></ErrorBoundary>} />
-            </Route>
-            <Route path="/history"       element={<ErrorBoundary><Suspense fallback={<PageFallback />}><VersionControlPage /></Suspense></ErrorBoundary>} />
-            <Route path="/version-control" element={<RedirectKeepQuery to="/history" />} />
-          </Route>
-        </Route>
+          <Route
+            path="/ask"
+            element={<AiAndAuditPage activeProjectId={activeProjectId} />}
+          />
+          <Route path="/ai-audit" element={<Navigate to="/ask" replace />} />
 
-        {/* Fallback */}
-        <Route path="*" element={<Navigate to="/projects" replace />} />
-      </Routes>
-    </div>
+          <Route
+            path="/ontology"
+            element={<OntologyExplorerPage activeProjectId={activeProjectId} />}
+          />
+          <Route
+            path="/metric-comparator"
+            element={
+              <GovernancePage
+                activeProjectId={activeProjectId}
+                projects={projects}
+                initialTab="parity"
+              />
+            }
+          />
+          <Route
+            path="/bi-truth"
+            element={
+              <GovernancePage
+                activeProjectId={activeProjectId}
+                projects={projects}
+                initialTab="truth"
+              />
+            }
+          />
+          <Route
+            path="/blast-radius"
+            element={
+              <GovernancePage
+                activeProjectId={activeProjectId}
+                projects={projects}
+                initialTab="blast"
+              />
+            }
+          />
+          <Route
+            path="/cross-platform"
+            element={
+              <GovernancePage
+                activeProjectId={activeProjectId}
+                projects={projects}
+                initialTab="enterprise"
+              />
+            }
+          />
+          <Route
+            path="/governance"
+            element={
+              <GovernancePage
+                activeProjectId={activeProjectId}
+                projects={projects}
+                initialTab="parity"
+              />
+            }
+          />
+
+          <Route
+            path="/map"
+            element={<SemanticMapPage activeProjectId={activeProjectId} />}
+          />
+          <Route path="/explore" element={<Navigate to="/map" replace />} />
+
+          <Route
+            path="/history"
+            element={
+              <HistoryAndComparePage
+                activeProjectId={activeProjectId}
+                onRefresh={refreshProjects}
+              />
+            }
+          />
+          <Route
+            path="/compare"
+            element={
+              <HistoryAndComparePage
+                activeProjectId={activeProjectId}
+                onRefresh={refreshProjects}
+              />
+            }
+          />
+
+          <Route path="/settings" element={<SettingsPage runtime={runtime} />} />
+        </Routes>
+      </AppShell>
+    </BrowserRouter>
   );
 }

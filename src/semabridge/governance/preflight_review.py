@@ -1,0 +1,227 @@
+"""Pre-Dry-Run Ontology Review, Formula Conflict Detector & Target Object Pre-Check."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Mapping, Optional
+
+from sqlalchemy import select
+
+from semabridge.sir import SIRMetric, SIRModel, SIRPresentation, TableKind
+from semabridge.spi import EndpointRegistry, RunCredentials
+from semabridge.sql_ast import SqlAstRenderer, SqlDialect
+from semabridge.store import CanonicalMetricRow, ControlPlaneStore, SettingsService
+
+
+def apply_ontology_overrides(model: SIRModel, overrides: Optional[Mapping[str, Any]]) -> SIRModel:
+    """Apply user Ontology Review decisions (merged duplicate synonyms & custom descriptions)."""
+    if not overrides:
+        return model
+    merged_into: Mapping[str, str] = overrides.get("merge_into") or {}  # dup_metric_id -> primary_metric_id
+    descriptions: Mapping[str, str] = overrides.get("descriptions") or {}
+
+    if not merged_into and not descriptions:
+        return model
+
+    extra_syns: Dict[str, List[str]] = {}
+    by_id = model.metric_map()
+    for dup_id, primary_id in merged_into.items():
+        dup_m = by_id.get(dup_id)
+        if dup_m and primary_id in by_id and dup_id != primary_id:
+            extra_syns.setdefault(primary_id, []).extend([dup_m.source_name, *dup_m.presentation.synonyms])
+
+    updated_metrics: List[SIRMetric] = []
+    for m in model.metrics:
+        if m.metric_id in merged_into and merged_into[m.metric_id] != m.metric_id:
+            continue  # Folded into primary metric as synonym
+        new_desc = descriptions.get(m.metric_id, m.presentation.description)
+        added_syns = tuple(extra_syns.get(m.metric_id, ()))
+        if added_syns or new_desc != m.presentation.description:
+            pres = SIRPresentation(
+                label=m.presentation.label,
+                description=new_desc,
+                display_folder=m.presentation.display_folder,
+                format_string=m.presentation.format_string,
+                is_hidden=m.presentation.is_hidden,
+                synonyms=m.presentation.merged_synonyms(added_syns),
+                synonym_origins=dict(m.presentation.synonym_origins),
+            )
+            updated_metrics.append(m.model_copy(update={"presentation": pres}))
+        else:
+            updated_metrics.append(m)
+
+    return model.model_copy(update={"metrics": tuple(updated_metrics)}).with_propagated_deployability()
+
+
+def build_preflight_review(
+    store: ControlPlaneStore,
+    settings: SettingsService,
+    registry: EndpointRegistry,
+    *,
+    project_id: str,
+    actor: str = "local_admin",
+    tenant_id: str = "default",
+    fallback_creds: Optional[RunCredentials] = None,
+) -> Dict[str, Any]:
+    """Inspect source SIR ontology, duplicates, conflicts & target warehouse table/view existence."""
+    row = store.require_role(project_id, actor, tenant_id=tenant_id)
+    proj = store._project_dict(row)
+    src_plugin, tgt_plugin = registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
+
+    src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
+    tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
+    src_cfg = {**src_acc_cfg, **proj["source_config"]}
+    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"], "project_id": project_id}
+    src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
+    tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
+
+    sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
+    renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=sir_model)
+
+    # 1. Canonical SQL signature per deployable metric -> detect Duplicate Formulas
+    sig_groups: Dict[str, List[SIRMetric]] = {}
+    deployable_metrics = [m for m in sir_model.metrics if m.is_deployable]
+    excluded_metrics = [m for m in sir_model.metrics if not m.is_deployable]
+
+    for m in deployable_metrics:
+        try:
+            sig = renderer.render_metric(m.expr)
+        except Exception:
+            sig = m.source_formula.strip().lower()
+        sig_groups.setdefault(sig, []).append(m)
+
+    duplicate_groups: List[Dict[str, Any]] = []
+    for sig, members in sig_groups.items():
+        if len(members) > 1:
+            primary = members[0]
+            duplicate_groups.append(
+                {
+                    "signature": sig,
+                    "primary_metric_id": primary.metric_id,
+                    "primary_name": primary.source_name,
+                    "formula": primary.source_formula,
+                    "members": [
+                        {"metric_id": x.metric_id, "name": x.source_name, "formula": x.source_formula}
+                        for x in members
+                    ],
+                }
+            )
+
+    # 2. Check Formula Conflicts & Governed Matches against Canonical KPIs & Peer Projects
+    governed_catalog: Dict[str, Dict[str, str]] = {}
+    with store.session(tenant_id) as sess:
+        for cm in sess.scalars(select(CanonicalMetricRow).where(CanonicalMetricRow.tenant_id == tenant_id)).all():
+            governed_catalog[cm.metric_key] = {
+                "name": cm.display_name,
+                "expr_json": cm.sir_expr_json,
+                "origin": f"Canonical KPI ({cm.owner_project_id})",
+            }
+
+    for peer in store.list_projects(user_id=actor, tenant_id=tenant_id):
+        if peer["project_id"] == project_id:
+            continue
+        psnap = store.get_latest_snapshot(peer["project_id"], tenant_id)
+        if psnap:
+            pmodel = SIRModel.model_validate_json(psnap.sir_json)
+            for pm in pmodel.metrics:
+                if pm.is_deployable and pm.metric_id not in governed_catalog:
+                    governed_catalog[pm.metric_id] = {
+                        "name": pm.source_name,
+                        "expr_json": json.dumps(pm.expr.model_dump(mode="json"), sort_keys=True),
+                        "formula": pm.source_formula,
+                        "origin": f"Project '{peer['name']}'",
+                    }
+
+    conflicts: List[Dict[str, Any]] = []
+    governed_matches: List[Dict[str, str]] = []
+    for m in deployable_metrics:
+        if m.metric_id in governed_catalog:
+            existing = governed_catalog[m.metric_id]
+            incoming_json = json.dumps(m.expr.model_dump(mode="json"), sort_keys=True)
+            if incoming_json == existing["expr_json"]:
+                governed_matches.append({"metric_id": m.metric_id, "name": m.source_name, "origin": existing["origin"]})
+            else:
+                conflicts.append(
+                    {
+                        "metric_id": m.metric_id,
+                        "name": m.source_name,
+                        "incoming_formula": m.source_formula,
+                        "governed_formula": existing.get("formula") or existing["expr_json"],
+                        "origin": existing["origin"],
+                    }
+                )
+
+    # 3. Target Warehouse Object Existence Pre-Check (Physical Tables + Semantic/Metric View)
+    compiled = tgt_plugin.compile_artifacts(sir_model, tgt_cfg, prior_names=proj["active_names"])
+    planned_view_name = getattr(compiled, "primary_view_name", "") or str(tgt_cfg.get("view_name") or f"{sir_model.name}_view")
+    target_ns = getattr(compiled, "target_namespace", "") or proj["target_plugin"].upper()
+
+    live_objects: Optional[set[str]] = None
+    if hasattr(tgt_plugin, "list_target_objects"):
+        try:
+            live_objects = tgt_plugin.list_target_objects(tgt_cfg, tgt_creds)
+        except Exception:
+            live_objects = None
+
+    # Also check workspace ControlPlaneStore for views already deployed by SemaBridge
+    sb_deployed_views = {
+        p["deployed_view_fqn"].split(".")[-1].strip('"`').upper()
+        for p in store.list_projects(user_id=actor, tenant_id=tenant_id)
+        if p["target_plugin"] == proj["target_plugin"] and p.get("deployed_view_fqn")
+    }
+
+    view_exists = (
+        (live_objects is not None and planned_view_name.upper() in live_objects)
+        or (planned_view_name.upper() in sb_deployed_views)
+    )
+
+    physical_tables = [t for t in sir_model.tables if t.kind != TableKind.FIELD_PARAMETER]
+    table_checks: List[Dict[str, Any]] = []
+    for tbl in physical_tables:
+        raw_tname = (tbl.physical_table or tbl.source_name).upper()
+        norm_tname = tbl.table_id.upper()
+        if live_objects is None:
+            t_status = "unchecked_offline"
+        elif raw_tname in live_objects or norm_tname in live_objects:
+            t_status = "exists_in_target"
+        else:
+            t_status = "missing_in_target"
+        table_checks.append(
+            {
+                "table_id": tbl.table_id,
+                "source_name": tbl.source_name,
+                "expected_target_table": f"{target_ns}.{raw_tname}".strip("."),
+                "column_count": len(tbl.columns),
+                "has_calculated_columns": len(tbl.calculated_columns) > 0,
+                "status": t_status,
+            }
+        )
+
+    described_count = sum(1 for m in deployable_metrics if m.presentation.description or m.presentation.synonyms)
+    glossary_pct = round((described_count / len(deployable_metrics)) * 100, 1) if deployable_metrics else 100.0
+
+    return {
+        "project_id": project_id,
+        "model_name": sir_model.name,
+        "summary": {
+            "total_measures": len(sir_model.metrics),
+            "business_metrics": len(deployable_metrics),
+            "ui_helpers_excluded": len(excluded_metrics),
+            "duplicate_groups": len(duplicate_groups),
+            "conflicts": len(conflicts),
+            "governed_matches": len(governed_matches),
+            "glossary_or_synonym_pct": glossary_pct,
+        },
+        "target_check": {
+            "target_namespace": target_ns,
+            "planned_view_name": planned_view_name,
+            "view_already_exists": view_exists,
+            "live_warehouse_inspected": live_objects is not None,
+            "tables": table_checks,
+        },
+        "duplicate_groups": duplicate_groups,
+        "conflicts": conflicts,
+        "governed_matches": governed_matches,
+        "saved_overrides": tgt_cfg.get("ontology_overrides") or {},
+    }
+
