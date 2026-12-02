@@ -7,7 +7,12 @@ from typing import Any, Dict, Optional, Tuple
 from semabridge.ai.executors.base import get_executor
 from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
 from semabridge.ai.metric_execution.sql_builders.snowflake import SnowflakeMetricSQLBuilder
-from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter, classify_executed_value
+from semabridge.sync.parity_engines.base import (
+    EngineResult,
+    ParityEngineAdapter,
+    _resolve_warehouse_executor_config,
+    classify_executed_value,
+)
 from semabridge.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -38,7 +43,11 @@ class SnowflakeParityEngine(ParityEngineAdapter):
         config: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         if config:
-            return True, ""
+            if not isinstance(config, dict) or any(k in config for k in ("account", "user")):
+                return True, ""
+            resolved = _resolve_warehouse_executor_config(project_id, "SNOWFLAKE", owner_id=owner_id, config=config)
+            if resolved is not None:
+                return True, ""
         if not project_id:
             return False, "No project_id provided"
         try:
@@ -113,7 +122,8 @@ class SnowflakeParityEngine(ParityEngineAdapter):
         query = (custom_query or "").strip() or self.compile(clean_view, metric, filters)
 
         try:
-            executor = get_executor(project_id, owner_id=owner_id, platform="SNOWFLAKE", config=config)
+            exec_cfg = _resolve_warehouse_executor_config(project_id, "SNOWFLAKE", owner_id=owner_id, config=config)
+            executor = get_executor(project_id, owner_id=owner_id, platform="SNOWFLAKE", config=exec_cfg)
             if not executor:
                 return EngineResult(
                     platform=self.platform,

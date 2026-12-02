@@ -57,6 +57,35 @@ class ParityResult:
         }
 
 
+def _resolve_warehouse_executor_config(
+    project_id: Optional[str],
+    connector: str,
+    owner_id: Optional[str] = None,
+    config: Any = None,
+) -> Any:
+    """Convert an optional dict config (e.g. {'account_id': ...}) into a typed warehouse config or None."""
+    if config is None:
+        return None
+    if not isinstance(config, dict):
+        return config
+    acc_id = str(config.get("account_id") or "").strip()
+    if acc_id:
+        try:
+            from semabridge.ai.project_connection import _build_from_account, _project_meta
+            from semabridge.core.settings import reload_settings
+
+            cfg = reload_settings()
+            conn = connector.upper()
+            base = cfg.snowflake if conn == "SNOWFLAKE" else cfg.databricks
+            meta = _project_meta(project_id) if project_id else {}
+            built = _build_from_account(acc_id, conn, base, meta)
+            if built is not None:
+                return built
+        except Exception:
+            pass
+    return None
+
+
 def classify_executed_value(
     platform: str,
     query_text: str,
