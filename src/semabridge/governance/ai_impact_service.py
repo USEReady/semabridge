@@ -504,10 +504,31 @@ def run_ai_impact_check(
     run_status = "completed"
 
     # 5. Run each question twice
+    effective_dialect = "SNOWFLAKE"
+    if project_id:
+        try:
+            from semabridge.repository.model_repository import ModelRepository
+            dep_info = ModelRepository().get_project_deployment_info(project_id)
+            if isinstance(dep_info, dict) and dep_info.get("platform"):
+                effective_dialect = str(dep_info["platform"]).upper()
+        except Exception:
+            pass
+    offline_draft_flag = not bool(view_name)
+
     for q in questions:
         try:
-            plan_base = engine_base.resolve_query(q, semantic_view=view_name)
-            plan_live = engine_live.resolve_query(q, semantic_view=view_name)
+            plan_base = engine_base.resolve_query(
+                q,
+                dialect=effective_dialect,
+                semantic_view=view_name,
+                offline_draft=offline_draft_flag,
+            )
+            plan_live = engine_live.resolve_query(
+                q,
+                dialect=effective_dialect,
+                semantic_view=view_name,
+                offline_draft=offline_draft_flag,
+            )
         except Exception as ex:
             logger.warning("Query resolution failed mid-run on '%s': %s", q, ex)
             partial_failure_reason = f"Execution interrupted on question '{q}': {ex}"
