@@ -564,31 +564,41 @@ def check_deployed_view_exists(
             from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
             executor = SnowflakeTruthExecutor(project_id or "", wh_cfg)
 
+        queries = (
+            [f"SHOW SEMANTIC VIEWS IN {schema_qual}", f"SHOW VIEWS IN {schema_qual}"]
+            if norm_plat == "SNOWFLAKE"
+            else [f"SHOW VIEWS IN {schema_qual}"]
+        )
+        all_view_names = []
+        saw_schema_cols = False
         with executor:
-            qres = executor.execute(f"SHOW VIEWS IN {schema_qual}", timeout=15)
-        if not qres.executed:
-            return True, ""
-        if qres.error:
-            err_low = str(qres.error).lower()
-            if any(tok in err_low for tok in ("does not exist", "not found", "42p01", "schema_not_found")):
-                return False, f"The deployed view '{clean_view}' no longer exists in the {norm_plat.title()} warehouse."
-            return True, ""
+            for q_sql in queries:
+                qres = executor.execute(q_sql, timeout=15)
+                if not qres.executed:
+                    return True, ""
+                if qres.error:
+                    err_low = str(qres.error).lower()
+                    if any(tok in err_low for tok in ("does not exist", "not found", "42p01", "schema_not_found")):
+                        return False, f"The deployed view '{clean_view}' no longer exists in the {norm_plat.title()} warehouse."
+                    continue
+                rows = qres.rows or []
+                cols = getattr(qres, "columns", None) or []
+                if rows or cols:
+                    saw_schema_cols = True
+                view_names = [
+                    str(r.get("name") or r.get("VIEWNAME") or r.get("viewName") or r.get("NAME") or "").strip().strip('"`')
+                    for r in rows
+                    if isinstance(r, dict)
+                    and any(k in r for k in ("name", "VIEWNAME", "viewName", "NAME"))
+                ]
+                if rows and not view_names:
+                    return True, ""
+                if any(vn.casefold() == obj_tail.casefold() for vn in view_names):
+                    return True, ""
+                all_view_names.extend(view_names)
 
-        rows = qres.rows or []
-        cols = getattr(qres, "columns", None) or []
-        if not rows and not cols:
+        if not saw_schema_cols:
             return True, ""
-        view_names = [
-            str(r.get("name") or r.get("VIEWNAME") or r.get("viewName") or r.get("NAME") or "").strip().strip('"`')
-            for r in rows
-            if isinstance(r, dict)
-            and any(k in r for k in ("name", "VIEWNAME", "viewName", "NAME"))
-        ]
-        if rows and not view_names:
-            return True, ""
-        found = any(vn.casefold() == obj_tail.casefold() for vn in view_names)
-        if not found:
-            return False, f"The deployed view '{clean_view}' no longer exists in the {norm_plat.title()} warehouse."
-        return True, ""
+        return False, f"The deployed view '{clean_view}' no longer exists in the {norm_plat.title()} warehouse."
     except Exception:
         return True, ""

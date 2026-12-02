@@ -377,7 +377,7 @@ export function BiTruthView({ projectId = '' }) {
 }
 
 function CrossPlatformView({ projectId, projects = [] }) {
-  const [versionTag, setVersionTag] = useState('v1.0.0');
+  const versionTag = 'v1.0.0';
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [accounts, setAccounts] = useState([]);
@@ -396,6 +396,8 @@ function CrossPlatformView({ projectId, projects = [] }) {
   const [tolerancePct, setTolerancePct] = useState('0.01');
   const [validationError, setValidationError] = useState(null);
   const [showOverrides, setShowOverrides] = useState(false);
+  const [showCompiledQueries, setShowCompiledQueries] = useState(false);
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
   const [inFlightEngines, setInFlightEngines] = useState(null);
   const [runElapsedSec, setRunElapsedSec] = useState(0);
   const [historyMetricFilter, setHistoryMetricFilter] = useState('');
@@ -725,46 +727,16 @@ function CrossPlatformView({ projectId, projects = [] }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={CARD}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
-          {['snowflake', 'databricks'].map((eng) => {
-            const engAccounts = accountsForEngine(eng);
-            const title = `${eng.charAt(0).toUpperCase()}${eng.slice(1)} Account`;
-            const compiledInfo = compiledQueries?.[eng];
-            const isEngineUnavailable = Boolean(compiledQueries && compiledInfo && !compiledInfo.configured);
-            const unavailReason = compiledInfo?.reason || `No ${eng} deployment for this project`;
-            return (
-              <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                {title}
-                <select
-                  style={{
-                    ...INPUT,
-                    opacity: isEngineUnavailable ? 0.55 : 1,
-                    cursor: isEngineUnavailable ? 'not-allowed' : 'pointer',
-                  }}
-                  disabled={isEngineUnavailable}
-                  title={isEngineUnavailable ? unavailReason : title}
-                  value={accountIdsByEngine[eng] || ''}
-                  onChange={(e) => setAccountIdsByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
-                >
-                  <option value="">
-                    {isEngineUnavailable
-                      ? `Unavailable — no ${eng} deployment`
-                      : (engAccounts.length ? `Select ${eng}…` : `No ${eng} connected`)}
-                  </option>
-                  {engAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
-                </select>
-              </label>
-            );
-          })}
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', flex: '1 1 280px', minWidth: 240 }}>
             Metric to Verify
             <select
-              style={INPUT}
+              style={{ ...INPUT, fontSize: 13, padding: '8px 10px' }}
               value={selectedMetric}
               onChange={(e) => handleMetricSelect(e.target.value)}
               aria-label="Metric to verify"
             >
-              <option value="">{metrics.length ? 'Select metric to compile…' : (loadingMetrics ? 'Loading metrics…' : 'No metrics in project')}</option>
+              <option value="">{metrics.length ? 'Select metric to verify…' : (loadingMetrics ? 'Loading metrics…' : 'No metrics in project')}</option>
               {metrics.map((m) => (
                 <option key={m.name} value={m.name}>
                   {m.label ? `${m.label} (${m.name})` : m.name}
@@ -772,54 +744,11 @@ function CrossPlatformView({ projectId, projects = [] }) {
               ))}
             </select>
           </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Execution Mode
-            <select
-              style={INPUT}
-              value={parityMode}
-              onChange={(e) => {
-                runSeqRef.current += 1;
-                setParityMode(e.target.value);
-                setParity(null);
-              }}
-            >
-              <option value="live">Live Engine</option>
-              <option value="mock">Mock / Baseline</option>
-            </select>
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Tolerance %
-            <input
-              style={INPUT}
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
-              value={tolerancePct}
-              onChange={(e) => setTolerancePct(e.target.value)}
-              placeholder="0.01"
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Version Tag
-            <input style={INPUT} value={versionTag} onChange={(e) => setVersionTag(e.target.value)} placeholder="Version tag" />
-          </label>
-        </div>
-
-        {validationError && (
-          <div style={{ fontSize: 12, color: 'var(--color-error, #ef4444)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
-            {validationError}
-          </div>
-        )}
-
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <button type="button" style={BTN_PRIMARY} disabled={loadingPreview} onClick={loadPreview}>
-            <Layers size={13} /> {loadingPreview ? 'Compiling…' : 'Preview Definitions'}
-          </button>
           <button
             type="button"
             style={{
-              ...BTN,
+              ...BTN_PRIMARY,
+              padding: '8px 14px',
               opacity: runDisabledReason ? 0.55 : 1,
               cursor: runDisabledReason ? 'not-allowed' : 'pointer',
             }}
@@ -829,48 +758,137 @@ function CrossPlatformView({ projectId, projects = [] }) {
           >
             <Play size={13} /> {checking ? 'Running Parity…' : 'Run Cross-Platform Parity'}
           </button>
+          <button type="button" style={BTN} disabled={loadingPreview} onClick={loadPreview}>
+            <Layers size={13} /> {loadingPreview ? 'Compiling…' : 'Preview Definitions'}
+          </button>
+          {(compiling || compiledQueries) && (
+            <button type="button" style={BTN} onClick={() => setShowCompiledQueries((v) => !v)}>
+              <Code size={13} /> {showCompiledQueries ? 'Hide Compiled Queries' : 'Show Compiled Queries'}
+            </button>
+          )}
           <button
             type="button"
             style={BTN}
             onClick={() => setShowOverrides((v) => !v)}
           >
-            <Code size={13} /> {showOverrides || hasAnyCustomQuery ? 'Hide Query Overrides' : 'Custom Query Override (Optional)'}
+            <Code size={13} /> {showOverrides || hasAnyCustomQuery ? 'Hide Query Overrides' : 'Custom Query Override'}
           </button>
-          {runDisabledReason && !checking && (
-            <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-              {runDisabledReason}
-            </span>
-          )}
-          {checking && inFlightEngines && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5 }}>
-              <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
-                Running ({runElapsedSec}s):
-              </span>
-              {parityEngines.map((eng) => {
-                const st = inFlightEngines[eng];
-                const isQ = st === 'querying';
-                return (
-                  <span
-                    key={eng}
-                    style={{
-                      fontSize: 10.5,
-                      padding: '2px 7px',
-                      borderRadius: 4,
-                      background: isQ ? 'rgba(99, 102, 241, 0.16)' : 'rgba(148, 163, 184, 0.14)',
-                      color: isQ ? 'var(--accent-blue, #818cf8)' : 'var(--text-tertiary)',
-                      fontWeight: 600,
-                      textTransform: 'capitalize',
-                    }}
-                  >
-                    {eng}: {isQ ? 'Querying…' : 'Skipped (not configured)'}
-                  </span>
-                );
-              })}
-            </div>
-          )}
+          <button
+            type="button"
+            style={BTN}
+            onClick={() => setShowAdvancedSettings((v) => !v)}
+          >
+            {showAdvancedSettings ? 'Hide Advanced' : `Advanced (${parityMode}, ${tolerancePct || '0.01'}%)`}
+          </button>
         </div>
 
-        {/* Compiled queries from backend compilers (read-only by default) */}
+        {showAdvancedSettings && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+            {['snowflake', 'databricks'].map((eng) => {
+              const engAccounts = accountsForEngine(eng);
+              const title = `${eng.charAt(0).toUpperCase()}${eng.slice(1)} Account`;
+              const compiledInfo = compiledQueries?.[eng];
+              const isEngineUnavailable = Boolean(compiledQueries && compiledInfo && !compiledInfo.configured);
+              const unavailReason = compiledInfo?.reason || `No ${eng} deployment for this project`;
+              return (
+                <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {title}
+                  <select
+                    style={{
+                      ...INPUT,
+                      opacity: isEngineUnavailable ? 0.55 : 1,
+                      cursor: isEngineUnavailable ? 'not-allowed' : 'pointer',
+                    }}
+                    disabled={isEngineUnavailable}
+                    title={isEngineUnavailable ? unavailReason : title}
+                    value={accountIdsByEngine[eng] || ''}
+                    onChange={(e) => setAccountIdsByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
+                  >
+                    <option value="">
+                      {isEngineUnavailable
+                        ? `Unavailable — no ${eng} deployment`
+                        : (engAccounts.length ? `Select ${eng}…` : `No ${eng} connected`)}
+                    </option>
+                    {engAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
+                  </select>
+                </label>
+              );
+            })}
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Execution Mode
+              <select
+                style={INPUT}
+                value={parityMode}
+                onChange={(e) => {
+                  runSeqRef.current += 1;
+                  setParityMode(e.target.value);
+                  setParity(null);
+                }}
+              >
+                <option value="live">Live Engine</option>
+                <option value="mock">Mock / Baseline</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Tolerance %
+              <input
+                style={INPUT}
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                value={tolerancePct}
+                onChange={(e) => setTolerancePct(e.target.value)}
+                placeholder="0.01"
+              />
+            </label>
+          </div>
+        )}
+
+        {validationError && (
+          <div style={{ fontSize: 12, color: 'var(--color-error, #ef4444)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
+            {validationError}
+          </div>
+        )}
+
+        {(runDisabledReason || (checking && inFlightEngines)) && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {runDisabledReason && !checking && (
+              <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                {runDisabledReason}
+              </span>
+            )}
+            {checking && inFlightEngines && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5 }}>
+                <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  Running ({runElapsedSec}s):
+                </span>
+                {parityEngines.map((eng) => {
+                  const st = inFlightEngines[eng];
+                  const isQ = st === 'querying';
+                  return (
+                    <span
+                      key={eng}
+                      style={{
+                        fontSize: 10.5,
+                        padding: '2px 7px',
+                        borderRadius: 4,
+                        background: isQ ? 'rgba(99, 102, 241, 0.16)' : 'rgba(148, 163, 184, 0.14)',
+                        color: isQ ? 'var(--accent-blue, #818cf8)' : 'var(--text-tertiary)',
+                        fontWeight: 600,
+                        textTransform: 'capitalize',
+                      }}
+                    >
+                      {eng}: {isQ ? 'Querying…' : 'Skipped (not configured)'}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Engine deployment selectors & collapsible compiled queries */}
         {(compiling || compiledQueries) && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
             {parityEngines.map((eng) => {
@@ -878,9 +896,9 @@ function CrossPlatformView({ projectId, projects = [] }) {
               const isOverridden = Boolean(String(customQueriesByEngine[eng] || '').trim());
               const isQuerying = checking && inFlightEngines?.[eng] === 'querying';
               return (
-                <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
-                    <strong style={{ textTransform: 'uppercase' }}>{eng} Compiled Query</strong>
+                    <strong style={{ textTransform: 'uppercase' }}>{eng}</strong>
                     <span style={{
                       fontSize: 10,
                       padding: '1px 6px',
@@ -891,7 +909,6 @@ function CrossPlatformView({ projectId, projects = [] }) {
                       {isQuerying ? 'Querying…' : (isOverridden ? 'Custom override active' : (compiling ? 'Compiling…' : (info?.configured ? 'Configured' : 'Not configured')))}
                     </span>
                   </div>
-                  <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{engineTargetLabel(eng)}</div>
                   {projects.length > 0 && (
                     <select
                       style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5 }}
@@ -910,9 +927,16 @@ function CrossPlatformView({ projectId, projects = [] }) {
                       })}
                     </select>
                   )}
-                  <pre style={{ margin: 0, fontSize: 10.5, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.45 }}>
-                    {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
-                  </pre>
+                  {!info?.configured && info?.reason && (
+                    <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
+                      {info.reason}
+                    </div>
+                  )}
+                  {showCompiledQueries && (
+                    <pre style={{ margin: 0, fontSize: 10.5, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.45, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+                      {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
+                    </pre>
+                  )}
                 </div>
               );
             })}
@@ -952,11 +976,11 @@ function CrossPlatformView({ projectId, projects = [] }) {
         )}
 
         {parity && (
-          <div ref={parityResultRef} style={{ fontSize: 12, padding: 12, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${parity.mode === 'mock' ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {parity.parity_passed ? <CheckCircle2 size={15} color="var(--color-success)" /> : <AlertTriangle size={15} color="var(--color-warning)" />}
-                <strong style={{ color: parity.parity_passed ? (parity.partial ? '#f59e0b' : 'var(--color-success)') : 'var(--color-warning)' }}>
+          <div ref={parityResultRef} style={{ fontSize: 12, padding: 14, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${parity.mode === 'mock' ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {parity.parity_passed ? <CheckCircle2 size={18} color="var(--color-success)" /> : <AlertTriangle size={18} color="var(--color-warning)" />}
+                <strong style={{ fontSize: 15, color: parity.parity_passed ? (parity.partial ? '#f59e0b' : 'var(--color-success)') : 'var(--color-warning)' }}>
                   {parity.verdict_label || (parity.parity_passed ? 'PARITY PASSED' : (parity.verdict === 'NOT_COMPARABLE' ? 'NOT COMPARABLE' : 'PARITY MISMATCH'))}
                 </strong>
                 {parity.mode === 'mock' && (
@@ -967,10 +991,9 @@ function CrossPlatformView({ projectId, projects = [] }) {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: 'var(--text-secondary)' }}>
                 <span>
-                  Applied Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '–'}
+                  Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '–'}
                   {' · '}Mode: {parity.mode || '–'}
                   {' · '}Compared: {parity.compared_count ?? 0}/{parity.requested_count ?? (parity.results?.length || 0)}
-                  {parity.owner_id ? ` · User: ${parity.owner_id}` : ''}
                 </span>
                 <button
                   type="button"
@@ -981,54 +1004,45 @@ function CrossPlatformView({ projectId, projects = [] }) {
                 </button>
               </div>
             </div>
-            {parity.error && <div style={{ color: 'var(--color-warning)', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{parity.error}</div>}
-            {parity.diverging_pairs?.length > 0 && (
-              <div style={{ fontSize: 11, color: 'var(--color-warning)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
-                <strong>Diverging Pairs:</strong> {parity.diverging_pairs.join(' · ')}
-              </div>
-            )}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+
+            {/* Lead with the three engine numbers side-by-side */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
               {(parity.results || []).map((r) => {
                 const st = ENGINE_STATUS_STYLE[r.status] || ENGINE_STATUS_STYLE.NOT_CONFIGURED;
+                const hasVal = r.value !== null && r.value !== undefined;
                 return (
-                  <div key={r.platform} style={{ padding: 10, borderRadius: 6, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                        <strong style={{ textTransform: 'capitalize', color: 'var(--text-primary)' }}>{r.platform}</strong>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
-                          {engineTargetLabel(r.platform)}
-                          {r.project_id ? ` · ${r.project_id}` : ''}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        {parity.mode === 'mock' && (
-                          <span style={{ fontSize: 9.5, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.18)', color: '#f59e0b' }}>
-                            Mock · Not certifiable
-                          </span>
-                        )}
-                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: st.bg, color: st.color }}>
-                          {st.label}
-                        </span>
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)' }}>
-                      <span style={{ fontFamily: 'monospace', color: r.value !== null && r.value !== undefined ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
-                        {r.value !== null && r.value !== undefined ? `Value: ${r.value}` : 'Value: –'}
+                  <div key={r.platform} style={{ padding: 12, borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ textTransform: 'capitalize', fontSize: 12.5, color: 'var(--text-primary)' }}>{r.platform}</strong>
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: st.bg, color: st.color }}>
+                        {st.label}
                       </span>
+                    </div>
+                    <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'monospace', letterSpacing: '-0.02em', color: hasVal ? 'var(--text-primary)' : 'var(--text-tertiary)', lineHeight: 1.2 }}>
+                      {hasVal ? r.value : '–'}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                      <span>{r.project_id || engineTargetLabel(r.platform)}</span>
                       <span>{typeof r.execution_ms === 'number' ? `${r.execution_ms.toFixed(1)} ms` : '–'}</span>
                     </div>
                     {r.error && (
-                      <div style={{ fontSize: 10.5, color: st.color, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r.error}</div>
-                    )}
-                    {r.query_text && (
-                      <pre style={{ margin: '4px 0 0', fontSize: 10, maxHeight: 84, overflow: 'auto', color: 'var(--text-tertiary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                        {r.query_text}
-                      </pre>
+                      <div style={{ fontSize: 10.5, color: st.color, whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.35 }}>
+                        {r.error}
+                      </div>
                     )}
                   </div>
                 );
               })}
             </div>
+
+            {parity.diverging_pairs?.length > 0 && (
+              <div style={{ fontSize: 11, color: 'var(--color-warning)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
+                <strong>Diverging Pairs:</strong> {parity.diverging_pairs.join(' · ')}
+              </div>
+            )}
+            {parity.error && !(parity.results || []).some((r) => r.error) && (
+              <div style={{ color: 'var(--color-warning)', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{parity.error}</div>
+            )}
           </div>
         )}
       </div>
@@ -1056,7 +1070,6 @@ function CrossPlatformView({ projectId, projects = [] }) {
         const totalPages = Math.max(1, Math.ceil(filteredHistory.length / pageSize));
         const safePage = Math.min(historyPage, totalPages - 1);
         const pageRows = filteredHistory.slice(safePage * pageSize, (safePage + 1) * pageSize);
-        const shortPlat = { snowflake: 'SF', databricks: 'DBX', fabric: 'FAB' };
 
         return (
           <div style={CARD}>
@@ -1100,7 +1113,9 @@ function CrossPlatformView({ projectId, projects = [] }) {
                   <tr style={{ textAlign: 'left', color: 'var(--text-tertiary)', borderBottom: '1px solid var(--border-main)' }}>
                     <th style={{ padding: '6px 8px' }}>Metric</th>
                     <th style={{ padding: '6px 8px' }}>Verdict</th>
-                    <th style={{ padding: '6px 8px' }}>Engine Values</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Snowflake</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Databricks</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Fabric</th>
                     <th style={{ padding: '6px 8px' }}>Compared</th>
                     <th style={{ padding: '6px 8px' }}>Mode</th>
                     <th style={{ padding: '6px 8px' }}>Tolerance</th>
@@ -1112,68 +1127,76 @@ function CrossPlatformView({ projectId, projects = [] }) {
                 <tbody>
                   {pageRows.length === 0 ? (
                     <tr>
-                      <td colSpan={9} style={{ padding: '12px 8px', textAlign: 'center', color: 'var(--text-tertiary)' }}>
+                      <td colSpan={11} style={{ padding: '12px 8px', textAlign: 'center', color: 'var(--text-tertiary)' }}>
                         No parity runs match the current filters.
                       </td>
                     </tr>
-                  ) : pageRows.map((h) => (
-                    <tr
-                      key={h.run_id}
-                      style={{ borderBottom: '1px solid var(--border-subtle)', cursor: 'pointer' }}
-                      onClick={() => {
-                        setParity({ ...h, parity_passed: h.verdict === 'PASS' });
-                        requestAnimationFrame(() => {
-                          parityResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                        });
-                      }}
-                    >
-                      <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{h.metric_name || '–'}</td>
-                      <td style={{ padding: '6px 8px', fontWeight: 600 }}>{h.verdict_label || h.verdict}</td>
-                      <td style={{ padding: '6px 8px', fontFamily: 'monospace', fontSize: 11 }}>
-                        {(h.results || []).length > 0 ? (
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                            {(h.results || []).map((r) => {
-                              const tag = shortPlat[String(r.platform || '').toLowerCase()] || r.platform;
-                              const valText = r.value !== null && r.value !== undefined
-                                ? String(r.value)
-                                : (r.status === 'NO_VALUE' ? 'NO_VALUE' : (r.status === 'NOT_CONFIGURED' ? '–' : 'ERR'));
-                              const col = r.status === 'SUCCESS'
-                                ? 'var(--text-primary)'
-                                : (r.status === 'NO_VALUE' ? 'var(--color-warning, #f59e0b)' : (r.status === 'EXECUTION_FAILED' ? 'var(--color-error, #ef4444)' : 'var(--text-tertiary)'));
-                              return (
-                                <span key={r.platform} style={{ color: col }} title={r.error || r.status}>
-                                  {tag}: {valText}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        ) : '–'}
-                      </td>
-                      <td style={{ padding: '6px 8px' }}>{h.compared_count}/{h.requested_count}</td>
-                      <td style={{ padding: '6px 8px' }}>
-                        {h.mode === 'mock' ? (
-                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }}>
-                            MOCK (Not certifiable)
+                  ) : pageRows.map((h) => {
+                    const byPlat = Object.fromEntries((h.results || []).map((r) => [String(r.platform || '').toLowerCase(), r]));
+                    const renderEngineCell = (plat) => {
+                      const r = byPlat[plat];
+                      if (!r) return <span style={{ color: 'var(--text-tertiary)' }}>–</span>;
+                      if (r.value !== null && r.value !== undefined) {
+                        return <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--text-primary)' }}>{r.value}</span>;
+                      }
+                      if (r.status === 'NO_VALUE') {
+                        return (
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }} title={r.error || 'No usable value'}>
+                            NO_VALUE
                           </span>
-                        ) : (h.mode || 'live')}
-                      </td>
-                      <td style={{ padding: '6px 8px' }}>{h.tolerance_pct !== null && h.tolerance_pct !== undefined ? `${h.tolerance_pct}%` : '–'}</td>
-                      <td style={{ padding: '6px 8px' }}>{typeof h.execution_ms === 'number' ? `${h.execution_ms.toFixed(1)} ms` : '–'}</td>
-                      <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{h.executed_at ? new Date(h.executed_at).toLocaleString() : '–'}</td>
-                      <td style={{ padding: '6px 8px' }}>
-                        <button
-                          type="button"
-                          style={{ ...BTN, padding: '3px 7px', fontSize: 10.5 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            exportEvidence(h);
-                          }}
-                        >
-                          <Download size={11} /> Export
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        );
+                      }
+                      if (r.status === 'EXECUTION_FAILED') {
+                        return (
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444' }} title={r.error || 'Execution failed'}>
+                            ERR
+                          </span>
+                        );
+                      }
+                      return <span style={{ color: 'var(--text-tertiary)' }} title={r.error || r.status}>–</span>;
+                    };
+                    return (
+                      <tr
+                        key={h.run_id}
+                        style={{ borderBottom: '1px solid var(--border-subtle)', cursor: 'pointer' }}
+                        onClick={() => {
+                          setParity({ ...h, parity_passed: h.verdict === 'PASS' });
+                          requestAnimationFrame(() => {
+                            parityResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          });
+                        }}
+                      >
+                        <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{h.metric_name || '–'}</td>
+                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>{h.verdict_label || h.verdict}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('snowflake')}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('databricks')}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('fabric')}</td>
+                        <td style={{ padding: '6px 8px' }}>{h.compared_count}/{h.requested_count}</td>
+                        <td style={{ padding: '6px 8px' }}>
+                          {h.mode === 'mock' ? (
+                            <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }}>
+                              MOCK (Not certifiable)
+                            </span>
+                          ) : (h.mode || 'live')}
+                        </td>
+                        <td style={{ padding: '6px 8px' }}>{h.tolerance_pct !== null && h.tolerance_pct !== undefined ? `${h.tolerance_pct}%` : '–'}</td>
+                        <td style={{ padding: '6px 8px' }}>{typeof h.execution_ms === 'number' ? `${h.execution_ms.toFixed(1)} ms` : '–'}</td>
+                        <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{h.executed_at ? new Date(h.executed_at).toLocaleString() : '–'}</td>
+                        <td style={{ padding: '6px 8px' }}>
+                          <button
+                            type="button"
+                            style={{ ...BTN, padding: '3px 7px', fontSize: 10.5 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              exportEvidence(h);
+                            }}
+                          >
+                            <Download size={11} /> Export
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
