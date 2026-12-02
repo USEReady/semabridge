@@ -81,11 +81,15 @@ export default function AskAiPage() {
     ''
   ).toLowerCase();
 
-  const availableEngines = ENGINES.filter((e) => {
-    if (projectPlatform === 'databricks' && e.id === 'SNOWFLAKE') return false;
-    if (projectPlatform === 'snowflake' && e.id === 'DATABRICKS') return false;
-    return true;
-  });
+  const engineDisabledReason = (engId) => {
+    if (projectPlatform === 'databricks' && engId === 'SNOWFLAKE') {
+      return 'Snowflake Cortex is a Snowflake service and cannot run on a Databricks project.';
+    }
+    if (projectPlatform === 'snowflake' && engId === 'DATABRICKS') {
+      return 'Databricks Genie is a Databricks service and cannot run on a Snowflake project.';
+    }
+    return '';
+  };
 
   const [target, setTarget] = useState(() => {
     const saved = readStore(window.localStorage, TARGET_KEY, 'SNOWFLAKE');
@@ -263,22 +267,27 @@ export default function AskAiPage() {
         )}
         <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Run on</span>
         <div className="ask-seg" role="radiogroup" aria-label="Run on" style={{ display: 'inline-flex', padding: 2, borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}>
-          {availableEngines.map((e) => {
+          {ENGINES.map((e) => {
             const on = e.id === target;
+            const disabledReason = engineDisabledReason(e.id);
+            const isDisabled = Boolean(disabledReason);
             return (
               <button
                 key={e.id}
                 type="button"
                 role="radio"
                 aria-checked={on}
-                onClick={() => setTarget(e.id)}
+                disabled={isDisabled}
+                title={disabledReason || e.label}
+                onClick={() => !isDisabled && setTarget(e.id)}
                 style={{
                   padding: '4px 10px',
                   borderRadius: 6,
                   border: 'none',
                   fontSize: 12,
                   fontWeight: on ? 600 : 500,
-                  cursor: 'pointer',
+                  cursor: isDisabled ? 'not-allowed' : 'pointer',
+                  opacity: isDisabled ? 0.45 : 1,
                   background: on ? 'var(--bg-surface-raised)' : 'transparent',
                   color: on ? 'var(--text-primary)' : 'var(--text-secondary)',
                   boxShadow: on ? '0 0 0 1px var(--border-main)' : 'none',
@@ -289,6 +298,11 @@ export default function AskAiPage() {
             );
           })}
         </div>
+        {ENGINES.some((e) => Boolean(engineDisabledReason(e.id))) && (
+          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+            {ENGINES.map((e) => engineDisabledReason(e.id)).find(Boolean)}
+          </span>
+        )}
         {thread.length > 0 && (
           <button
             type="button"

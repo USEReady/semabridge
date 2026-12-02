@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from semabridge.governance.blast_radius import BlastRadiusReport, BlastRadiusSimulator
@@ -87,9 +87,24 @@ def _resolve_project_allowed_domains(project_id: Optional[str]) -> Optional[List
     return [c_pid, pid]
 
 
+def _enforce_governance_project_access(request: Optional[Request], project_id: Optional[str]) -> Optional[str]:
+    """Enforce project ownership when AUTH_ENABLED=true and return caller user_id."""
+    if request is None:
+        return None
+    from semabridge.api.services.project_ownership_service import (
+        assert_project_access,
+        require_request_user_id,
+    )
+    uid = require_request_user_id(request)
+    if project_id and str(project_id).strip():
+        assert_project_access(str(project_id).strip(), uid, log_prefix="GovernanceAuth")
+    return uid
+
+
 @router.post("/blast-radius", response_model=BlastRadiusReport)
-def simulate_blast_radius(req: BlastRadiusRequest) -> BlastRadiusReport:
+def simulate_blast_radius(req: BlastRadiusRequest, request: Request = None) -> BlastRadiusReport:
     """Calculate the downstream impact of changing a data layer column, table, or metric."""
+    _enforce_governance_project_access(request, req.project_id)
     target_clean = req.get_target_name()
     if not target_clean:
         raise HTTPException(status_code=422, detail="Field 'target_name' or 'target_object' is required.")
@@ -186,9 +201,10 @@ def simulate_blast_radius(req: BlastRadiusRequest) -> BlastRadiusReport:
 
 
 @router.post("/lint", response_model=LintReport)
-def lint_enterprise_semantics(opts: Optional[LintOptions] = None) -> LintReport:
+def lint_enterprise_semantics(opts: Optional[LintOptions] = None, request: Request = None) -> LintReport:
     """Run automated CI/CD semantic quality gate rules against the active enterprise or project ontology."""
     options = opts or LintOptions()
+    _enforce_governance_project_access(request, options.project_id)
     fed = ontology_store.get_federated_ontology()
     allowed_domains = _resolve_project_allowed_domains(options.project_id)
     linter = SemanticLinter(
@@ -219,8 +235,9 @@ class AIImpactRequest(BaseModel):
 
 @router.post("/drift/ai-impact-check", response_model=Dict[str, Any])
 @router.post("/ai-impact-check", response_model=Dict[str, Any])
-def run_governance_ai_impact_check(req: AIImpactRequest) -> Dict[str, Any]:
+def run_governance_ai_impact_check(req: AIImpactRequest, request: Request = None) -> Dict[str, Any]:
     """Simulate AI query resolution impact under baseline vs warehouse comment without warehouse writes."""
+    _enforce_governance_project_access(request, req.project_id)
     from semabridge.governance.ai_impact_service import run_ai_impact_check
     target = req.object_name or req.metric_name
     if not target or not target.strip():
