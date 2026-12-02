@@ -223,7 +223,18 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
         border: '1px solid var(--border-subtle)',
       }}>
         <span><strong>Object:</strong> <code>{report.target_object}</code> ({report.target_type})</span>
-        <span><strong>Scope:</strong> {report.scope === 'project' || report.project_id ? `Project (${report.project_id})` : 'Federated (All loaded domains)'}</span>
+        <span>
+          <strong>Scope:</strong>{' '}
+          {report.scope === 'project' || report.project_id
+            ? `Project (${report.project_id})`
+            : `Federated (${report.domain_count ? `${report.domain_count} loaded domains` : 'All loaded domains'})`}
+        </span>
+        <span>
+          <strong>Source:</strong>{' '}
+          {report.view
+            ? 'Extracted model (ontology) + Deployed view'
+            : 'Extracted model (ontology) — warehouse not checked (no deployed view)'}
+        </span>
         {report.platform && <span><strong>Warehouse:</strong> {String(report.platform).toUpperCase()}</span>}
         {report.view && <span><strong>Deployed View:</strong> <code style={{ fontSize: 11 }}>{report.view}</code></span>}
       </div>
@@ -307,14 +318,14 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
             subtitle="Reports consuming affected metrics"
             items={report.affected_bi_reports || []}
             tone="var(--color-error)"
-            emptyText="No downstream BI reports affected"
+            emptyText={!report.view ? 'Not checked — no deployed view' : 'No downstream BI reports affected'}
           />
           <ImpactGroup
             title="AI Agents & Semantic Tools"
             subtitle="Cortex & Genie tools using this view"
             items={report.affected_ai_tools || []}
             tone="var(--accent-purple)"
-            emptyText="No downstream AI tools or agents affected"
+            emptyText={!report.view ? 'Not checked — no deployed view' : 'No downstream AI tools or agents affected'}
           />
         </div>
       )}
@@ -394,7 +405,10 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
           fontSize: 11.5,
           color: 'var(--text-secondary)',
         }}>
-          <strong>Source Model Comparison:</strong> {report.source_model_difference.details}
+          <strong>Source Model Comparison:</strong>{' '}
+          {report.source_model_difference.details === 'No source model description found to compare.'
+            ? 'No descriptions present in this synced model (nothing to compare).'
+            : report.source_model_difference.details}
         </div>
       )}
 
@@ -407,9 +421,10 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
             ))}
           </ul>
           {onOpenParity && (
-            <div style={{ marginTop: 10 }}>
+            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
+                disabled={!report.view}
                 style={{
                   ...BTN_SM,
                   background: 'var(--accent-blue, #2563eb)',
@@ -418,21 +433,28 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
                   fontWeight: 600,
                   padding: '5px 12px',
                   borderRadius: 6,
-                  cursor: 'pointer',
+                  cursor: report.view ? 'pointer' : 'not-allowed',
+                  opacity: report.view ? 1 : 0.45,
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
                   boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
                 }}
                 onClick={() => {
+                  if (!report.view) return;
                   const firstMetric = report.affected_metrics?.[0];
                   const mName = typeof firstMetric === 'object' ? (firstMetric.name || firstMetric.object_name) : firstMetric;
                   onOpenParity(mName || report.target_object);
                 }}
-                title="Open Golden Query Verifier (Parity check) with this metric prefilled"
+                title={report.view ? 'Open Golden Query Verifier (Parity check) with this metric prefilled' : 'Disabled: no deployed view to compare against'}
               >
                 Run Golden Query Verifier (Parity) →
               </button>
+              {!report.view && (
+                <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                  Disabled — deploy a semantic view first to run parity verification.
+                </span>
+              )}
             </div>
           )}
         </div>

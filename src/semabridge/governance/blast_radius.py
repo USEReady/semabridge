@@ -137,6 +137,8 @@ class BlastRadiusReport(BaseModel):
     view: Optional[str] = None
     platform: Optional[str] = None
     scope: str = "federated"
+    domain_count: Optional[int] = None
+    lineage_source: str = "ontology"
 
     _nodes_cache: List[ImpactNode] = PrivateAttr(default_factory=list)
     _model_source: str = PrivateAttr(default="ontology")
