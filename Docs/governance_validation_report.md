@@ -252,7 +252,7 @@ During live validation, automated warehouse mutations were evaluated as follows:
    - Unlike BI Truth tests (which execute read-only queries with `SELECT * FROM SEMANTIC_VIEW(...)`), modifying a deployed semantic view in Snowflake requires executing destructive DDL (`CREATE OR REPLACE VIEW`, `ALTER VIEW`).
    - In shared multi-tenant environments, mutating the live view schema causes active user sessions or parallel test suites to fail.
 3. **How DDL Mutations are Guaranteed:**
-   - Live schema alteration scenarios are thoroughly validated in the dedicated integration test pack (`Tests/drift_tests`), which executes 271 automated tests across:
+   - Live schema alteration scenarios are thoroughly validated in the dedicated integration test pack (`Tests/drift_tests`), which executes 272 automated tests across:
      - `test_drift_detection.py`: Column expression changes, renaming, and type casting.
      - `test_drift_severity.py`: Metric additions, metric deletions, and description updates.
      - `test_drift_events_lifecycle.py`: Closing, reopening, and superseding drift events upon revert.
@@ -317,3 +317,10 @@ Running `npx eslint src/components/drift/` identified **6 problems (5 errors, 1 
   - *UI Vanishing SQL Bug:* Toggling tabs in Query Expressions caused SQL to disappear when a case had not yet run. Fixed by retaining certified reference SQL with a live-execution-pending notice.
   - *UI Slow Approve Button:* Approved button required multiple clicks due to network roundtrip latency. Fixed by implementing immediate optimistic state updates.
   - *Missing Icon Crash:* `HelpCircle` was omitted from imports in `TimeWindowEditor.jsx`. Fixed import.
+
+### Feature 4: Cross-Platform Parity (CS-20)
+- **Purpose:** Compiles one metric definition into Snowflake SQL, Databricks Metric View SQL, and Fabric DAX, executes them side-by-side against each engine's own deployment, and verifies mathematical parity within tolerance.
+- **Key Modules:**
+  - `src/semabridge/sync/cross_platform.py`: Orchestrates multi-engine compilation, per-engine `project_ids` resolution, execution, and parity verdicts (`PASS`, `PARTIAL PASS`, `FAIL`, `NOT_COMPARABLE`).
+  - `src/semabridge/sync/parity_engines/{snowflake,databricks,fabric}.py`: Isolated per-platform adapters with shared pre-flight view existence (`check_deployed_view_exists`) and empty-view `NO_VALUE` detection.
+  - `frontend/src/pages/GovernanceSuitePage.jsx`: Cross-Platform Workbench with per-engine project selectors, unwrapped compiled queries, live per-engine progress, inline history values, and metric/verdict/mock filters.
