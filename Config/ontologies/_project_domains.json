@@ -1,8 +1,11 @@
 {
   "proj-ai_databricks": {
     "models": {
+      "artificial_intelligence_sample": [
+        "ai_databricks__artificial_intelligence_sample"
+      ],
       "semabridge_public_artificial_intelligence_sample_metric_view": [
-        "ai_databricks__semabridge_public_artificial_i_4f115c"
+        "ai_databricks__artificial_intelligence_sample"
       ]
     },
     "shared": []
@@ -11,6 +14,14 @@
     "models": {
       "artificial_intelligence_sample": [
         "ai_sample_test__artificial_intelligence_sample"
+      ]
+    },
+    "shared": []
+  },
+  "proj-arti_fabric": {
+    "models": {
+      "artificial_intelligence_sample_1": [
+        "arti_fabric__artificial_intelligence_sample_1"
       ]
     },
     "shared": []
@@ -47,6 +58,14 @@
     },
     "shared": []
   },
+  "proj-hr_new_fab": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "hr_new_fab__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
   "proj-hr_t": {
     "models": {
       "human_resources_sample_pbix": [
@@ -67,6 +86,14 @@
     "models": {
       "human_resources_sample_pbix": [
         "human_reso__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-human-resource_fabric": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "human_resource_fabric__human_resources_sample_pbix"
       ]
     },
     "shared": []

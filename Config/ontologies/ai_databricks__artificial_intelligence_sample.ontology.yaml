@@ -1,11 +1,11 @@
 domain: ai_databricks · Artificial Intelligence Sample
-id: ai_databricks__semabridge_public_artificial_i_4f115c
+id: ai_databricks__artificial_intelligence_sample
 owner: dev
 version: 1.0.0
 source_project_id: proj-ai_databricks
-source_model_id: semabridge_public_artificial_intelligence_sample_metric_view
+source_model_id: artificial_intelligence_sample
 source_model_name: Artificial Intelligence Sample
-semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
 concepts:
 - name: Accounts
   logical_name: ACCOUNTS
@@ -1328,14 +1328,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Escalations
   logical_name: ESCALATIONS
   label: Escalations
-  description: Ratio / rate of Is Escalated for Escalations (from Artificial Intelligence
-    Sample).
   sql_expression: IFF(COALESCE((COUNT(*)), 0) = 0, 0, COUNT(CASE WHEN CASES."IS_ESCALATED"
     = TRUE THEN 1 END) / (COUNT(*)))
   dax_expression: DIVIDE(CALCULATE(COUNTROWS('Cases'),'Cases'[Is Escalated] = TRUE())
@@ -1349,11 +1348,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Ratio / rate of Is Escalated for Escalations (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: SLA_Compliance
   logical_name: SLA_COMPLIANCE
   label: SLA Compliance
@@ -1371,9 +1369,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Cases_MoM_Pct
   logical_name: CASES_MOM_PCT
   label: Cases MoM%
@@ -1395,14 +1394,15 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Cases_Pct_by_Product
   logical_name: CASES_PCT_BY_PRODUCT
   label: Cases % by Product
-  sql_expression: CASES."CASE_COUNT" / NULLIF(SUM(CASES."CAST(CASE_COUNT" AS DOUBLE))
-    OVER (PARTITION BY EXCLUDING PRODUCTS."PRODUCT"), 0)
+  sql_expression: CASES."CASE_COUNT" / NULLIF(SUM(CASES."CASE_COUNT"::FLOAT) OVER
+    (PARTITION BY EXCLUDING PRODUCTS."PRODUCT"), 0)
   dax_expression: "\nDIVIDE(\n        [Case_Count],\n        CALCULATE(\n        \
     \    [Case_Count],All('Products')\n        )\n    )"
   format_string: 0.00%;-0.00%;0.00%
@@ -1417,14 +1417,15 @@ metrics:
   - Case_Count
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Cases_Pct_by_Subject
   logical_name: CASES_PCT_BY_SUBJECT
   label: Cases % by Subject
-  sql_expression: CASES."CASE_COUNT" / NULLIF(SUM(CASES."CAST(CASE_COUNT" AS DOUBLE))
-    OVER (PARTITION BY EXCLUDING CASES."SUBJECT"), 0)
+  sql_expression: CASES."CASE_COUNT" / NULLIF(SUM(CASES."CASE_COUNT"::FLOAT) OVER
+    (PARTITION BY EXCLUDING CASES."SUBJECT"), 0)
   dax_expression: "\nDIVIDE(\n        [Case_Count],\n        CALCULATE(\n        \
     \    [Case_Count],All('Cases'[Subject])\n        )\n    )"
   format_string: 0.0%;-0.0%;0.0%
@@ -1439,18 +1440,18 @@ metrics:
   - Case_Count
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: CSAT_Impact
   logical_name: CSAT_IMPACT
   label: CSAT Impact
-  sql_expression: (1 - COALESCE((((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION
-    BY EXCLUDING CASES."TOPIC") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CAST(CSAT_CNT"
-    AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."TOPIC") - CASES."CSAT_CNT", 0)))
-    / NULLIF((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."TOPIC")
-    / NULLIF(SUM(CASES."CAST(CSAT_CNT" AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."TOPIC"),
-    0)), 0), 0))
+  sql_expression: (1 - COALESCE((((SUM(CASES."CSAT_SUM"::FLOAT) OVER (PARTITION BY
+    EXCLUDING CASES."TOPIC") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."TOPIC") - CASES."CSAT_CNT", 0))) / NULLIF((SUM(CASES."CSAT_SUM"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."TOPIC") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."TOPIC"), 0)), 0), 0))
   dax_expression: "\nVAR FactorAvg =\n    AVERAGE ( 'Cases'[CSAT] )\nVAR AllAvg =\n\
     \    CALCULATE ( AVERAGE ( 'Cases'[CSAT] ), ALL ( 'Cases' ) )\nVAR AllAvgExcept\
     \ =\n    CALCULATE (\n        AVERAGE ( 'Cases'[CSAT] ),\n        FILTER ( ALL\
@@ -1466,18 +1467,18 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: CSAT_Impact_Subject
   logical_name: CSAT_IMPACT_SUBJECT
   label: CSAT Impact - Subject
-  sql_expression: (1 - COALESCE((((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION
-    BY EXCLUDING CASES."SUBJECT") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CAST(CSAT_CNT"
-    AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."SUBJECT") - CASES."CSAT_CNT",
-    0))) / NULLIF((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION BY EXCLUDING
-    CASES."SUBJECT") / NULLIF(SUM(CASES."CAST(CSAT_CNT" AS DOUBLE)) OVER (PARTITION
-    BY EXCLUDING CASES."SUBJECT"), 0)), 0), 0))
+  sql_expression: (1 - COALESCE((((SUM(CASES."CSAT_SUM"::FLOAT) OVER (PARTITION BY
+    EXCLUDING CASES."SUBJECT") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."SUBJECT") - CASES."CSAT_CNT", 0))) / NULLIF((SUM(CASES."CSAT_SUM"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."SUBJECT") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."SUBJECT"), 0)), 0), 0))
   dax_expression: "\nVAR FactorAvg =\n    AVERAGE ( 'Cases'[CSAT] )\nVAR AllAvg =\n\
     \    CALCULATE ( AVERAGE ( 'Cases'[CSAT] ), ALL ( 'Cases' ) )\nVAR AllAvgExcept\
     \ =\n    CALCULATE (\n        AVERAGE ( 'Cases'[CSAT] ),\n        FILTER ( ALL\
@@ -1493,18 +1494,18 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: CSAT_Impact_Products
   logical_name: CSAT_IMPACT_PRODUCTS
   label: CSAT Impact - Products
-  sql_expression: (1 - COALESCE((((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION
-    BY EXCLUDING CASES."PRODUCTSEQ") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CAST(CSAT_CNT"
-    AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."PRODUCTSEQ") - CASES."CSAT_CNT",
-    0))) / NULLIF((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION BY EXCLUDING
-    CASES."PRODUCTSEQ") / NULLIF(SUM(CASES."CAST(CSAT_CNT" AS DOUBLE)) OVER (PARTITION
-    BY EXCLUDING CASES."PRODUCTSEQ"), 0)), 0), 0))
+  sql_expression: (1 - COALESCE((((SUM(CASES."CSAT_SUM"::FLOAT) OVER (PARTITION BY
+    EXCLUDING CASES."PRODUCTSEQ") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."PRODUCTSEQ") - CASES."CSAT_CNT", 0))) / NULLIF((SUM(CASES."CSAT_SUM"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."PRODUCTSEQ") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."PRODUCTSEQ"), 0)), 0), 0))
   dax_expression: "\nVAR FactorAvg =\n    AVERAGE ( 'Cases'[CSAT] )\nVAR AllAvg =\n\
     \    CALCULATE ( AVERAGE ( 'Cases'[CSAT] ), ALL ( 'Cases' ) )\nVAR AllAvgExcept\
     \ =\n    CALCULATE (\n        AVERAGE ( 'Cases'[CSAT] ),\n        FILTER ( ALL\
@@ -1520,18 +1521,18 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: CSAT_Impact_Agent
   logical_name: CSAT_IMPACT_AGENT
   label: CSAT Impact - Agent
-  sql_expression: (1 - COALESCE((((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION
-    BY EXCLUDING CASES."AGENT") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CAST(CSAT_CNT"
-    AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."AGENT") - CASES."CSAT_CNT", 0)))
-    / NULLIF((SUM(CASES."CAST(CSAT_SUM" AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."AGENT")
-    / NULLIF(SUM(CASES."CAST(CSAT_CNT" AS DOUBLE)) OVER (PARTITION BY EXCLUDING CASES."AGENT"),
-    0)), 0), 0))
+  sql_expression: (1 - COALESCE((((SUM(CASES."CSAT_SUM"::FLOAT) OVER (PARTITION BY
+    EXCLUDING CASES."AGENT") - CASES."CSAT_SUM") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."AGENT") - CASES."CSAT_CNT", 0))) / NULLIF((SUM(CASES."CSAT_SUM"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."AGENT") / NULLIF(SUM(CASES."CSAT_CNT"::FLOAT)
+    OVER (PARTITION BY EXCLUDING CASES."AGENT"), 0)), 0), 0))
   dax_expression: "\nVAR FactorAvg =\n    AVERAGE ( 'Cases'[CSAT] )\nVAR AllAvg =\n\
     \    CALCULATE ( AVERAGE ( 'Cases'[CSAT] ), ALL ( 'Cases' ) )\nVAR AllAvgExcept\
     \ =\n    CALCULATE (\n        AVERAGE ( 'Cases'[CSAT] ),\n        FILTER ( ALL\
@@ -1547,14 +1548,15 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Revenue_Won
   logical_name: REVENUE_WON
   label: Revenue Won
   sql_expression: SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))
+    END::FLOAT)
   dax_expression: "\n CALCULATE(\n     SUMX(Opportunities, Opportunities[Value]),\n\
     \     FILTER(Opportunities, Opportunities[Status] = \"Won\")\n )"
   format_string: \$#,0.0;(\$#,0.0);\$#,0.0
@@ -1567,18 +1569,19 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Revenue_In_Pipeline
   logical_name: REVENUE_IN_PIPELINE
   label: Revenue In Pipeline
   sql_expression: CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0) IS NULL THEN
-    NULL ELSE COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) + 0 END
+    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) IS NULL AND ((SUM(CASE WHEN
+    (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0) IS NULL THEN NULL ELSE
+    COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)), 0) + 0 END
   dax_expression: "\nVAR Revenue =\n    CALCULATE (\n        SUMX ( Opportunities,\
     \ Opportunities[Value] ),\n        FILTER (\n            Opportunities,\n    \
     \        Opportunities[Status] = \"Open\"\n            && VALUE(LEFT(Opportunities[PipelineStep],1))\
@@ -1594,51 +1597,51 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Forecast_Pct
   logical_name: FORECAST_PCT
   label: Forecast %
   sql_expression: (CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) IS NULL AND (CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS"
+    END::FLOAT)) IS NULL AND (CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open')
+    AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
     = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
+    OPPORTUNITIES."COL_VALUE" END::FLOAT)), 0) END) IS NULL THEN NULL ELSE COALESCE((SUM(CASE
+    WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)),
+    0) + COALESCE((CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
     = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) END) IS NULL
-    THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))), 0) + COALESCE((CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS"
-    = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
-    = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) END), 0) END)
-    / NULLIF(CASE WHEN (ROUND((CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won'
-    THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN
-    (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0.75) IS NULL
-    THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" =
-    'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) * 0.75, 0) END) / (100000)) * (100000)) > 0 THEN (ROUND((CASE
+    OPPORTUNITIES."COL_VALUE" END::FLOAT)), 0) END), 0) END) / NULLIF(CASE WHEN (ROUND((CASE
     WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open')
-    AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) * 0.75) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS"
-    = 'Won' THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) + COALESCE((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0.75, 0) END)
-    / (100000)) * (100000)) ELSE ROUND((CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS"
-    = 'Won' THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0.75) IS NULL
-    THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" =
-    'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) * 0.75, 0) END) / (10000)) * (10000) END, 0)
+    END::FLOAT)) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0.75) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS"
+    = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)), 0) + COALESCE((SUM(CASE WHEN
+    (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0.75, 0) END) / (100000))
+    * (100000)) > 0 THEN (ROUND((CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS" =
+    'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) IS NULL AND ((SUM(CASE WHEN
+    (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0.75) IS NULL THEN NULL
+    ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0.75, 0) END) / (100000)) * (100000)) ELSE ROUND((CASE WHEN (SUM(CASE
+    WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT))
+    IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0.75) IS NULL THEN NULL
+    ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0.75, 0) END) / (10000)) * (10000) END, 0)
   dax_expression: (([Revenue_Won]+[Revenue_In_Pipeline]))/ [Rev_Goal]
   format_string: '#,0%;-#,0%;#,0%'
   is_hidden: false
@@ -1650,30 +1653,29 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Forecast
   logical_name: FORECAST
   label: Forecast
-  description: Calculated metric of Revenue Won for Forecast (from Artificial Intelligence
-    Sample).
   sql_expression: CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) IS NULL AND (CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS"
+    END::FLOAT)) IS NULL AND (CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open')
+    AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
     = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
+    OPPORTUNITIES."COL_VALUE" END::FLOAT)), 0) END) IS NULL THEN NULL ELSE COALESCE((SUM(CASE
+    WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)),
+    0) + COALESCE((CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
     = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) END) IS NULL
-    THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))), 0) + COALESCE((CASE WHEN (SUM(CASE WHEN (OPPORTUNITIES."STATUS"
-    = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS"
-    = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 2) THEN
-    OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0) IS NULL THEN NULL ELSE COALESCE((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 2) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) END), 0) END
+    OPPORTUNITIES."COL_VALUE" END::FLOAT)), 0) END), 0) END
   dax_expression: ([Revenue_Won]+[Revenue_In_Pipeline])
   format_string: \$#,0.###############;(\$#,0.###############);\$#,0.###############
   is_hidden: false
@@ -1684,11 +1686,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Calculated metric of Revenue Won for Forecast (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: Opportunity_Count_In_Pipeline
   logical_name: OPPORTUNITY_COUNT_IN_PIPELINE
   label: Opportunity Count In Pipeline
@@ -1708,9 +1709,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Opportunity_Count
   logical_name: OPPORTUNITY_COUNT
   label: Opportunity Count
@@ -1728,9 +1730,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Count_of_Won
   logical_name: COUNT_OF_WON
   label: Count of Won
@@ -1748,9 +1751,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Count_of_Lost
   logical_name: COUNT_OF_LOST
   label: Count of Lost
@@ -1768,9 +1772,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Close_Pct
   logical_name: CLOSE_PCT
   label: Close %
@@ -1789,14 +1794,15 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Revenue_Open
   logical_name: REVENUE_OPEN
   label: Revenue Open
   sql_expression: SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Open' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))
+    END::FLOAT)
   dax_expression: "\nCALCULATE(\n     SUMX(Opportunities, Opportunities[Value]),\n\
     \     FILTER(Opportunities, Opportunities[Status] = \"Open\")\n )"
   format_string: \$#,0.###############;(\$#,0.###############);\$#,0.###############
@@ -1809,9 +1815,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Forecast_Adjustment_Value
   logical_name: FORECAST_ADJUSTMENT_VALUE
   label: Forecast Adjustment Value
@@ -1829,35 +1836,35 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunity Forecast Adjustment
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Rev_Goal
   logical_name: REV_GOAL
   label: Rev Goal
   sql_expression: CASE WHEN (ROUND((CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS"
-    = 'Won' THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0.75) IS NULL
-    THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" =
-    'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) * 0.75, 0) END) / (100000)) * (100000)) > 0 THEN (ROUND((CASE
-    WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open')
-    AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) * 0.75) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS"
-    = 'Won' THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))), 0) + COALESCE((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0.75, 0) END)
-    / (100000)) * (100000)) ELSE ROUND((CASE WHEN (SUM(CASE WHEN OPPORTUNITIES."STATUS"
-    = 'Won' THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) IS NULL AND ((SUM(CASE
-    WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
-    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" CAST(END AS DOUBLE))) * 0.75) IS NULL
-    THEN NULL ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" =
-    'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
-    CAST(END AS DOUBLE))) * 0.75, 0) END) / (10000)) * (10000) END
+    = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) IS NULL AND ((SUM(CASE WHEN
+    (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0.75) IS NULL THEN NULL
+    ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0.75, 0) END) / (100000)) * (100000)) > 0 THEN (ROUND((CASE WHEN
+    (SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT))
+    IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0.75) IS NULL THEN NULL
+    ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0.75, 0) END) / (100000)) * (100000)) ELSE ROUND((CASE WHEN (SUM(CASE
+    WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE" END::FLOAT))
+    IS NULL AND ((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP",
+    1)) >= 3) THEN OPPORTUNITIES."COL_VALUE" END::FLOAT)) * 0.75) IS NULL THEN NULL
+    ELSE COALESCE((SUM(CASE WHEN OPPORTUNITIES."STATUS" = 'Won' THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)), 0) + COALESCE((SUM(CASE WHEN (OPPORTUNITIES."STATUS" = 'Open') AND
+    (TRY_TO_NUMBER(LEFT(OPPORTUNITIES."PIPELINESTEP", 1)) >= 3) THEN OPPORTUNITIES."COL_VALUE"
+    END::FLOAT)) * 0.75, 0) END) / (10000)) * (10000) END
   dax_expression: "\nVAR RevenueInPipeline =\n    CALCULATE (\n        SUMX ( Opportunities,\
     \ Opportunities[Value] ),\n        FILTER (\n            Opportunities,\n    \
     \        Opportunities[Status] = \"Open\"\n            && VALUE(LEFT(Opportunities[PipelineStep],1))\
@@ -1873,14 +1880,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Owners
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: AVG_OF_ANNUAL_REVENUE
   logical_name: AVG_OF_ANNUAL_REVENUE
   label: AVG_OF_ANNUAL_REVENUE
-  description: Average value for AVG OF ANNUAL REVENUE (from Artificial Intelligence
-    Sample).
   sql_expression: AVG(ACCOUNTS."ANNUAL_REVENUE")
   dax_expression: AVERAGE('Accounts'[Annual Revenue])
   format_string: '0'
@@ -1892,16 +1898,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Accounts
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF ANNUAL REVENUE (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: AVG_OF_NUMBER_OF_EMPLOYEES
   logical_name: AVG_OF_NUMBER_OF_EMPLOYEES
   label: AVG_OF_NUMBER_OF_EMPLOYEES
-  description: Average value for AVG OF NUMBER OF EMPLOYEES (from Artificial Intelligence
-    Sample).
   sql_expression: AVG(ACCOUNTS."NUMBER_OF_EMPLOYEES")
   dax_expression: AVERAGE('Accounts'[Number of Employees])
   format_string: '0'
@@ -1913,16 +1916,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Accounts
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF NUMBER OF EMPLOYEES (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: SUM_OF_ACCOUNTOWNERSEQ
   logical_name: SUM_OF_ACCOUNTOWNERSEQ
   label: SUM_OF_ACCOUNTOWNERSEQ
-  description: Total sum for SUM OF ACCOUNTOWNERSEQ (from Artificial Intelligence
-    Sample).
   sql_expression: SUM(ACCOUNTS."ACCOUNTOWNERSEQ")
   dax_expression: SUM('Accounts'[AccountOwnerSeq])
   format_string: '0'
@@ -1934,16 +1934,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Accounts
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF ACCOUNTOWNERSEQ (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: AVG_OF_RESOLUTION_MINUTES
   logical_name: AVG_OF_RESOLUTION_MINUTES
   label: AVG_OF_RESOLUTION_MINUTES
-  description: Average value for AVG OF RESOLUTION MINUTES (from Artificial Intelligence
-    Sample).
   sql_expression: AVG(CASES."RESOLUTION_MINUTES")
   dax_expression: AVERAGE('Cases'[Resolution Minutes])
   format_string: '#,0.0'
@@ -1955,15 +1952,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF RESOLUTION MINUTES (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: AVG_OF_CSAT
   logical_name: AVG_OF_CSAT
   label: AVG_OF_CSAT
-  description: Average value for AVG OF CSAT (from Artificial Intelligence Sample).
   sql_expression: AVG(CASES."CSAT")
   dax_expression: AVERAGE('Cases'[CSAT])
   format_string: '0'
@@ -1975,15 +1970,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF CSAT (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: AVG_OF_MINUTES_TO_FIRST_CONTACT
   logical_name: AVG_OF_MINUTES_TO_FIRST_CONTACT
   label: AVG_OF_MINUTES_TO_FIRST_CONTACT
-  description: Average value for AVG OF MINUTES TO FIRST CONTACT (from Artificial
-    Intelligence Sample).
   sql_expression: AVG(CASES."MINUTES_TO_FIRST_CONTACT")
   dax_expression: AVERAGE('Cases'[Minutes to First Contact])
   is_hidden: false
@@ -1994,15 +1987,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF MINUTES TO FIRST CONTACT (from Artificial
-    Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_ACTIVITIES
   logical_name: SUM_OF_ACTIVITIES
   label: SUM_OF_ACTIVITIES
-  description: Total sum for SUM OF ACTIVITIES (from Artificial Intelligence Sample).
   sql_expression: SUM(CASES."ACTIVITIES")
   dax_expression: SUM('Cases'[Activities])
   format_string: '0'
@@ -2014,14 +2005,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Cases
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF ACTIVITIES (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_LATITUDE
   logical_name: SUM_OF_LATITUDE
   label: SUM_OF_LATITUDE
-  description: Total sum for SUM OF LATITUDE (from Artificial Intelligence Sample).
   sql_expression: SUM(CONTACTS."LATITUDE")
   dax_expression: SUM('Contacts'[Latitude])
   is_hidden: false
@@ -2032,14 +2022,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Contacts
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF LATITUDE (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_LONGITUDE
   logical_name: SUM_OF_LONGITUDE
   label: SUM_OF_LONGITUDE
-  description: Total sum for SUM OF LONGITUDE (from Artificial Intelligence Sample).
   sql_expression: SUM(CONTACTS."LONGITUDE")
   dax_expression: SUM('Contacts'[Longitude])
   is_hidden: false
@@ -2050,14 +2039,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Contacts
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF LONGITUDE (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_CONTACTSEQ
   logical_name: SUM_OF_CONTACTSEQ
   label: SUM_OF_CONTACTSEQ
-  description: Total sum for SUM OF CONTACTSEQ (from Artificial Intelligence Sample).
   sql_expression: SUM(CONTACTS."CONTACTSEQ")
   dax_expression: SUM('Contacts'[ContactSeq])
   format_string: '0'
@@ -2069,14 +2057,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Contacts
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF CONTACTSEQ (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_BUDGET
   logical_name: SUM_OF_BUDGET
   label: SUM_OF_BUDGET
-  description: Total sum for SUM OF BUDGET (from Artificial Intelligence Sample).
   sql_expression: SUM(OPPORTUNITIES."BUDGET")
   dax_expression: SUM('Opportunities'[Budget])
   format_string: \$#,0.###############;(\$#,0.###############);\$#,0.###############
@@ -2088,14 +2075,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF BUDGET (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_VALUE
   logical_name: SUM_OF_VALUE
   label: SUM_OF_VALUE
-  description: Total sum for SUM OF VALUE (from Artificial Intelligence Sample).
   sql_expression: SUM(OPPORTUNITIES."COL_VALUE")
   dax_expression: SUM('Opportunities'[Value])
   format_string: \$#,0;(\$#,0);\$#,0
@@ -2107,14 +2093,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF VALUE (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_DAYSTOCLOSE
   logical_name: SUM_OF_DAYSTOCLOSE
   label: SUM_OF_DAYSTOCLOSE
-  description: Total sum for SUM OF DAYSTOCLOSE (from Artificial Intelligence Sample).
   sql_expression: SUM(OPPORTUNITIES."DAYSTOCLOSE")
   dax_expression: SUM('Opportunities'[DaysToClose])
   format_string: '0'
@@ -2126,14 +2111,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF DAYSTOCLOSE (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: AVG_OF_DISCOUNT
   logical_name: AVG_OF_DISCOUNT
   label: AVG_OF_DISCOUNT
-  description: Average value for AVG OF DISCOUNT (from Artificial Intelligence Sample).
   sql_expression: AVG(OPPORTUNITIES."DISCOUNT")
   dax_expression: AVERAGE('Opportunities'[Discount])
   format_string: 0.0%;-0.0%;0.0%
@@ -2145,16 +2129,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF DISCOUNT (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: AVG_OF_PROBABILITY
   logical_name: AVG_OF_PROBABILITY
   label: AVG_OF_PROBABILITY
-  description: Average value for AVG OF PROBABILITY (from Artificial Intelligence
-    Sample).
   sql_expression: AVG(OPPORTUNITIES."PROBABILITY")
   dax_expression: AVERAGE('Opportunities'[Probability])
   format_string: 0.0%;-0.0%;0.0%
@@ -2166,16 +2147,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value for AVG OF PROBABILITY (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: AVG_OF_PROBABILITY_RAW
   logical_name: AVG_OF_PROBABILITY_RAW
   label: AVG_OF_PROBABILITY_RAW
-  description: Average value of Probability (raw) for AVG OF PROBABILITY RAW (from
-    Artificial Intelligence Sample).
   sql_expression: AVG(OPPORTUNITIES."PROBABILITY_RAW")
   dax_expression: AVERAGE('Opportunities'[Probability (raw)])
   format_string: 0.0%;-0.0%;0.0%
@@ -2187,15 +2165,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Average value of Probability (raw) for AVG OF PROBABILITY RAW (from
-    Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_OPPORTUNITYSEQ
   logical_name: SUM_OF_OPPORTUNITYSEQ
   label: SUM_OF_OPPORTUNITYSEQ
-  description: Total sum for SUM OF OPPORTUNITYSEQ (from Artificial Intelligence Sample).
   sql_expression: SUM(OPPORTUNITIES."OPPORTUNITYSEQ")
   dax_expression: SUM('Opportunities'[OpportunitySeq])
   format_string: '0'
@@ -2207,15 +2183,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunities
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF OPPORTUNITYSEQ (from Artificial Intelligence
-    Sample).
+  is_synthesized: false
 - name: SUM_OF_DAYSEQ
   logical_name: SUM_OF_DAYSEQ
   label: SUM_OF_DAYSEQ
-  description: Total sum for SUM OF DAYSEQ (from Artificial Intelligence Sample).
   sql_expression: SUM(OPPORTUNITY_CALENDAR."DAYSEQ")
   dax_expression: SUM('Opportunity Calendar'[DaySeq])
   format_string: '0'
@@ -2227,10 +2201,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF DAYSEQ (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_YEAR
   logical_name: SUM_OF_YEAR
   label: SUM_OF_YEAR
@@ -2245,9 +2219,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_RELATIVE_07_DAY_PERIOD
   logical_name: SUM_OF_RELATIVE_07_DAY_PERIOD
   label: SUM_OF_RELATIVE_07_DAY_PERIOD
@@ -2261,9 +2236,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_RELATIVE_30_DAY_PERIOD
   logical_name: SUM_OF_RELATIVE_30_DAY_PERIOD
   label: SUM_OF_RELATIVE_30_DAY_PERIOD
@@ -2277,9 +2253,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_RELATIVE_MONTH
   logical_name: SUM_OF_RELATIVE_MONTH
   label: SUM_OF_RELATIVE_MONTH
@@ -2294,13 +2271,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_MINOPPVALUE
   logical_name: SUM_OF_MINOPPVALUE
   label: SUM_OF_MINOPPVALUE
-  description: Total sum for SUM OF MINOPPVALUE (from Artificial Intelligence Sample).
   sql_expression: SUM(PRODUCTS."MINOPPVALUE")
   dax_expression: SUM('Products'[MinOppValue])
   format_string: \$#,0.###############;(\$#,0.###############);\$#,0.###############
@@ -2312,14 +2289,13 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Products
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF MINOPPVALUE (from Artificial Intelligence Sample).
+  is_synthesized: false
 - name: SUM_OF_MAXOPPVALUE
   logical_name: SUM_OF_MAXOPPVALUE
   label: SUM_OF_MAXOPPVALUE
-  description: Total sum for SUM OF MAXOPPVALUE (from Artificial Intelligence Sample).
   sql_expression: SUM(PRODUCTS."MAXOPPVALUE")
   dax_expression: SUM('Products'[MaxOppValue])
   format_string: \$#,0.###############;(\$#,0.###############);\$#,0.###############
@@ -2331,10 +2307,10 @@ metrics:
   business_rules: []
   domain: ai_databricks · Artificial Intelligence Sample
   concept: Products
-  semantic_view_name: semabridge.public.Artificial_Intelligence_Sample_metric_view
+  semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  bi_description: Total sum for SUM OF MAXOPPVALUE (from Artificial Intelligence Sample).
+  is_synthesized: false
 relationships:
 - name: REL_ACCOUNTS_ACCOUNT_OWNER__OWNERS_SALES_OWNER
   from_concept: Accounts

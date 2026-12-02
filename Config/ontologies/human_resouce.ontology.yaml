@@ -2,6 +2,7 @@ domain: Human Resouce
 id: human_resouce
 version: 1.0.0
 description: ''
+source_model_id: human_resouce
 concepts:
 - name: AgeGroup
   logical_name: AGEGROUP
