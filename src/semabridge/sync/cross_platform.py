@@ -579,6 +579,26 @@ def check_cross_platform_parity(
         if eng in merged_accounts and "account_id" not in eng_config:
             eng_config["account_id"] = merged_accounts[eng]
 
+        custom_sql = merged_queries.get(eng)
+        if custom_sql and mode != "mock" and eng in ("snowflake", "databricks"):
+            from semabridge.connectors.sql_guard import SQLSecurityGuardError, validate_read_only_sql
+            try:
+                validate_read_only_sql(custom_sql, warn_only=False)
+            except SQLSecurityGuardError as sec_exc:
+                results.append(
+                    EngineResult(
+                        platform=eng,
+                        query_text=custom_sql,
+                        status="EXECUTION_FAILED",
+                        error=f"SQL security guard rejected custom query: {sec_exc}",
+                        project_id=eng_project_id,
+                        view=eng_view,
+                        logical_model_id=eng_meta.get("logical_model_id") or "",
+                        logical_model_name=eng_meta.get("logical_model_name") or "",
+                    )
+                )
+                continue
+
         eng_res = adapter.run(
             project_id=eng_project_id,
             view=eng_view,
@@ -586,7 +606,7 @@ def check_cross_platform_parity(
             filters=filters,
             owner_id=owner_id,
             config=eng_config or None,
-            custom_query=merged_queries.get(eng),
+            custom_query=custom_sql,
         )
         eng_res.project_id = eng_project_id
         eng_res.view = eng_view

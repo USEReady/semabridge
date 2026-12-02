@@ -4,13 +4,45 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from semabridge.api.main import app
 
+ROUTES = [
+    pytest.param(
+        "/api/governance/blast-radius",
+        {"project_id": "proj-hr_t", "target_name": "COUNT_OF_BU", "target_type": "METRIC", "change_type": "MODIFY_EXPRESSION"},
+        id="blast-radius",
+    ),
+    pytest.param(
+        "/api/governance/lint",
+        {"project_id": "proj-hr_t"},
+        id="lint",
+    ),
+    pytest.param(
+        "/api/governance/drift/ai-impact-check",
+        {"project_id": "proj-hr_t", "object_name": "COUNT_OF_BU"},
+        id="drift-ai-impact-check",
+    ),
+    pytest.param(
+        "/api/governance/ai-impact-check",
+        {"project_id": "proj-hr_t", "object_name": "COUNT_OF_BU"},
+        id="ai-impact-check",
+    ),
+]
 
-def test_governance_routes_enforce_project_ownership(monkeypatch):
+
+@pytest.mark.parametrize("path,body", ROUTES)
+@pytest.mark.parametrize(
+    "user_id,email,expected_status",
+    [
+        pytest.param("999", "other@example.com", 403, id="non-owner"),
+        pytest.param("101", "owner@example.com", 200, id="owner"),
+    ],
+)
+def test_governance_route_enforces_project_ownership(monkeypatch, path, body, user_id, email, expected_status):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-for-governance-ownership")
     client = TestClient(app)
@@ -21,25 +53,16 @@ def test_governance_routes_enforce_project_ownership(monkeypatch):
 
     from semabridge.api.bootstrap.middleware import _CSRF_COOKIE_NAME, _CSRF_HEADER_NAME
     from semabridge.auth.tokens import create_access_token
+
     csrf = "test-csrf-token"
-    tok_other = create_access_token({"sub": "999", "email": "other@example.com", "role": "user"})
-    tok_owner = create_access_token({"sub": "101", "email": "owner@example.com", "role": "user"})
-    hdr_other = {"Authorization": f"Bearer {tok_other}", _CSRF_HEADER_NAME: csrf}
-    hdr_owner = {"Authorization": f"Bearer {tok_owner}", _CSRF_HEADER_NAME: csrf}
+    token = create_access_token({"sub": user_id, "email": email, "role": "user"})
+    headers = {"Authorization": f"Bearer {token}", _CSRF_HEADER_NAME: csrf}
     cookies = {_CSRF_COOKIE_NAME: csrf}
 
-    routes = [
-        ("/api/governance/blast-radius", {"project_id": "proj-hr_t", "target_name": "COUNT_OF_BU", "target_type": "METRIC", "change_type": "MODIFY_EXPRESSION"}),
-        ("/api/governance/lint", {"project_id": "proj-hr_t"}),
-        ("/api/governance/drift/ai-impact-check", {"project_id": "proj-hr_t", "object_name": "COUNT_OF_BU"}),
-        ("/api/governance/ai-impact-check", {"project_id": "proj-hr_t", "object_name": "COUNT_OF_BU"}),
-    ]
-
     with patch("semabridge.api.services.project_ownership_service.assert_project_access", side_effect=_deny_non_owner):
-        for path, body in routes:
-            r_deny = client.post(path, json=body, headers=hdr_other, cookies=cookies)
-            assert r_deny.status_code == 403, f"Expected 403 on {path}, got {r_deny.status_code}: {r_deny.text}"
-            assert "not project owner" in r_deny.text
-
-            r_ok = client.post(path, json=body, headers=hdr_owner, cookies=cookies)
-            assert r_ok.status_code == 200, f"Expected 200 on {path}, got {r_ok.status_code}: {r_ok.text}"
+        resp = client.post(path, json=body, headers=headers, cookies=cookies)
+        assert resp.status_code == expected_status, (
+            f"Expected {expected_status} on {path} for user={user_id}, got {resp.status_code}: {resp.text}"
+        )
+        if expected_status == 403:
+            assert "not project owner" in resp.text
