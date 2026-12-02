@@ -91,18 +91,16 @@ export default function AskAiPage() {
     return '';
   };
 
-  const [target, setTarget] = useState(() => {
+  const [targetState, setTarget] = useState(() => {
     const saved = readStore(window.localStorage, TARGET_KEY, 'SNOWFLAKE');
     return ENGINES.some((e) => e.id === saved) ? saved : 'SNOWFLAKE';
   });
-
-  useEffect(() => {
-    if (projectPlatform === 'databricks' && target === 'SNOWFLAKE') {
-      setTarget('DATABRICKS');
-    } else if (projectPlatform === 'snowflake' && target === 'DATABRICKS') {
-      setTarget('SNOWFLAKE');
-    }
-  }, [projectPlatform, target]);
+  const target =
+    projectPlatform === 'databricks' && targetState === 'SNOWFLAKE'
+      ? 'DATABRICKS'
+      : projectPlatform === 'snowflake' && targetState === 'DATABRICKS'
+        ? 'SNOWFLAKE'
+        : targetState;
   const [suggestedQuestions, setSuggestedQuestions] = useState([]);
   const [draft, setDraft] = useState(urlQuestion);
   // Entries that were mid-flight when the page was left come back as errors.
@@ -116,6 +114,7 @@ export default function AskAiPage() {
   const threadEndRef = useRef(null);
   const autoAskedRef = useRef('');
   const scopeSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
   const prevScopeRef = useRef({ projectId, selectedView });
   const narrow = useNarrow();
   const busy = thread.some((e) => e.status === 'loading');
@@ -192,13 +191,17 @@ export default function AskAiPage() {
         semanticView,
         plan: err?.plan || null,
       });
+    } finally {
+      inFlightRef.current = false;
     }
   }, []);
 
   const ask = useCallback(
     (text) => {
+      if (inFlightRef.current) return;
       const question = String(text ?? '').trim();
       if (!question) return;
+      inFlightRef.current = true;
       const id = `q${nextId++}`;
       setThread((t) => [...t, { id, question, target, projectId, status: 'loading', semanticView: selectedView || null }]);
       setDraft('');
@@ -218,6 +221,8 @@ export default function AskAiPage() {
   }, [urlQuestion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const retry = (entry, allowOfflineDraft = false, semanticView = entry.semanticView || null) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     patch(entry.id, { projectId, target, status: 'loading', error: null, plan: null, result: null, cortexUnavailable: false, candidateViews: [] });
     runEntry(entry.id, entry.question, target, projectId, allowOfflineDraft, semanticView);
   };
@@ -364,7 +369,7 @@ export default function AskAiPage() {
                   </p>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                     {suggestedQuestions.map((q) => (
-                      <button key={q} type="button" className="ask-rail-item" onClick={() => ask(q)} style={{ padding: '6px 11px', borderRadius: 999, border: '1px solid var(--border-main)', background: 'var(--bg-surface)', color: 'var(--text-secondary)', fontSize: 12.5, cursor: 'pointer' }}>
+                      <button key={q} type="button" className="ask-rail-item" disabled={busy} onClick={() => ask(q)} style={{ padding: '6px 11px', borderRadius: 999, border: '1px solid var(--border-main)', background: 'var(--bg-surface)', color: 'var(--text-secondary)', fontSize: 12.5, cursor: busy ? 'not-allowed' : 'pointer' }}>
                         {q}
                       </button>
                     ))}
