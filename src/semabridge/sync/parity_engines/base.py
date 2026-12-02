@@ -20,6 +20,10 @@ class EngineResult:
     error: Optional[str] = None
     columns: List[str] = field(default_factory=list)
     rows: List[Any] = field(default_factory=list)
+    project_id: str = ""
+    view: str = ""
+    logical_model_id: str = ""
+    logical_model_name: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -32,6 +36,10 @@ class EngineResult:
             "error": self.error,
             "columns": self.columns,
             "row_count": len(self.rows),
+            "project_id": self.project_id,
+            "view": self.view,
+            "logical_model_id": self.logical_model_id,
+            "logical_model_name": self.logical_model_name,
         }
 
 

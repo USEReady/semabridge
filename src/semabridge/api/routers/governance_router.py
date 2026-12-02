@@ -196,7 +196,6 @@ def simulate_blast_radius(req: BlastRadiusRequest, request: Request = None) -> B
     report.view = resolved_view
     report.scope = "project" if report.project_id else "federated"
     report.domain_count = len(allowed_domains) if allowed_domains else len(fed.domains)
-    report.lineage_source = "ontology+warehouse" if resolved_view else "ontology"
     return report
 
 

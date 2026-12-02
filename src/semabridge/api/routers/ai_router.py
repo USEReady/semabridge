@@ -398,7 +398,7 @@ def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolut
         validate_safe_sql(sql)
 
         from semabridge.ai.sql_validator import validate_and_rewrite_generated_sql
-        from semabridge.ai.sql_guard_engine import (
+        from semabridge.ai.semantic_sql_governance import (
             _extract_dimension_names_from_sv_sql,
             _extract_metric_names_from_sv_sql,
         )

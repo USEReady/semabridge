@@ -385,6 +385,7 @@ function CrossPlatformView({ projectId, projects = [] }) {
   const [projectIdsByEngine, setProjectIdsByEngine] = useState({});
   const [customQueriesByEngine, setCustomQueriesByEngine] = useState({});
   const [compiledQueries, setCompiledQueries] = useState(null);
+  const [compileMeta, setCompileMeta] = useState(null);
   const [compiling, setCompiling] = useState(false);
   const [parity, setParity] = useState(null);
   const [checking, setChecking] = useState(false);
@@ -467,6 +468,13 @@ function CrossPlatformView({ projectId, projects = [] }) {
       if (res.ok && activeProjectRef.current === reqProject) {
         const data = await res.json();
         setCompiledQueries(data.engines || null);
+        setCompileMeta({
+          logical_model_id: data.logical_model_id || '',
+          logical_model_name: data.logical_model_name || '',
+          cross_project: Boolean(data.cross_project),
+          cross_model: Boolean(data.cross_model),
+          cross_project_note: data.cross_project_note || '',
+        });
       }
     } catch {
       // ignore
@@ -508,6 +516,7 @@ function CrossPlatformView({ projectId, projects = [] }) {
     setCustomQueriesByEngine({});
     setShowOverrides(false);
     setCompiledQueries(null);
+    setCompileMeta(null);
     setPreview(null);
     setParity(null);
     setHistory([]);
@@ -587,7 +596,7 @@ function CrossPlatformView({ projectId, projects = [] }) {
     );
     const activeProjectIds = Object.fromEntries(
       parityEngines
-        .map((eng) => [eng, projectIdsByEngine[eng] || reqProject || ''])
+        .map((eng) => [eng, projectIdsByEngine[eng] || ''])
         .filter(([, v]) => Boolean(v))
     );
     const initialProgress = {};
@@ -888,58 +897,106 @@ function CrossPlatformView({ projectId, projects = [] }) {
           </div>
         )}
 
-        {/* Engine deployment selectors & collapsible compiled queries */}
+        {/* Logical model banner & per-engine resolved deployment cards */}
         {(compiling || compiledQueries) && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
-            {parityEngines.map((eng) => {
-              const info = compiledQueries?.[eng];
-              const isOverridden = Boolean(String(customQueriesByEngine[eng] || '').trim());
-              const isQuerying = checking && inFlightEngines?.[eng] === 'querying';
-              return (
-                <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
-                    <strong style={{ textTransform: 'uppercase' }}>{eng}</strong>
-                    <span style={{
-                      fontSize: 10,
-                      padding: '1px 6px',
-                      borderRadius: 4,
-                      background: isQuerying ? 'rgba(99, 102, 241, 0.18)' : (isOverridden ? 'rgba(99, 102, 241, 0.16)' : (info?.configured ? 'rgba(34, 197, 94, 0.14)' : 'rgba(148, 163, 184, 0.14)')),
-                      color: isQuerying ? 'var(--accent-blue, #818cf8)' : (isOverridden ? 'var(--accent-blue)' : (info?.configured ? '#22c55e' : 'var(--text-tertiary)')),
-                    }}>
-                      {isQuerying ? 'Querying…' : (isOverridden ? 'Custom override active' : (compiling ? 'Compiling…' : (info?.configured ? 'Configured' : 'Not configured')))}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {compileMeta?.logical_model_name && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '6px 10px', borderRadius: 6, background: compileMeta.cross_project ? 'rgba(245, 158, 11, 0.08)' : 'var(--bg-app)', border: `1px solid ${compileMeta.cross_project ? 'rgba(245, 158, 11, 0.35)' : 'var(--border-subtle)'}`, fontSize: 11.5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ color: 'var(--text-tertiary)' }}>Logical Model:</span>
+                  <strong style={{ color: 'var(--text-primary)' }}>{compileMeta.logical_model_name}</strong>
+                  {compileMeta.logical_model_id && (
+                    <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                      ({compileMeta.logical_model_id})
                     </span>
-                  </div>
-                  {projects.length > 0 && (
-                    <select
-                      style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5 }}
-                      aria-label={`${eng} project`}
-                      value={projectIdsByEngine[eng] || projectId || ''}
-                      onChange={(e) => handleEngineProjectChange(eng, e.target.value)}
-                    >
-                      <option value="">Default project</option>
-                      {projects.map((p) => {
-                        const pid = p.id || p.project_id || p.name;
-                        return (
-                          <option key={pid} value={pid}>
-                            {p.name && p.name !== pid ? `${p.name} (${pid})` : pid}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  )}
-                  {!info?.configured && info?.reason && (
-                    <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
-                      {info.reason}
-                    </div>
-                  )}
-                  {showCompiledQueries && (
-                    <pre style={{ margin: 0, fontSize: 10.5, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.45, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
-                      {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
-                    </pre>
                   )}
                 </div>
-              );
-            })}
+                {compileMeta.cross_project && (
+                  <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }} title={compileMeta.cross_project_note}>
+                    CROSSES PROJECTS{compileMeta.cross_model ? ' & MODELS' : ''}
+                  </span>
+                )}
+              </div>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+              {parityEngines.map((eng) => {
+                const info = compiledQueries?.[eng];
+                const isOverridden = Boolean(String(customQueriesByEngine[eng] || '').trim());
+                const isQuerying = checking && inFlightEngines?.[eng] === 'querying';
+                const resolvedPid = info?.project_id || projectIdsByEngine[eng] || projectId || '';
+                const hasProjectOverride = Boolean(projectIdsByEngine[eng]);
+                const resBadge = info?.resolution_source === 'logical_model'
+                  ? 'Resolved from model'
+                  : (hasProjectOverride ? 'Override' : 'Active project');
+                return (
+                  <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                      <strong style={{ textTransform: 'uppercase' }}>{eng}</strong>
+                      <span style={{
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 4,
+                        background: isQuerying ? 'rgba(99, 102, 241, 0.18)' : (isOverridden ? 'rgba(99, 102, 241, 0.16)' : (info?.configured ? 'rgba(34, 197, 94, 0.14)' : 'rgba(148, 163, 184, 0.14)')),
+                        color: isQuerying ? 'var(--accent-blue, #818cf8)' : (isOverridden ? 'var(--accent-blue)' : (info?.configured ? '#22c55e' : 'var(--text-tertiary)')),
+                      }}>
+                        {isQuerying ? 'Querying…' : (isOverridden ? 'Custom override active' : (compiling ? 'Compiling…' : (info?.configured ? 'Configured' : 'Not configured')))}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span>Project: <strong style={{ color: 'var(--text-primary)' }}>{resolvedPid || '–'}</strong></span>
+                        <span style={{ fontSize: 9.5, color: hasProjectOverride ? '#f59e0b' : 'var(--text-tertiary)' }}>{resBadge}</span>
+                      </div>
+                      {info?.view && (
+                        <div style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={info.view}>
+                          View: {info.view}
+                        </div>
+                      )}
+                    </div>
+                    {projects.length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <select
+                          style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5, flex: 1 }}
+                          aria-label={`${eng} project`}
+                          value={projectIdsByEngine[eng] || ''}
+                          onChange={(e) => handleEngineProjectChange(eng, e.target.value)}
+                        >
+                          <option value="">Auto (resolve from logical model)</option>
+                          {projects.map((p) => {
+                            const pid = p.id || p.project_id || p.name;
+                            return (
+                              <option key={pid} value={pid}>
+                                Override: {p.name && p.name !== pid ? `${p.name} (${pid})` : pid}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        {hasProjectOverride && (
+                          <button
+                            type="button"
+                            onClick={() => handleEngineProjectChange(eng, '')}
+                            style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 10, padding: '0 2px' }}
+                            title="Reset to logical model resolution"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {!info?.configured && info?.reason && (
+                      <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
+                        {info.reason}
+                      </div>
+                    )}
+                    {showCompiledQueries && (
+                      <pre style={{ margin: 0, fontSize: 10.5, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.45, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+                        {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -988,9 +1045,15 @@ function CrossPlatformView({ projectId, projects = [] }) {
                     MOCK / BASELINE — NOT CERTIFIABLE
                   </span>
                 )}
+                {parity.cross_project && (
+                  <span style={{ fontSize: 10, padding: '2px 7px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b', fontWeight: 700, border: '1px solid rgba(245, 158, 11, 0.35)' }} title={parity.cross_project_note}>
+                    CROSS-PROJECT COMPARISON{parity.cross_model ? ' (DIFFERENT MODELS)' : ''}
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: 'var(--text-secondary)' }}>
                 <span>
+                  {parity.logical_model_name ? `Model: ${parity.logical_model_name} · ` : ''}
                   Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '–'}
                   {' · '}Mode: {parity.mode || '–'}
                   {' · '}Compared: {parity.compared_count ?? 0}/{parity.requested_count ?? (parity.results?.length || 0)}
@@ -1025,6 +1088,11 @@ function CrossPlatformView({ projectId, projects = [] }) {
                       <span>{r.project_id || engineTargetLabel(r.platform)}</span>
                       <span>{typeof r.execution_ms === 'number' ? `${r.execution_ms.toFixed(1)} ms` : '–'}</span>
                     </div>
+                    {r.view && (
+                      <div style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.view}>
+                        {r.view}
+                      </div>
+                    )}
                     {r.error && (
                       <div style={{ fontSize: 10.5, color: st.color, whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.35 }}>
                         {r.error}
@@ -1167,7 +1235,14 @@ function CrossPlatformView({ projectId, projects = [] }) {
                         }}
                       >
                         <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{h.metric_name || '–'}</td>
-                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>{h.verdict_label || h.verdict}</td>
+                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>
+                          {h.verdict_label || h.verdict}
+                          {h.cross_project && (
+                            <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }} title={h.cross_project_note || 'Cross-project comparison'}>
+                              CROSS-PROJECT
+                            </span>
+                          )}
+                        </td>
                         <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('snowflake')}</td>
                         <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('databricks')}</td>
                         <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('fabric')}</td>

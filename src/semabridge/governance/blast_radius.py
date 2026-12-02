@@ -1320,13 +1320,25 @@ class BlastRadiusSimulator:
                                 )
                             )
                             edges.append({"from": from_node, "to": a_name, "relationship": "verified_query_uses", "source": "verified_query"})
-        else:
+        warehouse_consumers_checked = False
+        consumers_reason: Optional[str] = None
+        if not self.mock_mode:
             # Live mode: discover downstream consumer assets via platform adapter
             target_view = view or table_context
-            if self.adapter and hasattr(self.adapter, "list_consumers") and target_view:
+            if not target_view:
+                consumers_reason = "Not checked — no deployed view"
+            elif not (self.adapter and hasattr(self.adapter, "list_consumers")):
+                consumers_reason = "Not checked — no consumer resolver for this platform"
+            elif (self.platform or getattr(self.adapter, "platform_name", "") or "").upper() == "SNOWFLAKE":
+                # SnowflakeAdapter.list_consumers skips warehouse queries when connection_config is None
+                consumers_reason = "Not checked — Snowflake consumer discovery requires project connection config"
+            else:
                 seen_bi_names: Set[str] = {b.name.casefold() for b in affected_bi}
                 try:
                     live_assets = self.adapter.list_consumers(target_view)
+                    warehouse_consumers_checked = True
+                    if not live_assets:
+                        consumers_reason = "No downstream warehouse assets found"
                     for la in live_assets:
                         la_name = la.get("name") if isinstance(la, dict) else str(la)
                         if la_name.casefold() not in seen_bi_names:
@@ -1344,6 +1356,7 @@ class BlastRadiusSimulator:
                             edges.append({"from": target_clean, "to": la_name, "relationship": "consumed_by", "source": "adapter"})
                 except Exception as c_exc:
                     logger.debug("Failed to list live consumers from adapter: %s", c_exc)
+                    consumers_reason = f"Not checked — consumer discovery failed: {c_exc}"
 
         is_desc_change = (ctype_upper == "MODIFY_DESCRIPTION")
 
@@ -1439,6 +1452,8 @@ class BlastRadiusSimulator:
         }
 
         empty_messages: Dict[str, str] = {}
+        if consumers_reason:
+            empty_messages["consumers"] = consumers_reason
         if not referencing_metrics:
             empty_messages["referencing_metrics"] = f"No other metrics reference '{target_clean}' in their expressions or comments."
         if not stated_dim_constraints:
@@ -1704,4 +1719,5 @@ class BlastRadiusSimulator:
             bi_truth_cases=bt_cases,
             source_model_difference=source_model_difference,
             empty_messages=empty_messages,
+            lineage_source="ontology+warehouse" if warehouse_consumers_checked else "ontology",
         )

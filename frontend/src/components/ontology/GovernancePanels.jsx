@@ -318,14 +318,14 @@ export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFindi
             subtitle="Reports consuming affected metrics"
             items={report.affected_bi_reports || []}
             tone="var(--color-error)"
-            emptyText={!report.view ? 'Not checked — no deployed view' : 'No downstream BI reports affected'}
+            emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream BI reports affected')}
           />
           <ImpactGroup
             title="AI Agents & Semantic Tools"
             subtitle="Cortex & Genie tools using this view"
             items={report.affected_ai_tools || []}
             tone="var(--accent-purple)"
-            emptyText={!report.view ? 'Not checked — no deployed view' : 'No downstream AI tools or agents affected'}
+            emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream AI tools or agents affected')}
           />
         </div>
       )}

@@ -112,6 +112,331 @@ def preview_cross_platform_definitions(
     }
 
 
+def _resolve_logical_model_info(project_id: Optional[str]) -> Dict[str, str]:
+    """Return {'logical_model_id': ..., 'logical_model_name': ...} for a project."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        return {"logical_model_id": "", "logical_model_name": ""}
+    short_pid = pid[5:] if pid.startswith("proj-") else pid
+    logical_id = ""
+    logical_name = ""
+    try:
+        from semabridge.ontology.store import ontology_store, project_key
+
+        fed = ontology_store.get_federated_ontology()
+        pkey = project_key(pid)
+        doms = [
+            d for d in fed.domains.values()
+            if (
+                project_key(getattr(d, "source_project_id", None)) == pkey
+                or getattr(d, "source_project_id", None) == pid
+                or str(getattr(d, "domain", "") or "").startswith(f"{short_pid} · ")
+                or str(getattr(d, "id", "") or "").startswith(f"{short_pid.replace('-', '_')}__")
+            )
+        ]
+        if not doms:
+            try:
+                doms = ontology_store.domains_for(pid) or []
+            except Exception:
+                doms = []
+        if doms:
+            d0 = doms[0]
+            logical_id = str(getattr(d0, "source_model_id", None) or "").strip()
+            dom_label = str(getattr(d0, "domain", "") or "").strip()
+            if " · " in dom_label:
+                logical_name = dom_label.split(" · ", 1)[1].strip()
+            elif dom_label:
+                logical_name = dom_label
+    except Exception:
+        pass
+
+    if not logical_name or not logical_id:
+        try:
+            from sqlalchemy import select
+            from semabridge.repository.model_repository import ModelRepository
+            from semabridge.repository.orm.project_models import Project
+
+            repo = ModelRepository()
+            with repo._session() as session:
+                row = session.execute(
+                    select(Project.name).where(Project.project_id == pid)
+                ).first()
+                if row and row[0]:
+                    if not logical_name:
+                        logical_name = str(row[0]).strip()
+        except Exception:
+            pass
+
+    if not logical_id and logical_name:
+        try:
+            from semabridge.core.upsert_delta import normalize_model_name
+            logical_id = normalize_model_name(logical_name)
+        except Exception:
+            logical_id = logical_name.lower().replace(" ", "_")
+
+    return {
+        "logical_model_id": logical_id,
+        "logical_model_name": logical_name or pid,
+    }
+
+
+def _list_platform_deployments(project_id: Optional[str], platform: str) -> List[Dict[str, str]]:
+    """Return distinct deployments for (project_id, platform)."""
+    pid = str(project_id or "").strip()
+    norm_plat = str(platform or "").strip().lower()
+    if not pid or not norm_plat:
+        return []
+
+    found: List[Dict[str, str]] = []
+    seen_views: set = set()
+    if norm_plat == "fabric":
+        try:
+            from semabridge.sync.parity_engines.fabric import FabricParityEngine
+            cfg = FabricParityEngine()._resolve_config(pid)
+            if cfg:
+                ws = str(cfg.get("workspace_id") or cfg.get("source_workspace_id") or "").strip()
+                ds = str(cfg.get("dataset_id") or cfg.get("semantic_model_id") or cfg.get("source_dataset_id") or "").strip()
+                if ws and ds:
+                    sv = f"{ws}/{ds}"
+                    found.append({
+                        "platform": "fabric",
+                        "view": ds,
+                        "semantic_view": sv,
+                        "deployment_id": f"fabric:{ws}:{ds}",
+                    })
+                    seen_views.add(sv.lower())
+        except Exception:
+            pass
+        return found
+
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+        deps = ModelRepository().list_project_deployments(pid, include_unmanaged=True) or []
+        for d in deps:
+            d_plat = str(d.get("platform") or d.get("target_platform") or "").strip().lower()
+            sv = str(d.get("semantic_view") or "").strip()
+            if d_plat == norm_plat and sv and sv.lower() not in seen_views:
+                seen_views.add(sv.lower())
+                found.append({
+                    "platform": norm_plat,
+                    "view": str(d.get("view") or sv).strip(),
+                    "semantic_view": sv,
+                    "deployment_id": str(d.get("snapshot_id") or d.get("run_id") or sv),
+                })
+    except Exception:
+        pass
+    return found
+
+
+def _find_projects_for_logical_model_and_platform(
+    logical_model_id: str,
+    platform: str,
+    owner_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Find all accessible projects sharing logical_model_id that have a deployment on platform."""
+    if not logical_model_id:
+        return []
+    matches: List[Dict[str, Any]] = []
+    try:
+        from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
+
+        _compat_ensure_loaded()
+        for pid in _compat_projects:
+            if owner_id:
+                try:
+                    from semabridge.api.services.project_ownership_service import is_project_owner_or_admin
+                    if not is_project_owner_or_admin(pid, owner_id):
+                        continue
+                except Exception:
+                    pass
+            m_info = _resolve_logical_model_info(pid)
+            if m_info["logical_model_id"] != logical_model_id:
+                continue
+            deps = _list_platform_deployments(pid, platform)
+            if deps:
+                matches.append({
+                    "project_id": pid,
+                    "logical_model_id": m_info["logical_model_id"],
+                    "logical_model_name": m_info["logical_model_name"],
+                    "deployments": deps,
+                })
+    except Exception:
+        pass
+    return matches
+
+
+def _resolve_engine_targets(
+    *,
+    project_id: Optional[str],
+    project_ids: Optional[Dict[str, str]],
+    target_engines: List[str],
+    explicit_view: str = "",
+    views: Optional[Dict[str, str]] = None,
+    logical_model: Optional[str] = None,
+    owner_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolve per-engine (project_id, view, deployment_id, logical_model) and detect cross-project / ambiguity."""
+    merged_project_ids: Dict[str, str] = {
+        str(k).lower().strip(): str(v).strip()
+        for k, v in (project_ids or {}).items()
+        if str(v or "").strip()
+    }
+    merged_views: Dict[str, str] = {
+        str(k).lower().strip(): str(v).strip()
+        for k, v in (views or {}).items()
+        if str(v or "").strip()
+    }
+
+    base_info = _resolve_logical_model_info(project_id)
+    base_logical_id = str(logical_model or base_info["logical_model_id"] or "").strip()
+    base_logical_name = str(base_info["logical_model_name"] or base_logical_id or project_id or "").strip()
+
+    per_engine: Dict[str, Dict[str, Any]] = {}
+    for eng in target_engines:
+        eng_override_pid = merged_project_ids.get(eng, "")
+        eng_view_override = merged_views.get(eng) or explicit_view
+
+        if eng_override_pid:
+            chosen_pid = eng_override_pid
+            resolution_source = (
+                "active_project" if project_id and chosen_pid == project_id else "explicit_override"
+            )
+            deps = _list_platform_deployments(chosen_pid, eng)
+            if len(deps) > 1 and not eng_view_override:
+                names = ", ".join(d["semantic_view"] for d in deps[:3])
+                per_engine[eng] = {
+                    "project_id": chosen_pid,
+                    "view": "",
+                    "deployment_id": "",
+                    "ambiguous_reason": f"Ambiguous {eng} deployment for project '{chosen_pid}': {len(deps)} views deployed ({names}). Select a specific deployment view.",
+                    "resolution_source": resolution_source,
+                    **_resolve_logical_model_info(chosen_pid),
+                }
+                continue
+            chosen_view = eng_view_override or (deps[0]["semantic_view"] if deps else "")
+            chosen_dep_id = deps[0]["deployment_id"] if deps else ""
+            per_engine[eng] = {
+                "project_id": chosen_pid,
+                "view": chosen_view,
+                "deployment_id": chosen_dep_id,
+                "ambiguous_reason": "",
+                "resolution_source": resolution_source,
+                **_resolve_logical_model_info(chosen_pid),
+            }
+            continue
+
+        # No explicit override for this engine: resolve from active project first, then logical model
+        if project_id:
+            active_deps = _list_platform_deployments(project_id, eng)
+            if len(active_deps) > 1 and not eng_view_override:
+                names = ", ".join(d["semantic_view"] for d in active_deps[:3])
+                per_engine[eng] = {
+                    "project_id": project_id,
+                    "view": "",
+                    "deployment_id": "",
+                    "ambiguous_reason": f"Ambiguous {eng} deployment for project '{project_id}': {len(active_deps)} views deployed ({names}). Select a specific deployment view.",
+                    "resolution_source": "active_project",
+                    **base_info,
+                }
+                continue
+            if len(active_deps) == 1 or eng_view_override:
+                chosen_view = eng_view_override or (active_deps[0]["semantic_view"] if active_deps else "")
+                chosen_dep_id = active_deps[0]["deployment_id"] if active_deps else ""
+                per_engine[eng] = {
+                    "project_id": project_id,
+                    "view": chosen_view,
+                    "deployment_id": chosen_dep_id,
+                    "ambiguous_reason": "",
+                    "resolution_source": "active_project",
+                    **base_info,
+                }
+                continue
+
+        # Active project has no deployment on eng: resolve via logical model
+        if base_logical_id:
+            lm_matches = _find_projects_for_logical_model_and_platform(
+                base_logical_id, eng, owner_id=owner_id
+            )
+            if len(lm_matches) == 1:
+                m = lm_matches[0]
+                m_deps = m["deployments"]
+                if len(m_deps) > 1 and not eng_view_override:
+                    names = ", ".join(d["semantic_view"] for d in m_deps[:3])
+                    per_engine[eng] = {
+                        "project_id": m["project_id"],
+                        "view": "",
+                        "deployment_id": "",
+                        "ambiguous_reason": f"Ambiguous {eng} deployment for project '{m['project_id']}': {len(m_deps)} views deployed ({names}). Select a specific deployment view.",
+                        "resolution_source": "logical_model",
+                        "logical_model_id": m["logical_model_id"],
+                        "logical_model_name": m["logical_model_name"],
+                    }
+                    continue
+                per_engine[eng] = {
+                    "project_id": m["project_id"],
+                    "view": eng_view_override or m_deps[0]["semantic_view"],
+                    "deployment_id": m_deps[0]["deployment_id"],
+                    "ambiguous_reason": "",
+                    "resolution_source": "logical_model",
+                    "logical_model_id": m["logical_model_id"],
+                    "logical_model_name": m["logical_model_name"],
+                }
+                continue
+            if len(lm_matches) > 1:
+                pids_str = ", ".join(m["project_id"] for m in lm_matches[:4])
+                per_engine[eng] = {
+                    "project_id": "",
+                    "view": "",
+                    "deployment_id": "",
+                    "ambiguous_reason": f"Ambiguous {eng} deployment for logical model '{base_logical_name}': found in {len(lm_matches)} projects ({pids_str}). Select a project explicitly.",
+                    "resolution_source": "unresolved",
+                    "logical_model_id": base_logical_id,
+                    "logical_model_name": base_logical_name,
+                }
+                continue
+
+        # Fallback: no logical model match found; keep active project_id if present so adapter reports NOT_CONFIGURED
+        per_engine[eng] = {
+            "project_id": project_id or "",
+            "view": eng_view_override,
+            "deployment_id": "",
+            "ambiguous_reason": "",
+            "resolution_source": "active_project" if project_id else "unresolved",
+            **base_info,
+        }
+
+    distinct_pids = []
+    distinct_models = []
+    for eng in target_engines:
+        info = per_engine[eng]
+        pid = info.get("project_id") or ""
+        mid = info.get("logical_model_id") or ""
+        if pid and pid not in distinct_pids:
+            distinct_pids.append(pid)
+        if mid and mid not in distinct_models:
+            distinct_models.append(mid)
+
+    cross_project = len(distinct_pids) > 1
+    cross_model = len(distinct_models) > 1
+    cross_project_note = ""
+    if cross_project:
+        pairs = [f"{eng}={per_engine[eng]['project_id']}" for eng in target_engines if per_engine[eng].get("project_id")]
+        cross_project_note = (
+            f"Comparison crosses {len(distinct_pids)} projects ({', '.join(pairs)})"
+            + (" and different logical models" if cross_model else "")
+            + "."
+        )
+
+    return {
+        "logical_model_id": base_logical_id,
+        "logical_model_name": base_logical_name,
+        "cross_project": cross_project,
+        "cross_model": cross_model,
+        "cross_project_note": cross_project_note,
+        "engines": per_engine,
+    }
+
+
 def check_cross_platform_parity(
     *,
     metric_name: Optional[str] = None,
@@ -119,6 +444,8 @@ def check_cross_platform_parity(
     project_id: Optional[str] = None,
     project_ids: Optional[Dict[str, str]] = None,
     view: Optional[str] = None,
+    views: Optional[Dict[str, str]] = None,
+    logical_model: Optional[str] = None,
     tolerance_pct: Optional[float] = None,
     mode: str = "live",
     filters: Optional[Dict[str, Any]] = None,
@@ -196,17 +523,42 @@ def check_cross_platform_parity(
             },
         }
 
-    # 2. Execute on each engine through its adapter
-    merged_project_ids: Dict[str, str] = {
-        str(k).lower().strip(): str(v).strip()
-        for k, v in (project_ids or {}).items()
-        if str(v or "").strip()
-    }
+    # 2. Resolve per-engine targets (by logical model or explicit override) and execute
+    resolution = _resolve_engine_targets(
+        project_id=project_id,
+        project_ids=project_ids,
+        target_engines=target_engines,
+        explicit_view=str(view or "").strip(),
+        views=views,
+        logical_model=logical_model,
+        owner_id=owner_id,
+    )
     resolved_project_ids: Dict[str, str] = {}
+    resolved_views: Dict[str, str] = {}
     results: List[EngineResult] = []
     for eng in target_engines:
-        eng_project_id = merged_project_ids.get(eng) or project_id or ""
+        eng_meta = resolution["engines"].get(eng, {})
+        eng_project_id = eng_meta.get("project_id") or ""
+        eng_view = eng_meta.get("view") or ""
+        ambig_reason = eng_meta.get("ambiguous_reason") or ""
         resolved_project_ids[eng] = eng_project_id
+        resolved_views[eng] = eng_view
+
+        if ambig_reason and mode != "mock" and eng not in merged_queries:
+            results.append(
+                EngineResult(
+                    platform=eng,
+                    query_text="",
+                    status="NOT_CONFIGURED",
+                    error=ambig_reason,
+                    project_id=eng_project_id,
+                    view=eng_view,
+                    logical_model_id=eng_meta.get("logical_model_id") or "",
+                    logical_model_name=eng_meta.get("logical_model_name") or "",
+                )
+            )
+            continue
+
         adapter = get_engine_adapter(eng, mode=mode)
         if not adapter:
             results.append(
@@ -215,6 +567,10 @@ def check_cross_platform_parity(
                     query_text="",
                     status="NOT_CONFIGURED",
                     error=f"Unsupported parity engine: {eng}",
+                    project_id=eng_project_id,
+                    view=eng_view,
+                    logical_model_id=eng_meta.get("logical_model_id") or "",
+                    logical_model_name=eng_meta.get("logical_model_name") or "",
                 )
             )
             continue
@@ -225,13 +581,17 @@ def check_cross_platform_parity(
 
         eng_res = adapter.run(
             project_id=eng_project_id,
-            view=view or "",
+            view=eng_view,
             metric=metric_name or "metric",
             filters=filters,
             owner_id=owner_id,
             config=eng_config or None,
             custom_query=merged_queries.get(eng),
         )
+        eng_res.project_id = eng_project_id
+        eng_res.view = eng_view
+        eng_res.logical_model_id = eng_meta.get("logical_model_id") or ""
+        eng_res.logical_model_name = eng_meta.get("logical_model_name") or ""
         results.append(eng_res)
 
     # 3. Compare successful results pairwise via bi_truth_comparison
@@ -311,6 +671,12 @@ def check_cross_platform_parity(
         "metric_name": metric_name or "",
         "project_id": project_id or "",
         "project_ids": resolved_project_ids,
+        "views": resolved_views,
+        "logical_model_id": resolution["logical_model_id"],
+        "logical_model_name": resolution["logical_model_name"],
+        "cross_project": resolution["cross_project"],
+        "cross_model": resolution["cross_model"],
+        "cross_project_note": resolution["cross_project_note"],
         "tolerance_pct": eff_tol,
         "compared_count": compared_count,
         "requested_count": requested_count,
@@ -350,6 +716,12 @@ def check_cross_platform_parity(
                 "diverging_pairs": diverging,
                 "owner_id": owner_id,
                 "project_ids": resolved_project_ids,
+                "views": resolved_views,
+                "logical_model_id": resolution["logical_model_id"],
+                "logical_model_name": resolution["logical_model_name"],
+                "cross_project": resolution["cross_project"],
+                "cross_model": resolution["cross_model"],
+                "cross_project_note": resolution["cross_project_note"],
                 "results": res_dict["results"],
             }
             with db_manager.get_session_factory()() as session:
@@ -433,6 +805,8 @@ def compile_cross_platform_queries(
     project_ids: Optional[Dict[str, str]] = None,
     metric_name: str,
     view: Optional[str] = None,
+    views: Optional[Dict[str, str]] = None,
+    logical_model: Optional[str] = None,
     engines: Optional[List[str]] = None,
     owner_id: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -440,33 +814,60 @@ def compile_cross_platform_queries(
     from semabridge.sync.parity_engines import get_engine_adapter, list_registered_engines
 
     target_engines = [e.lower().strip() for e in (engines or list_registered_engines())]
-    merged_project_ids: Dict[str, str] = {
-        str(k).lower().strip(): str(v).strip()
-        for k, v in (project_ids or {}).items()
-        if str(v or "").strip()
-    }
     explicit_view = str(view or "").strip()
+    resolution = _resolve_engine_targets(
+        project_id=project_id,
+        project_ids=project_ids,
+        target_engines=target_engines,
+        explicit_view=explicit_view,
+        views=views,
+        logical_model=logical_model,
+        owner_id=owner_id,
+    )
     compiled: Dict[str, Dict[str, Any]] = {}
 
     for eng in target_engines:
-        eng_project_id = merged_project_ids.get(eng) or project_id or ""
+        eng_meta = resolution["engines"].get(eng, {})
+        eng_project_id = eng_meta.get("project_id") or ""
+        eng_view = eng_meta.get("view") or explicit_view
+        ambig_reason = eng_meta.get("ambiguous_reason") or ""
+
+        if ambig_reason:
+            compiled[eng] = {
+                "project_id": eng_project_id,
+                "view": eng_view,
+                "deployment_id": eng_meta.get("deployment_id") or "",
+                "logical_model_id": eng_meta.get("logical_model_id") or "",
+                "logical_model_name": eng_meta.get("logical_model_name") or "",
+                "resolution_source": eng_meta.get("resolution_source") or "unresolved",
+                "query": "",
+                "configured": False,
+                "reason": ambig_reason,
+            }
+            continue
+
         adapter = get_engine_adapter(eng, mode="live")
         if not adapter:
             compiled[eng] = {
                 "project_id": eng_project_id,
+                "view": eng_view,
+                "deployment_id": eng_meta.get("deployment_id") or "",
+                "logical_model_id": eng_meta.get("logical_model_id") or "",
+                "logical_model_name": eng_meta.get("logical_model_name") or "",
+                "resolution_source": eng_meta.get("resolution_source") or "unresolved",
                 "query": "",
                 "configured": False,
                 "reason": f"Unsupported parity engine: {eng}",
             }
             continue
         try:
-            is_ok, reason = adapter.is_configured(eng_project_id, owner_id=owner_id, view=explicit_view or None)
+            is_ok, reason = adapter.is_configured(eng_project_id, owner_id=owner_id, view=eng_view or None)
         except TypeError:
             is_ok, reason = adapter.is_configured(eng_project_id, owner_id=owner_id)
         try:
-            query = adapter.compile(explicit_view, metric_name, project_id=eng_project_id)
+            query = adapter.compile(eng_view, metric_name, project_id=eng_project_id)
         except TypeError:
-            query = adapter.compile(explicit_view, metric_name)
+            query = adapter.compile(eng_view, metric_name)
 
         avail = []
         if not is_ok and eng_project_id:
@@ -474,26 +875,39 @@ def compile_cross_platform_queries(
             if avail and "No deployed" in (reason or ""):
                 reason = f"{reason} Available on: {', '.join(avail)}."
 
+        base_fields = {
+            "project_id": eng_project_id,
+            "view": eng_view,
+            "deployment_id": eng_meta.get("deployment_id") or "",
+            "logical_model_id": eng_meta.get("logical_model_id") or "",
+            "logical_model_name": eng_meta.get("logical_model_name") or "",
+            "resolution_source": eng_meta.get("resolution_source") or "active_project",
+            **({"available_projects": avail} if avail else {}),
+        }
         if getattr(adapter, "requires_view", False) and not query:
             compiled[eng] = {
-                "project_id": eng_project_id,
+                **base_fields,
                 "query": "",
                 "configured": False,
                 "reason": reason or f"No deployed {eng} view configured for project '{eng_project_id}'.",
-                **({"available_projects": avail} if avail else {}),
             }
             continue
         compiled[eng] = {
-            "project_id": eng_project_id,
+            **base_fields,
             "query": query,
             "configured": bool(is_ok),
             "reason": "" if is_ok else reason,
-            **({"available_projects": avail} if avail else {}),
         }
 
     return {
         "project_id": project_id,
         "project_ids": {eng: compiled[eng].get("project_id", "") for eng in target_engines if eng in compiled},
+        "views": {eng: compiled[eng].get("view", "") for eng in target_engines if eng in compiled},
+        "logical_model_id": resolution["logical_model_id"],
+        "logical_model_name": resolution["logical_model_name"],
+        "cross_project": resolution["cross_project"],
+        "cross_model": resolution["cross_model"],
+        "cross_project_note": resolution["cross_project_note"],
         "metric_name": metric_name,
         "view": explicit_view,
         "engines": compiled,
@@ -539,6 +953,12 @@ def list_cross_platform_history(
                     "run_id": r.id,
                     "project_id": r.project_id,
                     "project_ids": meta.get("project_ids") or {},
+                    "views": meta.get("views") or {},
+                    "logical_model_id": meta.get("logical_model_id") or "",
+                    "logical_model_name": meta.get("logical_model_name") or "",
+                    "cross_project": bool(meta.get("cross_project", False)),
+                    "cross_model": bool(meta.get("cross_model", False)),
+                    "cross_project_note": meta.get("cross_project_note") or "",
                     "metric_name": r.metric_name,
                     "engines": (r.target_platform or "").split(",") if r.target_platform else [],
                     "mode": (r.execution_mode or "LIVE").lower(),

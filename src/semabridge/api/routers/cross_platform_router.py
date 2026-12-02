@@ -30,6 +30,8 @@ class CrossPlatformCompileRequest(BaseModel):
     project_ids: Optional[Dict[str, str]] = None
     metric_name: str
     view: Optional[str] = None
+    views: Optional[Dict[str, str]] = None
+    logical_model: Optional[str] = None
     engines: Optional[List[str]] = Field(default_factory=lambda: ["snowflake", "databricks", "fabric"])
 
 
@@ -39,6 +41,8 @@ class CrossPlatformParityRequest(BaseModel):
     metric_name: Optional[str] = None
     engines: Optional[List[str]] = None
     view: Optional[str] = None
+    views: Optional[Dict[str, str]] = None
+    logical_model: Optional[str] = None
     tolerance_pct: Optional[float] = None
     mode: str = "live"
     custom_queries: Optional[Dict[str, str]] = None
@@ -76,6 +80,8 @@ def compile_queries(req: CrossPlatformCompileRequest, request: Request) -> Dict[
         project_ids=req.project_ids,
         metric_name=req.metric_name,
         view=req.view,
+        views=req.views,
+        logical_model=req.logical_model,
         engines=req.engines,
         owner_id=str(uid) if uid else None,
     )
@@ -120,6 +126,8 @@ def parity_check(req: CrossPlatformParityRequest, request: Request) -> Dict[str,
         project_id=req.project_id,
         project_ids=req.project_ids,
         view=req.view,
+        views=req.views,
+        logical_model=req.logical_model,
         tolerance_pct=req.tolerance_pct,
         mode=req.mode,
         custom_queries=req.custom_queries,

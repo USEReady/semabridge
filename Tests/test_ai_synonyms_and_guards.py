@@ -6,7 +6,7 @@ from semabridge.utils.synonyms import (
     disambiguate_metric_synonyms,
     get_metric_qualifier_word,
 )
-from semabridge.ai.sql_guard_engine import (
+from semabridge.ai.semantic_sql_governance import (
     inspect_and_guard_generated_sql,
     SQLGuardDecision,
 )
