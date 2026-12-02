@@ -1280,6 +1280,22 @@ def _run_drift_check_impl(
                 def_source = "cache"
 
         if raw_live is None:
+            from semabridge.ai.project_connection import check_deployed_view_exists
+            view_exists, view_missing_msg = check_deployed_view_exists(
+                project_id,
+                platform,
+                sv,
+                config=wh_cfg or wh_dict,
+            )
+            if not view_exists:
+                logger.warning("Pre-flight view existence check failed for %s: %s", sv, view_missing_msg)
+                dom_for_sv = next((d for d in target_domains if getattr(d, "semantic_view_name", None) and (_full_view_key(d.semantic_view_name) == _full_view_key(sv) or _view_key(d.semantic_view_name) == _view_key(sv))), None)
+                not_checked_list.append({
+                    "domain": getattr(dom_for_sv, "domain", "") if dom_for_sv else (domain or ""),
+                    "view": sv,
+                    "reason": view_missing_msg,
+                })
+                continue
             try:
                 raw_live = adapter.fetch_definition_text(sv, connection_config=wh_cfg or wh_dict)
             except Exception as exc:

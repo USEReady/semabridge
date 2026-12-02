@@ -138,6 +138,20 @@ class SnowflakeParityEngine(ParityEngineAdapter):
 
         try:
             exec_cfg = _resolve_warehouse_executor_config(project_id, "SNOWFLAKE", owner_id=owner_id, config=config)
+            if not (custom_query or "").strip() and clean_view:
+                from semabridge.ai.project_connection import check_deployed_view_exists
+                exists, missing_msg = check_deployed_view_exists(
+                    project_id, "SNOWFLAKE", clean_view, owner_id=owner_id, config=exec_cfg
+                )
+                if not exists:
+                    return EngineResult(
+                        platform=self.platform,
+                        query_text=query,
+                        status="EXECUTION_FAILED",
+                        value=None,
+                        execution_ms=(time.perf_counter() - t0) * 1000,
+                        error=missing_msg,
+                    )
             executor = get_executor(project_id, owner_id=owner_id, platform="SNOWFLAKE", config=exec_cfg)
             if not executor:
                 return EngineResult(

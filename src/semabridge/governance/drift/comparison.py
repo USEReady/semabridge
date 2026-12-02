@@ -265,9 +265,6 @@ def compare_views(
                 continue
 
             base_obj = baseline_map[key]
-            if is_placeholder_expression(base_obj.expression):
-                # Intentional null placeholder; cannot be missing in warehouse
-                continue
 
             k_val = base_obj.kind.value if hasattr(base_obj.kind, "value") else str(base_obj.kind)
             findings.append(

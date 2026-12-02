@@ -1746,12 +1746,28 @@ def run_truth_suite(
     target_pid = project_id or (approved[0].get("project_id") if approved else None)
     executor = get_executor(target_pid, owner_id=owner_id)
 
-    from semabridge.ai.project_connection import _project_meta
+    from semabridge.ai.project_connection import _project_meta, check_deployed_view_exists
     from semabridge.governance.drift.adapters.registry import resolve_project_platform
     meta = _project_meta(target_pid) if target_pid else {}
     plat = resolve_project_platform(meta)
     platform_name = getattr(executor, "platform", plat) if executor else plat
     executor_reason = f"no executor for platform {plat}" if plat and plat not in ("NOT_SET", "UNKNOWN", "") else "Query not executed against warehouse"
+
+    if executor is not None and not live_parity and target_pid and resolved_view and approved:
+        view_exists, view_missing_msg = check_deployed_view_exists(
+            target_pid,
+            platform_name,
+            resolved_view,
+            owner_id=owner_id,
+        )
+        if not view_exists:
+            logger.warning("BI Truth pre-flight view check failed for %s: %s", resolved_view, view_missing_msg)
+            try:
+                executor.close()
+            except Exception:
+                pass
+            executor = None
+            executor_reason = view_missing_msg
 
     results: List[Dict[str, Any]] = []
 
@@ -2110,6 +2126,7 @@ def run_truth_suite(
         "passed": passed,
         "accuracy_pct": accuracy,
         "status": run_status,
+        "error": executor_reason if (executor is None and approved) else None,
         "results": results,
         "ran_at": datetime.now(timezone.utc).isoformat(),
     }

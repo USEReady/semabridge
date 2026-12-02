@@ -111,7 +111,11 @@ def test_placeholder_and_never_deployed_objects_never_produce_findings():
     )
 
     findings = compare_views(base_def, live_def)
-    assert len(findings) == 0, f"Expected 0 findings (placeholders and dropped must be suppressed), got: {findings}"
+    # Not-deployed objects are suppressed, while deployed placeholder objects that were
+    # subsequently dropped from the live warehouse emit DELETION drift (Check 7).
+    names = {f.name: f.category.value for f in findings}
+    assert "UNSUPPORTED_WINDOW_METRIC" not in names
+    assert names == {"BROKEN_MEASURE": "DELETION", "EMPTY_MEASURE": "DELETION"}
 
 
 def test_real_snowflake_semantic_view_ddl_syntax_parsing():

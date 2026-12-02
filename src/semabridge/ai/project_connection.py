@@ -521,3 +521,74 @@ def route_scope_to_view(prompt: str, scope: ProjectScope) -> ProjectScope:
         "concept of any of them. Choose the view (model) to ask: " + "; ".join(distinct) + "."
     )
     return scope
+
+
+def check_deployed_view_exists(
+    project_id: Optional[str],
+    platform: Optional[str],
+    view_name: Optional[str],
+    *,
+    owner_id: Optional[str] = None,
+    config: Any = None,
+) -> tuple[bool, str]:
+    """Pre-flight check verifying that ``view_name`` exists in the target warehouse.
+
+    Returns ``(True, "")`` when the view exists or when warehouse reachability
+    cannot be determined (so callers fall through to normal execution/error handling).
+    Returns ``(False, message)`` when the warehouse confirms the view is missing.
+    """
+    clean_view = str(view_name or "").strip()
+    norm_plat = str(platform or "").strip().upper()
+    if not clean_view or norm_plat not in ("SNOWFLAKE", "DATABRICKS"):
+        return True, ""
+
+    parts = [p.strip().strip('"`[]') for p in clean_view.split(".") if p.strip()]
+    if len(parts) < 2:
+        return True, ""
+    obj_tail = parts[-1]
+    schema_qual = ".".join(parts[:-1])
+
+    try:
+        wh_cfg = config if (config is not None and not isinstance(config, dict)) else resolve_project_warehouse_config(
+            project_id,
+            connector=norm_plat,
+            owner_id=owner_id,
+        )
+        if wh_cfg is None:
+            return True, ""
+
+        if norm_plat == "DATABRICKS":
+            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+            executor = DatabricksTruthExecutor(project_id or "", wh_cfg)
+        else:
+            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+            executor = SnowflakeTruthExecutor(project_id or "", wh_cfg)
+
+        with executor:
+            qres = executor.execute(f"SHOW VIEWS IN {schema_qual}", timeout=15)
+        if not qres.executed:
+            return True, ""
+        if qres.error:
+            err_low = str(qres.error).lower()
+            if any(tok in err_low for tok in ("does not exist", "not found", "42p01", "schema_not_found")):
+                return False, f"The deployed view '{clean_view}' no longer exists in the {norm_plat.title()} warehouse."
+            return True, ""
+
+        rows = qres.rows or []
+        cols = getattr(qres, "columns", None) or []
+        if not rows and not cols:
+            return True, ""
+        view_names = [
+            str(r.get("name") or r.get("VIEWNAME") or r.get("viewName") or r.get("NAME") or "").strip().strip('"`')
+            for r in rows
+            if isinstance(r, dict)
+            and any(k in r for k in ("name", "VIEWNAME", "viewName", "NAME"))
+        ]
+        if rows and not view_names:
+            return True, ""
+        found = any(vn.casefold() == obj_tail.casefold() for vn in view_names)
+        if not found:
+            return False, f"The deployed view '{clean_view}' no longer exists in the {norm_plat.title()} warehouse."
+        return True, ""
+    except Exception:
+        return True, ""
