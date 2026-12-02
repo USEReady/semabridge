@@ -85,9 +85,17 @@ export default function MetricComparisonPanel({
       setMetricName(extractMetricName(availableMetrics[0]));
     }
   }, [initialMetric, availableMetrics]);
+  const normTargetPlat = (p) => {
+    const up = String(p || '').trim().toUpperCase();
+    return up === 'DATABRICKS' || up === 'SNOWFLAKE' ? up : 'SNOWFLAKE';
+  };
   const [sourcePlatform, setSourcePlatform] = useState('fabric');
-  const [targetPlat, setTargetPlat] = useState(targetPlatform || 'SNOWFLAKE');
+  const [targetPlat, setTargetPlat] = useState(() => normTargetPlat(targetPlatform));
   const [targetView, setTargetView] = useState(extractViewName(currentView) || '');
+
+  useEffect(() => {
+    if (targetPlatform) setTargetPlat(normTargetPlat(targetPlatform));
+  }, [targetPlatform]);
 
   useEffect(() => {
     if (currentView) {

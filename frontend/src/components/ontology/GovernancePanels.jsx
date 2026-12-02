@@ -939,21 +939,27 @@ export function ParityPanel({ gov = {}, metricOptions = [], dimensionOptions = [
         </div>
       </div>
 
-      {parityMode === 'realtime' ? (
-        <div style={{
-          background: 'var(--bg-surface)',
-          borderRadius: 10,
-          border: '1px solid var(--border-main)',
-          overflow: 'hidden',
-        }}>
-          <MetricComparisonPanel
-            projectId={govProjectId || 'default'}
-            availableMetrics={availableMetrics.map((m) => m.name || m.logical_name || String(m))}
-            currentView={semanticViewOptions?.[0] || reconTable || ''}
-            targetPlatform={reconTargetKind || 'SNOWFLAKE'}
-          />
-        </div>
-      ) : (
+      {parityMode === 'realtime' ? (() => {
+        const activeProj = (projectsList || []).find((p) => (p.id || p.project_id || p.name) === govProjectId);
+        const projPlat = String(activeProj?.platform || activeProj?.target_warehouse || '').toUpperCase();
+        const resolvedTargetPlatform = projPlat === 'DATABRICKS' ? 'DATABRICKS' : 'SNOWFLAKE';
+        return (
+          <div style={{
+            background: 'var(--bg-surface)',
+            borderRadius: 10,
+            border: '1px solid var(--border-main)',
+            overflow: 'hidden',
+          }}>
+            <MetricComparisonPanel
+              projectId={govProjectId || 'default'}
+              availableMetrics={availableMetrics.map((m) => m.name || m.logical_name || String(m))}
+              initialMetric={reconMetric || ''}
+              currentView={semanticViewOptions?.[0] || reconTable || ''}
+              targetPlatform={resolvedTargetPlatform}
+            />
+          </div>
+        );
+      })() : (
         <>
       {/* ── 1. PROJECT & DAX SELECTION CARD ─────────────────────────────── */}
       <div style={{

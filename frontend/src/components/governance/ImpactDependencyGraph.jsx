@@ -151,7 +151,7 @@ const nodeTypes = {
 function computeLayout(rawNodes, rawEdges, maxDepth = 5) {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'LR', nodesep: 24, ranksep: 80 });
+  g.setGraph({ rankdir: 'LR', nodesep: 28, ranksep: 170 });
 
   // Filter edges and calculate depths via BFS from target
   const targetNode = rawNodes.find((n) => n.is_target) || rawNodes[0];
@@ -225,9 +225,11 @@ function computeLayout(rawNodes, rawEdges, maxDepth = 5) {
       fontSize: 9.5,
       fontFamily: 'monospace',
     },
+    labelBgPadding: [6, 3],
+    labelBgBorderRadius: 4,
     labelBgStyle: {
       fill: 'var(--bg-surface, #1e293b)',
-      fillOpacity: 0.85,
+      fillOpacity: 0.92,
     },
     markerEnd: {
       type: MarkerType.ArrowClosed,

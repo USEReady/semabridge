@@ -1058,20 +1058,23 @@ async def run_metric_comparison_endpoint(
         tgt_info = readiness.get("target", {})
         src_info = readiness.get("source", {})
 
-        # Determine model's native target platform from deployment readiness or project configuration
+        # Determine model's native target platform from project metadata / stored deployments (not echoed req_platform)
+        from semabridge.governance.drift.adapters.registry import resolve_project_platform
+        native_plat = str(resolve_project_platform(meta) or "").strip().upper()
         target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
         plat_cands = [
-            str(tgt_info.get("platform") or "").strip().upper(),
+            native_plat,
             str(meta.get("target_type") or "").strip().upper(),
             str(meta.get("target_platform") or "").strip().upper(),
         ]
         if isinstance(target_dict, dict):
             plat_cands.append(str(target_dict.get("platform") or target_dict.get("type") or "").strip().upper())
 
-        if req_platform in plat_cands or (req_platform == "DATABRICKS" and any("DATABRICKS" in p for p in plat_cands)):
+        valid_plats = [p for p in plat_cands if p in ("SNOWFLAKE", "DATABRICKS")]
+        if req_platform in valid_plats or (req_platform == "DATABRICKS" and any("DATABRICKS" in p for p in plat_cands)):
             model_platform = req_platform
         else:
-            model_platform = next((p for p in plat_cands if p in ("SNOWFLAKE", "DATABRICKS")), req_platform)
+            model_platform = valid_plats[0] if valid_plats else ""
 
         # Enforce warehouse compatibility: never allow Snowflake model through Databricks adapter or vice versa
         if model_platform and req_platform and model_platform != req_platform:
