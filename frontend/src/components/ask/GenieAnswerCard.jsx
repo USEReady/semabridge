@@ -2,6 +2,31 @@ import React, { useState } from 'react';
 import { AlertTriangle, ArrowUp, ChevronDown, ChevronRight, Copy, Check, Loader2, RotateCcw } from 'lucide-react';
 import AnswerResult from './AnswerResult';
 import { BTN, CARD, CHIP, LINK_BTN } from './askStyles';
+import { parseGenieText } from '../../utils/genieText';
+
+const INLINE_CODE = {
+  fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)',
+  fontSize: '0.92em',
+  padding: '0 3px',
+  borderRadius: 4,
+  background: 'var(--bg-surface-raised)',
+};
+
+/** Genie's answer text: bold and inline code (backticks kept); everything else
+ *  literal. Falls back to the plain text if formatting fails. */
+function GenieText({ text }) {
+  let pieces;
+  try {
+    pieces = parseGenieText(text);
+  } catch {
+    return text;
+  }
+  return pieces.map((p, i) => {
+    if (p.type === 'bold') return <strong key={i}>{p.value}</strong>;
+    if (p.type === 'code') return <code key={i} style={INLINE_CODE}>{p.value}</code>;
+    return <React.Fragment key={i}>{p.value}</React.Fragment>;
+  });
+}
 
 /**
  * One answer from a registered Ask AI platform (Databricks Genie). Genie runs
@@ -105,7 +130,7 @@ export default function GenieAnswerCard({ entry, canFollowUp, busy, onFollowUp, 
 
       {status === 'completed' && (
         <>
-          {a.text && <div style={{ fontSize: 13.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{a.text}</div>}
+          {a.text && <div style={{ fontSize: 13.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}><GenieText text={a.text} /></div>}
           {a.note && <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{a.note}</div>}
           {a.result && (
             <>
