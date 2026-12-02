@@ -117,6 +117,7 @@ def check_cross_platform_parity(
     metric_name: Optional[str] = None,
     engines: Optional[List[str]] = None,
     project_id: Optional[str] = None,
+    project_ids: Optional[Dict[str, str]] = None,
     view: Optional[str] = None,
     tolerance_pct: Optional[float] = None,
     mode: str = "live",
@@ -196,8 +197,16 @@ def check_cross_platform_parity(
         }
 
     # 2. Execute on each engine through its adapter
+    merged_project_ids: Dict[str, str] = {
+        str(k).lower().strip(): str(v).strip()
+        for k, v in (project_ids or {}).items()
+        if str(v or "").strip()
+    }
+    resolved_project_ids: Dict[str, str] = {}
     results: List[EngineResult] = []
     for eng in target_engines:
+        eng_project_id = merged_project_ids.get(eng) or project_id or ""
+        resolved_project_ids[eng] = eng_project_id
         adapter = get_engine_adapter(eng, mode=mode)
         if not adapter:
             results.append(
@@ -215,7 +224,7 @@ def check_cross_platform_parity(
             eng_config["account_id"] = merged_accounts[eng]
 
         eng_res = adapter.run(
-            project_id=project_id or "",
+            project_id=eng_project_id,
             view=view or "",
             metric=metric_name or "metric",
             filters=filters,
@@ -287,6 +296,12 @@ def check_cross_platform_parity(
             "error": match.error,
         }
 
+    serialized_results = []
+    for r in results:
+        d = r.to_dict()
+        d["project_id"] = resolved_project_ids.get(r.platform, project_id or "")
+        serialized_results.append(d)
+
     res_dict: Dict[str, Any] = {
         "parity_passed": is_pass,
         "verdict": verdict,
@@ -294,11 +309,13 @@ def check_cross_platform_parity(
         "status": status_str,
         "mode": mode,
         "metric_name": metric_name or "",
+        "project_id": project_id or "",
+        "project_ids": resolved_project_ids,
         "tolerance_pct": eff_tol,
         "compared_count": compared_count,
         "requested_count": requested_count,
         "partial": partial,
-        "results": [r.to_dict() for r in results],
+        "results": serialized_results,
         "diverging_pairs": diverging,
         **{eng: _to_legacy_dict(eng) for eng in target_engines},
     }
@@ -319,7 +336,8 @@ def check_cross_platform_parity(
     res_dict["executed_at"] = executed_iso
     res_dict["owner_id"] = owner_id
 
-    if project_id:
+    persist_project_id = project_id or next((v for v in resolved_project_ids.values() if v), "")
+    if persist_project_id:
         try:
             from semabridge.repository.orm.session_factory import db_manager
             from semabridge.repository.orm.ai_models import MetricComparisonRunRow
@@ -331,12 +349,13 @@ def check_cross_platform_parity(
                 "verdict_label": verdict_label,
                 "diverging_pairs": diverging,
                 "owner_id": owner_id,
+                "project_ids": resolved_project_ids,
                 "results": res_dict["results"],
             }
             with db_manager.get_session_factory()() as session:
                 row = MetricComparisonRunRow(
                     id=run_id,
-                    project_id=project_id,
+                    project_id=persist_project_id,
                     metric_name=metric_name or "",
                     source_platform="cross_platform",
                     target_platform=",".join(target_engines),
@@ -349,7 +368,7 @@ def check_cross_platform_parity(
                     reason="; ".join(diverging or errors)[:1000],
                     execution_ms=round(total_ms, 2),
                     mock_mode=(mode == "mock"),
-                    execution_metadata=_json.dumps(meta_payload),
+                    execution_metadata=_json.dumps(meta_payload, default=str),
                     completed_at=datetime.now(timezone.utc),
                 )
                 session.add(row)
@@ -377,9 +396,41 @@ def _resolve_default_view(project_id: Optional[str]) -> str:
     return ""
 
 
+def _find_projects_with_platform_deployment(
+    platform: str,
+    exclude_project_id: Optional[str] = None,
+    limit: int = 3,
+) -> List[str]:
+    """Find other projects that have a deployment for the given platform (non-fatal)."""
+    try:
+        from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
+        from semabridge.repository.model_repository import ModelRepository
+
+        _compat_ensure_loaded()
+        repo = ModelRepository()
+        norm_plat = platform.strip().lower()
+        found: List[str] = []
+        for pid in _compat_projects:
+            if exclude_project_id and pid == exclude_project_id:
+                continue
+            deps = repo.list_project_deployments(pid, include_unmanaged=True) or []
+            if any(
+                (d.get("platform") or d.get("target_platform") or "").strip().lower() == norm_plat
+                and d.get("semantic_view")
+                for d in deps
+            ):
+                found.append(pid)
+                if len(found) >= limit:
+                    break
+        return found
+    except Exception:
+        return []
+
+
 def compile_cross_platform_queries(
     *,
     project_id: Optional[str] = None,
+    project_ids: Optional[Dict[str, str]] = None,
     metric_name: str,
     view: Optional[str] = None,
     engines: Optional[List[str]] = None,
@@ -389,37 +440,60 @@ def compile_cross_platform_queries(
     from semabridge.sync.parity_engines import get_engine_adapter, list_registered_engines
 
     target_engines = [e.lower().strip() for e in (engines or list_registered_engines())]
+    merged_project_ids: Dict[str, str] = {
+        str(k).lower().strip(): str(v).strip()
+        for k, v in (project_ids or {}).items()
+        if str(v or "").strip()
+    }
     explicit_view = str(view or "").strip()
     compiled: Dict[str, Dict[str, Any]] = {}
 
     for eng in target_engines:
+        eng_project_id = merged_project_ids.get(eng) or project_id or ""
         adapter = get_engine_adapter(eng, mode="live")
         if not adapter:
-            compiled[eng] = {"query": "", "configured": False, "reason": f"Unsupported parity engine: {eng}"}
-            continue
-        try:
-            is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id, view=explicit_view or None)
-        except TypeError:
-            is_ok, reason = adapter.is_configured(project_id or "", owner_id=owner_id)
-        try:
-            query = adapter.compile(explicit_view, metric_name, project_id=project_id)
-        except TypeError:
-            query = adapter.compile(explicit_view, metric_name)
-        if getattr(adapter, "requires_view", False) and not query:
             compiled[eng] = {
+                "project_id": eng_project_id,
                 "query": "",
                 "configured": False,
-                "reason": reason or f"No deployed {eng} view configured for project '{project_id or ''}'.",
+                "reason": f"Unsupported parity engine: {eng}",
+            }
+            continue
+        try:
+            is_ok, reason = adapter.is_configured(eng_project_id, owner_id=owner_id, view=explicit_view or None)
+        except TypeError:
+            is_ok, reason = adapter.is_configured(eng_project_id, owner_id=owner_id)
+        try:
+            query = adapter.compile(explicit_view, metric_name, project_id=eng_project_id)
+        except TypeError:
+            query = adapter.compile(explicit_view, metric_name)
+
+        avail = []
+        if not is_ok and eng_project_id:
+            avail = _find_projects_with_platform_deployment(eng, exclude_project_id=eng_project_id)
+            if avail and "No deployed" in (reason or ""):
+                reason = f"{reason} Available on: {', '.join(avail)}."
+
+        if getattr(adapter, "requires_view", False) and not query:
+            compiled[eng] = {
+                "project_id": eng_project_id,
+                "query": "",
+                "configured": False,
+                "reason": reason or f"No deployed {eng} view configured for project '{eng_project_id}'.",
+                **({"available_projects": avail} if avail else {}),
             }
             continue
         compiled[eng] = {
+            "project_id": eng_project_id,
             "query": query,
             "configured": bool(is_ok),
             "reason": "" if is_ok else reason,
+            **({"available_projects": avail} if avail else {}),
         }
 
     return {
         "project_id": project_id,
+        "project_ids": {eng: compiled[eng].get("project_id", "") for eng in target_engines if eng in compiled},
         "metric_name": metric_name,
         "view": explicit_view,
         "engines": compiled,
@@ -451,7 +525,9 @@ def list_cross_platform_history(
             out: List[Dict[str, Any]] = []
             for r in rows:
                 meta: Dict[str, Any] = {}
-                if r.execution_metadata:
+                if isinstance(r.execution_metadata, dict):
+                    meta = r.execution_metadata
+                elif r.execution_metadata:
                     try:
                         meta = _json.loads(r.execution_metadata)
                     except Exception:
@@ -462,6 +538,7 @@ def list_cross_platform_history(
                 out.append({
                     "run_id": r.id,
                     "project_id": r.project_id,
+                    "project_ids": meta.get("project_ids") or {},
                     "metric_name": r.metric_name,
                     "engines": (r.target_platform or "").split(",") if r.target_platform else [],
                     "mode": (r.execution_mode or "LIVE").lower(),

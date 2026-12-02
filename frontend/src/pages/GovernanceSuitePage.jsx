@@ -376,12 +376,13 @@ export function BiTruthView({ projectId = '' }) {
   );
 }
 
-function CrossPlatformView({ projectId }) {
+function CrossPlatformView({ projectId, projects = [] }) {
   const [versionTag, setVersionTag] = useState('v1.0.0');
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [accounts, setAccounts] = useState([]);
   const [accountIdsByEngine, setAccountIdsByEngine] = useState({});
+  const [projectIdsByEngine, setProjectIdsByEngine] = useState({});
   const [customQueriesByEngine, setCustomQueriesByEngine] = useState({});
   const [compiledQueries, setCompiledQueries] = useState(null);
   const [compiling, setCompiling] = useState(false);
@@ -430,24 +431,20 @@ function CrossPlatformView({ projectId }) {
     }
   }, []);
 
-  const handleMetricSelect = useCallback(async (metricName) => {
-    runSeqRef.current += 1;
-    setSelectedMetric(metricName);
-    setCustomQueriesByEngine({});
-    setShowOverrides(false);
-    setCompiledQueries(null);
-    setParity(null);
-    setValidationError(null);
+  const compileQueriesFor = useCallback(async (metricName, nextProjectIds = {}) => {
     if (!metricName) return;
-
     const reqProject = projectId;
     setCompiling(true);
     try {
+      const cleanPids = Object.fromEntries(
+        Object.entries(nextProjectIds || {}).filter(([, v]) => Boolean(v))
+      );
       const res = await authFetch('/api/cross-platform/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: reqProject || undefined,
+          project_ids: Object.keys(cleanPids).length > 0 ? cleanPids : undefined,
           metric_name: metricName,
           engines: ['snowflake', 'databricks', 'fabric'],
         }),
@@ -465,12 +462,34 @@ function CrossPlatformView({ projectId }) {
     }
   }, [projectId]);
 
+  const handleMetricSelect = useCallback(async (metricName) => {
+    runSeqRef.current += 1;
+    setSelectedMetric(metricName);
+    setCustomQueriesByEngine({});
+    setShowOverrides(false);
+    setCompiledQueries(null);
+    setParity(null);
+    setValidationError(null);
+    if (!metricName) return;
+    await compileQueriesFor(metricName, projectIdsByEngine);
+  }, [compileQueriesFor, projectIdsByEngine]);
+
+  const handleEngineProjectChange = useCallback(async (eng, nextPid) => {
+    const nextMap = { ...projectIdsByEngine, [eng]: nextPid };
+    setProjectIdsByEngine(nextMap);
+    setParity(null);
+    if (selectedMetric) {
+      await compileQueriesFor(selectedMetric, nextMap);
+    }
+  }, [compileQueriesFor, projectIdsByEngine, selectedMetric]);
+
   useEffect(() => {
     activeProjectRef.current = projectId;
     runSeqRef.current += 1;
     // Stage 5: Clear all project-scoped state on project switch
     setMetrics([]);
     setSelectedMetric('');
+    setProjectIdsByEngine({});
     setCustomQueriesByEngine({});
     setShowOverrides(false);
     setCompiledQueries(null);
@@ -546,12 +565,16 @@ function CrossPlatformView({ projectId }) {
       return;
     }
 
+    const reqProject = projectId;
+    const seq = ++runSeqRef.current;
     const activeAccountIds = Object.fromEntries(
       Object.entries(accountIdsByEngine).filter(([, v]) => Boolean(v))
     );
-
-    const reqProject = projectId;
-    const seq = ++runSeqRef.current;
+    const activeProjectIds = Object.fromEntries(
+      parityEngines
+        .map((eng) => [eng, projectIdsByEngine[eng] || reqProject || ''])
+        .filter(([, v]) => Boolean(v))
+    );
     setParity(null);
     setChecking(true);
     try {
@@ -560,6 +583,7 @@ function CrossPlatformView({ projectId }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: reqProject || undefined,
+          project_ids: Object.keys(activeProjectIds).length > 0 ? activeProjectIds : undefined,
           metric_name: selectedMetric || undefined,
           engines: parityEngines,
           mode: parityMode,
@@ -633,6 +657,7 @@ function CrossPlatformView({ projectId }) {
     const payload = {
       run_id: run.run_id || null,
       project_id: run.project_id || projectId || null,
+      project_ids: run.project_ids || projectIdsByEngine || null,
       metric_name: run.metric_name || selectedMetric || null,
       verdict: run.verdict || null,
       verdict_label: run.verdict_label || null,
@@ -817,6 +842,24 @@ function CrossPlatformView({ projectId }) {
                     </span>
                   </div>
                   <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{engineTargetLabel(eng)}</div>
+                  {projects.length > 0 && (
+                    <select
+                      style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5 }}
+                      aria-label={`${eng} project`}
+                      value={projectIdsByEngine[eng] || projectId || ''}
+                      onChange={(e) => handleEngineProjectChange(eng, e.target.value)}
+                    >
+                      <option value="">Default project</option>
+                      {projects.map((p) => {
+                        const pid = p.id || p.project_id || p.name;
+                        return (
+                          <option key={pid} value={pid}>
+                            {p.name && p.name !== pid ? `${p.name} (${pid})` : pid}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
                   <pre style={{ margin: 0, fontSize: 10.5, maxHeight: 84, overflow: 'auto', color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                     {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
                   </pre>
@@ -902,7 +945,10 @@ function CrossPlatformView({ projectId }) {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                         <strong style={{ textTransform: 'capitalize', color: 'var(--text-primary)' }}>{r.platform}</strong>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{engineTargetLabel(r.platform)}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                          {engineTargetLabel(r.platform)}
+                          {r.project_id ? ` · ${r.project_id}` : ''}
+                        </span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         {parity.mode === 'mock' && (
@@ -1070,7 +1116,7 @@ export default function GovernanceSuitePage({ mode = 'drift' }) {
             {mode === 'drift' && <DriftView projectId={projectId} />}
             {mode === 'reverse-sync' && <ReverseSyncView projectId={projectId} />}
             {mode === 'bi-truth' && <BiTruthView projectId={projectId} />}
-            {mode === 'cross-platform' && <CrossPlatformView projectId={projectId} />}
+            {mode === 'cross-platform' && <CrossPlatformView projectId={projectId} projects={filteredProjects} />}
           </>
         )}
       </div>

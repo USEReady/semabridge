@@ -27,6 +27,7 @@ class CrossPlatformPreviewRequest(BaseModel):
 
 class CrossPlatformCompileRequest(BaseModel):
     project_id: Optional[str] = None
+    project_ids: Optional[Dict[str, str]] = None
     metric_name: str
     view: Optional[str] = None
     engines: Optional[List[str]] = Field(default_factory=lambda: ["snowflake", "databricks", "fabric"])
@@ -34,6 +35,7 @@ class CrossPlatformCompileRequest(BaseModel):
 
 class CrossPlatformParityRequest(BaseModel):
     project_id: Optional[str] = None
+    project_ids: Optional[Dict[str, str]] = None
     metric_name: Optional[str] = None
     engines: Optional[List[str]] = None
     view: Optional[str] = None
@@ -66,10 +68,12 @@ def preview_targets(req: CrossPlatformPreviewRequest, request: Request = None) -
 def compile_queries(req: CrossPlatformCompileRequest, request: Request) -> Dict[str, Any]:
     from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
     uid = require_request_user_id(request)
-    if req.project_id:
-        assert_project_access(req.project_id, uid, log_prefix="CrossPlatformAuth")
+    for pid in {req.project_id, *((req.project_ids or {}).values())}:
+        if pid:
+            assert_project_access(pid, uid, log_prefix="CrossPlatformAuth")
     return compile_cross_platform_queries(
         project_id=req.project_id,
+        project_ids=req.project_ids,
         metric_name=req.metric_name,
         view=req.view,
         engines=req.engines,
@@ -107,12 +111,14 @@ def parity_check(req: CrossPlatformParityRequest, request: Request) -> Dict[str,
         )
     from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
     uid = require_request_user_id(request)
-    if req.project_id:
-        assert_project_access(req.project_id, uid, log_prefix="CrossPlatformAuth")
+    for pid in {req.project_id, *((req.project_ids or {}).values())}:
+        if pid:
+            assert_project_access(pid, uid, log_prefix="CrossPlatformAuth")
     return check_cross_platform_parity(
         metric_name=req.metric_name,
         engines=req.engines,
         project_id=req.project_id,
+        project_ids=req.project_ids,
         view=req.view,
         tolerance_pct=req.tolerance_pct,
         mode=req.mode,
