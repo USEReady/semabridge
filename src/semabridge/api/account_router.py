@@ -602,6 +602,26 @@ def test_account(request: Request, account_id: str, db: Session = Depends(get_db
             return {"status": "success", "message": "Snowflake connection successful"}
         except Exception as exc:
             return {"status": "failed", "message": f"Snowflake connection failed: {exc}"}
+    elif connector == "DATABRICKS":
+        try:
+            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+            from semabridge.ai.project_connection import _build_from_account
+            from semabridge.core.settings import reload_settings
+
+            base_cfg = reload_settings().databricks
+            db_cfg = _build_from_account(account.id, "DATABRICKS", base_cfg, {})
+            if db_cfg is None:
+                return {"status": "failed", "message": "No credentials stored for Databricks account"}
+            with DatabricksTruthExecutor("", db_cfg) as executor:
+                qres = executor.execute("SELECT 1", timeout=15)
+            if not qres.executed or qres.error:
+                return {
+                    "status": "failed",
+                    "message": f"Databricks connection failed: {qres.error or 'query not executed'}",
+                }
+            return {"status": "success", "message": "Databricks connection successful"}
+        except Exception as exc:
+            return {"status": "failed", "message": f"Databricks connection failed: {exc}"}
     return {"status": "failed", "message": f"Testing not supported for connector '{connector}'"}
 
 
