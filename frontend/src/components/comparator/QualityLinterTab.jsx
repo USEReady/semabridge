@@ -177,12 +177,20 @@ export default function QualityLinterTab({ projectId, readiness }) {
     return parts.length ? parts.join(', ') : 'None';
   }, [severityFilter, ruleFilter, objectTypeFilter, searchTerm]);
 
-  // CSV Export with applied filter metadata
+  // CSV Export with full run traceability + applied filter metadata
   const handleExportCSV = () => {
     if (!filteredList.length) return;
+    const scopeLabel = report?.scope === 'project'
+      ? `Project (${projectId || 'scoped'})`
+      : 'Federated (All Server Projects)';
+    const modelLabel = (report?.scoped_domains || []).join('; ') || readiness?.target?.semantic_view || 'N/A';
     const metadataHeader = [
       `# Quality Linter Findings Export`,
+      `# Run ID: ${runId || 'N/A'}`,
       `# Project: ${projectId || 'project'}`,
+      `# Model: ${modelLabel}`,
+      `# Executed: ${lastRunTime || 'N/A'}`,
+      `# Scope: ${scopeLabel}`,
       `# Exported: ${new Date().toLocaleString()}`,
       `# Applied Filters: ${activeFilterDescription}`,
       `# Matching Findings: ${filteredList.length}`,
@@ -335,10 +343,22 @@ export default function QualityLinterTab({ projectId, readiness }) {
             <div style={KPI_TITLE}>Info</div>
             <div style={{ ...KPI_VALUE, color: '#38bdf8' }}>{infoCount}</div>
           </div>
-          <div style={KPI_CARD}>
-            <div style={KPI_TITLE}>Lint Score</div>
+          <div
+            style={KPI_CARD}
+            title={`Mean pass rate across ${(report.rule_breakdown || []).filter(r => r.included_in_score).length} active defect rule(s). Severity Breakdown shows per-check percentage (${passedCount}/${totalChecks}).`}
+          >
+            <div style={KPI_TITLE}>Rule Health Score</div>
             <div style={{ ...KPI_VALUE, color: 'var(--accent-blue, #38bdf8)' }}>{lintScore}%</div>
+            <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 2 }}>
+              Avg across {(report.rule_breakdown || []).filter(r => r.included_in_score).length || allRules.length} rules
+            </div>
           </div>
+          {report.generated_metrics_excluded > 0 && (
+            <div style={KPI_CARD} title="Auto-generated warehouse metrics excluded from authored metric checks">
+              <div style={KPI_TITLE}>Generated Excluded</div>
+              <div style={{ ...KPI_VALUE, color: 'var(--text-tertiary)' }}>{report.generated_metrics_excluded}</div>
+            </div>
+          )}
           <div style={{ ...KPI_CARD, background: errorCount > 0 ? 'rgba(239, 68, 68, 0.1)' : (warningCount > 0 ? 'rgba(234, 179, 8, 0.1)' : 'rgba(34, 197, 94, 0.1)') }}>
             <div style={KPI_TITLE}>Status</div>
             <div style={{
@@ -350,6 +370,51 @@ export default function QualityLinterTab({ projectId, readiness }) {
               {errorCount > 0 ? '⚠ ERRORS FOUND' : (warningCount > 0 ? '⚠ WARNINGS FOUND' : '✔ ALL CHECKS PASSED')}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Per-Rule Accounting Strip */}
+      {report && Array.isArray(report.rule_breakdown) && report.rule_breakdown.length > 0 && (
+        <div style={{
+          padding: '8px 12px',
+          borderRadius: 6,
+          background: 'var(--bg-surface)',
+          border: '1px solid var(--border-main)',
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 8,
+          fontSize: 11,
+        }}>
+          <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>Rules Evaluated:</span>
+          {report.rule_breakdown.map((rb) => {
+            const color = !rb.included_in_score
+              ? 'var(--text-tertiary)'
+              : (rb.failed_objects > 0 ? '#eab308' : '#22c55e');
+            const detail = !rb.included_in_score
+              ? `excluded (${rb.failed_objects} unassigned)`
+              : `${rb.passed_objects}/${rb.total_objects} (${rb.pass_rate_pct}%)`;
+            return (
+              <button
+                key={rb.rule_code}
+                type="button"
+                onClick={() => setRuleFilter((prev) => (prev === rb.rule_code ? 'ALL' : rb.rule_code))}
+                title={rb.exclusion_reason || `${rb.rule_code}: ${detail}`}
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  border: `1px solid ${ruleFilter === rb.rule_code ? 'var(--accent-blue)' : 'var(--border-main)'}`,
+                  background: ruleFilter === rb.rule_code ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-app)',
+                  color,
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                  cursor: 'pointer',
+                }}
+              >
+                {rb.rule_code}: {detail}
+              </button>
+            );
+          })}
         </div>
       )}
 

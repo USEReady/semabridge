@@ -111,7 +111,44 @@ metrics:
     rule_ids = [issue.rule_id for issue in report.issues]
     assert "RULE_MISSING_STEWARD" in rule_ids
     assert "RULE_EMPTY_EXPRESSION" in rule_ids
-    assert "RULE_NAMING_CONVENTION" in rule_ids
+    assert "RULE_METRIC_NAMING_CONVENTION" in rule_ids
+
+
+def test_linter_splits_ql007_ql011_quotes_tested_ident_and_excludes_generated():
+    """QL-007 checks concept/attr identifiers (quoting tested value), QL-011 checks metrics, and synthesized metrics are excluded."""
+    from semabridge.ontology.models import DomainAttribute, DomainConcept, DomainMetric, DomainOntology, FederatedEnterpriseOntology
+    dom = DomainOntology(
+        domain="Sales",
+        concepts=[
+            DomainConcept(
+                name="Accounts",
+                logical_name="ACCOUNTS",
+                attributes=[
+                    DomainAttribute(name="Account Name", data_type="VARCHAR"),  # no logical_name -> fails QL-007 quoting 'Account Name'
+                    DomainAttribute(name="State", logical_name="STATE_CODE", data_type="VARCHAR"),  # passes QL-007 quoting 'STATE_CODE'
+                ],
+            )
+        ],
+        metrics=[
+            DomainMetric(name="REVENUE_WON", sql_expression="SUM(AMT)", concept="Accounts", is_synthesized=False),
+            DomainMetric(name="SUM_OF_DAYSEQ", sql_expression="SUM(DAYSEQ)", concept="Accounts", is_synthesized=True),
+        ],
+    )
+    fed = FederatedEnterpriseOntology(domains={"Sales": dom})
+    rep = SemanticLinter(systemic_threshold=0.9).lint_ontology(fed)
+
+    assert rep.generated_metrics_excluded == 1
+    assert rep.metrics_checked == 1
+    ql007_issues = [i for i in rep.issues if i.rule_code == "QL-007"]
+    assert len(ql007_issues) == 1
+    assert "'Account Name'" in ql007_issues[0].message
+    ql007_passes = [i for i in rep.passed_checks if i.rule_code == "QL-007"]
+    assert any("'STATE_CODE'" in p.message for p in ql007_passes)
+    assert any("'ACCOUNTS'" in p.message for p in ql007_passes)
+    ql011_passes = [i for i in rep.passed_checks if i.rule_code == "QL-011"]
+    assert len(ql011_passes) == 1 and ql011_passes[0].object_name == "REVENUE_WON"
+    codes_in_breakdown = {rb["rule_code"] for rb in rep.rule_breakdown}
+    assert {"QL-004", "QL-007", "QL-011"}.issubset(codes_in_breakdown)
 
 
 def test_api_lint_endpoint():

@@ -30,6 +30,7 @@ RULE_CODES: Dict[str, str] = {
     "RULE_HARDCODED_LITERAL": "QL-008",
     "RULE_RELATIONSHIP_DIRECTION": "QL-009",
     "RULE_DATE_TABLE_NOT_MARKED": "QL-010",
+    "RULE_METRIC_NAMING_CONVENTION": "QL-011",
 }
 
 # Explicit rule classification: 'defect' rules always weight the health score even at 0%;
@@ -45,6 +46,7 @@ RULE_CATEGORIES: Dict[str, str] = {
     "RULE_HARDCODED_LITERAL": "defect",
     "RULE_RELATIONSHIP_DIRECTION": "defect",
     "RULE_DATE_TABLE_NOT_MARKED": "defect",
+    "RULE_METRIC_NAMING_CONVENTION": "defect",
 }
 ENRICHMENT_RULE_CODES: Set[str] = {
     RULE_CODES.get(rule_id, rule_id)
@@ -93,6 +95,7 @@ class LintReport(BaseModel):
     summary: str
     metrics_checked: int = 0
     concepts_checked: int = 0
+    generated_metrics_excluded: int = 0
 
 
 # Concept/attribute identifiers: snake_case in either warehouse case (order_line / ORDER_LINE).
@@ -358,17 +361,38 @@ class SemanticLinter:
                     remediation="Ensure concepts referenced in joins are defined in an ingested domain YAML.",
                 )
             )
+        if not unresolved:
+            passed_checks.append(
+                LintIssue(
+                    rule_id="RULE_UNRESOLVED_REFERENCE",
+                    severity="PASS",
+                    object_type="MODEL",
+                    object_name="MODEL",
+                    domain=None,
+                    message="All relationship concept references and derived metric dependencies resolved.",
+                    remediation="",
+                )
+            )
 
         # 3. Rule: Concepts & Metrics across EVERY domain (E1-E6, E9)
         if domain_list:
             all_concepts = [(dom.domain, c) for dom in domain_list for c in dom.concepts]
-            all_metrics = [(dom.domain, m) for dom in domain_list for m in dom.metrics]
+            raw_metrics = [(dom.domain, m) for dom in domain_list for m in dom.metrics]
         elif allowed_cf:
             all_concepts = []
-            all_metrics = []
+            raw_metrics = []
         else:
             all_concepts = [(c.domain, c) for c in ontology.concepts.values()]
-            all_metrics = [(m.domain, m) for m in ontology.metrics.values()]
+            raw_metrics = [(m.domain, m) for m in ontology.metrics.values()]
+
+        from semabridge.ai.metric_execution.service import is_comparable_against_source
+        all_metrics = []
+        generated_metrics = []
+        for dom_name, m in raw_metrics:
+            if is_comparable_against_source(m)[0]:
+                all_metrics.append((dom_name, m))
+            else:
+                generated_metrics.append((dom_name, m))
 
         def _emit_aggregated_or_individual(
             rule_id: str,
@@ -488,7 +512,7 @@ class SemanticLinter:
                             object_type="CONCEPT",
                             object_name=c.name,
                             domain=dom_name or c.domain,
-                            message=f"Concept identifier '{c_ident}' is not snake_case (letters, digits, underscores; one case).",
+                            message=f"Concept '{c.name}' deployed identifier '{c_ident}' is not snake_case or UPPER_SNAKE_CASE.",
                             remediation="Rename to snake_case (e.g. order_line) or set logical_name to the warehouse identifier.",
                         )
                     )
@@ -500,7 +524,7 @@ class SemanticLinter:
                             object_type="CONCEPT",
                             object_name=c.name,
                             domain=dom_name or c.domain,
-                            message=f"Concept '{c.name}' complies with snake_case naming standard.",
+                            message=f"Concept '{c.name}' deployed identifier '{c_ident}' complies with identifier naming standard (snake_case / UPPER_SNAKE_CASE).",
                             remediation="",
                         )
                     )
@@ -515,8 +539,7 @@ class SemanticLinter:
                                 object_name=f"{c.name}.{attr.name}",
                                 domain=dom_name or c.domain,
                                 message=(
-                                    f"Attribute identifier '{a_ident}' on concept '{c.name}' is not snake_case "
-                                    "(letters, digits, underscores; one case)."
+                                    f"Attribute '{c.name}.{attr.name}' deployed identifier '{a_ident}' is not snake_case or UPPER_SNAKE_CASE."
                                 ),
                                 remediation="Rename to snake_case (e.g. order_amount) or set logical_name to the warehouse identifier.",
                             )
@@ -529,7 +552,7 @@ class SemanticLinter:
                                 object_type="ATTRIBUTE",
                                 object_name=f"{c.name}.{attr.name}",
                                 domain=dom_name or c.domain,
-                                message=f"Attribute '{c.name}.{attr.name}' complies with snake_case naming standard.",
+                                message=f"Attribute '{c.name}.{attr.name}' deployed identifier '{a_ident}' complies with identifier naming standard (snake_case / UPPER_SNAKE_CASE).",
                                 remediation="",
                             )
                         )
@@ -631,7 +654,7 @@ class SemanticLinter:
             remediation_text="Define valid calculation expressions, bind with maps_to, or query through a deployed SEMANTIC_VIEW.",
         )
 
-        # 3d. Metric Naming Convention Checks (RULE_NAMING_CONVENTION)
+        # 3d. Metric Naming Convention Checks (RULE_METRIC_NAMING_CONVENTION / QL-011)
         if self.enforce_snake_case_metrics:
             metric_naming_issues: List[LintIssue] = []
             metric_naming_passed: List[LintIssue] = []
@@ -641,30 +664,30 @@ class SemanticLinter:
                 if not _METRIC_IDENT_RE.match(m.name) or " " in m.name:
                     metric_naming_issues.append(
                         LintIssue(
-                            rule_id="RULE_NAMING_CONVENTION",
+                            rule_id="RULE_METRIC_NAMING_CONVENTION",
                             severity="WARNING",
                             object_type="METRIC",
                             object_name=m.name,
                             domain=eff_domain,
-                            message=f"Metric name '{m.name}' does not match standard identifier casing (UPPER_SNAKE_CASE, lower_snake_case, or PascalCase).",
+                            message=f"Metric name '{m.name}' does not match governed metric identifier casing (UPPER_SNAKE_CASE, lower_snake_case, or PascalCase).",
                             remediation="Use standard identifier casing without spaces or special symbols (e.g. COUNT_OF_BU, count_of_bu, or CountOfBU).",
                         )
                     )
                 else:
                     metric_naming_passed.append(
                         LintIssue(
-                            rule_id="RULE_NAMING_CONVENTION",
+                            rule_id="RULE_METRIC_NAMING_CONVENTION",
                             severity="PASS",
                             object_type="METRIC",
                             object_name=m.name,
                             domain=eff_domain,
-                            message=f"Metric name '{m.name}' complies with governed identifier naming standards.",
+                            message=f"Metric name '{m.name}' complies with governed metric identifier naming standards (UPPER_SNAKE_CASE / lower_snake_case / PascalCase).",
                             remediation="",
                         )
                     )
 
             _emit_aggregated_or_individual(
-                rule_id="RULE_NAMING_CONVENTION",
+                rule_id="RULE_METRIC_NAMING_CONVENTION",
                 rule_issues=metric_naming_issues,
                 rule_passed=metric_naming_passed,
                 summary_prefix="Metric naming convention mismatch",
@@ -748,6 +771,19 @@ class SemanticLinter:
                 if node not in visited:
                     _dfs(node)
 
+            if not reported_cycles:
+                passed_checks.append(
+                    LintIssue(
+                        rule_id="RULE_CIRCULAR_JOIN",
+                        severity="PASS",
+                        object_type="RELATIONSHIP",
+                        object_name=dom_name or "MODEL",
+                        domain=dom_name,
+                        message=f"No circular join cycles detected across {len(dom_rels)} relationship(s).",
+                        remediation="",
+                    )
+                )
+
         metrics_checked = len(all_metrics)
         concepts_checked = len(all_concepts)
         error_count = sum(1 for i in issues if i.severity == "ERROR")
@@ -821,4 +857,5 @@ class SemanticLinter:
             summary=summary,
             metrics_checked=metrics_checked,
             concepts_checked=concepts_checked,
+            generated_metrics_excluded=len(generated_metrics),
         )
