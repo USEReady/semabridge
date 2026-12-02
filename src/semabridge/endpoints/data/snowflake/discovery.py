@@ -245,3 +245,62 @@ def list_snowflake_table_columns(
             cur.close()
     except Exception:
         return None
+
+
+def make_live_snowflake_executor(
+    config: Mapping[str, Any],
+    creds: RunCredentials,
+) -> Optional[Any]:
+    """Return a live SqlExecutorFn connected to Snowflake if credentials are present, else None."""
+    account = str(config.get("account") or "").strip()
+    user = str(config.get("user") or "").strip()
+    auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
+    has_auth = bool(
+        creds.access_token or (user and (creds.private_key_pem or creds.password or auth_mode == "externalbrowser"))
+    )
+    if not (account and has_auth):
+        return None
+
+    warehouse = str(config.get("warehouse") or "").strip().strip('"')
+    database = str(config.get("database") or "").strip().strip('"')
+
+    if creds.access_token:
+        host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
+
+        def _rest_exec(sql: str) -> List[Dict[str, Any]]:
+            body: Dict[str, Any] = {"statement": sql, "timeout": 60}
+            if warehouse:
+                body["warehouse"] = warehouse
+            if database:
+                body["database"] = database
+            resp = httpx.post(
+                f"https://{host}/api/v2/statements",
+                headers={
+                    "Authorization": f"Bearer {creds.access_token}",
+                    "Content-Type": "application/json",
+                    "X-Snowflake-Authorization-Token-Type": "OAUTH",
+                },
+                json=body,
+                timeout=60.0,
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Snowflake SQL REST error ({resp.status_code}): {resp.text[:300]}")
+            return []
+
+        return _rest_exec
+
+    conn = _get_or_create_sf_conn(config, creds)
+    if conn is None:
+        return None
+
+    def _driver_exec(sql: str) -> List[Dict[str, Any]]:
+        cur = conn.cursor()
+        try:
+            if warehouse:
+                cur.execute(f'USE WAREHOUSE "{warehouse}"')
+            cur.execute(sql)
+            return []
+        finally:
+            cur.close()
+
+    return _driver_exec

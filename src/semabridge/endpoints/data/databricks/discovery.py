@@ -169,3 +169,33 @@ def list_databricks_table_columns(
             cols = {str(c.get("name") or "").upper() for c in (t.get("columns") or []) if c.get("name")}
             out[tname] = cols
     return out
+
+
+def make_live_databricks_executor(
+    config: Mapping[str, Any],
+    creds: RunCredentials,
+) -> Optional[Any]:
+    """Return a live SqlExecutorFn via Databricks SQL Statement Execution API if configured."""
+    host = str(config.get("host") or "").strip().replace("https://", "").rstrip("/")
+    wh_raw = str(config.get("warehouse_id") or config.get("http_path") or "").strip()
+    wh_id = wh_raw.rstrip("/").split("/")[-1] if wh_raw else ""
+    token = _resolve_dbx_token(host, config, creds) if host else None
+    if not (host and wh_id and token):
+        return None
+
+    def _exec(sql: str) -> List[Dict[str, Any]]:
+        resp = httpx.post(
+            f"https://{host}/api/2.0/sql/statements",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"warehouse_id": wh_id, "statement": sql, "wait_timeout": "50s"},
+            timeout=60.0,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        st = (body.get("status") or {}).get("state", "")
+        if st == "FAILED":
+            err = ((body.get("status") or {}).get("error") or {}).get("message") or str(body)
+            raise RuntimeError(f"Databricks SQL statement failed: {err}")
+        return []
+
+    return _exec

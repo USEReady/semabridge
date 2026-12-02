@@ -18,6 +18,7 @@ from semabridge.endpoints.data.databricks.discovery import (
     discover_databricks_resources,
     list_databricks_table_columns,
     list_existing_databricks_objects,
+    make_live_databricks_executor,
 )
 from semabridge.endpoints.data.databricks.introspect import (
     call_databricks_genie,
@@ -275,8 +276,12 @@ class DatabricksEndpointPlugin:
         sql_executor: Optional[SqlExecutorFn] = None,
         prior_names: Optional[Mapping[str, str]] = None,
     ) -> DeployReceipt:
+        eff_exec = sql_executor or make_live_databricks_executor(config, creds)
         plan = compile_databricks_plan(model, config, prior_names)
-        return default_deploy_coordinator.execute_plan(plan, sql_executor)
+        receipt = default_deploy_coordinator.execute_plan(plan, eff_exec)
+        if receipt.status == "failed":
+            raise RuntimeError(f"Databricks deployment failed: {receipt.error}")
+        return receipt
 
     def build_metric_query(
         self,

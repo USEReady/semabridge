@@ -306,6 +306,11 @@ class SyncEngine:
                 sql_executor=sql_executor,
                 prior_names=proj["active_names"],
             )
+            deploy_status = getattr(receipt, "status", receipt.get("status") if isinstance(receipt, dict) else "deployed")
+            if deploy_status == "failed":
+                err_detail = getattr(receipt, "error", None) or "Target warehouse deployment failed."
+                raise RuntimeError(err_detail)
+            executed_steps = getattr(receipt, "executed_steps", 0)
             snap_info = self.store.save_snapshot(
                 project_id=project_id,
                 model=sir_model,
@@ -322,14 +327,13 @@ class SyncEngine:
                     prow.readiness_fingerprint = fingerprint
                     prow.deployed_view_fqn = primary_view_fqn
                     prow.active_names_json = json.dumps(active_names)
-
-            deploy_status = getattr(receipt, "status", receipt.get("status") if isinstance(receipt, dict) else "deployed")
             summary = {
                 "run_id": run_id or f"sync-{uuid.uuid4().hex[:8]}",
                 "project_id": project_id,
                 "run_kind": "sync",
-                "status": "failed" if deploy_status == "failed" else "succeeded",
+                "status": "succeeded",
                 "deploy_status": deploy_status,
+                "executed_sql_steps": executed_steps,
                 "deployed_view": primary_view_fqn,
                 "snapshot": snap_info,
                 "merkle_diff": {

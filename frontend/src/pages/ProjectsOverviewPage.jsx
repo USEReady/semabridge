@@ -164,15 +164,30 @@ export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject
 
       {selectedRun && (
         <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
               Latest Run Inspection ({selectedRun.run_kind.toUpperCase()} · {selectedRun.status})
             </h2>
-            {selectedRun.symbolic_verification && (
-              <span className="text-[11px] font-mono text-emerald-300">
-                DuckDB Symbolic Check: {selectedRun.symbolic_verification.elapsed_ms}ms
-              </span>
-            )}
+            <div className="flex items-center gap-3">
+              {selectedRun.run_kind === "sync" && typeof selectedRun.executed_sql_steps === "number" && (
+                <span
+                  className={`text-[11px] font-mono px-2 py-0.5 rounded ${
+                    selectedRun.executed_sql_steps > 0
+                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                      : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                  }`}
+                >
+                  {selectedRun.executed_sql_steps > 0
+                    ? `Live Warehouse Deploy (${selectedRun.executed_sql_steps} SQL steps executed)`
+                    : "Offline Plan Only (0 warehouse steps executed)"}
+                </span>
+              )}
+              {selectedRun.symbolic_verification && (
+                <span className="text-[11px] font-mono text-emerald-300">
+                  DuckDB Symbolic Check: {selectedRun.symbolic_verification.elapsed_ms}ms
+                </span>
+              )}
+            </div>
           </div>
           {selectedRun.mappings?.length > 0 && (
             <div className="overflow-x-auto">

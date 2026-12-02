@@ -41,6 +41,7 @@ from semabridge.sir.types import (
     AggOp,
     DivideByZeroPolicy,
     MetricBinaryOperator,
+    SIRDataType,
     ScalarFuncName,
     StatOp,
     TimeWindowKind,
@@ -137,9 +138,12 @@ class SqlAstRenderer:
         *,
         local_vars: Optional[Dict[str, str]] = None,
         active_filters: Tuple[ScalarExpr, ...] = (),
+        raw_filters: Tuple[str, ...] = (),
+        anchor_sql: Optional[str] = None,
         use_native_measure_ref: bool = False,
     ) -> str:
         env = dict(local_vars or {})
+        kw = {"raw_filters": raw_filters, "anchor_sql": anchor_sql}
         if isinstance(expr, (ExcludedByDesign, UnresolvedExpr)):
             raise SIRRenderError(f"Cannot render non-deployable metric node: {expr.kind}")
         if isinstance(expr, MetricConst):
@@ -151,93 +155,86 @@ class SqlAstRenderer:
         if isinstance(expr, LetBinding):
             for b in expr.bindings:
                 env[b.name] = self.render_metric(
-                    b.expr,
-                    local_vars=env,
-                    active_filters=active_filters,
-                    use_native_measure_ref=use_native_measure_ref,
+                    b.expr, local_vars=env, active_filters=active_filters, use_native_measure_ref=use_native_measure_ref, **kw
                 )
             return self.render_metric(
-                expr.body,
-                local_vars=env,
-                active_filters=active_filters,
-                use_native_measure_ref=use_native_measure_ref,
+                expr.body, local_vars=env, active_filters=active_filters, use_native_measure_ref=use_native_measure_ref, **kw
             )
         if isinstance(expr, MetricRef):
-            if use_native_measure_ref and self.dialect == SqlDialect.DATABRICKS and not active_filters:
+            if use_native_measure_ref and self.dialect == SqlDialect.DATABRICKS and not active_filters and not raw_filters:
                 return f"MEASURE({quote_ident(expr.metric_id, self.dialect)})"
             target = self._metric_lookup.get(expr.metric_id)
             if target is None:
                 raise SIRRenderError(f"Unknown referenced metric '{expr.metric_id}'")
             return self.render_metric(
-                target.expr,
-                local_vars=env,
-                active_filters=active_filters,
-                use_native_measure_ref=use_native_measure_ref,
+                target.expr, local_vars=env, active_filters=active_filters, use_native_measure_ref=use_native_measure_ref, **kw
             )
         if isinstance(expr, MeasureAgg):
-            return self._render_measure_agg(expr, active_filters)
+            return self._render_measure_agg(expr, active_filters, raw_filters)
         if isinstance(expr, StatAgg):
-            return self._render_stat_agg(expr, active_filters)
+            return self._render_stat_agg(expr, active_filters, raw_filters)
         if isinstance(expr, MetricOp):
-            return self._render_metric_op(expr, env, active_filters, use_native_measure_ref)
+            return self._render_metric_op(expr, env, active_filters, raw_filters, anchor_sql, use_native_measure_ref)
         if isinstance(expr, MetricCase):
             parts = ["CASE"]
             for br in expr.branches:
-                cond = self.render_metric(br.condition, local_vars=env, active_filters=active_filters)
-                res = self.render_metric(br.result, local_vars=env, active_filters=active_filters)
+                cond = self.render_metric(br.condition, local_vars=env, active_filters=active_filters, **kw)
+                res = self.render_metric(br.result, local_vars=env, active_filters=active_filters, **kw)
                 parts.append(f"WHEN {cond} THEN {res}")
-            parts.append(f"ELSE {self.render_metric(expr.else_expr, local_vars=env, active_filters=active_filters)} END")
+            parts.append(f"ELSE {self.render_metric(expr.else_expr, local_vars=env, active_filters=active_filters, **kw)} END")
             return " ".join(parts)
         if isinstance(expr, Ratio):
-            num = self.render_metric(expr.numerator, local_vars=env, active_filters=active_filters)
-            den = self.render_metric(expr.denominator, local_vars=env, active_filters=active_filters)
+            num = self.render_metric(expr.numerator, local_vars=env, active_filters=active_filters, **kw)
+            den = self.render_metric(expr.denominator, local_vars=env, active_filters=active_filters, **kw)
             raw = f"(CAST({num} AS DOUBLE) / NULLIF(CAST({den} AS DOUBLE), 0))"
             if expr.on_zero == DivideByZeroPolicy.ZERO:
                 return f"COALESCE({raw}, 0)"
             if expr.on_zero == DivideByZeroPolicy.ALTERNATE and expr.alternate is not None:
-                alt = self.render_metric(expr.alternate, local_vars=env, active_filters=active_filters)
+                alt = self.render_metric(expr.alternate, local_vars=env, active_filters=active_filters, **kw)
                 return f"COALESCE({raw}, {alt})"
             return raw
         if isinstance(expr, ContextModifier):
             combined = (*active_filters, *expr.add_filters)
-            return self.render_metric(
-                expr.metric,
-                local_vars=env,
-                active_filters=combined,
-                use_native_measure_ref=False,
-            )
+            return self.render_metric(expr.metric, local_vars=env, active_filters=combined, use_native_measure_ref=False, **kw)
         if isinstance(expr, RelationshipScope):
-            return self.render_metric(expr.metric, local_vars=env, active_filters=active_filters)
+            return self.render_metric(expr.metric, local_vars=env, active_filters=active_filters, **kw)
         if isinstance(expr, GrainLockedAgg):
-            return self.render_metric(expr.inner_metric, local_vars=env, active_filters=active_filters)
+            return self.render_metric(expr.inner_metric, local_vars=env, active_filters=active_filters, **kw)
         if isinstance(expr, TimeShift):
-            return self._render_time_shift(expr, env, active_filters)
+            return self._render_time_shift(expr, env, active_filters, raw_filters, anchor_sql)
         if isinstance(expr, SemiAdditive):
-            return self._render_semi_additive(expr, active_filters)
+            return self._render_semi_additive(expr, active_filters, raw_filters)
         if isinstance(expr, WindowMetric):
-            return self._render_window(expr, env, active_filters)
+            return self._render_window(expr, env, active_filters, raw_filters, anchor_sql)
         raise SIRRenderError(f"Unsupported metric node: {type(expr).__name__}")
 
-    def _filtered_scalar(self, base_sql: str, filters: Tuple[ScalarExpr, ...]) -> str:
-        if not filters:
+    def _filtered_scalar(
+        self,
+        base_sql: str,
+        filters: Tuple[ScalarExpr, ...],
+        raw_filters: Tuple[str, ...] = (),
+    ) -> str:
+        preds = [*(self.render_scalar(f) for f in filters), *raw_filters]
+        if not preds:
             return base_sql
-        cond = " AND ".join(self.render_scalar(f) for f in filters)
-        return f"CASE WHEN {cond} THEN {base_sql} ELSE NULL END"
+        return f"CASE WHEN {' AND '.join(preds)} THEN {base_sql} ELSE NULL END"
 
-    def _render_measure_agg(self, agg: MeasureAgg, filters: Tuple[ScalarExpr, ...]) -> str:
+    def _render_measure_agg(
+        self, agg: MeasureAgg, filters: Tuple[ScalarExpr, ...], raw_filters: Tuple[str, ...] = ()
+    ) -> str:
+        preds = [*(self.render_scalar(f) for f in filters), *raw_filters]
         if agg.op == AggOp.COUNT_ROWS:
-            if not filters:
-                return "COUNT(*)"
-            cond = " AND ".join(self.render_scalar(f) for f in filters)
-            return f"COUNT(CASE WHEN {cond} THEN 1 ELSE NULL END)"
+            return "COUNT(*)" if not preds else f"COUNT(CASE WHEN {' AND '.join(preds)} THEN 1 ELSE NULL END)"
         assert agg.expr is not None, "Non-COUNT_ROWS MeasureAgg requires expr"
-        inner = self._filtered_scalar(self.render_scalar(agg.expr), filters)
+        inner = self._filtered_scalar(self.render_scalar(agg.expr), filters, raw_filters)
         if agg.op == AggOp.COUNT_DISTINCT:
             return f"COUNT(DISTINCT {inner})"
         return f"{agg.op.value.upper()}({inner})"
 
-    def _render_stat_agg(self, agg: StatAgg, filters: Tuple[ScalarExpr, ...]) -> str:
-        inner = self._filtered_scalar(self.render_scalar(agg.expr), filters)
+    def _render_stat_agg(
+        self, agg: StatAgg, filters: Tuple[ScalarExpr, ...], raw_filters: Tuple[str, ...] = ()
+    ) -> str:
+        inner = self._filtered_scalar(self.render_scalar(agg.expr), filters, raw_filters)
         if agg.op == StatOp.MEDIAN:
             return f"MEDIAN({inner})"
         if agg.op in {StatOp.PERCENTILE_CONT, StatOp.PERCENTILE_DISC}:
@@ -252,10 +249,13 @@ class SqlAstRenderer:
         node: MetricOp,
         env: Dict[str, str],
         filters: Tuple[ScalarExpr, ...],
+        raw_filters: Tuple[str, ...],
+        anchor_sql: Optional[str],
         use_native: bool,
     ) -> str:
-        left = self.render_metric(node.left, local_vars=env, active_filters=filters, use_native_measure_ref=use_native)
-        right = self.render_metric(node.right, local_vars=env, active_filters=filters, use_native_measure_ref=use_native)
+        kw = {"raw_filters": raw_filters, "anchor_sql": anchor_sql, "use_native_measure_ref": use_native}
+        left = self.render_metric(node.left, local_vars=env, active_filters=filters, **kw)
+        right = self.render_metric(node.right, local_vars=env, active_filters=filters, **kw)
         if node.op == MetricBinaryOperator.COALESCE:
             return f"COALESCE({left}, {right})"
         if node.op == MetricBinaryOperator.MIN_OF:
@@ -274,22 +274,87 @@ class SqlAstRenderer:
             return f"({left} IS NULL)"
         return f"({left} {node.op.value.upper()} {right})"
 
+    def _shift_date_sql(self, unit: str, amount: int, base_sql: str) -> str:
+        u = unit.lower()
+        if self.dialect == SqlDialect.DATABRICKS:
+            return f"TIMESTAMPADD({u.upper()}, {amount}, {base_sql})"
+        if self.dialect == SqlDialect.DUCKDB:
+            return f"CAST(({base_sql} + ({amount}) * INTERVAL '1 {u}') AS DATE)"
+        return f"DATEADD({u}, {amount}, {base_sql})"
+
+    def _has_period_to_date(self, expr: MetricExpr) -> bool:
+        cur = expr
+        seen: set[str] = set()
+        while True:
+            if isinstance(cur, TimeShift):
+                return cur.window in {TimeWindowKind.YTD, TimeWindowKind.QTD, TimeWindowKind.MTD}
+            if isinstance(cur, MetricRef) and cur.metric_id not in seen and cur.metric_id in self._metric_lookup:
+                seen.add(cur.metric_id)
+                cur = self._metric_lookup[cur.metric_id].expr
+            elif isinstance(cur, ContextModifier):
+                cur = cur.metric
+            else:
+                return False
+
+    def _resolve_date_col_sql(self, col_ref: ColumnRef) -> Optional[str]:
+        if self.model is not None:
+            tbl = self.model.table_map().get(col_ref.table_id)
+            if tbl is not None:
+                col = next((c for c in tbl.columns if c.column_id == col_ref.column_id), None)
+                if col is not None and col.data_type not in {SIRDataType.DATE, SIRDataType.DATETIME}:
+                    alt = next((c for c in tbl.columns if c.data_type in {SIRDataType.DATE, SIRDataType.DATETIME}), None)
+                    if alt is None:
+                        return None
+                    return f"CAST({self._col_sql(tbl.table_id, alt.column_id)} AS DATE)"
+        return f"CAST({self._col_sql(col_ref.table_id, col_ref.column_id)} AS DATE)"
+
     def _render_time_shift(
         self,
         node: TimeShift,
         env: Dict[str, str],
         filters: Tuple[ScalarExpr, ...],
+        raw_filters: Tuple[str, ...] = (),
+        anchor_sql: Optional[str] = None,
     ) -> str:
-        dcol = self._col_sql(node.date_column.table_id, node.date_column.column_id)
-        inner = self.render_metric(node.metric, local_vars=env, active_filters=filters)
+        base_anchor = anchor_sql or ("CURRENT_DATE" if self.dialect == SqlDialect.DUCKDB else "CURRENT_DATE()")
+        dcol = self._resolve_date_col_sql(node.date_column)
+        if dcol is None:
+            return self.render_metric(node.metric, local_vars=env, active_filters=filters, raw_filters=raw_filters, anchor_sql=base_anchor)
         if node.window in {TimeWindowKind.YTD, TimeWindowKind.QTD, TimeWindowKind.MTD}:
-            return inner
-        return inner
+            part = {"ytd": "year", "qtd": "quarter", "mtd": "month"}[node.window.value]
+            pred = f"({dcol} >= CAST(DATE_TRUNC('{part}', {base_anchor}) AS DATE) AND {dcol} <= {base_anchor})"
+            return self.render_metric(
+                node.metric, local_vars=env, active_filters=filters, raw_filters=(*raw_filters, pred), anchor_sql=base_anchor
+            )
+        if node.window in {
+            TimeWindowKind.PRIOR_YEAR,
+            TimeWindowKind.PRIOR_QUARTER,
+            TimeWindowKind.PRIOR_MONTH,
+            TimeWindowKind.PARALLEL_PERIOD,
+        }:
+            unit = "quarter" if node.window == TimeWindowKind.PRIOR_QUARTER else ("month" if node.window == TimeWindowKind.PRIOR_MONTH else "year")
+            shifted = self._shift_date_sql(unit, node.offset or -1, base_anchor)
+            if self._has_period_to_date(node.metric):
+                return self.render_metric(
+                    node.metric, local_vars=env, active_filters=filters, raw_filters=raw_filters, anchor_sql=shifted
+                )
+            pred = f"({dcol} >= CAST(DATE_TRUNC('{unit}', {shifted}) AS DATE) AND {dcol} <= {shifted})"
+            return self.render_metric(
+                node.metric, local_vars=env, active_filters=filters, raw_filters=(*raw_filters, pred), anchor_sql=shifted
+            )
+        unit = "day" if node.window == TimeWindowKind.ROLLING_DAYS else "month"
+        start_dt = self._shift_date_sql(unit, -abs(node.offset or 1), base_anchor)
+        pred = f"({dcol} > {start_dt} AND {dcol} <= {base_anchor})"
+        return self.render_metric(
+            node.metric, local_vars=env, active_filters=filters, raw_filters=(*raw_filters, pred), anchor_sql=base_anchor
+        )
 
-    def _render_semi_additive(self, node: SemiAdditive, filters: Tuple[ScalarExpr, ...]) -> str:
+    def _render_semi_additive(
+        self, node: SemiAdditive, filters: Tuple[ScalarExpr, ...], raw_filters: Tuple[str, ...] = ()
+    ) -> str:
         tcol = self._col_sql(node.time_column.table_id, node.time_column.column_id)
         if isinstance(node.metric, MeasureAgg) and node.metric.expr is not None:
-            val_sql = self._filtered_scalar(self.render_scalar(node.metric.expr), filters)
+            val_sql = self._filtered_scalar(self.render_scalar(node.metric.expr), filters, raw_filters)
             if self.dialect == SqlDialect.SNOWFLAKE:
                 fn = "MAX_BY" if "last" in node.mode.value else "MIN_BY"
                 return f"{fn}({val_sql}, {tcol})"
@@ -297,15 +362,19 @@ class SqlAstRenderer:
             if "first" in node.mode.value:
                 fn = "MIN_BY" if self.dialect == SqlDialect.DATABRICKS else "ARG_MIN"
             return f"{fn}({val_sql}, {tcol})"
-        return self.render_metric(node.metric, active_filters=filters)
+        return self.render_metric(node.metric, active_filters=filters, raw_filters=raw_filters)
 
     def _render_window(
         self,
         node: WindowMetric,
         env: Dict[str, str],
         filters: Tuple[ScalarExpr, ...],
+        raw_filters: Tuple[str, ...] = (),
+        anchor_sql: Optional[str] = None,
     ) -> str:
-        inner = self.render_metric(node.metric, local_vars=env, active_filters=filters)
+        inner = self.render_metric(
+            node.metric, local_vars=env, active_filters=filters, raw_filters=raw_filters, anchor_sql=anchor_sql
+        )
         part = ", ".join(self._col_sql(c.table_id, c.column_id) for c in node.partition_by)
         order = ", ".join(self._col_sql(c.table_id, c.column_id) for c in node.order_by)
         dir_kw = "DESC" if node.descending else "ASC"
