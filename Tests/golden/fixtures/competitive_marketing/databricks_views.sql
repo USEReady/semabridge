@@ -93,26 +93,26 @@ measures:
     hide_group_separator: true
 $$;
 
--- product_metrics  sha256=12733e4a69b952e5889158675f53d62218e890b0a7497c65ae572a0b72974d12
+-- product_metrics  sha256=b4d81dbadc1f884dde82b104e78d662c0da53f026fc087a87ff731fdbd806895
 
 CREATE VIEW `workspace`.`semabridge_dev`.`product_metrics` WITH METRICS LANGUAGE YAML AS $$
 version: 1.1
 comment: INCOMPLETE – one or more source tables are empty placeholders. Results are not verified for business use. Created by SemaBridge from model golden
 source: workspace.semabridge_dev.product
 joins:
-- name: category
+- name: category_table
   source: workspace.semabridge_dev.category
-  'on': source.`segment` = `category`.`category`
-- name: manufacturer
+  'on': source.`segment` = `category_table`.`category`
+- name: manufacturer_table
   source: workspace.semabridge_dev.manufacturer
-  'on': source.`manufacturer_id` = `manufacturer`.`manufacturer_id`
+  'on': source.`manufacturer_id` = `manufacturer_table`.`manufacturer_id`
 fields:
-- name: product_manufacturer
+- name: manufacturer
   expr: source.`manufacturer`
   display_name: Manufacturer (Product)
   synonyms:
   - Manufacturer
-- name: product_category
+- name: category
   expr: source.`category`
   display_name: Category (Product)
   synonyms:
@@ -128,23 +128,23 @@ fields:
   synonyms:
   - Product
 - name: category_category
-  expr: '`category`.`category`'
+  expr: '`category_table`.`category`'
   display_name: Category (Category)
   synonyms:
   - Category
   - Product Category
 - name: channel
-  expr: '`category`.`channel`'
+  expr: '`category_table`.`channel`'
   display_name: Channel
   synonyms:
   - Channel
 - name: sort
-  expr: '`category`.`sort`'
+  expr: '`category_table`.`sort`'
   display_name: Sort
   synonyms:
   - Sort
 - name: manufacturer_manufacturer
-  expr: '`manufacturer`.`manufacturer`'
+  expr: '`manufacturer_table`.`manufacturer`'
   display_name: Manufacturer (Manufacturer)
   synonyms:
   - Manufacturer
@@ -156,8 +156,8 @@ measures:
   - Count of Product
 $$;
 
--- sales_fact_metrics  sha256=c82e97201d808b150a0f604c502ed808a386d8566f1f9399cf9e65a6408166a0
--- note: field date_date: format 'General Date' omitted: pattern not expressible exactly
+-- sales_fact_metrics  sha256=1d094b9177665ff498c4f99dd5d7313009f30113fdfaaecb3e602a5838fec93f
+-- note: field date: format 'General Date' omitted: pattern not expressible exactly
 -- note: measure sales_dollars: format '\\$#,0;(\\$#,0);\\$#,0' omitted: currency symbol '$' is ambiguous (no locale tag)
 -- note: measure total_category_volume: format '\\$#,0;(\\$#,0);\\$#,0' omitted: currency symbol '$' is ambiguous (no locale tag)
 -- note: measure total_units_ytd_var_pct: negative/zero format sections are not carried
@@ -167,9 +167,9 @@ version: 1.1
 comment: INCOMPLETE – one or more source tables are empty placeholders. Results are not verified for business use. Created by SemaBridge from model golden
 source: workspace.semabridge_dev.sales_fact
 joins:
-- name: date
+- name: date_table
   source: workspace.semabridge_dev.date
-  'on': source.`date` = `date`.`date`
+  'on': source.`date` = `date_table`.`date`
 - name: geo
   source: workspace.semabridge_dev.geo
   'on': source.`zip` = `geo`.`zip`
@@ -184,33 +184,33 @@ joins:
     source: workspace.semabridge_dev.manufacturer
     'on': '`product`.`manufacturer_id` = `manufacturer`.`manufacturer_id`'
 fields:
-- name: date_date
-  expr: '`date`.`date`'
+- name: date
+  expr: '`date_table`.`date`'
   display_name: Date
   synonyms:
   - Date
 - name: month_no
-  expr: '`date`.`month_no`'
+  expr: '`date_table`.`month_no`'
   display_name: MonthNo
   synonyms:
   - MonthNo
 - name: month_name
-  expr: '`date`.`month_name`'
+  expr: '`date_table`.`month_name`'
   display_name: MonthName
   synonyms:
   - MonthName
 - name: month
-  expr: '`date`.`month`'
+  expr: '`date_table`.`month`'
   display_name: Month
   synonyms:
   - Month
 - name: quarter
-  expr: '`date`.`quarter`'
+  expr: '`date_table`.`quarter`'
   display_name: Quarter
   synonyms:
   - Quarter
 - name: year
-  expr: '`date`.`year`'
+  expr: '`date_table`.`year`'
   display_name: Year
   synonyms:
   - Year
@@ -295,7 +295,7 @@ measures:
   - Sales $
   - Total Revenue
 - name: total_units_ytd
-  expr: SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)
+  expr: SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)
   display_name: Total Units YTD
   synonyms:
   - Total Units YTD
@@ -312,7 +312,7 @@ measures:
   - Total Category Volume
   - Category Volume
 - name: total_units_sply
-  expr: SUM(CASE WHEN YEAR(`date`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)
+  expr: SUM(CASE WHEN YEAR(`date_table`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date_table`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)
   display_name: TOTAL UNITS SPLY
   synonyms:
   - TOTAL UNITS SPLY
@@ -323,7 +323,7 @@ measures:
       type: exact
       places: 0
 - name: total_units_ytd_sply
-  expr: (SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END))
+  expr: (SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END))
   display_name: Total Units YTD SPLY
   synonyms:
   - Total Units YTD SPLY
@@ -334,7 +334,7 @@ measures:
       type: exact
       places: 0
 - name: total_units_ytd_var
-  expr: CASE WHEN (SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END
+  expr: CASE WHEN (SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END
   display_name: Total Units YTD Var
   synonyms:
   - Total Units YTD Var
@@ -345,7 +345,7 @@ measures:
       type: exact
       places: 0
 - name: total_units_ytd_var_pct
-  expr: (CASE WHEN (SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0)
+  expr: (CASE WHEN (SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date_table`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date_table`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0)
   display_name: Total Units YTD Var %
   synonyms:
   - Total Units YTD Var %
@@ -367,7 +367,7 @@ measures:
   synonyms:
   - Sum of Revenue
 - name: at_indicator03
-  expr: CASE WHEN ((CASE WHEN (SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0)) < 0 THEN 1 ELSE CASE WHEN ((CASE WHEN (SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0)) > 0.1 THEN 3 ELSE 2 END END
+  expr: CASE WHEN ((CASE WHEN (SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date_table`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date_table`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0)) < 0 THEN 1 ELSE CASE WHEN ((CASE WHEN (SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date_table`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date_table`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0)) > 0.1 THEN 3 ELSE 2 END END
   display_name: '@Indicator03'
   synonyms:
   - '@Indicator03'
@@ -379,58 +379,58 @@ measures:
       places: 0
     hide_group_separator: true
 - name: total_units_ytd_var_pct_2
-  expr: FLOOR((CASE WHEN (SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) * 100)
+  expr: FLOOR((CASE WHEN (SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL AND (SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)) IS NULL THEN NULL ELSE COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(CURRENT_DATE(), 'YEAR') AND `date_table`.`date` <= CURRENT_DATE() THEN source.`units`::DOUBLE ELSE NULL END)), 0) - COALESCE((SUM(CASE WHEN `date_table`.`date` >= TRUNC(ADD_MONTHS(CURRENT_DATE(), -12), 'YEAR') AND `date_table`.`date` <= ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) END) / NULLIF((SUM(CASE WHEN YEAR(`date_table`.`date`) = YEAR(ADD_MONTHS(CURRENT_DATE(), -12)) AND `date_table`.`date` BETWEEN ADD_MONTHS(TRUNC(CURRENT_DATE(), 'YEAR'), -12) AND ADD_MONTHS(CURRENT_DATE(), -12) THEN source.`units`::DOUBLE ELSE NULL END)), 0) * 100)
   display_name: Total Units YTD Var %2
   synonyms:
   - Total Units YTD Var %2
   comment: 'approximate: time intelligence is anchored to the current date; approximate: built on an approximate measure'
 $$;
 
--- sentiment_metrics  sha256=9c23d1a04b61b07b5dccc8afb914e2b02ea9e49ee27561ad9c5ca3b67a1b1f03
--- note: field date_date: format 'General Date' omitted: pattern not expressible exactly
+-- sentiment_metrics  sha256=3cd0f88794afdec9da55c89b419719863055256e3db4e0dd4abffa7d7cb0fe33
+-- note: field date: format 'General Date' omitted: pattern not expressible exactly
 
 CREATE VIEW `workspace`.`semabridge_dev`.`sentiment_metrics` WITH METRICS LANGUAGE YAML AS $$
 version: 1.1
 comment: INCOMPLETE – one or more source tables are empty placeholders. Results are not verified for business use. Created by SemaBridge from model golden
 source: workspace.semabridge_dev.sentiment
 joins:
-- name: date
+- name: date_table
   source: workspace.semabridge_dev.date
-  'on': source.`date` = `date`.`date`
+  'on': source.`date` = `date_table`.`date`
 - name: geo
   source: workspace.semabridge_dev.geo
   'on': source.`zip` = `geo`.`zip`
-- name: manufacturer
+- name: manufacturer_table
   source: workspace.semabridge_dev.manufacturer
-  'on': source.`manufacturer_id` = `manufacturer`.`manufacturer_id`
+  'on': source.`manufacturer_id` = `manufacturer_table`.`manufacturer_id`
 fields:
-- name: date_date
-  expr: '`date`.`date`'
+- name: date
+  expr: '`date_table`.`date`'
   display_name: Date
   synonyms:
   - Date
 - name: month_no
-  expr: '`date`.`month_no`'
+  expr: '`date_table`.`month_no`'
   display_name: MonthNo
   synonyms:
   - MonthNo
 - name: month_name
-  expr: '`date`.`month_name`'
+  expr: '`date_table`.`month_name`'
   display_name: MonthName
   synonyms:
   - MonthName
 - name: month
-  expr: '`date`.`month`'
+  expr: '`date_table`.`month`'
   display_name: Month
   synonyms:
   - Month
 - name: quarter
-  expr: '`date`.`quarter`'
+  expr: '`date_table`.`quarter`'
   display_name: Quarter
   synonyms:
   - Quarter
 - name: year
-  expr: '`date`.`year`'
+  expr: '`date_table`.`year`'
   display_name: Year
   synonyms:
   - Year
@@ -455,8 +455,8 @@ fields:
   display_name: District
   synonyms:
   - District
-- name: manufacturer_manufacturer
-  expr: '`manufacturer`.`manufacturer`'
+- name: manufacturer
+  expr: '`manufacturer_table`.`manufacturer`'
   display_name: Manufacturer
   synonyms:
   - Manufacturer

@@ -188,8 +188,10 @@ def _comment(*parts: Optional[str]) -> Optional[str]:
 
 class _ViewWriter:
     def __init__(self, view: Dict[str, Any], locations: Dict[str, Tuple[str, str, str]],
-                 probe: Optional[ProbeSources], naming: Any) -> None:
+                 probe: Optional[ProbeSources], naming: Any,
+                 table_columns: Optional[Dict[str, List[str]]] = None) -> None:
         self.v, self.locations, self.probe, self.naming = view, locations, probe, naming
+        self.table_columns = table_columns or {}
         self.warnings: List[str] = []
         self.name = str(view.get("name") or "")
 
@@ -282,6 +284,12 @@ class _ViewWriter:
             return out
 
         built = build("source")
+        from semabridge.target_backends.databricks.planner.names import alias_column_clashes
+        main_cols = self.table_columns.get(str(self.v.get("source_dataset")), [])
+        clashes = alias_column_clashes([str(j.get("alias") or "") for j in by_parent.get("source", [])], main_cols)
+        if clashes:
+            self.fail("ambiguous_reference", f"join {', '.join(clashes)} has the same name as a column of the "
+                                             "view's main table; references through it would be ambiguous")
         if sum(1 for _ in aliases) != len(joins):
             self.fail("join_tree_incomplete", "some joins are not reachable from the source")
         return built, {"source"} | {str(j.get("name")).lower() for j in joins}, aliases
@@ -409,10 +417,12 @@ def render_plan(plan: Dict[str, Any], *, catalog: Optional[str], schema: Optiona
     if probe is not None and not isinstance(probe, ProbeSources):
         raise PermissionError("probe source substitution is reserved for the 3.5 probe executor")
     locations = table_locations(plan)
+    table_columns = {str(t.get("dataset")): [str(c.get("name")) for c in (t.get("columns") or []) if c.get("name")]
+                     for t in plan.get("tables") or []}
     out: List[RenderedView] = []
     names = set()
     for v in plan.get("views") or []:
-        w = _ViewWriter(v, locations, probe, NAMING)
+        w = _ViewWriter(v, locations, probe, NAMING, table_columns)
         doc, tables = w.render(model_label)
         if w.name.lower() in names:
             raise WriterError("duplicate_view", "two views have the same name", w.name)

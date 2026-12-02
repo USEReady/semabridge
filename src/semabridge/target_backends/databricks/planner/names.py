@@ -25,7 +25,7 @@ display_name / synonyms, within the YAML 1.1 limits.
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from semabridge.target_backends.databricks.planner.graph import ModelGraph
 from semabridge.target_backends.databricks.planner.model import (
@@ -52,6 +52,10 @@ class _Item:
         self.final: Optional[str] = None
         self.generated = True
         self.why = ""
+        # names only THIS item may not take (lower case), on top of the shared namespace:
+        # a root-level join alias never equals a column of the view's main table
+        self.avoid: Set[str] = set()
+        self.avoid_why = ""
 
 
 class NameRequest:
@@ -150,7 +154,7 @@ class Allocator:
                 self.take(req.name)
                 ev.update(status="kept", reason="")
         for it in items:                                   # 2. natural names first
-            if it.final is None and self.free(it.base):
+            if it.final is None and self.free(it.base) and it.base.lower() not in it.avoid:
                 it.final = it.base
                 self.take(it.base)
         for it in items:                                   # 3. secondary candidates
@@ -159,11 +163,12 @@ class Allocator:
             n = 1
             while True:
                 cand = NAMING.fit_length(it.secondary(n), (it.sid.key(), n))
-                if self.free(cand):
+                if self.free(cand) and cand.lower() not in it.avoid:
                     break
                 n += 1
             it.final = cand
-            it.why = f"{it.base} is already used in this view"
+            it.why = (it.avoid_why if it.base.lower() in it.avoid and self.free(it.base)
+                      else f"{it.base} is already used in this view")
             self.take(cand)
         for ev in events:                                  # outcome of requests left to steps 2-3
             it, req = ev["item"], ev["request"]
@@ -340,16 +345,39 @@ def view_names(sources: Sequence[str], reserved: Mapping[str, str]) -> Tuple[Dic
     return out, renames
 
 
-def join_aliases(tables: Sequence[str]) -> Dict[str, str]:
-    """{table: join alias}, unique within one view; `source` reserved."""
+def join_aliases(tables: Sequence[str], avoid: Optional[Mapping[str, Iterable[str]]] = None) -> Dict[str, str]:
+    """{table: join alias}, unique within one view; `source` reserved.
+
+    ``avoid`` ({table: column names}) lists names a table's alias must not take:
+    for a root-level join, the physical columns of the view's main table. In a
+    metric view those columns can be written without `source.`, so a join named
+    like one makes `alias`.`x` ambiguous (Databricks refuses the view). Such an
+    alias becomes ``<name>_table`` (then ``_table_2`` ...). Without ``avoid`` the
+    result is exactly as before."""
+    avoid = avoid or {}
     alloc = Allocator(["source"])
     items = []
     for t in tables:
         base = NAMING.normalize(t, "join", ("join", t))[0]
-        items.append(_Item(None, SourceId("table", t, t), base, t, "join",
-                           (lambda n, b=base: f"{b}_{n + 1}"), (0, t)))
+        blocked = {str(c).lower() for c in (avoid.get(t) or ())}
+        if base.lower() in blocked:
+            secondary = (lambda n, b=base: f"{b}_table" if n == 1 else f"{b}_table_{n}")
+        else:
+            secondary = (lambda n, b=base: f"{b}_{n + 1}")
+        it = _Item(None, SourceId("table", t, t), base, t, "join", secondary, (0, t))
+        it.avoid = blocked
+        it.avoid_why = f"{base} is a column of the view's main table"
+        items.append(it)
     alloc.allocate(items, {})
     return {it.sid.table: it.final for it in items}
+
+
+def alias_column_clashes(root_aliases: Iterable[str], main_columns: Iterable[str]) -> List[str]:
+    """Root-level join aliases that equal a column of the view's main table (case
+    insensitive). Any hit makes `alias`.`x` ambiguous in the metric view. Used by
+    the planner (blocker) and the writer (fail closed); join_aliases() avoids them."""
+    cols = {str(c).lower() for c in main_columns or ()}
+    return sorted({str(a) for a in root_aliases or () if str(a).lower() in cols})
 
 
 def check_name(name: str, generated: bool) -> Optional[str]:

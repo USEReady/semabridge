@@ -50,6 +50,18 @@ class Bindings:
             return b.column_map.get(clean.upper(), clean)
         return clean
 
+    def physical_columns(self, dataset: str, model_columns: Any = ()) -> set:
+        """Every physical column name of a table, lower case: ALL the columns of a
+        bound Unity Catalog table (used by the model or not), a stub's columns, else
+        the model's cleaned names (no connection). Used to keep join aliases from
+        colliding with the main table's namespace."""
+        b = self._by_dataset.get(dataset)
+        if b is not None and b.action == BIND and getattr(b, "table", None) is not None:
+            return {str(real).lower() for real, _t in (b.table.columns or {}).values()}
+        if b is not None and b.action == STUB:
+            return {str(n).lower() for n, _t in (b.stub_columns or [])}
+        return {self.real_column(dataset, str(c)).lower() for c in model_columns or ()}
+
     def match_method(self, dataset: str, column_name: str) -> Optional[str]:
         b = self._by_dataset.get(dataset)
         return (getattr(b, "column_match", {}) or {}).get(column_name) if b is not None else None

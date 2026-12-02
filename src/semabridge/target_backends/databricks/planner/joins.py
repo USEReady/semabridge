@@ -107,7 +107,13 @@ def build_joins(source: str, decisions: List[Decision], graph: ModelGraph, bindi
     notes: List[str] = []
     paths = graph.paths_from(source)
     children = {c for d in decisions if d.placement == "B" for c, _e in d.children}
-    alias = join_aliases(sorted(set(paths) | children))
+    # Root-level joins (directly under `source`) may not be named like a column of the
+    # main table: `alias`.`x` would be ambiguous with the column `alias` (Databricks
+    # AMBIGUOUS_REFERENCE). Nested aliases are unchanged (not shown to clash).
+    main_cols = bindings.physical_columns(source, [c.unique_name for c in graph.tables[source].columns.values()]
+                                          if source in graph.tables else ())
+    roots = {t for t, ps in paths.items() if ps and len(ps[0]) == 1} | children
+    alias = join_aliases(sorted(set(paths) | children), avoid={t: main_cols for t in roots})
     plain: Dict[str, str] = {source: "source"}
     blocked: Dict[str, str] = {t: AMBIGUOUS for t, ps in paths.items() if len(ps) > 1}
     for t in sorted(blocked):

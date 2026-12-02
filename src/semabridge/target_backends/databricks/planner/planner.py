@@ -10,6 +10,7 @@ from semabridge.target_backends.databricks.planner import (
 from semabridge.target_backends.databricks.planner.bindings import Bindings
 from semabridge.target_backends.databricks.planner.graph import ModelGraph
 from semabridge.target_backends.databricks.planner.model import (
+    Blocker,
     LeftOut,
     MeasurePlan,
     PlannerResult,
@@ -33,6 +34,7 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
     grouped = views.group(decisions, graph, settings)                          # Stage 2
 
     placed: Dict[str, MeasurePlan] = {}
+    alias_blockers: list = []
     order = list(graph.measures)
     measure_order = {m: i for i, m in enumerate(order)}
     name_requests, unresolved = requests.resolve(settings, graph)                  # saved names -> identities
@@ -73,6 +75,15 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
             stubs = sorted({j.dataset for j in join_list if j.readiness == "structure_only"} |
                            ({source} if view.readiness == "structure_only" else set()))
             view.notes.append(f"partly stub: {', '.join(stubs)} {'has' if len(stubs) == 1 else 'have'} no data yet; their fields are kept out of Genie")
+        main_cols = bindings.physical_columns(
+            source, [c.unique_name for c in graph.tables[source].columns.values()] if source in graph.tables else ())
+        clashes = names.alias_column_clashes([j.alias for j in join_list if j.parent_alias == "source"], main_cols)
+        if clashes:   # never expected: join_aliases() avoids them; a safety net before deploy
+            alias_blockers.append(Blocker(
+                "ambiguous_reference",
+                f"join {', '.join(clashes)} in {view.name} has the same name as a column of "
+                f"{source}: references through it would be ambiguous",
+                view=view.name, scope="view", details={"joins": clashes}))
         result.views.append(view)
 
     measures.propagate(placed, anchors._order(graph, reader))
@@ -84,7 +95,7 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
             result.left_out.append(d.left_out)
     result.name_requests, name_blockers = requests.outcomes(name_requests, unresolved, events)
     result.tables, table_blockers = locations.plan_locations(result, bindings, settings)
-    result.blockers = name_blockers + checks.security_blockers(settings) + table_blockers
+    result.blockers = name_blockers + checks.security_blockers(settings) + table_blockers + alias_blockers
     result.notes = checks.result_notes(result, settings, graph.two_way_notes, graph.skipped_relationships)
     checks.self_check(result, decisions)
     return result
