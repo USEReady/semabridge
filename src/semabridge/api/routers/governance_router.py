@@ -120,13 +120,14 @@ def simulate_blast_radius(req: BlastRadiusRequest) -> BlastRadiusReport:
     resolved_platform = req.platform
     if not resolved_platform and req.project_id:
         try:
-            from semabridge.api.project_config_store import project_config_store
-            cfg = project_config_store.get(req.project_id.strip())
-            if cfg:
-                resolved_platform = (cfg.get("target_warehouse") or {}).get("platform")
+            from semabridge.ai.project_connection import _project_meta
+            from semabridge.governance.drift.adapters.registry import resolve_project_platform
+
+            meta = _project_meta(req.project_id.strip())
+            resolved_platform = resolve_project_platform(meta)
         except Exception as cfg_exc:
             logger.warning(
-                "Failed to resolve target warehouse platform from project config store for %s: %s",
+                "Failed to resolve target warehouse platform for %s: %s",
                 req.project_id,
                 cfg_exc,
             )

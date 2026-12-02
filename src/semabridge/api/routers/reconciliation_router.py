@@ -1621,6 +1621,9 @@ def get_project_reconciliation_metrics(
             target_view = getattr(m, "semantic_view_name", None) or sv_dom or (c.physical_table if c else m.concept) or ""
             target_kind = "semantic_view" if (sv_dom or getattr(m, "semantic_view_name", None)) else "table"
 
+            from semabridge.ai.metric_execution.service import is_comparable_against_source
+            is_comp, comp_reason = is_comparable_against_source(m)
+
             metrics_list.append({
                 "name": m.name,
                 "logical_name": m.logical_name or m.name,
@@ -1636,6 +1639,8 @@ def get_project_reconciliation_metrics(
                 "dimensions": dims,
                 "origin": getattr(m, "origin", None),
                 "is_synthesized": getattr(m, "is_synthesized", None),
+                "source_comparable": is_comp,
+                "non_comparable_reason": comp_reason,
             })
 
     if not metrics_list and canonical_pid:
@@ -1699,15 +1704,14 @@ def sync_sml_endpoint(
 
     # Persist last_sml_sync in project configuration metadata
     try:
-        from semabridge.api.project_config_store import get_project_config_store
-        pstore = get_project_config_store()
-        cfg = pstore.get_project_config(canonical_pid) or {}
+        from semabridge.api.services.project_config_store import get_project_config, save_project_config
+        cfg = get_project_config(canonical_pid) or {}
         cfg["last_sml_sync"] = {
             "timestamp": time.time(),
             "status": "SYNCHRONIZED",
             "domains": list(report.keys()) if isinstance(report, dict) else [],
         }
-        pstore.save_project_config(canonical_pid, cfg, reason="sml_sync")
+        save_project_config(canonical_pid, cfg, reason="sml_sync")
     except Exception as ex:
         logger.debug("Could not record last_sml_sync in project config: %s", ex)
 

@@ -2094,7 +2094,12 @@ def run_truth_suite(
     passed = sum(1 for r in comparable_results if r.get("passed"))
     comparable_total = len(comparable_results)
     total = len(results)
-    accuracy = round((100.0 * passed / comparable_total), 2) if comparable_total else (None if executor is None else 0.0)
+    accuracy = round((100.0 * passed / comparable_total), 2) if comparable_total else None
+    run_status = (
+        "NOT_RUN"
+        if (executor is None and approved)
+        else ("NOT_COMPARABLE" if (total > 0 and comparable_total == 0) else "COMPLETED")
+    )
     run_rec = {
         "id": f"trun-{uuid.uuid4().hex[:8]}",
         "project_id": project_id,
@@ -2104,7 +2109,7 @@ def run_truth_suite(
         "comparable_total": comparable_total,
         "passed": passed,
         "accuracy_pct": accuracy,
-        "status": "NOT_RUN" if (executor is None and approved) else "COMPLETED",
+        "status": run_status,
         "results": results,
         "ran_at": datetime.now(timezone.utc).isoformat(),
     }
