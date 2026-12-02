@@ -940,7 +940,8 @@ def _run_drift_check_impl(
     # 1. Platform resolution & support check
     meta = _project_meta(project_id) if project_id else {}
     platform = resolve_project_platform(meta)
-    wh_cfg = resolve_project_warehouse_config(project_id) if project_id else {}
+    _wh_conn = platform.upper() if str(platform or "").upper() in ("SNOWFLAKE", "DATABRICKS") else "SNOWFLAKE"
+    wh_cfg = resolve_project_warehouse_config(project_id, connector=_wh_conn) if project_id else {}
     live_mode = bool(project_id and _fabric_live_drift_enabled(project_id))
     if wh_cfg is None:
         if live_mode:
