@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Layers, Play, CheckCircle2, AlertTriangle, RefreshCw, Download, Edit3, CheckCheck, Sliders, RotateCcw, Upload, FileText } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { Play, CheckCircle2, AlertTriangle, RefreshCw, Download, Upload, FileText } from 'lucide-react';
 import GroupedSearchablePicker from './GroupedSearchablePicker';
 import { buildGroupedMetricItems, buildGroupedDimensionItems, extractMetricName, extractViewName, SELECT_STYLE, INPUT_STYLE, LABEL_STYLE, BTN_PRIMARY, BTN_SECONDARY } from './comparatorUtils';
 import { authFetch, safeJson } from '../../utils/api';
@@ -12,39 +12,34 @@ export default function SliceParityTab({
   targetPlatform,
   readiness,
 }) {
-  const [metricName, setMetricName] = useState('');
-  const [dimension, setDimension] = useState('');
-  const [targetView, setTargetView] = useState('');
-  const [absTol, setAbsTol] = useState('0.01');
-  const [relTol, setRelTol] = useState('0.0001');
-  const [maxMismatchPct, setMaxMismatchPct] = useState('0.01');
+  const [selectedMetricName, setMetricName] = useState('');
+  const [selectedDimension, setDimension] = useState('');
+  const [selectedTargetView, setTargetView] = useState('');
+  const absTol = '0.01';
+  const relTol = '0.0001';
+  const maxMismatchPct = '0.01';
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [sliceRows, setSliceRows] = useState([]);
   const [queries, setQueries] = useState(null);
   const [error, setError] = useState(null);
-  const [isEditingSql, setIsEditingSql] = useState(false);
-  const [editableSql, setEditableSql] = useState('');
   const [isOverrideView, setIsOverrideView] = useState(false);
   const [uploadedDaxFile, setUploadedDaxFile] = useState(null);
   const [uploadedDaxRows, setUploadedDaxRows] = useState([]);
+  const [verdictFilter, setVerdictFilter] = useState('ALL');
 
-  // Auto-select first metric and view when available
-  useEffect(() => {
-    if (projectMetrics.length > 0 && !metricName) {
-      const first = projectMetrics[0];
-      const mName = extractMetricName(first);
-      if (mName) setMetricName(mName);
-      const v = extractViewName(first.target_table_or_view || first.semantic_view);
-      if (v && !targetView) setTargetView(v);
-    }
-  }, [projectMetrics, metricName, targetView]);
+  const metricName = useMemo(() => {
+    if (selectedMetricName) return selectedMetricName;
+    return projectMetrics.length > 0 ? (extractMetricName(projectMetrics[0]) || '') : '';
+  }, [selectedMetricName, projectMetrics]);
 
-  useEffect(() => {
-    if (views.length > 0 && !targetView) {
-      setTargetView(extractViewName(views[0]));
-    }
-  }, [views, targetView]);
+  const targetView = useMemo(() => {
+    if (selectedTargetView) return selectedTargetView;
+    const first = projectMetrics[0];
+    const fromMetric = first ? extractViewName(first.target_table_or_view || first.semantic_view) : '';
+    if (fromMetric) return fromMetric;
+    return views.length > 0 ? (extractViewName(views[0]) || '') : '';
+  }, [selectedTargetView, projectMetrics, views]);
 
   const selectedMetricObj = useMemo(() => {
     return projectMetrics.find((m) => (m.name || m.logical_name) === metricName);
@@ -72,8 +67,8 @@ export default function SliceParityTab({
         label = d.label.replace(' · ', ' → ');
       } else {
         const parts = raw.split('.');
-        const tbl = parts[0].replace(/["\[\]]/g, '');
-        const col = parts.slice(1).join('.').replace(/["\[\]]/g, '');
+        const tbl = parts[0].replace(/["[\]]/g, '');
+        const col = parts.slice(1).join('.').replace(/["[\]]/g, '');
         label = `${tbl} → ${col}`;
       }
       list.push({ value: raw, label });
@@ -96,16 +91,12 @@ export default function SliceParityTab({
     return list;
   }, [selectedMetricObj, projectMetrics, projectDimensions]);
 
-  useEffect(() => {
-    if (availableDims.length > 0) {
-      const exists = availableDims.some((d) => d.value === dimension);
-      if (!exists) {
-        setDimension(availableDims[0].value);
-      }
-    } else {
-      setDimension('');
-    }
-  }, [availableDims, dimension]);
+  const dimension = useMemo(() => {
+    if (availableDims.length === 0) return '';
+    return availableDims.some((d) => d.value === selectedDimension)
+      ? selectedDimension
+      : availableDims[0].value;
+  }, [availableDims, selectedDimension]);
 
   const parsePowerBiCsv = (csvText) => {
     const lines = csvText.trim().split(/\r?\n/).filter((l) => l.trim().length > 0);
@@ -241,7 +232,7 @@ export default function SliceParityTab({
         sql_query: data.verification?.sql_query_executed || data.certification?.sql_query || '',
       });
       if (samples.length > 0) {
-        setSliceRows(samples.map((s) => {
+        const mapped = samples.map((s) => {
           const sliceKey = s.dimension_key
             || (s.dimension_values && (s.dimension_values[dimension] || s.dimension_values[dimension.split('.').pop()] || Object.values(s.dimension_values)[0]))
             || s.slice
@@ -272,8 +263,14 @@ export default function SliceParityTab({
             verdict: verdict,
             reason: s.reason || null,
           };
-        }));
+        });
+        const rank = { FAIL: 0, NOT_COMPARABLE: 1, PASS: 2 };
+        mapped.sort((a, b) => (rank[a.verdict] ?? 1) - (rank[b.verdict] ?? 1));
+        const hasIssues = mapped.some((r) => r.verdict !== 'PASS');
+        setVerdictFilter(hasIssues ? 'ISSUES' : 'ALL');
+        setSliceRows(mapped);
       } else {
+        setVerdictFilter('ALL');
         setSliceRows([]);
       }
     } catch (e) {
@@ -302,6 +299,18 @@ export default function SliceParityTab({
   const totalCompared = result?.total_rows_compared ?? (passedCount + failedCount + notComparableCount);
   const isAllMatched = totalCompared > 0 && passedCount === totalCompared && failedCount === 0 && notComparableCount === 0;
   const isUploadResult = Boolean(result?.is_upload || uploadedDaxFile);
+
+  const issueCount = useMemo(
+    () => sliceRows.filter((r) => r.verdict !== 'PASS').length,
+    [sliceRows],
+  );
+  const visibleSliceRows = useMemo(() => {
+    if (verdictFilter === 'ISSUES') return sliceRows.filter((r) => r.verdict !== 'PASS');
+    if (verdictFilter === 'PASS') return sliceRows.filter((r) => r.verdict === 'PASS');
+    if (verdictFilter === 'FAIL') return sliceRows.filter((r) => r.verdict === 'FAIL');
+    if (verdictFilter === 'NOT_COMPARABLE') return sliceRows.filter((r) => r.verdict === 'NOT_COMPARABLE');
+    return sliceRows;
+  }, [sliceRows, verdictFilter]);
 
   const missingRunReason = !metricName.trim() && !dimension.trim()
     ? 'Select a metric and a slicing dimension to run'
@@ -550,13 +559,70 @@ export default function SliceParityTab({
           flexWrap: 'wrap',
           gap: 8,
         }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
-            Golden Parity Slices: {metricName || 'Measure'} by {dimension}
-          </span>
-          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-            {totalCompared} compared &bull; {passedCount} passed &bull; {failedCount} failed &bull; {notComparableCount} not comparable
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+              Golden Parity Slices: {metricName || 'Measure'} by {dimension}
+            </span>
+            <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+              {totalCompared} compared &bull; {passedCount} passed &bull; {failedCount} failed &bull; {notComparableCount} not comparable
+            </span>
+          </div>
+          {sliceRows.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {issueCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setVerdictFilter((f) => (f === 'ISSUES' ? 'ALL' : 'ISSUES'))}
+                  style={{
+                    ...BTN_SECONDARY,
+                    padding: '4px 10px',
+                    fontSize: 11,
+                    borderColor: verdictFilter === 'ISSUES' ? 'rgba(239, 68, 68, 0.45)' : 'var(--border-main)',
+                    color: verdictFilter === 'ISSUES' ? '#ef4444' : 'var(--text-secondary)',
+                  }}
+                >
+                  {verdictFilter === 'ISSUES' ? `Show all (${sliceRows.length})` : `Failures & Not Comparable (${issueCount})`}
+                </button>
+              )}
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-secondary)' }}>
+                <span>Verdict</span>
+                <select
+                  aria-label="Filter slices by verdict"
+                  value={verdictFilter}
+                  onChange={(e) => setVerdictFilter(e.target.value)}
+                  style={{ ...SELECT_STYLE, padding: '4px 8px', fontSize: 11, minWidth: 150 }}
+                >
+                  <option value="ALL">All verdicts ({sliceRows.length})</option>
+                  {issueCount > 0 && (
+                    <option value="ISSUES">Failures &amp; Not Comparable ({issueCount})</option>
+                  )}
+                  <option value="FAIL">FAIL ({sliceRows.filter((r) => r.verdict === 'FAIL').length})</option>
+                  <option value="NOT_COMPARABLE">NOT COMPARABLE ({sliceRows.filter((r) => r.verdict === 'NOT_COMPARABLE').length})</option>
+                  <option value="PASS">PASS ({sliceRows.filter((r) => r.verdict === 'PASS').length})</option>
+                </select>
+              </label>
+            </div>
+          )}
         </div>
+
+        {isAllMatched && (
+          <div style={{
+            padding: '9px 14px',
+            background: 'rgba(34, 197, 94, 0.1)',
+            borderBottom: '1px solid rgba(34, 197, 94, 0.25)',
+            color: '#22c55e',
+            fontSize: 12,
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}>
+            <CheckCircle2 size={15} />
+            <span>
+              All {totalCompared} slices passed &mdash; 0 mismatches, 0 not comparable.
+            </span>
+          </div>
+        )}
 
         {result?._displayCapped && (
           <div style={{
@@ -616,9 +682,9 @@ export default function SliceParityTab({
         )}
 
         {sliceRows.length > 0 ? (
-          <div style={{ overflowX: 'auto' }}>
+          <div style={{ maxHeight: 380, overflowY: 'auto', overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-              <thead>
+              <thead style={{ position: 'sticky', top: 0, zIndex: 2, background: 'var(--bg-app)', boxShadow: '0 1px 0 var(--border-main)' }}>
                 <tr style={{ background: 'var(--bg-app)', borderBottom: '1px solid var(--border-main)', textAlign: 'left' }}>
                   <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Slice ({dimension})</th>
                   <th style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text-secondary)' }}>Source (DAX)</th>
@@ -629,7 +695,13 @@ export default function SliceParityTab({
                 </tr>
               </thead>
               <tbody>
-                {sliceRows.map((r, idx) => (
+                {visibleSliceRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 12 }}>
+                      No slices match the selected verdict filter.
+                    </td>
+                  </tr>
+                ) : visibleSliceRows.map((r, idx) => (
                   <tr key={idx} style={{ borderBottom: '1px solid var(--border-main)' }}>
                     <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text-primary)' }}>
                       <div>{r.slice}</div>

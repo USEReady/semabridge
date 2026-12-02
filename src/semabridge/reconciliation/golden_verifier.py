@@ -600,8 +600,7 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                 reason=row_reason,
             )
 
-            if len(all_comparison_rows) < 100:
-                all_comparison_rows.append(comp_row)
+            all_comparison_rows.append(comp_row)
 
             if row_verdict == "PASS":
                 matched_count += 1
@@ -615,6 +614,12 @@ FROM {clean_target}{where_clause}{group_by}{order_by};"""
                     extra_in_target_count += 1
                 if len(sample_mismatches) < 10:
                     sample_mismatches.append(comp_row)
+
+        # Keep failures and not-comparable slices first, and cap displayed rows at 500
+        # (the slice table scrolls in its own container; total_rows_compared keeps the real count).
+        _verdict_rank = {"FAIL": 0, "NOT_COMPARABLE": 1, "PASS": 2}
+        all_comparison_rows.sort(key=lambda r: _verdict_rank.get(r.verdict, 1))
+        all_comparison_rows = all_comparison_rows[:500]
 
         mismatch_pct = (mismatched_count / total_rows * 100.0) if total_rows > 0 else 0.0
 
