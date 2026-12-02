@@ -94,7 +94,7 @@ def test_class1_fan_out_path_rejected():
     engine = _build_test_engine(dom)
 
     # Querying TOTAL_ORDER_AMOUNT by PAYMENT_METHOD traverses FACT_ORDERS -> DIM_CUSTOMER -> FACT_PAYMENTS (many->one->many)
-    plan = engine.resolve_query("What is the Total Order Amount by PAYMENT_METHOD?")
+    plan = engine.resolve_query("What is the Total Order Amount by PAYMENT_METHOD?", dialect="SNOWFLAKE", offline_draft=True)
     assert not plan.answerable
     assert not plan.plan_checks_passed
     assert "fan-out" in plan.explanation.lower() or "chasm" in plan.explanation.lower()
@@ -160,7 +160,9 @@ def test_class2_two_fact_query_separate_ctes():
     # Query requesting metrics from both fact tables with physical SQL generation
     plan = engine.resolve_query(
         "Total Shipped and Total Returned by REGION_NAME",
+        dialect="SNOWFLAKE",
         semantic_view=None,  # triggers multi-fact CTE aggregation
+        offline_draft=True,
     )
     assert plan.answerable
     assert "__agg_fact_1" in plan.generated_sql.lower()
