@@ -674,9 +674,12 @@ def reconcile_time_window_parity_end_to_end(
         })
 
     mismatched_count = differing_count + one_sided_count
-    if not periods_result or (mismatched_count == 0 and not_comparable_count == len(periods_result)):
+    if (
+        not periods_result
+        or (matched_count == 0 and differing_count == 0 and one_sided_count == 0)
+    ):
         overall_verdict = "NOT_COMPARABLE"
-    elif mismatched_count == 0 and not_comparable_count == 0:
+    elif differing_count == 0 and one_sided_count == 0 and not_comparable_count == 0:
         overall_verdict = "PASS"
     else:
         overall_verdict = "FAIL"

@@ -213,6 +213,20 @@ export default function TimeWindowParityTab({
     return [...filtered].sort((a, b) => Number(a.empty) - Number(b.empty));
   }, [timeRows, showEmptyPeriods]);
 
+  const badgeVerdict = useMemo(() => {
+    if (!timeResult) return null;
+    if (timeResult.failed_side || timeResult.target_status === 'failed' || timeResult.target_status === 'blocked' || timeResult.source_status === 'failed' || timeResult.source_status === 'blocked') {
+      return 'NOT_COMPARABLE';
+    }
+    if (partitionCounts.matched === 0 && partitionCounts.differing === 0 && partitionCounts.oneSided === 0) {
+      return 'NOT_COMPARABLE';
+    }
+    if (partitionCounts.differing === 0 && partitionCounts.oneSided === 0) {
+      return 'PASS';
+    }
+    return 'FAIL';
+  }, [timeResult, partitionCounts]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* Configuration Strip */}
@@ -435,22 +449,22 @@ export default function TimeWindowParityTab({
                   borderRadius: 4,
                   fontSize: 10.5,
                   fontWeight: 700,
-                  background: timeResult.overall_verdict === 'PASS'
+                  background: badgeVerdict === 'PASS'
                     ? 'rgba(34, 197, 94, 0.15)'
-                    : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)'),
-                  color: timeResult.overall_verdict === 'PASS'
+                    : (badgeVerdict === 'NOT_COMPARABLE' ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)'),
+                  color: badgeVerdict === 'PASS'
                     ? '#22c55e'
-                    : (timeResult.overall_verdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
+                    : (badgeVerdict === 'NOT_COMPARABLE' ? '#eab308' : '#ef4444'),
                 }}>
-                  {timeResult.overall_verdict === 'NOT_COMPARABLE'
+                  {badgeVerdict === 'NOT_COMPARABLE'
                     ? (timeResult.failed_side === 'target' || timeResult.target_status === 'failed' || timeResult.target_status === 'blocked'
                       ? `NOT COMPARABLE (Target ${targetPlatform || 'warehouse'} ${timeResult.target_status === 'blocked' ? 'blocked' : 'failed'} • Source ${timeResult.source_status === 'ok' ? 'ready' : 'not run'})`
                       : (timeResult.failed_side === 'source' || timeResult.source_status === 'blocked' || timeResult.source_status === 'failed'
                         ? `NOT COMPARABLE (Source endpoint ${timeResult.source_status === 'failed' ? 'failed' : 'blocked'} • ${timeResult.target_periods ?? timeResult.total_periods ?? 0} target periods retrieved)`
-                        : `NOT COMPARABLE (${partitionCounts.matched}/${partitionCounts.total} periods comparable)`))
-                    : timeResult.overall_verdict}
+                        : `NOT COMPARABLE (0 comparable periods • ${partitionCounts.empty} empty)`))
+                    : badgeVerdict}
                 </span>
-                {timeResult.overall_verdict !== 'NOT_COMPARABLE' && (
+                {badgeVerdict !== 'NOT_COMPARABLE' && (
                   <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
                     {partitionCounts.matched} matched &bull; {partitionCounts.differing} differing &bull; {partitionCounts.oneSided} one-sided &bull; {partitionCounts.empty} empty ({partitionCounts.total} total)
                   </span>

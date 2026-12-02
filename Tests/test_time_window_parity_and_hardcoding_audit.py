@@ -295,6 +295,24 @@ def test_time_window_empty_periods_pass_and_partition_counts_sum(monkeypatch):
     assert failed[0]["period"] == "2020-12"
     assert failed[0]["delta"] == 7.0
 
+    # All periods empty (0 overlapping data) -> NOT_COMPARABLE
+    dax_rows.clear()
+    dax_rows.extend([{"period": p, "value": None} for p in empty_months])
+    current_sql_rows.clear()
+    res3 = tws.reconcile_time_window_parity_end_to_end(
+        project_id="proj-arti_fabric",
+        metric_name="CASE_COUNT",
+        date_dimension="CASE_CALENDAR.DATE",
+        granularity="MONTHLY",
+        target_platform="SNOWFLAKE",
+        target_view="SEMABRIDGE.ARTIFICIAL_INTELLIGENCE.ARTIFICIAL_INTELLIGENCE_SAMPLE_1_SEMANTIC",
+    )
+    assert res3["overall_verdict"] == "NOT_COMPARABLE"
+    assert res3["matched_periods"] == 0
+    assert res3["differing_periods"] == 0
+    assert res3["one_sided_periods"] == 0
+    assert res3["empty_periods"] == len(empty_months)
+
 
 # ---------------------------------------------------------------------------
 # 3. Codebase Anti-Hardcoding Audit Test
