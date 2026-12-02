@@ -1196,13 +1196,16 @@ class ModelRepository:
                 if str(run_type or "").upper() == "DRY_RUN":
                     continue
                 view_name = (row.view_name or "").strip().strip('"').strip('`')
-                if not view_name and row.sml_blob:
+                dep_model_name = None
+                if row.sml_blob:
                     blob = _deserialize_sml_blob(row.sml_blob)
                     if isinstance(blob, dict):
                         m_label = blob.get("unique_name") or blob.get("label")
                         if m_label:
-                            from semabridge.converter.model_to_snowflake_semantic_view import get_target_deployment_name
-                            view_name = get_target_deployment_name(m_label, "snowflake").strip().strip('"').strip('`')
+                            dep_model_name = str(m_label).strip()
+                            if not view_name:
+                                from semabridge.converter.model_to_snowflake_semantic_view import get_target_deployment_name
+                                view_name = get_target_deployment_name(m_label, "snowflake").strip().strip('"').strip('`')
                 if not view_name:
                     continue
 
@@ -1238,6 +1241,7 @@ class ModelRepository:
                     "schema": schema,
                     "view": view_name,
                     "semantic_view": semantic_view,
+                    "model_name": dep_model_name,
                     "platform": platform,
                     "deployed_at": dep_at_str,
                     "run_id": row.run_id,

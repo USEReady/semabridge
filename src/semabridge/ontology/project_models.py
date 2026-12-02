@@ -147,18 +147,23 @@ def latest_model_snapshots(project_id: str, repo: Any = None, scan_limit: int = 
                 continue
             base = str(blob.get("unique_name") or blob.get("label") or "").strip()
             view = str(row.view_name or "").strip().strip('"')
-            key = model_key(_SEMANTIC_SUFFIX.sub("", view)) if view else model_key(base)
+            key = model_key(base) if base else model_key(_SEMANTIC_SUFFIX.sub("", view))
             if not key:
                 continue
             entry = out.get(key)
             if entry is None:
+                aliases = [key]
+                if view:
+                    v_key = model_key(_SEMANTIC_SUFFIX.sub("", view))
+                    if v_key and v_key not in aliases:
+                        aliases.append(v_key)
                 entry = ProjectModel(
                     model_id=key,
                     model_name=str(blob.get("label") or base or key),
                     view_base=_SEMANTIC_SUFFIX.sub("", view) if view else base or None,
                     snapshot_id=row.snapshot_id,
                     blob=blob,
-                    aliases=[key, model_key(base)],
+                    aliases=aliases,
                 )
                 out[key] = entry
             if entry.semantic_view is None and row.deployed_at is not None and view:
