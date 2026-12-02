@@ -87,12 +87,16 @@ class SnowflakeParityEngine(ParityEngineAdapter):
         t0 = time.perf_counter()
 
         # Check configuration (credentials + platform deployment) first
-        is_ok, reason = self.is_configured(
-            project_id,
-            owner_id=owner_id,
-            config=config,
-            view=view if not (custom_query or "").strip() else (view or "__custom_query__"),
-        )
+        eff_view = view if not (custom_query or "").strip() else (view or "__custom_query__")
+        try:
+            is_ok, reason = self.is_configured(
+                project_id,
+                owner_id=owner_id,
+                config=config,
+                view=eff_view,
+            )
+        except TypeError:
+            is_ok, reason = self.is_configured(project_id, owner_id=owner_id, config=config)
         if not is_ok:
             query = (custom_query or "").strip() or self.compile(view, metric, filters, project_id=project_id)
             return EngineResult(
