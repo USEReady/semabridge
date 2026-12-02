@@ -820,6 +820,49 @@ def _find_projects_with_platform_deployment(
         return []
 
 
+def _collect_engine_candidates(
+    base_logical_id: str,
+    target_engines: List[str],
+    owner_id: Optional[str] = None,
+) -> Dict[str, Dict[str, List[Dict[str, str]]]]:
+    """Return per-engine deployed project candidates split into same_model and other_model."""
+    out: Dict[str, Dict[str, List[Dict[str, str]]]] = {
+        eng: {"same_model": [], "other_model": []} for eng in target_engines
+    }
+    try:
+        from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
+
+        _compat_ensure_loaded()
+        for pid in sorted(_compat_projects):
+            if owner_id:
+                try:
+                    from semabridge.api.services.project_ownership_service import is_project_owner_or_admin
+                    if not is_project_owner_or_admin(pid, owner_id):
+                        continue
+                except Exception:
+                    pass
+            cfg = _compat_projects.get(pid)
+            proj_name = str(cfg.get("name") or pid).strip() if isinstance(cfg, dict) else str(pid)
+            m_info = _resolve_logical_model_info(pid)
+            lmid = m_info["logical_model_id"]
+            lm_name = m_info["logical_model_name"]
+            is_same = bool(base_logical_id and lmid == base_logical_id)
+            bucket = "same_model" if is_same else "other_model"
+            for eng in target_engines:
+                deps = _list_platform_deployments(pid, eng)
+                if deps:
+                    out[eng][bucket].append({
+                        "project_id": pid,
+                        "project_name": proj_name,
+                        "logical_model_id": lmid,
+                        "logical_model_name": lm_name,
+                        "view": deps[0]["semantic_view"],
+                    })
+    except Exception:
+        pass
+    return out
+
+
 def compile_cross_platform_queries(
     *,
     project_id: Optional[str] = None,
@@ -845,6 +888,11 @@ def compile_cross_platform_queries(
         logical_model=logical_model,
         owner_id=owner_id,
     )
+    candidates_by_eng = _collect_engine_candidates(
+        resolution["logical_model_id"],
+        target_engines,
+        owner_id=owner_id,
+    )
     compiled: Dict[str, Dict[str, Any]] = {}
 
     for eng in target_engines:
@@ -852,9 +900,12 @@ def compile_cross_platform_queries(
         eng_project_id = eng_meta.get("project_id") or ""
         eng_view = eng_meta.get("view") or explicit_view
         ambig_reason = eng_meta.get("ambiguous_reason") or ""
+        eng_cands = candidates_by_eng.get(eng, {"same_model": [], "other_model": []})
+        same_cands = eng_cands["same_model"]
+        other_cands = eng_cands["other_model"]
 
         if ambig_reason:
-            cand_pids = eng_meta.get("candidate_projects") or []
+            cand_pids = eng_meta.get("candidate_projects") or [c["project_id"] for c in same_cands]
             compiled[eng] = {
                 "project_id": eng_project_id,
                 "view": eng_view,
@@ -865,6 +916,8 @@ def compile_cross_platform_queries(
                 "query": "",
                 "configured": False,
                 "reason": ambig_reason,
+                "same_model_candidates": same_cands,
+                "other_model_candidates": other_cands,
                 **({"available_projects": cand_pids} if cand_pids else {}),
             }
             continue
@@ -894,9 +947,11 @@ def compile_cross_platform_queries(
 
         avail = []
         if not is_ok and eng_project_id:
-            avail = _find_projects_with_platform_deployment(eng, exclude_project_id=eng_project_id)
+            avail = [c["project_id"] for c in same_cands if c["project_id"] != eng_project_id]
             if avail and "No deployed" in (reason or ""):
                 reason = f"{reason} Available on: {', '.join(avail)}."
+            elif not avail and "No deployed" in (reason or "") and resolution["logical_model_name"]:
+                reason = f"{reason} No project of model '{resolution['logical_model_name']}' is deployed to {eng}."
 
         base_fields = {
             "project_id": eng_project_id,
@@ -905,6 +960,8 @@ def compile_cross_platform_queries(
             "logical_model_id": eng_meta.get("logical_model_id") or "",
             "logical_model_name": eng_meta.get("logical_model_name") or "",
             "resolution_source": eng_meta.get("resolution_source") or "active_project",
+            "same_model_candidates": same_cands,
+            "other_model_candidates": other_cands,
             **({"available_projects": avail} if avail else {}),
         }
         if getattr(adapter, "requires_view", False) and not query:

@@ -376,13 +376,14 @@ export function BiTruthView({ projectId = '' }) {
   );
 }
 
-function CrossPlatformView({ projectId, projects = [] }) {
+function CrossPlatformView({ projectId }) {
   const versionTag = 'v1.0.0';
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [accounts, setAccounts] = useState([]);
   const [accountIdsByEngine, setAccountIdsByEngine] = useState({});
   const [projectIdsByEngine, setProjectIdsByEngine] = useState({});
+  const [showOtherModelsByEngine, setShowOtherModelsByEngine] = useState({});
   const [customQueriesByEngine, setCustomQueriesByEngine] = useState({});
   const [compiledQueries, setCompiledQueries] = useState(null);
   const [compileMeta, setCompileMeta] = useState(null);
@@ -513,6 +514,7 @@ function CrossPlatformView({ projectId, projects = [] }) {
     setMetrics([]);
     setSelectedMetric('');
     setProjectIdsByEngine({});
+    setShowOtherModelsByEngine({});
     setCustomQueriesByEngine({});
     setShowOverrides(false);
     setCompiledQueries(null);
@@ -928,8 +930,13 @@ function CrossPlatformView({ projectId, projects = [] }) {
                 const resBadge = info?.resolution_source === 'logical_model'
                   ? 'Resolved from model'
                   : (hasProjectOverride ? 'Override' : 'Active project');
+                const sameCands = info?.same_model_candidates || [];
+                const otherCands = info?.other_model_candidates || [];
+                const showOther = Boolean(showOtherModelsByEngine[eng]) || Boolean(
+                  hasProjectOverride && otherCands.some((c) => c.project_id === projectIdsByEngine[eng])
+                );
                 return (
-                  <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
                       <strong style={{ textTransform: 'uppercase' }}>{eng}</strong>
                       <span style={{
@@ -944,8 +951,8 @@ function CrossPlatformView({ projectId, projects = [] }) {
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 10.5, color: 'var(--text-secondary)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span>Project: <strong style={{ color: 'var(--text-primary)' }}>{resolvedPid || '–'}</strong></span>
-                        <span style={{ fontSize: 9.5, color: hasProjectOverride ? '#f59e0b' : 'var(--text-tertiary)' }}>{resBadge}</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Project: <strong style={{ color: 'var(--text-primary)' }}>{resolvedPid || '–'}</strong></span>
+                        <span style={{ fontSize: 9.5, color: hasProjectOverride ? '#f59e0b' : 'var(--text-tertiary)', flexShrink: 0 }}>{resBadge}</span>
                       </div>
                       {info?.view && (
                         <div style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={info.view}>
@@ -953,32 +960,55 @@ function CrossPlatformView({ projectId, projects = [] }) {
                         </div>
                       )}
                     </div>
-                    {projects.length > 0 && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <select
-                          style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5, flex: 1 }}
-                          aria-label={`${eng} project`}
-                          value={projectIdsByEngine[eng] || ''}
-                          onChange={(e) => handleEngineProjectChange(eng, e.target.value)}
-                        >
-                          <option value="">Auto (resolve from logical model)</option>
-                          {projects.map((p) => {
-                            const pid = p.id || p.project_id || p.name;
-                            return (
-                              <option key={pid} value={pid}>
-                                Override: {p.name && p.name !== pid ? `${p.name} (${pid})` : pid}
-                              </option>
-                            );
-                          })}
-                        </select>
-                        {hasProjectOverride && (
+                    {info && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                        {sameCands.length === 0 && !showOther ? (
+                          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', padding: '4px 6px', borderRadius: 4, border: '1px dashed var(--border-subtle)' }}>
+                            No project of this model is deployed to {eng}.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                            <select
+                              style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5, flex: 1, minWidth: 0, maxWidth: '100%' }}
+                              aria-label={`${eng} project`}
+                              value={projectIdsByEngine[eng] || ''}
+                              onChange={(e) => handleEngineProjectChange(eng, e.target.value)}
+                            >
+                              <option value="">Auto (resolve from logical model)</option>
+                              {sameCands.map((c) => (
+                                <option key={c.project_id} value={c.project_id}>
+                                  {c.project_name && c.project_name !== c.project_id ? `${c.project_name} (${c.project_id})` : c.project_id}
+                                </option>
+                              ))}
+                              {showOther && otherCands.length > 0 && (
+                                <optgroup label="Different logical model (cross-model)">
+                                  {otherCands.map((c) => (
+                                    <option key={c.project_id} value={c.project_id}>
+                                      {c.project_name && c.project_name !== c.project_id ? `${c.project_name} (${c.project_id})` : c.project_id}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                            {hasProjectOverride && (
+                              <button
+                                type="button"
+                                onClick={() => handleEngineProjectChange(eng, '')}
+                                style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 10, padding: '0 2px', flexShrink: 0 }}
+                                title="Reset to logical model resolution"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {otherCands.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => handleEngineProjectChange(eng, '')}
-                            style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 10, padding: '0 2px' }}
-                            title="Reset to logical model resolution"
+                            onClick={() => setShowOtherModelsByEngine((prev) => ({ ...prev, [eng]: !prev[eng] }))}
+                            style={{ alignSelf: 'flex-start', background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: 10, padding: 0, textDecoration: 'underline' }}
                           >
-                            Reset
+                            {showOther ? 'Hide other models' : `Compare a different model (${otherCands.length})…`}
                           </button>
                         )}
                       </div>
