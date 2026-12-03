@@ -46,26 +46,23 @@ def is_comparable_against_source(metric: Any) -> Tuple[bool, str]:
             False,
             f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
         )
-    if is_synth is False:
-        return True, ""
 
-    # Legacy fallback for already-persisted ontology JSONs synced before `is_synthesized`
-    # was recorded at extraction time: detect auto-generated column aggregates (SUM_OF_*, AVG_OF_*, etc.)
-    # consistently across projects, without touching real authored measures.
+    # Detect auto-generated column aggregates (SUM_OF_*, AVG_OF_*, MIN_OF_*, MAX_OF_*)
+    # consistently across projects, even when legacy ontologies stamped is_synthesized=False/None,
+    # without excluding real authored measures (whose label differs or whose DAX is not a bare 'Table'[Col] agg).
     upper_name = m_name.upper()
     norm_label = re.sub(r"[^A-Z0-9]+", "_", m_label.upper()).strip("_")
-    if upper_name.startswith(("SUM_OF_", "AVG_OF_", "MIN_OF_", "MAX_OF_")) and (
-        m_label == m_name or norm_label == upper_name
+    is_bare_col_agg = (
+        not dax_expr
+        or bool(re.match(r"^(?:SUM|AVERAGE|MIN|MAX)\s*\(\s*'[^']+'\s*\[[^\]]+\]\s*\)$", dax_expr, re.I))
+    )
+    if upper_name.startswith(("SUM_OF_", "AVG_OF_", "MIN_OF_", "MAX_OF_")) and is_bare_col_agg and (
+        m_label == m_name or (is_synth is None and norm_label == upper_name)
     ):
-        is_simple_col_agg = (
-            not dax_expr
-            or bool(re.match(r"^(?:SUM|AVERAGE|MIN|MAX)\s*\(\s*'[^']+'\s*\[[^\]]+\]\s*\)$", dax_expr, re.I))
+        return (
+            False,
+            f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
         )
-        if is_simple_col_agg:
-            return (
-                False,
-                f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
-            )
     return True, ""
 
 

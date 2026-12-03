@@ -332,3 +332,11 @@ def test_is_comparable_against_source_excludes_legacy_generated_aggregates_consi
         "dax_expression": "COUNTROWS('Fact')",
     })
     assert ok_real is True
+
+    ok_stamped_synth, _ = is_comparable_against_source({
+        "name": "SUM_OF_COL_C",
+        "label": "SUM_OF_COL_C",
+        "is_synthesized": False,
+        "dax_expression": "SUM('Dim'[Col C])",
+    })
+    assert ok_stamped_synth is False
