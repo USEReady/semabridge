@@ -56,6 +56,7 @@ class PbiDesktopAdapter(SemanticSourceAdapter):
 
     def __init__(self) -> None:
         self._resolved_file_paths: Dict[str, Optional[str]] = {}
+        self._open_verified_paths: Dict[str, str] = {}
 
     @property
     def capabilities(self) -> Dict[str, Any]:
@@ -257,8 +258,13 @@ class PbiDesktopAdapter(SemanticSourceAdapter):
             identities.append(ident)
             by_ref[raw_key] = ident
 
-            # Cache the file path for report layer extraction
+            # Cache the file path and verified-open path for report layer extraction
             self._resolved_file_paths[model_id] = matched_inst.file_path
+            if matched_inst.file_path:
+                try:
+                    self._open_verified_paths[model_id] = str(Path(matched_inst.file_path).resolve())
+                except Exception:
+                    self._open_verified_paths[model_id] = str(matched_inst.file_path)
 
         return PbiDesktopModelCheck(identities=identities, warnings=warnings, by_ref=by_ref)
 
@@ -333,27 +339,44 @@ class PbiDesktopAdapter(SemanticSourceAdapter):
                 warnings=[msg],
             )
 
-        # Ensure file path is either currently open in a running Desktop instance or inside allowed roots
-        from semabridge.auth.file_access import is_path_allowed
-
+        # Check open Desktop instances first (reusing the path already verified in
+        # validate_and_resolve when available so we avoid both a second process
+        # scan and a false FileAccess warning from allowed-roots checks).
         is_safe = False
         try:
-            if is_path_allowed(file_path):
-                is_safe = True
+            resolved_target = Path(file_path).resolve()
         except Exception:
-            pass
+            resolved_target = None
 
-        if not is_safe:
+        cached_open = self._open_verified_paths.get(identity.model_id)
+        if cached_open and resolved_target is not None:
             try:
-                resolved_target = Path(file_path).resolve()
+                if Path(cached_open).resolve() == resolved_target:
+                    is_safe = True
+            except Exception:
+                if cached_open == file_path:
+                    is_safe = True
+
+        if not is_safe and resolved_target is not None:
+            try:
                 for inst in discover_running_instances():
                     if inst.file_path:
                         try:
                             if Path(inst.file_path).resolve() == resolved_target:
+                                self._open_verified_paths[identity.model_id] = str(resolved_target)
                                 is_safe = True
                                 break
                         except Exception:
                             continue
+            except Exception:
+                pass
+
+        if not is_safe:
+            from semabridge.auth.file_access import is_path_allowed
+
+            try:
+                if is_path_allowed(file_path):
+                    is_safe = True
             except Exception:
                 pass
 

@@ -634,5 +634,63 @@ def test_step7_preserves_project_name_and_fills_target_columns(tmp_path):
         assert row2.schema == "SALES_SCHEMA"
 
 
+def test_pbi_desktop_report_layer_checks_open_file_first_with_single_scan(tmp_path, monkeypatch, caplog):
+    """After validate_and_resolve, extract_report_layer must not trigger allowed_source_roots or a 2nd scan."""
+    import logging
+    import zipfile
+    import semabridge.auth.file_access as fa
+    from semabridge.sources.pbi_desktop.adapter import PbiDesktopAdapter
+    from semabridge.sources.pbi_desktop.discovery import DiscoveredDesktopInstance
+
+    monkeypatch.setenv("pbi_desktop_source", "1")
+    allowed_root = (tmp_path / "allowed").resolve()
+    allowed_root.mkdir()
+    monkeypatch.setattr(fa, "allowed_source_roots", lambda: [allowed_root])
+
+    def _fail_if_called(_path):
+        raise AssertionError("is_path_allowed should not be called when Desktop file is already open")
+
+    monkeypatch.setattr(fa, "is_path_allowed", _fail_if_called)
+
+    outside_pbix = tmp_path / "outside" / "DesktopOnly.pbix"
+    outside_pbix.parent.mkdir()
+    with zipfile.ZipFile(outside_pbix, "w") as zf:
+        zf.writestr("Report/Layout", b"{}")
+
+    inst = DiscoveredDesktopInstance(
+        port=50555,
+        workspace_folder="ws-single",
+        workspace_dir=str(tmp_path),
+        msmdsrv_pid=10,
+        parent_pbidesktop_pid=20,
+        database_name="db-single",
+        file_name="DesktopOnly.pbix",
+        file_path=str(outside_pbix),
+        file_method="command_line",
+        window_title="DesktopOnly - Power BI Desktop",
+    )
+
+    scan_count = 0
+
+    def _counting_discover(*args, **kwargs):
+        nonlocal scan_count
+        scan_count += 1
+        return [inst]
+
+    monkeypatch.setattr("semabridge.sources.pbi_desktop.adapter.discover_running_instances", _counting_discover)
+
+    adapter = PbiDesktopAdapter()
+    check = adapter.validate_and_resolve([{"file_path": str(outside_pbix), "display_name": "DesktopOnly"}])
+    assert len(check.identities) == 1
+
+    with caplog.at_level(logging.WARNING):
+        report_layer = adapter.extract_report_layer(check.identities[0], tmsl={"model": {"tables": []}})
+
+    assert scan_count == 1
+    assert report_layer.reports == ["DesktopOnly.pbix"]
+    assert not any("FileAccess" in rec.message or "allowed" in rec.message.lower() for rec in caplog.records)
+
+
+
 
 
