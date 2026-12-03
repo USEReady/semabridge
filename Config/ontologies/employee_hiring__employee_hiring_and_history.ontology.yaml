@@ -878,6 +878,12 @@ metrics:
   tags: []
   origin: bi
   bi_description: Total headcount in the same period one year ago.
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: SEPS_YOY_VAR
   logical_name: SEPS_YOY_VAR
   label: Seps YoY Var

@@ -1867,8 +1867,9 @@ def _run_drift_check_impl(
 
     all_warnings = list(live_warnings) if live_mode else []
     if run_baseline_source == "snapshot":
+        snap_date_clause = f" of {run_baseline_at}" if run_baseline_at else ""
         all_warnings.append(
-            "Baseline was reconstructed from the project snapshot because no deploy-time baseline was recorded; expression differences may reflect DDL rendering rather than warehouse drift."
+            f"No deploy-time baseline was recorded for this project; baseline was reconstructed from the project snapshot{snap_date_clause}. Re-deploy or capture a deploy baseline for an exact comparison."
         )
 
     return {

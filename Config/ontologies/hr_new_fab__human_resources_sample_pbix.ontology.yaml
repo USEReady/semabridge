@@ -798,8 +798,12 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
   tags: []
   origin: bi
   is_synthesized: false

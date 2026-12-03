@@ -5110,7 +5110,12 @@ class DaxSqlRenderer:
                 for other in expanded_filters:
                     if other is ti:
                         continue
-                    if self._extract_closing_balance_dimension(other):
+                    cb_dim = self._extract_closing_balance_dimension(other)
+                    if cb_dim:
+                        if cb_dim not in self.non_additive_dimensions:
+                            self.non_additive_dimensions.append(cb_dim)
+                        if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+                            self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
                         raise self.DaxRenderError(
                             "not applicable: time-intelligence filter combined with a closing-balance filter"
                         )
@@ -5155,13 +5160,6 @@ class DaxSqlRenderer:
                         )
                     finally:
                         self._in_shifted_calculate -= 1
-                for fa in expanded_filters:
-                    cb_dim = self._extract_closing_balance_dimension(fa)
-                    if cb_dim:
-                        if cb_dim not in self.non_additive_dimensions:
-                            self.non_additive_dimensions.append(cb_dim)
-                        if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
-                            self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
                 if not extra_preds:
                     return ti_sql
                 where = " AND ".join(f"({p})" for p in extra_preds)
@@ -6111,9 +6109,15 @@ def try_ast_translate(
 
         _AST_CACHE.clear()
 
-    # Advisories/dimensions recorded during a FAILED render describe SQL that
-    # was never shipped -- never propagate them.
-    produced_categories = tuple(renderer._advisory_categories) if sql else ()
+    # Advisories recorded during a FAILED render describe SQL that was never
+    # shipped, EXCEPT source-DAX closing-balance non-additive semantics which
+    # must still flag the metric even when translation fails.
+    if sql:
+        produced_categories = tuple(renderer._advisory_categories)
+    elif ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE in renderer._advisory_categories:
+        produced_categories = (ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE,)
+    else:
+        produced_categories = ()
     produced_dims = tuple(renderer.non_additive_dimensions) if sql else ()
     produced_err = None if sql else (renderer.last_render_error or "AST renderer declined the expression")
     _AST_CACHE[cache_key] = (sql, produced_categories, produced_dims, produced_err)
