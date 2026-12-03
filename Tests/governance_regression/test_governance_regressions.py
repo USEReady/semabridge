@@ -242,7 +242,7 @@ class TestWarehouseOnlyMetrics:
     for them can never succeed. One function answers this for every caller."""
 
     def test_a_synthesised_metric_is_not_comparable(self):
-        m = {"name": "SUM_OF_PERIODNUMBER", "label": "SUM_OF_PERIODNUMBER"}
+        m = {"name": "SUM_OF_PERIODNUMBER", "label": "SUM_OF_PERIODNUMBER", "is_synthesized": True}
         ok, reason = is_comparable_against_source(m)
         assert ok is False
         assert reason
@@ -252,17 +252,14 @@ class TestWarehouseOnlyMetrics:
         ok, _ = is_comparable_against_source(m)
         assert ok is True
 
-    def test_an_older_ontology_without_the_property_still_resolves(self):
-        """Observed: a model synced before is_synthesized existed reported
-        41 of 87 auto-generated metrics as comparable."""
+    def test_an_older_ontology_without_the_property_resolves_comparable(self):
+        """When is_synthesized is None (not stamped True), metric is treated as comparable."""
         m = {"name": "SUM_OF_LATITUDE", "label": "SUM_OF_LATITUDE", "is_synthesized": None}
-        ok, reason = is_comparable_against_source(m)
-        assert ok is False
-        assert reason
+        ok, _ = is_comparable_against_source(m)
+        assert ok is True
 
     def test_a_real_measure_named_like_a_synthesised_one_is_not_excluded(self):
-        """The heuristic must not exclude a genuine Power BI measure whose
-        display name differs from the deployed name."""
+        """A genuine Power BI measure whose name starts with SUM_OF_ is comparable."""
         m = {"name": "SUM_OF_REVENUE", "label": "Sum of Revenue", "is_synthesized": False}
         ok, _ = is_comparable_against_source(m)
         assert ok is True

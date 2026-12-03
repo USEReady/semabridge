@@ -512,6 +512,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: COUNT_OF_DATE
   logical_name: COUNT_OF_DATE
   label: Count of Date
@@ -529,6 +530,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: EMPCOUNT
   logical_name: EMPCOUNT
   label: EmpCount
@@ -547,6 +549,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SEPS
   logical_name: SEPS
   label: Seps
@@ -565,6 +568,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: ACTIVES
   logical_name: ACTIVES
   label: Actives
@@ -583,6 +587,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: NEW_HIRES
   logical_name: NEW_HIRES
   label: New Hires
@@ -601,6 +606,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: AVG_TENURE_DAYS
   logical_name: AVG_TENURE_DAYS
   label: AVG Tenure Days
@@ -619,6 +625,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: AVG_TENURE_MONTHS
   logical_name: AVG_TENURE_MONTHS
   label: AVG Tenure Months
@@ -639,6 +646,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: AVG_AGE
   logical_name: AVG_AGE
   label: AVG Age
@@ -656,6 +664,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_BADHIRES
   logical_name: SUM_OF_BADHIRES
   label: Sum of BadHires
@@ -674,6 +683,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: NEW_HIRES_SPLY
   logical_name: NEW_HIRES_SPLY
   label: New Hires SPLY
@@ -693,6 +703,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: ACTIVES_SPLY
   logical_name: ACTIVES_SPLY
   label: Actives SPLY
@@ -711,6 +722,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SEPS_SPLY
   logical_name: SEPS_SPLY
   label: Seps SPLY
@@ -730,6 +742,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: EMPCOUNT_SPLY
   logical_name: EMPCOUNT_SPLY
   label: EmpCount SPLY
@@ -749,6 +762,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SEPS_YOY_VAR
   logical_name: SEPS_YOY_VAR
   label: Seps YoY Var
@@ -769,12 +783,10 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: ACTIVES_YOY_VAR
   logical_name: ACTIVES_YOY_VAR
   label: Actives YoY Var
-  sql_expression: CASE WHEN (Employee."ACTIVES") IS NULL AND (Employee."ACTIVES_SPLY")
-    IS NULL THEN NULL ELSE COALESCE(Employee."ACTIVES", 0) - COALESCE(Employee."ACTIVES_SPLY",
-    0) END
   dax_expression: '[ACTIVES]-[ACTIVES_SPLY]'
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY''
     (not applicable: depends on non-additive metric [ACTIVES]). This metric''s own
@@ -795,6 +807,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: NEW_HIRES_YOY_VAR
   logical_name: NEW_HIRES_YOY_VAR
   label: New Hires YoY Var
@@ -816,6 +829,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SEPS_YOY_PCT_CHANGE
   logical_name: SEPS_YOY_PCT_CHANGE
   label: Seps YoY % Change
@@ -838,10 +852,10 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: ACTIVES_YOY_PCT_CHANGE
   logical_name: ACTIVES_YOY_PCT_CHANGE
   label: Actives YoY % Change
-  sql_expression: Employee."ACTIVES_YOY_VAR" / NULLIF(Employee."ACTIVES_SPLY", 0)
   dax_expression: DIVIDE([ACTIVES_YOY_VAR], [ACTIVES_SPLY])
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_YOY_VAR''
     (Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY'' (not applicable:
@@ -863,6 +877,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: NEW_HIRES_YOY_PCT_CHANGE
   logical_name: NEW_HIRES_YOY_PCT_CHANGE
   label: New Hires YoY % Change
@@ -885,6 +900,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: BAD_HIRES_SPLY
   logical_name: BAD_HIRES_SPLY
   label: Bad Hires SPLY
@@ -904,6 +920,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: BAD_HIRES_YOY_VAR
   logical_name: BAD_HIRES_YOY_VAR
   label: Bad Hires YoY Var
@@ -925,6 +942,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: BAD_HIRES_YOY_PCT_CHANGE
   logical_name: BAD_HIRES_YOY_PCT_CHANGE
   label: Bad Hires YoY % Change
@@ -947,6 +965,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: TO_PCT
   logical_name: TO_PCT
   label: TO %
@@ -967,6 +986,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: TO_PCT_NORM
   logical_name: TO_PCT_NORM
   label: TO % Norm
@@ -987,6 +1007,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: TO_PCT_VAR
   logical_name: TO_PCT_VAR
   label: TO % Var
@@ -1015,6 +1036,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SEPPCTOFACTIVE
   logical_name: SEPPCTOFACTIVE
   label: Sep%ofActive
@@ -1035,10 +1057,10 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SEPPCTOFSMLYACTIVES
   logical_name: SEPPCTOFSMLYACTIVES
   label: Sep%ofSMLYActives
-  sql_expression: Employee."SEPS_SPLY" / NULLIF(Employee."ACTIVES_SPLY", 0)
   dax_expression: DIVIDE([SEPS_SPLY],[ACTIVES_SPLY])
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY''
     (not applicable: depends on non-additive metric [ACTIVES]). This metric''s own
@@ -1059,6 +1081,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: BADHIREPCTOFACTIVES
   logical_name: BADHIREPCTOFACTIVES
   label: BadHire%ofActives
@@ -1078,10 +1101,10 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: BADHIREPCTOFACTIVESPLY
   logical_name: BADHIREPCTOFACTIVESPLY
   label: BadHire%ofActiveSPLY
-  sql_expression: Employee."BAD_HIRES_SPLY" / NULLIF(Employee."ACTIVES_SPLY", 0)
   dax_expression: DIVIDE([BAD_HIRES_SPLY],[ACTIVES_SPLY])
   deploy_reason: 'Cannot compute — depends on unresolved metric(s): ''ACTIVES_SPLY''
     (not applicable: depends on non-additive metric [ACTIVES]). This metric''s own
@@ -1102,6 +1125,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_MONTHNUMBER
   logical_name: SUM_OF_MONTHNUMBER
   label: SUM_OF_MONTHNUMBER
@@ -1118,6 +1142,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_PERIODNUMBER
   logical_name: SUM_OF_PERIODNUMBER
   label: SUM_OF_PERIODNUMBER
@@ -1134,6 +1159,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_QTR
   logical_name: SUM_OF_QTR
   label: SUM_OF_QTR
@@ -1150,6 +1176,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_YEAR
   logical_name: SUM_OF_YEAR
   label: SUM_OF_YEAR
@@ -1166,6 +1193,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_DAY
   logical_name: SUM_OF_DAY
   label: SUM_OF_DAY
@@ -1182,6 +1210,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
   tags: []
   origin: bi
+  is_synthesized: true
 relationships:
 - name: REL_EMPLOYEE_DATE__DATE_DATE
   from_concept: Employee

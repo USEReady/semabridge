@@ -1901,7 +1901,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_NUMBER_OF_EMPLOYEES
   logical_name: AVG_OF_NUMBER_OF_EMPLOYEES
   label: AVG_OF_NUMBER_OF_EMPLOYEES
@@ -1919,7 +1919,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_ACCOUNTOWNERSEQ
   logical_name: SUM_OF_ACCOUNTOWNERSEQ
   label: SUM_OF_ACCOUNTOWNERSEQ
@@ -1937,7 +1937,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_RESOLUTION_MINUTES
   logical_name: AVG_OF_RESOLUTION_MINUTES
   label: AVG_OF_RESOLUTION_MINUTES
@@ -1955,7 +1955,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_CSAT
   logical_name: AVG_OF_CSAT
   label: AVG_OF_CSAT
@@ -1973,7 +1973,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_MINUTES_TO_FIRST_CONTACT
   logical_name: AVG_OF_MINUTES_TO_FIRST_CONTACT
   label: AVG_OF_MINUTES_TO_FIRST_CONTACT
@@ -1990,7 +1990,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_ACTIVITIES
   logical_name: SUM_OF_ACTIVITIES
   label: SUM_OF_ACTIVITIES
@@ -2008,7 +2008,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_LATITUDE
   logical_name: SUM_OF_LATITUDE
   label: SUM_OF_LATITUDE
@@ -2025,7 +2025,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_LONGITUDE
   logical_name: SUM_OF_LONGITUDE
   label: SUM_OF_LONGITUDE
@@ -2042,7 +2042,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_CONTACTSEQ
   logical_name: SUM_OF_CONTACTSEQ
   label: SUM_OF_CONTACTSEQ
@@ -2060,7 +2060,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_BUDGET
   logical_name: SUM_OF_BUDGET
   label: SUM_OF_BUDGET
@@ -2078,7 +2078,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_VALUE
   logical_name: SUM_OF_VALUE
   label: SUM_OF_VALUE
@@ -2096,7 +2096,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_DAYSTOCLOSE
   logical_name: SUM_OF_DAYSTOCLOSE
   label: SUM_OF_DAYSTOCLOSE
@@ -2114,7 +2114,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_DISCOUNT
   logical_name: AVG_OF_DISCOUNT
   label: AVG_OF_DISCOUNT
@@ -2132,7 +2132,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_PROBABILITY
   logical_name: AVG_OF_PROBABILITY
   label: AVG_OF_PROBABILITY
@@ -2150,7 +2150,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: AVG_OF_PROBABILITY_RAW
   logical_name: AVG_OF_PROBABILITY_RAW
   label: AVG_OF_PROBABILITY_RAW
@@ -2168,7 +2168,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_OPPORTUNITYSEQ
   logical_name: SUM_OF_OPPORTUNITYSEQ
   label: SUM_OF_OPPORTUNITYSEQ
@@ -2186,7 +2186,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_DAYSEQ
   logical_name: SUM_OF_DAYSEQ
   label: SUM_OF_DAYSEQ
@@ -2204,7 +2204,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_YEAR
   logical_name: SUM_OF_YEAR
   label: SUM_OF_YEAR
@@ -2222,7 +2222,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_RELATIVE_07_DAY_PERIOD
   logical_name: SUM_OF_RELATIVE_07_DAY_PERIOD
   label: SUM_OF_RELATIVE_07_DAY_PERIOD
@@ -2239,7 +2239,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_RELATIVE_30_DAY_PERIOD
   logical_name: SUM_OF_RELATIVE_30_DAY_PERIOD
   label: SUM_OF_RELATIVE_30_DAY_PERIOD
@@ -2256,7 +2256,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_RELATIVE_MONTH
   logical_name: SUM_OF_RELATIVE_MONTH
   label: SUM_OF_RELATIVE_MONTH
@@ -2274,7 +2274,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_MINOPPVALUE
   logical_name: SUM_OF_MINOPPVALUE
   label: SUM_OF_MINOPPVALUE
@@ -2292,7 +2292,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 - name: SUM_OF_MAXOPPVALUE
   logical_name: SUM_OF_MAXOPPVALUE
   label: SUM_OF_MAXOPPVALUE
@@ -2310,7 +2310,7 @@ metrics:
   semantic_view_name: SEMABRIDGE.TESTING_SEMABRIDGE."semabridge.public.Artificial_Intelligence_Sample_metric_view"
   tags: []
   origin: bi
-  is_synthesized: false
+  is_synthesized: true
 relationships:
 - name: REL_ACCOUNTS_ACCOUNT_OWNER__OWNERS_SALES_OWNER
   from_concept: Accounts

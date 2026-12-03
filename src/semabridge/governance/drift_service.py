@@ -756,14 +756,33 @@ class DriftEventKey(tuple):
         return super().__hash__()
 
 
+def _project_has_active_deployment(project_id: Optional[str]) -> bool:
+    """Return True if the project has at least one active (is_latest) deployment record."""
+    if not project_id:
+        return False
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+
+        repo = ModelRepository()
+        deps = repo.list_project_deployments(project_id, include_unmanaged=True) or []
+        return any(bool(d.get("is_latest")) for d in deps)
+    except Exception:
+        return False
+
+
 def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional[Dict[str, Any]]:
     """Construct baseline from deployed snapshot if available."""
     try:
+        if not _project_has_active_deployment(project_id):
+            return None
         from semabridge.repository.model_repository import ModelRepository
         repo = ModelRepository()
         snap = None
         if hasattr(repo, "get_last_deployed_snapshot"):
-            snap = repo.get_last_deployed_snapshot(project_id)
+            try:
+                snap = repo.get_last_deployed_snapshot(project_id, model_name=view_name)
+            except TypeError:
+                snap = repo.get_last_deployed_snapshot(project_id)
         if not snap and hasattr(repo, "get_head"):
             snap = repo.get_head(project_id)
         if not snap:
@@ -1191,7 +1210,9 @@ def _run_drift_check_impl(
         if vk in seen_valid_keys:
             continue
         base = get_deploy_baseline(project_id, sv, platform=platform)
-        if not base and project_id:
+        if base and base.get("baseline_source") == "snapshot" and not _project_has_active_deployment(project_id):
+            base = None
+        if not base and project_id and _project_has_active_deployment(project_id):
             base = _build_baseline_from_deployment(project_id, sv)
         dom_for_sv = next((d for d in target_domains if getattr(d, "semantic_view_name", None) and (_full_view_key(d.semantic_view_name) == _full_view_key(sv) or _view_key(d.semantic_view_name) == _view_key(sv))), None)
 

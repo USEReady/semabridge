@@ -764,6 +764,10 @@ class MetricsClauseBuilder:
 
                 if matched_dim_col:
                     non_additive_clause = f' NON ADDITIVE BY ( {dim_alias}."{matched_dim_col}" ASC NULLS LAST )'
+                    logger.warning(
+                        "Emitting NON ADDITIVE BY (%s.%s) for metric '%s': Snowflake evaluates last non-null period across joined fact rows, which diverges from DAX FILTER(ALL(...), col = MAX(col)) when the dimension calendar extends past fact data.",
+                        dim_alias, matched_dim_col, metric.unique_name,
+                    )
                 elif not emitted_list:
                     # Standalone/mock execution without emitted_dimensions map
                     non_additive_clause = f' NON ADDITIVE BY ( {dim_alias}."{safe_dim_col}" ASC NULLS LAST )'

@@ -1600,6 +1600,13 @@ ADVISORY_NOTE_TI_ANCHORED_TO_CURRENT_DATE = (
     "so values differ when the data does not extend to today."
 )
 
+ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE = "closing_balance_non_additive_semantics"
+ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE = (
+    "DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension table, "
+    "whereas Snowflake NON ADDITIVE BY selects the last period with joined fact rows; "
+    "results diverge when the calendar extends past fact data."
+)
+
 
 USERELATIONSHIP_REASON = (
     "not applicable: USERELATIONSHIP requires an inactive-relationship path not representable "
@@ -5164,6 +5171,10 @@ class DaxSqlRenderer:
                     if cb_dim not in self.non_additive_dimensions:
 
                         self.non_additive_dimensions.append(cb_dim)
+
+                    if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+
+                        self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
 
                     continue
 

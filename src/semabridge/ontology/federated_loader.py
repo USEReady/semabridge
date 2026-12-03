@@ -1578,7 +1578,11 @@ class FederatedOntologyLoader:
                 tags=exist_m.tags if exist_m else [],
                 maps_to=exist_m.maps_to if exist_m else [],
                 origin="bi",
-                is_synthesized=bool(getattr(m, "is_synthesized", False)),
+                is_synthesized=(
+                    getattr(m, "is_synthesized", None)
+                    if getattr(m, "is_synthesized", None) is not None
+                    else (getattr(exist_m, "is_synthesized", None) if exist_m else None)
+                ),
                 stale=False,
                 bi_description=bi_desc,
             )

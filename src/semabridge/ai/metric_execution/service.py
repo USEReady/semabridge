@@ -24,22 +24,18 @@ _EXECUTOR_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="metric_c
 def is_comparable_against_source(metric: Any) -> Tuple[bool, str]:
     """Return (is_comparable, reason) for a metric dict or DomainMetric/SMLMetric object.
 
-    Uses the explicit ``is_synthesized`` provenance flag recorded at extraction time
-    by measure_detector / osi_to_sml. A real Power BI measure (even one whose name
-    starts with ``SUM_OF_``) has ``is_synthesized=False`` and is comparable.
+    Uses only the explicit ``is_synthesized`` provenance flag recorded at extraction/sync time.
+    A real Power BI measure (even one whose name starts with ``SUM_OF_``) has
+    ``is_synthesized=False`` (or ``None``) and is comparable.
     """
     if metric is None:
         return True, ""
     if isinstance(metric, dict):
         m_name = str(metric.get("name") or metric.get("unique_name") or "").strip()
-        m_label = str(metric.get("label") or metric.get("logical_name") or metric.get("raw_name") or m_name).strip()
         is_synth = metric.get("is_synthesized")
-        dax_expr = str(metric.get("dax_expression") or "").strip()
     else:
         m_name = str(getattr(metric, "name", None) or getattr(metric, "unique_name", None) or "").strip()
-        m_label = str(getattr(metric, "label", None) or getattr(metric, "logical_name", None) or m_name).strip()
         is_synth = getattr(metric, "is_synthesized", None)
-        dax_expr = str(getattr(metric, "dax_expression", None) or "").strip()
 
     if is_synth is True:
         return (
@@ -47,22 +43,6 @@ def is_comparable_against_source(metric: Any) -> Tuple[bool, str]:
             f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
         )
 
-    # Detect auto-generated column aggregates (SUM_OF_*, AVG_OF_*, MIN_OF_*, MAX_OF_*)
-    # consistently across projects, even when legacy ontologies stamped is_synthesized=False/None,
-    # without excluding real authored measures (whose label differs or whose DAX is not a bare 'Table'[Col] agg).
-    upper_name = m_name.upper()
-    norm_label = re.sub(r"[^A-Z0-9]+", "_", m_label.upper()).strip("_")
-    is_bare_col_agg = (
-        not dax_expr
-        or bool(re.match(r"^(?:SUM|AVERAGE|MIN|MAX)\s*\(\s*'[^']+'\s*\[[^\]]+\]\s*\)$", dax_expr, re.I))
-    )
-    if upper_name.startswith(("SUM_OF_", "AVG_OF_", "MIN_OF_", "MAX_OF_")) and is_bare_col_agg and (
-        m_label == m_name or (is_synth is None and norm_label == upper_name)
-    ):
-        return (
-            False,
-            f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
-        )
     return True, ""
 
 

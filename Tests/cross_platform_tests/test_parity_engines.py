@@ -305,38 +305,76 @@ def test_resolve_missing_required_dimensions_detects_dax_time_intelligence_and_s
         assert resolve_missing_required_dimensions("proj-demo", "SELECTED_METRIC", {"DIMTABLE.DIMCOL": "X"}) == []
 
 
-def test_is_comparable_against_source_excludes_legacy_generated_aggregates_consistently():
-    """Legacy SUM_OF_* and AVG_OF_* column aggregates are excluded regardless of label spacing."""
+def test_is_comparable_against_source_relies_only_on_is_synthesized():
+    """is_comparable_against_source excludes only metrics explicitly stamped is_synthesized=True."""
     from semabridge.ai.metric_execution.service import is_comparable_against_source
 
-    ok_sum, _ = is_comparable_against_source({
+    ok_synth, _ = is_comparable_against_source({
         "name": "SUM_OF_COL_A",
         "label": "Sum of Col A",
-        "is_synthesized": None,
+        "is_synthesized": True,
         "dax_expression": "SUM('Dim'[Col A])",
     })
-    assert ok_sum is False
+    assert ok_synth is False
 
-    ok_avg, _ = is_comparable_against_source({
-        "name": "AVG_OF_COL_B",
-        "label": "AVG_OF_COL_B",
-        "is_synthesized": None,
-        "dax_expression": "AVERAGE('Dim'[Col B])",
-    })
-    assert ok_avg is False
-
-    ok_real, _ = is_comparable_against_source({
-        "name": "COUNT_OF_ITEMS",
-        "label": "Count of Items",
-        "is_synthesized": None,
-        "dax_expression": "COUNTROWS('Fact')",
-    })
-    assert ok_real is True
-
-    ok_stamped_synth, _ = is_comparable_against_source({
+    ok_false_prefix, _ = is_comparable_against_source({
         "name": "SUM_OF_COL_C",
         "label": "SUM_OF_COL_C",
         "is_synthesized": False,
         "dax_expression": "SUM('Dim'[Col C])",
     })
-    assert ok_stamped_synth is False
+    assert ok_false_prefix is True
+
+    ok_none_prefix, _ = is_comparable_against_source({
+        "name": "AVG_OF_COL_B",
+        "label": "AVG_OF_COL_B",
+        "is_synthesized": None,
+        "dax_expression": "AVERAGE('Dim'[Col B])",
+    })
+    assert ok_none_prefix is True
+
+    ok_real, _ = is_comparable_against_source({
+        "name": "COUNT_OF_ITEMS",
+        "label": "Count of Items",
+        "is_synthesized": False,
+        "dax_expression": "COUNTROWS('Fact')",
+    })
+    assert ok_real is True
+
+
+def test_undeployed_project_drift_returns_not_checked(monkeypatch):
+    """Undeployed projects must return NOT_CHECKED (baseline_source=None) instead of falling back to snapshot."""
+    from types import SimpleNamespace
+    from semabridge.governance import drift_service
+    from semabridge.ontology.store import ontology_store
+
+    monkeypatch.setattr(drift_service, "_project_has_active_deployment", lambda pid: False)
+    monkeypatch.setattr(
+        drift_service,
+        "get_deploy_baseline",
+        lambda pid, sv, platform="snowflake": {"baseline_source": "snapshot", "metrics": {"M1": "SUM(X)"}},
+    )
+    monkeypatch.setattr(
+        ontology_store,
+        "domains_for",
+        lambda pid: [SimpleNamespace(domain="Test", semantic_view_name="DB.SCH.VIEW", metrics=[SimpleNamespace(name="M1")])],
+    )
+    res = drift_service.run_drift_check(project_id="proj-undeployed", mode="live")
+    assert res["status"] == "NOT_CHECKED"
+    assert res["baseline_source"] is None
+    assert res["drift_detected"] == 0
+    assert res["events"] == []
+
+
+def test_closing_balance_non_additive_emits_advisory():
+    """FILTER(ALL(col), col = MAX(col)) records closing_balance_non_additive_semantics advisory."""
+    from semabridge.converter.dax_ast_parser import ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE
+    from semabridge.converter.dax_translator import DAXTranslator
+
+    translator = DAXTranslator()
+    res = translator.translate(
+        "CALCULATE(COUNT([RowId]), FILTER(ALL('Calendar'[PeriodNo]), 'Calendar'[PeriodNo] = MAX('Calendar'[PeriodNo])))",
+        table_alias="FACT",
+        dataset_name="Fact",
+    )
+    assert ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE in (res.advisory_categories or [])

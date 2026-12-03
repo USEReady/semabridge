@@ -1,9 +1,18 @@
 domain: compe-databricks · Competitive Marketing Analysis
 id: compe_databricks__competitive_marketing_analysis
+owner: dev
 version: 1.0.0
 source_project_id: proj-compe-databricks
 source_model_id: competitive_marketing_analysis
 source_model_name: Competitive Marketing Analysis
+deployment_error: 'Deployment failed: No Databricks views were deployed for ''proj-compe-databricks''
+  (0/1 deployed, 0 skipped, 1 failed): `semabridge`.`public`.`Competitive_Marketing_Analysis_metric_view`:
+  Permanent error in ''stage_view:`semabridge`.`public`.`Competitive_Marketing_Analysis_metric_view__sbstg_98842046`'':
+  Databricks statement state=FAILED: {''error_code'': ''BAD_REQUEST'', ''message'':
+  ''[INVALID_EXTRACT_BASE_FIELD_TYPE] Can\''t extract a value from "product". Need
+  a complex type [STRUCT, ARRAY Ensure the underlying physical source tables exist
+  in Databricks Unity Catalog (or configure source_table_mapping) before deploying
+  metric views.'
 concepts:
 - name: Category
   logical_name: CATEGORY
@@ -621,6 +630,7 @@ metrics:
   concept: KPI
   tags: []
   origin: bi
+  is_synthesized: false
 - name: KPI02
   logical_name: KPI02
   label: KPI02
@@ -637,6 +647,7 @@ metrics:
   concept: KPI
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Count_of_Product
   logical_name: COUNT_OF_PRODUCT
   label: Count of Product
@@ -653,6 +664,7 @@ metrics:
   concept: Product
   tags: []
   origin: bi
+  is_synthesized: false
 - name: NewCount_of_Product
   logical_name: NEWCOUNT_OF_PRODUCT
   label: NewCount of Product
@@ -670,6 +682,7 @@ metrics:
   concept: Product
   tags: []
   origin: bi
+  is_synthesized: false
 - name: NewNewCount_of_Product
   logical_name: NEWNEWCOUNT_OF_PRODUCT
   label: NewNewCount of Product
@@ -687,6 +700,7 @@ metrics:
   concept: Product
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units
   logical_name: TOTAL_UNITS
   label: Total Units
@@ -704,6 +718,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Sales
   logical_name: SALES
   label: Sales $
@@ -721,6 +736,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Sentiment
   logical_name: SENTIMENT
   label: Sentiment
@@ -737,6 +753,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units_YTD
   logical_name: TOTAL_UNITS_YTD
   label: Total Units YTD
@@ -755,6 +772,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_VanArsdel_Units_YTD
   logical_name: TOTAL_VANARSDEL_UNITS_YTD
   label: Total VanArsdel Units YTD
@@ -774,6 +792,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_OTHER_Units_YTD
   logical_name: TOTAL_OTHER_UNITS_YTD
   label: Total OTHER Units YTD
@@ -793,6 +812,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_VanArsdel_Units
   logical_name: TOTAL_VANARSDEL_UNITS
   label: Total VanArsdel Units
@@ -811,6 +831,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_OTHER_Units
   logical_name: TOTAL_OTHER_UNITS
   label: Total OTHER Units
@@ -829,6 +850,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Units_Market_Share
   logical_name: PCT_UNITS_MARKET_SHARE
   label: '% Units Market Share'
@@ -850,6 +872,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Category_Volume
   logical_name: TOTAL_CATEGORY_VOLUME
   label: Total Category Volume
@@ -867,6 +890,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Compete_Volume
   logical_name: TOTAL_COMPETE_VOLUME
   label: Total Compete Volume
@@ -885,6 +909,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Category_Compete_Share
   logical_name: PCT_CATEGORY_COMPETE_SHARE
   label: '% Category Compete Share'
@@ -903,6 +928,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: TOTAL_UNITS_SPLY
   logical_name: TOTAL_UNITS_SPLY
   label: TOTAL UNITS SPLY
@@ -923,6 +949,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units_YTD_SPLY
   logical_name: TOTAL_UNITS_YTD_SPLY
   label: Total Units YTD SPLY
@@ -942,6 +969,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_VanArsdel_Units_YTD_SPLY
   logical_name: TOTAL_VANARSDEL_UNITS_YTD_SPLY
   label: Total VanArsdel Units YTD SPLY
@@ -962,6 +990,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_OTHER_Units_YTD_SPLY
   logical_name: TOTAL_OTHER_UNITS_YTD_SPLY
   label: Total OTHER Units YTD SPLY
@@ -982,6 +1011,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Units_Market_Share_YTD
   logical_name: PCT_UNITS_MARKET_SHARE_YTD
   label: '% Units Market Share YTD'
@@ -1003,6 +1033,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Market_Share_SPLY_YTD
   logical_name: PCT_MARKET_SHARE_SPLY_YTD
   label: '% Market Share SPLY YTD'
@@ -1025,6 +1056,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Unit_Market_Share_YOY_Change
   logical_name: PCT_UNIT_MARKET_SHARE_YOY_CHANGE
   label: '% Unit Market Share YOY Change'
@@ -1077,6 +1109,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Units_Market_Share_SPLY
   logical_name: PCT_UNITS_MARKET_SHARE_SPLY
   label: '% Units Market Share SPLY'
@@ -1107,6 +1140,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units_R12Ms
   logical_name: TOTAL_UNITS_R12MS
   label: Total Units R12Ms
@@ -1127,6 +1161,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_VanArsdel_Units_R12M
   logical_name: TOTAL_VANARSDEL_UNITS_R12M
   label: Total VanArsdel Units R12M
@@ -1148,6 +1183,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_OTHER_Units_R12M
   logical_name: TOTAL_OTHER_UNITS_R12M
   label: Total OTHER Units R12M
@@ -1169,6 +1205,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Pct_Units_Market_Share_R12M
   logical_name: PCT_UNITS_MARKET_SHARE_R12M
   label: '% Units Market Share R12M'
@@ -1200,6 +1237,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Sentiment_Gap
   logical_name: SENTIMENT_GAP
   label: Sentiment Gap
@@ -1229,6 +1267,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units_YTD_Var
   logical_name: TOTAL_UNITS_YTD_VAR
   label: Total Units YTD Var
@@ -1255,6 +1294,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units_YTD_Var_Pct
   logical_name: TOTAL_UNITS_YTD_VAR_PCT
   label: Total Units YTD Var %
@@ -1284,6 +1324,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Sum_of_Units
   logical_name: SUM_OF_UNITS
   label: Sum of Units
@@ -1300,6 +1341,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: true
 - name: Sum_of_Revenue
   logical_name: SUM_OF_REVENUE
   label: Sum of Revenue
@@ -1316,6 +1358,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: true
 - name: Indicator01
   logical_name: INDICATOR01
   label: '@Indicator01'
@@ -1337,6 +1380,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Indicator02
   logical_name: INDICATOR02
   label: '@Indicator02'
@@ -1425,6 +1469,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Num_Space01
   logical_name: NUM_SPACE01
   label: '#Space01'
@@ -1441,6 +1486,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Num_Space02
   logical_name: NUM_SPACE02
   label: '#Space02'
@@ -1457,6 +1503,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Indicator03
   logical_name: INDICATOR03
   label: '@Indicator03'
@@ -1499,6 +1546,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Indicator04
   logical_name: INDICATOR04
   label: '@Indicator04'
@@ -1519,6 +1567,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Indicator05
   logical_name: INDICATOR05
   label: '@Indicator05'
@@ -1554,6 +1603,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Indicator04A
   logical_name: INDICATOR04A
   label: '@Indicator04A'
@@ -1576,6 +1626,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Indicator05A
   logical_name: INDICATOR05A
   label: '@Indicator05A'
@@ -1598,6 +1649,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Total_Units_YTD_Var_Pct2
   logical_name: TOTAL_UNITS_YTD_VAR_PCT2
   label: Total Units YTD Var %2
@@ -1626,6 +1678,7 @@ metrics:
   concept: SalesFact
   tags: []
   origin: bi
+  is_synthesized: false
 - name: Sum_of_Score
   logical_name: SUM_OF_SCORE
   label: Sum of Score
@@ -1644,6 +1697,7 @@ metrics:
   concept: Sentiment
   tags: []
   origin: bi
+  is_synthesized: true
 - name: Average_of_Score
   logical_name: AVERAGE_OF_SCORE
   label: Average of Score
@@ -1662,6 +1716,7 @@ metrics:
   concept: Sentiment
   tags: []
   origin: bi
+  is_synthesized: false
 - name: New_Demo_Measure
   logical_name: NEW_DEMO_MEASURE
   label: New Demo Measure
@@ -1680,6 +1735,7 @@ metrics:
   concept: Sentiment
   tags: []
   origin: bi
+  is_synthesized: false
 - name: SUM_OF_MONTHNO
   logical_name: SUM_OF_MONTHNO
   label: SUM_OF_MONTHNO
@@ -1695,6 +1751,7 @@ metrics:
   concept: Date
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_YEAR
   logical_name: SUM_OF_YEAR
   label: SUM_OF_YEAR
@@ -1710,6 +1767,7 @@ metrics:
   concept: Date
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_SORT
   logical_name: SUM_OF_SORT
   label: SUM_OF_SORT
@@ -1726,6 +1784,7 @@ metrics:
   concept: Indicators
   tags: []
   origin: bi
+  is_synthesized: true
 - name: SUM_OF_KPI
   logical_name: SUM_OF_KPI
   label: SUM_OF_KPI
@@ -1742,6 +1801,7 @@ metrics:
   concept: KPI
   tags: []
   origin: bi
+  is_synthesized: true
 relationships:
 - name: REL_PRODUCT_MANUFACTURERID__MANUFACTURER_MANUFACTURERID
   from_concept: Product
