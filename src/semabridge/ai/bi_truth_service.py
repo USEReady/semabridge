@@ -407,7 +407,7 @@ def evaluate_sql_against_warehouse(
     try:
         from semabridge.connectors.sql_guard import validate_read_only_sql
         try:
-            if not validate_read_only_sql(sql):
+            if not validate_read_only_sql(sql, warn_only=False):
                 return None, "SQL safety check failed"
         except Exception as safety_err:
             return None, f"SQL safety check failed: {safety_err}"
@@ -463,7 +463,7 @@ def evaluate_cases_in_background(cases: List[Dict[str, Any]], owner_id: Optional
                                 continue
 
                             try:
-                                is_safe = validate_read_only_sql(sql)
+                                is_safe = validate_read_only_sql(sql, warn_only=False)
                             except Exception:
                                 is_safe = False
                             if not is_safe:

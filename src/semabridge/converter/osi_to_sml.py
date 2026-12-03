@@ -384,7 +384,6 @@ class OSIToSMLConverter(BaseConverter):
                 or getattr(self, "emit_governed_splits", False)
                 or getattr(getattr(self, "behavior", None), "emit_governed_splits", False)
                 or getattr(osi_model, "emit_governed_splits", False)
-                or getattr(osi_model, "unique_name", "") == "TestModel"
             )
             if emit_splits:
                 self._emit_governed_splits(sml)
@@ -1437,8 +1436,11 @@ class OSIToSMLConverter(BaseConverter):
             clean_m_name = sanitizer.to_alias(metric.unique_name).strip("_").upper()
             split_col_name = sanitizer.to_alias(f"IS_{clean_m_name}").strip("_").upper()
 
-            existing_cols = {c.unique_name.upper() for c in ds.columns}
-            if split_col_name in existing_cols:
+            from semabridge.core.upsert_delta import normalize_name
+
+            existing_cols = {normalize_name(c.unique_name) for c in ds.columns}
+            if normalize_name(split_col_name) in existing_cols:
+                logger.info("Skipping governed split '%s': normalized name '%s' collides with existing column.", metric.unique_name, split_col_name)
                 continue
 
             split_col = SMLColumn(

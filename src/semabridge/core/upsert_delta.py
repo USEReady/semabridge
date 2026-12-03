@@ -86,6 +86,39 @@ def normalize_name(value: Any) -> str:
     return re.sub(r"[\s_]+", "_", text).strip("_").casefold()
 
 
+def normalize_published_name(value: Any) -> str:
+    """Published warehouse identifier key: NFKC-normalized, all separator/punctuation
+    runs collapsed to ``_``, upper-cased (so ``Order Date`` == ``Order-Date``)."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    return re.sub(r"[^0-9A-Za-z]+", "_", text).strip("_").upper()
+
+
+def detect_published_column_collisions(
+    columns: Iterable[Any],
+) -> tuple[List[Any], List[Dict[str, str]]]:
+    """Return ``(kept_columns, collisions)`` where duplicate published names are skipped."""
+    seen: Dict[str, str] = {}
+    kept: List[Any] = []
+    collisions: List[Dict[str, str]] = []
+    for col in columns:
+        raw = _item_name(col)
+        pub = normalize_published_name(raw)
+        if not pub:
+            continue
+        if pub in seen:
+            collisions.append({
+                "published_name": pub,
+                "kept": seen[pub],
+                "skipped": raw,
+            })
+            continue
+        seen[pub] = raw
+        kept.append(col)
+    return kept, collisions
+
+
 def _item_name(item: Any) -> str:
     return str(_get(item, "unique_name") or _get(item, "name") or _get(item, "question") or "")
 

@@ -183,9 +183,20 @@ class DimensionsClauseBuilder:
                 
                 if dim_key not in added_dimensions and physical_dim_key not in added_physical_dimensions:
                     ds_used = used_dimension_aliases_by_dataset.setdefault(alias, set())
+                    from semabridge.core.upsert_delta import normalize_published_name
+                    pub_key = normalize_published_name(semantic_name)
+                    if pub_key and pub_key in ds_used:
+                        self.drop_ledger.record(
+                            "column", attr.unique_name, DropStage.SCHEMA_VALIDATION,
+                            f"Published column collision on '{alias}': '{attr.unique_name}' normalizes to '{pub_key}', which is already published",
+                            dataset=attr.dataset,
+                        )
+                        continue
                     emitted_name = self._resolve_unique_dimension_alias(
                         semantic_name, ds_used, attr.unique_name
                     )
+                    if pub_key:
+                        ds_used.add(pub_key)
                     col_synonyms = self._lookup_attribute_synonyms(
                         attr,
                         dataset_by_name,
@@ -335,9 +346,20 @@ class DimensionsClauseBuilder:
                         continue
                 
                 ds_used = used_dimension_aliases_by_dataset.setdefault(alias, set())
+                from semabridge.core.upsert_delta import normalize_published_name
+                pub_key = normalize_published_name(semantic_name)
+                if pub_key and pub_key in ds_used:
+                    self.drop_ledger.record(
+                        "column", col.unique_name, DropStage.SCHEMA_VALIDATION,
+                        f"Published column collision on '{alias}': '{col.unique_name}' normalizes to '{pub_key}', which is already published",
+                        dataset=dataset.unique_name,
+                    )
+                    continue
                 emitted_name = self._resolve_unique_dimension_alias(
                     semantic_name, ds_used, semantic_source_name
                 )
+                if pub_key:
+                    ds_used.add(pub_key)
                 col_syns = list(getattr(col, "synonyms", []) or [])
                 if semantic_source_name and semantic_source_name.strip().upper() != emitted_name.strip().upper():
                     if semantic_source_name not in col_syns:

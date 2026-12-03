@@ -644,13 +644,14 @@ def _resolve_nl(req: NLQueryRequest, engine: Any, dialect: str, scope: ProjectSc
                 reason = str(matched_vqr.get("reason") or "Verified query withheld because deployment was superseded.")
                 return QueryResolutionPlan(
                     original_prompt=req.prompt,
-                    generated_sql=None,
+                    generated_sql="",
                     sql=None,
                     confidence_score=0.0,
                     explanation=reason,
                     answerable=False,
                     refused=True,
-                    refusal_reason=reason,
+                    reason_code="VERIFIED_QUERY_WITHHELD",
+                    reason_text=reason,
                     engine=(req.target or dialect or "local").lower(),
                     is_draft=False,
                     answered_by_view=scope.semantic_view,
@@ -723,7 +724,7 @@ def _guard_statements(exec_sql: str) -> None:
     for stmt in statements:
         try:
             validate_safe_sql(stmt)
-            validate_read_only_sql(stmt)
+            validate_read_only_sql(stmt, warn_only=False)
         except SQLSecurityGuardError as sge:
             logger.warning("SQL execution guard rejected query: %s", sge)
             raise HTTPException(status_code=400, detail=str(sge))
@@ -872,7 +873,7 @@ def _execute_databricks(
         if not token:
             return _not_executed("DATABRICKS", exec_sql, "missing Databricks token.")
         from semabridge.connectors.sql_guard import validate_read_only_sql
-        validate_read_only_sql(exec_sql)
+        validate_read_only_sql(exec_sql, warn_only=False)
         clean_host = str(db_cfg.host).replace("https://", "").replace("http://", "").rstrip("/")
         db_payload = {"statement": exec_sql, "warehouse_id": db_cfg.warehouse_id, "wait_timeout": "15s"}
         if getattr(db_cfg, "catalog", None):
@@ -1107,7 +1108,7 @@ def execute_semantic_query(
         # Re-verify rewritten SQL for safety before execution
         _guard_statements(exec_sql)
 
-    validate_read_only_sql(exec_sql)
+    validate_read_only_sql(exec_sql, warn_only=False)
 
     if target in ("SNOWFLAKE", "CORTEX"):
         is_free_form = "SEMANTIC_VIEW(" not in exec_sql.upper()
