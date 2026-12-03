@@ -1950,22 +1950,42 @@ def run_truth_suite(
                             sql_rows = []
 
                         actual_val = sql_rows
-                        from semabridge.reconciliation.golden_verifier import GoldenQueryVerifier
-                        verifier = GoldenQueryVerifier()
                         mname = c.get("metric_name") or "metric"
-                        v_res = verifier.reconcile_data(
-                            metric_name=mname,
-                            dax_rows=dax_rows,
-                            sql_rows=sql_rows,
-                            dimension_keys=[],
-                            dax_query=dax_query,
-                            sql_query=sql_query,
-                        )
-                        ok = (v_res.status == "CERTIFIED")
-                        is_comparable = True
-                        base_verdict = "PASS" if ok else "FAIL"
-                        if not ok:
-                            err = f"Parity mismatch: {v_res.certification_badge}"
+                        from semabridge.sync.parity_engines.base import resolve_stored_placeholder_reason
+                        ph_reason = resolve_stored_placeholder_reason(pid, mname, view_name=c.get("view_name"))
+                        if ph_reason and (
+                            not sql_rows
+                            or all(
+                                (r.get(mname) is None if isinstance(r, dict) else (r[0] is None if r else True))
+                                for r in sql_rows
+                            )
+                        ):
+                            ok = False
+                            is_comparable = False
+                            base_verdict = "NOT_COMPARABLE"
+                            err = ph_reason
+                            cmp_details = {
+                                "rule_applied": "deployed_null_placeholder",
+                                "comparable": False,
+                                "verdict": "NOT_COMPARABLE",
+                                "reason": ph_reason,
+                            }
+                        else:
+                            from semabridge.reconciliation.golden_verifier import GoldenQueryVerifier
+                            verifier = GoldenQueryVerifier()
+                            v_res = verifier.reconcile_data(
+                                metric_name=mname,
+                                dax_rows=dax_rows,
+                                sql_rows=sql_rows,
+                                dimension_keys=[],
+                                dax_query=dax_query,
+                                sql_query=sql_query,
+                            )
+                            ok = (v_res.status == "CERTIFIED")
+                            is_comparable = True
+                            base_verdict = "PASS" if ok else "FAIL"
+                            if not ok:
+                                err = f"Parity mismatch: {v_res.certification_badge}"
                     except Exception as eval_exc:
                         ok = False
                         err = f"Live verification error: {eval_exc}"
@@ -2019,35 +2039,60 @@ def run_truth_suite(
                     base_verdict = "NOT_COMPARABLE"
                     is_comparable = False
                 elif actual_val is not None:
-                    from semabridge.ai.bi_truth_comparator import compare_truth_results
-                    matches, mismatch_err, cmp_details = compare_truth_results(
-                        actual_val,
-                        exp_val,
-                        tolerance=c.get("tolerance"),
-                        expected_row_count=c.get("expected_row_count"),
-                    )
-                    ok = matches
-                    if not ok and mismatch_err:
-                        err = mismatch_err
-                    reason = err or cmp_details.get("reason", "")
-                    # Result checks: check for breakdown exceeding expected total
-                    if ok and actual_val and exp_val:
-                        from semabridge.api.routers.ai_router import check_query_results
-                        card_tot = None
-                        if isinstance(exp_val, (int, float)):
-                            card_tot = float(exp_val)
-                        elif isinstance(exp_val, list) and len(exp_val) == 1 and isinstance(exp_val[0], dict):
-                            vals = [v for v in exp_val[0].values() if isinstance(v, (int, float))]
-                            if vals:
-                                card_tot = float(vals[0])
-                        row_vals = [[r.get(col) for col in cols] for r in actual_val]
-                        res_warns, is_valid = check_query_results(cols, row_vals, card_total=card_tot)
-                        if not is_valid:
-                            ok = False
-                            err = "; ".join(res_warns)
-                            reason = err
-                    base_verdict = cmp_details.get("verdict") or ("PASS" if ok else "FAIL")
-                    is_comparable = True
+                    from semabridge.sync.parity_engines.base import resolve_stored_placeholder_reason
+                    mname_bt = c.get("metric_name") or ""
+                    ph_reason = resolve_stored_placeholder_reason(pid, mname_bt, view_name=c.get("view_name"))
+                    if ph_reason and (
+                        not actual_val
+                        or (
+                            isinstance(actual_val, list)
+                            and all(
+                                (r.get(mname_bt) is None if isinstance(r, dict) and mname_bt in r else (all(v is None for v in r.values()) if isinstance(r, dict) else (r[0] is None if r else True)))
+                                for r in actual_val
+                            )
+                        )
+                    ):
+                        ok = False
+                        err = ph_reason
+                        reason = ph_reason
+                        base_verdict = "NOT_COMPARABLE"
+                        is_comparable = False
+                        cmp_details = {
+                            "rule_applied": "deployed_null_placeholder",
+                            "comparable": False,
+                            "verdict": "NOT_COMPARABLE",
+                            "reason": ph_reason,
+                        }
+                    else:
+                        from semabridge.ai.bi_truth_comparator import compare_truth_results
+                        matches, mismatch_err, cmp_details = compare_truth_results(
+                            actual_val,
+                            exp_val,
+                            tolerance=c.get("tolerance"),
+                            expected_row_count=c.get("expected_row_count"),
+                        )
+                        ok = matches
+                        if not ok and mismatch_err:
+                            err = mismatch_err
+                        reason = err or cmp_details.get("reason", "")
+                        # Result checks: check for breakdown exceeding expected total
+                        if ok and actual_val and exp_val:
+                            from semabridge.api.routers.ai_router import check_query_results
+                            card_tot = None
+                            if isinstance(exp_val, (int, float)):
+                                card_tot = float(exp_val)
+                            elif isinstance(exp_val, list) and len(exp_val) == 1 and isinstance(exp_val[0], dict):
+                                vals = [v for v in exp_val[0].values() if isinstance(v, (int, float))]
+                                if vals:
+                                    card_tot = float(vals[0])
+                            row_vals = [[r.get(col) for col in cols] for r in actual_val]
+                            res_warns, is_valid = check_query_results(cols, row_vals, card_total=card_tot)
+                            if not is_valid:
+                                ok = False
+                                err = "; ".join(res_warns)
+                                reason = err
+                        base_verdict = cmp_details.get("verdict") or ("PASS" if ok else "FAIL")
+                        is_comparable = True
                 else:
                     ok = False
                     if not err:

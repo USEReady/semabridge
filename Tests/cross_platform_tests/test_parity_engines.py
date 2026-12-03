@@ -502,3 +502,62 @@ def test_drift_service_has_no_direct_platform_emitter_import():
     ).read_text(encoding="utf-8")
     assert "SnowflakeEmitter" not in src
     assert "DatabricksPublisher" not in src
+
+
+def test_bi_truth_marks_stored_placeholder_as_not_comparable(monkeypatch):
+    """BI Truth run_truth_suite must mark a stored NULL placeholder as NOT_COMPARABLE, not FAIL/PASS."""
+    from types import SimpleNamespace
+    from semabridge.ai import bi_truth_service
+    from semabridge.ontology.store import ontology_store
+
+    fake_metric = SimpleNamespace(
+        name="ACTIVES_YOY_VAR",
+        advisory_categories=["translation_declined"],
+        advisory_notes=["not applicable: depends on non-additive metric"],
+        is_placeholder=True,
+        sync_failure_reason="not applicable: depends on non-additive metric",
+    )
+    monkeypatch.setattr(
+        ontology_store,
+        "domains_for",
+        lambda pid: [SimpleNamespace(domain="hr", semantic_view_name="DB.SCH.V", metrics=[fake_metric])] if pid == "proj-hr_t" else [],
+    )
+    monkeypatch.setattr(
+        "semabridge.ai.project_connection.resolve_project_warehouse_config",
+        lambda *a, **kw: SimpleNamespace(account="test", user="test"),
+    )
+
+    fake_case = {
+        "id": "case-1",
+        "project_id": "proj-hr_t",
+        "status": "approved",
+        "metric_name": "ACTIVES_YOY_VAR",
+        "question": "What is ACTIVES_YOY_VAR?",
+        "expected_sql": "SELECT ACTIVES_YOY_VAR FROM v",
+        "expected_dax": "EVALUATE ROW(\"ACTIVES_YOY_VAR\", [ACTIVES_YOY_VAR])",
+        "expected_value": 100.0,
+        "view_name": "DB.SCH.V",
+    }
+    monkeypatch.setattr(bi_truth_service, "_load_suite", lambda *a, **kw: {"cases": [fake_case]})
+
+    monkeypatch.setattr(
+        "semabridge.repository.model_repository.ModelRepository.validate_project_view",
+        lambda self, pid, v: v,
+    )
+    monkeypatch.setattr(
+        bi_truth_service,
+        "_save_run_history",
+        lambda *a, **kw: None,
+    ) if hasattr(bi_truth_service, "_save_run_history") else None
+
+    out = bi_truth_service.run_truth_suite(
+        project_id="proj-hr_t",
+        view="DB.SCH.V",
+        live_parity=True,
+        sql_executor=lambda sql: [{"ACTIVES_YOY_VAR": None}],
+        dax_executor=lambda dax: [{"ACTIVES_YOY_VAR": 100.0}],
+    )
+    results = out.get("results") or []
+    assert len(results) == 1
+    assert results[0]["verdict"] == "NOT_COMPARABLE"
+    assert results[0]["comparison_details"].get("rule_applied") == "deployed_null_placeholder"
