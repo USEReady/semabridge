@@ -17,6 +17,7 @@ import { useTheme } from '../context/ThemeProvider';
 import { useLogs } from '../context/LogsContext';
 import { useSyncStatusStore } from '../context/SyncStatusContext';
 import { api } from '../utils/api';
+import { resolveDesktopModelsStatus } from '../utils/pbiDesktopSelection';
 import { buildMockRunLogs, saveRunLogs } from '../utils/runLogs';
 import { normalizeSyncMode, canProjectUpsert } from '../utils/syncMode';
 import { useUIStore } from '../store/uiStore';
@@ -226,7 +227,15 @@ const ToggleSwitch = ({ checked, onChange, label, description, showBorder = fals
   </div>
 );
 
-function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus }) {
+function ProjectDashboard({
+  project,
+  configForm,
+  setConfigForm,
+  connectionStatus,
+  pbiDesktopStatus,
+  pbiDesktopChecking = false,
+  onRefreshPbiDesktop,
+}) {
   const updateField = (field, value) => {
     setConfigForm({ ...configForm, [field]: value });
   };
@@ -235,6 +244,9 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
     const srcType = String(configForm.source_type || 'fabric').toLowerCase();
     if (srcType === 'pbix') {
       return Boolean(configForm.pbix_path || configForm.pbix_folder || (Array.isArray(configForm.pbix_models) && configForm.pbix_models.length > 0));
+    }
+    if (srcType === 'pbi_desktop') {
+      return Boolean(pbiDesktopStatus?.connected);
     }
     return connectionStatus?.[srcType]?.status === 'connected';
   })();
@@ -363,13 +375,70 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
 
           {String(configForm.source_type || '').toLowerCase() === 'pbi_desktop' && (
             <div style={{ gridColumn: 'span 2' }}>
-              <FormLabel>Power BI Desktop Model(s)</FormLabel>
-              <div style={{ fontSize: 13, color: 'var(--text-primary)', marginTop: 4 }}>
-                {Array.isArray(configForm.pbi_desktop_models) && configForm.pbi_desktop_models.length > 0
-                  ? configForm.pbi_desktop_models.map(m => m.display_name || m.file_path || m.file_name).filter(Boolean).join(', ')
-                  : 'Power BI Desktop (Live Analysis Services instance)'}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                <FormLabel style={{ marginBottom: 0 }}>Power BI Desktop Model(s)</FormLabel>
+                {onRefreshPbiDesktop && (
+                  <button
+                    type="button"
+                    onClick={onRefreshPbiDesktop}
+                    disabled={pbiDesktopChecking}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      color: 'var(--accent-blue)',
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: pbiDesktopChecking ? 'wait' : 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    <RefreshCw size={12} /> {pbiDesktopChecking ? 'Checking...' : 'Check Desktop'}
+                  </button>
+                )}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+              {Array.isArray(pbiDesktopStatus?.files) && pbiDesktopStatus.files.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                  {pbiDesktopStatus.files.map((item, idx) => (
+                    <div
+                      key={`${item.file_path || item.label}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '8px 12px',
+                        borderRadius: 8,
+                        border: '1px solid var(--border-main)',
+                        background: 'var(--bg-surface-raised)',
+                        fontSize: 13,
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.label}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          whiteSpace: 'nowrap',
+                          color: item.open ? '#10b981' : '#f59e0b',
+                        }}
+                      >
+                        {item.open ? '● Open' : '○ Not open'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 13, color: 'var(--text-primary)', marginTop: 4 }}>
+                  Power BI Desktop (Live Analysis Services instance)
+                </div>
+              )}
+              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 6 }}>
                 Source models connect live to active instances running in Power BI Desktop.
               </div>
             </div>
@@ -596,10 +665,35 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
   const [runPreview, setRunPreview] = useState(null);
   const [runPreviewLoading, setRunPreviewLoading] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState(null);
+  const [pbiDesktopInstances, setPbiDesktopInstances] = useState([]);
+  const [pbiDesktopChecking, setPbiDesktopChecking] = useState(false);
+
+  const refreshPbiDesktopInstances = () => {
+    setPbiDesktopChecking(true);
+    return api.getPbiDesktopInstances()
+      .then((res) => {
+        setPbiDesktopInstances(Array.isArray(res?.instances) ? res.instances : []);
+      })
+      .catch(() => {
+        setPbiDesktopInstances([]);
+      })
+      .finally(() => setPbiDesktopChecking(false));
+  };
 
   useEffect(() => {
     api.getConnectionsStatus().then(st => setConnectionStatus(st)).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (String(configForm?.source_type || '').toLowerCase() === 'pbi_desktop') {
+      refreshPbiDesktopInstances();
+    }
+  }, [configForm?.source_type]);
+
+  const pbiDesktopStatus = useMemo(
+    () => resolveDesktopModelsStatus(configForm?.pbi_desktop_models, pbiDesktopInstances),
+    [configForm?.pbi_desktop_models, pbiDesktopInstances],
+  );
   const timezoneOptions = useMemo(() => ([
     'UTC',
     'Asia/Kolkata',
@@ -2046,6 +2140,9 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
                 project={project}
                 configForm={configForm}
                 connectionStatus={connectionStatus}
+                pbiDesktopStatus={pbiDesktopStatus}
+                pbiDesktopChecking={pbiDesktopChecking}
+                onRefreshPbiDesktop={refreshPbiDesktopInstances}
                 setConfigForm={(next) => {
                   setConfigForm(next);
                   try {

@@ -53,23 +53,78 @@ export function toggleDesktopSelection(currentSelected = [], instance) {
   return [...currentSelected, newEntry];
 }
 
-export function reconcileDesktopSelections(selectedFiles = [], currentInstances = []) {
-  const kept = [];
-  const closed = [];
+function normalizeDesktopPath(p) {
+  return String(p || '').trim().replace(/\\/g, '/').toLowerCase();
+}
 
-  for (const sel of selectedFiles) {
-    const match = currentInstances.find((inst) => {
-      if (sel.file_path && inst.file_path && sel.file_path.toLowerCase() === inst.file_path.toLowerCase()) {
-        return true;
+function normalizeDesktopStem(val) {
+  return String(val || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    .replace(/\.pbix$/i, '')
+    .toLowerCase();
+}
+
+export function findMatchingDesktopInstance(savedEntry, currentInstances = []) {
+  if (!savedEntry || !Array.isArray(currentInstances) || currentInstances.length === 0) {
+    return null;
+  }
+  const sel = typeof savedEntry === 'string' ? { display_name: savedEntry } : savedEntry;
+  const selPath = normalizeDesktopPath(sel.file_path);
+  const selStem = normalizeDesktopStem(sel.file_name || sel.display_name || sel.file_path);
+
+  return (
+    currentInstances.find((inst) => {
+      if (!inst) return false;
+      const instPath = normalizeDesktopPath(inst.file_path);
+      if (selPath && instPath) {
+        return selPath === instPath;
       }
-      if (sel.file_name && inst.file_name && sel.file_name.toLowerCase() === inst.file_name.toLowerCase()) {
+      const instStem = normalizeDesktopStem(inst.file_name || inst.display_name);
+      if (selStem && instStem && selStem === instStem) {
         return true;
       }
       if (sel.port && sel.database_name && sel.port === inst.port && sel.database_name === inst.database_name) {
         return true;
       }
       return false;
-    });
+    }) || null
+  );
+}
+
+export function resolveDesktopModelsStatus(savedModels = [], runningInstances = []) {
+  const models = Array.isArray(savedModels) ? savedModels : [];
+  const instances = Array.isArray(runningInstances) ? runningInstances : [];
+  if (models.length === 0) {
+    return {
+      connected: instances.length > 0,
+      files: [],
+    };
+  }
+  const files = models.map((entry) => {
+    const raw = typeof entry === 'string' ? { display_name: entry } : (entry || {});
+    const match = findMatchingDesktopInstance(raw, instances);
+    return {
+      label: raw.display_name || raw.file_name || raw.file_path || 'Desktop model',
+      file_path: raw.file_path || null,
+      open: Boolean(match),
+      instance: match,
+    };
+  });
+  return {
+    connected: files.length > 0 && files.every((f) => f.open),
+    files,
+  };
+}
+
+export function reconcileDesktopSelections(selectedFiles = [], currentInstances = []) {
+  const kept = [];
+  const closed = [];
+
+  for (const sel of selectedFiles) {
+    const match = findMatchingDesktopInstance(sel, currentInstances);
 
     if (match) {
       kept.push({
@@ -82,7 +137,7 @@ export function reconcileDesktopSelections(selectedFiles = [], currentInstances 
         is_live_connected: match.is_live_connected,
       });
     } else {
-      closed.push(sel.file_name || sel.file_path || 'Unknown file');
+      closed.push(sel.file_name || sel.file_path || sel.display_name || 'Unknown file');
     }
   }
 

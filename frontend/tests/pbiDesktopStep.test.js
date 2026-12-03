@@ -5,6 +5,7 @@ import {
   isDesktopInstanceSelected,
   toggleDesktopSelection,
   reconcileDesktopSelections,
+  resolveDesktopModelsStatus,
   getDesktopStepState,
   formatInspectSummary,
   buildPbiDesktopSourceConfig,
@@ -281,5 +282,51 @@ test('Real fixture: validate_preselection_invalid.json reports closed notice', (
   const data = loadFixture('validate_preselection_invalid.json');
   assert.equal(data.valid, false);
   assert.equal(data.reason, "That file isn't open anymore");
+});
+
+test('Project config status: pbi_desktop counts as connected when saved files resolve to running instances', () => {
+  const running = [
+    {
+      port: 56008,
+      database_name: 'db-aw',
+      file_name: 'Adventure Works DW 2020.pbix',
+      file_path: 'C:\\Models\\Adventure Works DW 2020.pbix',
+      is_live_connected: false,
+    },
+  ];
+
+  // Saved model without .pbix in display_name still resolves to running instance by Windows path
+  const openStatus = resolveDesktopModelsStatus(
+    [{ display_name: 'Adventure Works DW 2020', file_path: 'C:/Models/Adventure Works DW 2020.pbix' }],
+    running,
+  );
+  assert.equal(openStatus.connected, true);
+  assert.equal(openStatus.files.length, 1);
+  assert.equal(openStatus.files[0].open, true);
+
+  // Mixed open + closed saved files -> not connected overall, per-file open/not open status accurate
+  const mixedStatus = resolveDesktopModelsStatus(
+    [
+      { display_name: 'Adventure Works DW 2020', file_path: 'C:/Models/Adventure Works DW 2020.pbix' },
+      { display_name: 'Closed Model', file_path: 'C:/Models/Closed Model.pbix' },
+    ],
+    running,
+  );
+  assert.equal(mixedStatus.connected, false);
+  assert.deepEqual(
+    mixedStatus.files.map((f) => [f.label, f.open]),
+    [
+      ['Adventure Works DW 2020', true],
+      ['Closed Model', false],
+    ],
+  );
+
+  // Saved model with no open instances -> disconnected
+  const closedStatus = resolveDesktopModelsStatus(
+    [{ display_name: 'Adventure Works DW 2020', file_path: 'C:/Models/Adventure Works DW 2020.pbix' }],
+    [],
+  );
+  assert.equal(closedStatus.connected, false);
+  assert.equal(closedStatus.files[0].open, false);
 });
 
