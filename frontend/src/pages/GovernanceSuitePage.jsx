@@ -406,9 +406,27 @@ function CrossPlatformView({ projectId }) {
   const [historyVerdictFilter, setHistoryVerdictFilter] = useState('ALL');
   const [hideMockRuns, setHideMockRuns] = useState(true);
   const [historyPage, setHistoryPage] = useState(0);
+  const [activeTab, setActiveTab] = useState('verify');
+  const [deletingHistory, setDeletingHistory] = useState(false);
   const activeProjectRef = useRef(projectId);
   const runSeqRef = useRef(0);
   const parityResultRef = useRef(null);
+
+  const parityStorageKey = (pid) => (pid ? `semabridge.cross_platform.last_parity.${pid}` : null);
+
+  useEffect(() => {
+    const key = parityStorageKey(projectId);
+    if (!key) return;
+    try {
+      if (parity) {
+        window.sessionStorage.setItem(key, JSON.stringify(parity));
+      } else {
+        window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage quota/private mode errors
+    }
+  }, [parity, projectId]);
 
   useEffect(() => {
     if (!checking) return undefined;
@@ -447,6 +465,48 @@ function CrossPlatformView({ projectId }) {
       // ignore
     }
   }, []);
+
+  const deleteAllHistory = async () => {
+    if (!projectId || deletingHistory) return;
+    if (!window.confirm('Delete all cross-platform parity history for this project permanently? This cannot be undone.')) {
+      return;
+    }
+    setDeletingHistory(true);
+    try {
+      const res = await authFetch(`/api/cross-platform/history?project_id=${encodeURIComponent(projectId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setHistory([]);
+        setHistoryPage(0);
+        setParity(null);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDeletingHistory(false);
+    }
+  };
+
+  const deleteSingleHistory = async (runId) => {
+    if (!runId || deletingHistory) return;
+    if (!window.confirm('Delete this parity run permanently?')) return;
+    setDeletingHistory(true);
+    try {
+      const qs = projectId
+        ? `project_id=${encodeURIComponent(projectId)}&run_id=${encodeURIComponent(runId)}`
+        : `run_id=${encodeURIComponent(runId)}`;
+      const res = await authFetch(`/api/cross-platform/history?${qs}`, { method: 'DELETE' });
+      if (res.ok) {
+        setHistory((prev) => prev.filter((r) => r.run_id !== runId));
+        if (parity?.run_id === runId) setParity(null);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDeletingHistory(false);
+    }
+  };
 
   const compileQueriesFor = useCallback(async (metricName, nextProjectIds = {}) => {
     if (!metricName) return;
@@ -520,7 +580,16 @@ function CrossPlatformView({ projectId }) {
     setCompiledQueries(null);
     setCompileMeta(null);
     setPreview(null);
-    setParity(null);
+    let restoredParity = null;
+    if (projectId) {
+      try {
+        const saved = window.sessionStorage.getItem(`semabridge.cross_platform.last_parity.${projectId}`);
+        if (saved) restoredParity = JSON.parse(saved);
+      } catch {
+        restoredParity = null;
+      }
+    }
+    setParity(restoredParity);
     setHistory([]);
     setValidationError(null);
 
@@ -744,6 +813,36 @@ function CrossPlatformView({ projectId }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {[
+          { id: 'verify', label: 'Verify', icon: ArrowLeftRight },
+          { id: 'history', label: `History (${history.length})`, icon: Clock },
+        ].map((t) => {
+          const Icon = t.icon;
+          const active = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              style={{
+                ...BTN,
+                padding: '6px 12px',
+                fontSize: 12,
+                fontWeight: active ? 700 : 600,
+                background: active ? 'var(--accent-blue, #6366f1)' : 'var(--bg-surface)',
+                color: active ? '#fff' : 'var(--text-secondary)',
+                border: active ? '1px solid var(--accent-blue, #6366f1)' : '1px solid var(--border-main)',
+              }}
+            >
+              <Icon size={13} /> {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'verify' && (
+      <>
       <div style={CARD}>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', flex: '1 1 280px', minWidth: 240 }}>
@@ -1178,7 +1277,29 @@ function CrossPlatformView({ projectId }) {
         )}
       </div>
 
-      {history.length > 0 && (() => {
+      {preview && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
+          {Object.entries(preview.previews || {}).map(([platform, info]) => (
+            <div key={platform} style={CARD}>
+              <strong style={{ textTransform: 'uppercase', fontSize: 12 }}>{platform} ({info.metric_count} metric{info.metric_count === 1 ? '' : 's'})</strong>
+              {info.gaps?.length > 0 && <div style={{ fontSize: 11, color: 'var(--color-warning)' }}>{info.gaps.join(' · ')}</div>}
+              <pre style={{ margin: 0, fontSize: 11, maxHeight: 260, overflow: 'auto', background: 'var(--bg-app)', padding: 10, borderRadius: 8 }}>{info.definition}</pre>
+            </div>
+          ))}
+        </div>
+      )}
+      </>
+      )}
+
+      {activeTab === 'history' && (history.length === 0 ? (
+        <div style={CARD}>
+          <EmptyState
+            icon={Clock}
+            title="No cross-platform parity runs yet"
+            description="Run a cross-platform parity check on the Verify tab to record run history for this project."
+          />
+        </div>
+      ) : (() => {
         const filteredHistory = history.filter((h) => {
           if (hideMockRuns && h.mode === 'mock') return false;
           if (historyMetricFilter.trim()) {
@@ -1236,6 +1357,25 @@ function CrossPlatformView({ projectId }) {
                   />
                   Hide mock runs
                 </label>
+                {projectId && history.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={deletingHistory}
+                    onClick={deleteAllHistory}
+                    style={{
+                      ...BTN,
+                      padding: '4px 9px',
+                      fontSize: 11,
+                      color: '#ef4444',
+                      borderColor: 'rgba(239, 68, 68, 0.35)',
+                      background: 'rgba(239, 68, 68, 0.08)',
+                      opacity: deletingHistory ? 0.55 : 1,
+                    }}
+                    title="Delete all cross-platform parity history for this project permanently"
+                  >
+                    <Trash2 size={11} /> {deletingHistory ? 'Deleting…' : 'Delete History Permanently'}
+                  </button>
+                )}
               </div>
             </div>
             <div style={{ overflowX: 'auto' }}>
@@ -1292,6 +1432,7 @@ function CrossPlatformView({ projectId }) {
                         style={{ borderBottom: '1px solid var(--border-subtle)', cursor: 'pointer' }}
                         onClick={() => {
                           setParity({ ...h, parity_passed: h.verdict === 'PASS' });
+                          setActiveTab('verify');
                           requestAnimationFrame(() => {
                             parityResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                           });
@@ -1320,7 +1461,7 @@ function CrossPlatformView({ projectId }) {
                         <td style={{ padding: '6px 8px' }}>{h.tolerance_pct !== null && h.tolerance_pct !== undefined ? `${h.tolerance_pct}%` : '–'}</td>
                         <td style={{ padding: '6px 8px' }}>{typeof h.execution_ms === 'number' ? `${h.execution_ms.toFixed(1)} ms` : '–'}</td>
                         <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{h.executed_at ? new Date(h.executed_at).toLocaleString() : '–'}</td>
-                        <td style={{ padding: '6px 8px' }}>
+                        <td style={{ padding: '6px 8px', display: 'flex', gap: 6, alignItems: 'center' }}>
                           <button
                             type="button"
                             style={{ ...BTN, padding: '3px 7px', fontSize: 10.5 }}
@@ -1330,6 +1471,25 @@ function CrossPlatformView({ projectId }) {
                             }}
                           >
                             <Download size={11} /> Export
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingHistory}
+                            title="Delete this run permanently"
+                            aria-label="Delete run permanently"
+                            style={{
+                              ...BTN,
+                              padding: '3px 6px',
+                              fontSize: 10.5,
+                              color: '#ef4444',
+                              borderColor: 'rgba(239, 68, 68, 0.35)',
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteSingleHistory(h.run_id);
+                            }}
+                          >
+                            <Trash2 size={11} />
                           </button>
                         </td>
                       </tr>
@@ -1353,19 +1513,7 @@ function CrossPlatformView({ projectId }) {
             )}
           </div>
         );
-      })()}
-
-      {preview && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
-          {Object.entries(preview.previews || {}).map(([platform, info]) => (
-            <div key={platform} style={CARD}>
-              <strong style={{ textTransform: 'uppercase', fontSize: 12 }}>{platform} ({info.metric_count} metric{info.metric_count === 1 ? '' : 's'})</strong>
-              {info.gaps?.length > 0 && <div style={{ fontSize: 11, color: 'var(--color-warning)' }}>{info.gaps.join(' · ')}</div>}
-              <pre style={{ margin: 0, fontSize: 11, maxHeight: 260, overflow: 'auto', background: 'var(--bg-app)', padding: 10, borderRadius: 8 }}>{info.definition}</pre>
-            </div>
-          ))}
-        </div>
-      )}
+      })())}
     </div>
   );
 }

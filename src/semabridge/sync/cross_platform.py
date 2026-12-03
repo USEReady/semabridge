@@ -1060,3 +1060,47 @@ def list_cross_platform_history(
     except Exception:
         return []
 
+
+def delete_cross_platform_history(
+    project_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
+) -> int:
+    """Permanently delete persisted cross-platform parity runs matching the scope."""
+    import json as _json
+
+    try:
+        from sqlalchemy import select
+        from semabridge.repository.orm.session_factory import db_manager
+        from semabridge.repository.orm.ai_models import MetricComparisonRunRow
+
+        with db_manager.get_session_factory()() as session:
+            stmt = select(MetricComparisonRunRow).where(
+                MetricComparisonRunRow.source_platform == "cross_platform"
+            )
+            if project_id:
+                stmt = stmt.where(MetricComparisonRunRow.project_id == project_id)
+            if run_id:
+                stmt = stmt.where(MetricComparisonRunRow.id == run_id)
+            rows = session.execute(stmt).scalars().all()
+            deleted = 0
+            for r in rows:
+                if owner_id is not None:
+                    meta: Dict[str, Any] = {}
+                    if isinstance(r.execution_metadata, dict):
+                        meta = r.execution_metadata
+                    elif r.execution_metadata:
+                        try:
+                            meta = _json.loads(r.execution_metadata)
+                        except Exception:
+                            meta = {}
+                    if str(meta.get("owner_id") or "") != str(owner_id):
+                        continue
+                session.delete(r)
+                deleted += 1
+            if deleted:
+                session.commit()
+            return deleted
+    except Exception:
+        return 0
+
