@@ -596,56 +596,63 @@ def resolve_pbi_measure_and_dimensions(
     return dax_measure_name, pbi_dims, dax_expression
 
 
-def validate_metric_dimension_pairing(
-    project_id: Optional[str],
-    metric_name: str,
-    dimensions: Optional[List[str]] = None,
-) -> None:
-    """Verify every requested dimension belongs to a concept reachable from the metric's concept.
+def _build_domain_traversal_context(project_domains: List[Any]) -> Dict[str, Any]:
+    """Build concept, alias, and metric lookup maps for relationship reachability."""
+    concept_map: Dict[str, str] = {}
+    concept_aliases_by_src: Dict[str, Set[str]] = {}
+    metrics_by_key: Dict[str, Any] = {}
 
-    Follows active MANY_TO_ONE and ONE_TO_ONE relationships from the metric's owning concept
-    so fact-to-fact cross-calendar mispairings are refused before building or running queries.
-    Raises ValueError with a descriptive reason on invalid pairing.
-    """
-    if not project_id or not metric_name or not dimensions:
-        return
-    project_domains = _get_project_domains_for_validation(project_id)
-    if not project_domains:
-        return
+    for dom in project_domains or []:
+        for c in getattr(dom, "concepts", []) or []:
+            c_src = str(getattr(c, "name", "") or "").strip()
+            c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
+            aliases = concept_aliases_by_src.setdefault(c_src.casefold(), set()) if c_src else None
+            if c_src:
+                concept_map[c_src.casefold()] = c_src
+                aliases.add(c_src)
+            if c_tgt:
+                concept_map[c_tgt.casefold()] = c_src
+                if aliases is not None:
+                    aliases.add(c_tgt)
+        for m in getattr(dom, "metrics", []) or []:
+            for ck in (
+                str(getattr(m, "name", "") or "").casefold(),
+                str(getattr(m, "logical_name", "") or "").casefold(),
+                str(getattr(m, "label", "") or "").casefold(),
+            ):
+                if ck:
+                    metrics_by_key.setdefault(ck, m)
+
+    return {
+        "domains": project_domains or [],
+        "concept_map": concept_map,
+        "concept_aliases_by_src": concept_aliases_by_src,
+        "metrics_by_key": metrics_by_key,
+    }
+
+
+def _compute_reachable_concepts(
+    ctx: Dict[str, Any],
+    matched_metric_obj: Any,
+    metric_name: str,
+) -> Tuple[List[str], Optional[Set[str]], bool]:
+    """Compute concepts reachable from a metric's owning concept via active/USERELATIONSHIP edges."""
+    concept_map: Dict[str, str] = ctx["concept_map"]
+    metrics_by_key: Dict[str, Any] = ctx["metrics_by_key"]
+    project_domains: List[Any] = ctx["domains"]
 
     raw_metric = (metric_name or "").strip()
     clean_metric = raw_metric.split(".")[-1].strip("[]").strip('"').casefold()
     raw_fold = raw_metric.casefold()
 
-    metric_concepts: List[str] = []
-    concept_map: Dict[str, str] = {}
-    adj: Dict[str, Set[str]] = {}
-    has_relationships = False
-    metrics_by_key: Dict[str, Any] = {}
-    matched_metric_obj: Any = None
+    if matched_metric_obj is None:
+        matched_metric_obj = metrics_by_key.get(clean_metric) or metrics_by_key.get(raw_fold)
 
-    for dom in project_domains:
-        for c in getattr(dom, "concepts", []) or []:
-            c_src = str(getattr(c, "name", "") or "").strip()
-            c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
-            if c_src:
-                concept_map[c_src.casefold()] = c_src
-            if c_tgt:
-                concept_map[c_tgt.casefold()] = c_src
-        for m in getattr(dom, "metrics", []) or []:
-            cands = [
-                str(getattr(m, "name", "") or "").casefold(),
-                str(getattr(m, "logical_name", "") or "").casefold(),
-                str(getattr(m, "label", "") or "").casefold(),
-            ]
-            for ck in cands:
-                if ck:
-                    metrics_by_key.setdefault(ck, m)
-            if matched_metric_obj is None and (clean_metric in cands or raw_fold in cands):
-                matched_metric_obj = m
-                mc = str(getattr(m, "concept", None) or "").strip()
-                if mc:
-                    metric_concepts.append(concept_map.get(mc.casefold(), mc))
+    metric_concepts: List[str] = []
+    if matched_metric_obj is not None:
+        mc = str(getattr(matched_metric_obj, "concept", None) or "").strip()
+        if mc:
+            metric_concepts.append(concept_map.get(mc.casefold(), mc))
 
     # Infer owning concepts from SQL/DAX if m.concept is missing
     if matched_metric_obj is not None and not metric_concepts:
@@ -683,6 +690,8 @@ def validate_metric_dimension_pairing(
                     visited_m.add(rk)
                     stack_m.append(metrics_by_key[rk])
 
+    adj: Dict[str, Set[str]] = {}
+    has_relationships = False
     for dom in project_domains:
         for rel in getattr(dom, "relationships", []) or []:
             ft = str(getattr(rel, "from_concept", None) or getattr(rel, "from_table", None) or "").strip()
@@ -705,7 +714,7 @@ def validate_metric_dimension_pairing(
                 adj.setdefault(ft_src, set()).add(tt_src)
 
     if not metric_concepts or not has_relationships:
-        return
+        return metric_concepts, None, has_relationships
 
     reachable: Set[str] = {mc.casefold() for mc in metric_concepts}
     queue = list(reachable)
@@ -715,6 +724,35 @@ def validate_metric_dimension_pairing(
             if nxt not in reachable:
                 reachable.add(nxt)
                 queue.append(nxt)
+
+    return metric_concepts, reachable, has_relationships
+
+
+def validate_metric_dimension_pairing(
+    project_id: Optional[str],
+    metric_name: str,
+    dimensions: Optional[List[str]] = None,
+) -> None:
+    """Verify every requested dimension belongs to a concept reachable from the metric's concept.
+
+    Follows active MANY_TO_ONE and ONE_TO_ONE relationships from the metric's owning concept
+    so fact-to-fact cross-calendar mispairings are refused before building or running queries.
+    Raises ValueError with a descriptive reason on invalid pairing.
+    """
+    if not project_id or not metric_name or not dimensions:
+        return
+    project_domains = _get_project_domains_for_validation(project_id)
+    if not project_domains:
+        return
+
+    ctx = _build_domain_traversal_context(project_domains)
+    concept_map = ctx["concept_map"]
+    metric_concepts, reachable, has_relationships = _compute_reachable_concepts(
+        ctx, None, metric_name
+    )
+
+    if not metric_concepts or not has_relationships or reachable is None:
+        return
 
     metric_concept = ", ".join(metric_concepts)
 
@@ -1790,6 +1828,7 @@ def get_project_reconciliation_metrics(
     own_views.discard("")
     view_name = resolved_view or ("" if len(own_views) > 1 else (dep_info.get("semantic_view") or dep_info.get("view_name") or ""))
 
+    traversal_ctx = _build_domain_traversal_context(domains)
     metrics_list = []
     seen = set()
     for dom in domains:
@@ -1818,6 +1857,12 @@ def get_project_reconciliation_metrics(
 
             from semabridge.ai.metric_execution.service import is_comparable_against_source
             is_comp, comp_reason = is_comparable_against_source(m)
+            _, reachable_set, has_rels = _compute_reachable_concepts(traversal_ctx, m, m.name)
+            reachable_concepts = (
+                sorted({alias for rc in reachable_set for alias in traversal_ctx["concept_aliases_by_src"].get(rc, {rc})})
+                if (reachable_set is not None and has_rels)
+                else None
+            )
 
             metrics_list.append({
                 "name": m.name,
@@ -1832,6 +1877,7 @@ def get_project_reconciliation_metrics(
                 "target_kind": target_kind,
                 "concept": m.concept,
                 "dimensions": dims,
+                "reachable_concepts": reachable_concepts,
                 "origin": getattr(m, "origin", None),
                 "is_synthesized": getattr(m, "is_synthesized", None),
                 "non_additive_dimension": getattr(m, "non_additive_dimension", None),

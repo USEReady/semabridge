@@ -35,12 +35,27 @@ export default function TimeWindowParityTab({
 
   const effectiveMetricName = metricName;
 
+  const selectedMetricObj = React.useMemo(() => {
+    if (!metricName) return null;
+    return projectMetrics.find((m) => m.name === metricName || m.logical_name === metricName) || null;
+  }, [metricName, projectMetrics]);
+
+  const reachableConceptSet = React.useMemo(() => {
+    const rc = selectedMetricObj?.reachable_concepts;
+    if (!Array.isArray(rc) || rc.length === 0) return null;
+    return new Set(rc.map((c) => String(c).toLowerCase()));
+  }, [selectedMetricObj]);
+
   const dateDimOptions = React.useMemo(() => {
     const list = [];
     const seen = new Set();
     const addD = (raw) => {
       if (!raw || seen.has(raw)) return;
       if (!raw.includes('.')) return;
+      if (reachableConceptSet) {
+        const tbl = raw.split('.')[0].trim().toLowerCase();
+        if (!reachableConceptSet.has(tbl)) return;
+      }
       seen.add(raw);
       list.push(raw);
     };
@@ -73,7 +88,7 @@ export default function TimeWindowParityTab({
     }
 
     return list;
-  }, [projectMetrics, projectDimensions]);
+  }, [projectMetrics, projectDimensions, reachableConceptSet]);
 
   const effectiveDateDim = (dateDim && dateDimOptions.includes(dateDim)) ? dateDim : (dateDimOptions[0] || '');
 
