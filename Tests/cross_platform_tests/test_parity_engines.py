@@ -105,4 +105,76 @@ def test_parity_engine_runs_via_get_executor():
         assert res.status == "SUCCESS"
         assert res.raw_value == 42.0
         assert str(res.value) == "42.0000"
-        mock_executor.execute.assert_called_once()
+        assert mock_executor.execute.call_count == 2
+
+
+def test_databricks_empty_view_with_zero_aggregate_is_no_value_not_zero():
+    """COUNT over an empty Databricks view returns 0; empty-view probe must mark it NO_VALUE, while populated 0 is SUCCESS."""
+    from types import SimpleNamespace
+    from decimal import Decimal
+    from unittest.mock import MagicMock, patch
+    from semabridge.sync.parity_engines.databricks import DatabricksParityEngine
+
+    eng = DatabricksParityEngine()
+
+    def _run_with_probe(probe_rows):
+        fake_exec = MagicMock()
+        fake_exec.__enter__ = MagicMock(return_value=fake_exec)
+        fake_exec.__exit__ = MagicMock(return_value=False)
+        fake_exec.execute.side_effect = [
+            SimpleNamespace(executed=True, error=None, rows=[{"m": 0}], columns=["m"]),
+            SimpleNamespace(executed=True, error=None, rows=probe_rows, columns=["1"]),
+        ]
+        with patch.object(eng, "is_configured", return_value=(True, "")), \
+             patch("semabridge.ai.project_connection.check_deployed_view_exists", return_value=(True, "")), \
+             patch("semabridge.sync.parity_engines.databricks.get_executor", return_value=fake_exec):
+            return eng.run("proj-ai_databricks", "cat.sch.mv", "CASE_COUNT")
+
+    empty_res = _run_with_probe([])
+    assert empty_res.status == "NO_VALUE"
+    assert empty_res.value is None
+    assert "holds no rows" in (empty_res.error or "")
+
+    populated_zero_res = _run_with_probe([{"1": 1}])
+    assert populated_zero_res.status == "SUCCESS"
+    assert populated_zero_res.value == Decimal("0.0000")
+
+
+def test_cross_platform_verdict_label_and_counts_on_mismatch():
+    """FAIL verdict label states diverging pairs separately from compared/not_configured counts."""
+    from decimal import Decimal
+    from unittest.mock import MagicMock, patch
+    from semabridge.sync.parity_engines.base import EngineResult
+    from semabridge.sync.cross_platform import check_cross_platform_parity
+
+    sf_res = EngineResult(platform="snowflake", query_text="Q1", status="SUCCESS", value=Decimal("10000.0000"), raw_value=10000)
+    db_res = EngineResult(platform="databricks", query_text="Q2", status="SUCCESS", value=Decimal("9900.0000"), raw_value=9900)
+    fb_res = EngineResult(platform="fabric", query_text="", status="NOT_CONFIGURED", error="No project deployed to fabric.")
+
+    fake_sf = MagicMock(run=MagicMock(return_value=sf_res))
+    fake_db = MagicMock(run=MagicMock(return_value=db_res))
+    fake_fb = MagicMock(run=MagicMock(return_value=fb_res))
+
+    def _adapter(name, mode="live"):
+        return {"snowflake": fake_sf, "databricks": fake_db, "fabric": fake_fb}[name]
+
+    with patch("semabridge.sync.parity_engines.get_engine_adapter", side_effect=_adapter), \
+         patch("semabridge.sync.cross_platform._resolve_engine_targets", return_value={
+             "logical_model_id": "ai",
+             "logical_model_name": "AI Sample",
+             "cross_project": True,
+             "cross_model": False,
+             "cross_project_note": "",
+             "engines": {
+                 "snowflake": {"project_id": "p1", "view": "v1", "ambiguous_reason": ""},
+                 "databricks": {"project_id": "p2", "view": "v2", "ambiguous_reason": ""},
+                 "fabric": {"project_id": "", "view": "", "ambiguous_reason": "No project deployed to fabric."},
+             },
+         }):
+        out = check_cross_platform_parity(project_id="p1", metric_name="CASE_COUNT", engines=["snowflake", "databricks", "fabric"], mode="live")
+
+    assert out["verdict"] == "FAIL"
+    assert out["verdict_label"] == "FAIL (1 diverging pair)"
+    assert out["compared_count"] == 2
+    assert out["not_configured_count"] == 1
+    assert out["diverging_count"] == 1

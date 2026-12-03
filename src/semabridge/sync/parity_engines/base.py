@@ -125,8 +125,23 @@ def classify_executed_value(
     norm_value: Optional[Decimal],
     execution_ms: float,
     columns: List[str],
+    *,
+    view_is_empty: bool = False,
+    empty_view_name: str = "",
 ) -> EngineResult:
     """Classify an executed query result into SUCCESS or NO_VALUE with a specific reason."""
+    if view_is_empty:
+        return EngineResult(
+            platform=platform,
+            query_text=query_text,
+            status="NO_VALUE",
+            value=None,
+            raw_value=None,
+            execution_ms=execution_ms,
+            error=f"The view '{empty_view_name}' exists, but holds no rows.",
+            columns=columns,
+            rows=[],
+        )
     if norm_value is not None:
         return EngineResult(
             platform=platform,

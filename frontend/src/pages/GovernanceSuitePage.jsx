@@ -1218,7 +1218,9 @@ function CrossPlatformView({ projectId }) {
                   {parity.logical_model_name ? `Model: ${parity.logical_model_name} · ` : ''}
                   Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '–'}
                   {' · '}Mode: {parity.mode || '–'}
-                  {' · '}Compared: {parity.compared_count ?? 0}/{parity.requested_count ?? (parity.results?.length || 0)}
+                  {' · '}Compared: {parity.compared_count ?? 0} of {parity.requested_count ?? (parity.results?.length || 0)}
+                  {' · '}Not configured: {parity.not_configured_count ?? (parity.results || []).filter((r) => r.status === 'NOT_CONFIGURED').length}
+                  {' · '}Diverging pairs: {parity.diverging_count ?? (parity.diverging_pairs?.length || 0)}
                 </span>
                 <button
                   type="button"

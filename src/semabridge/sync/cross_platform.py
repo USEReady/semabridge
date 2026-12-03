@@ -396,15 +396,46 @@ def _resolve_engine_targets(
                 }
                 continue
 
-        # Fallback: no logical model match found; keep active project_id if present so adapter reports NOT_CONFIGURED
-        per_engine[eng] = {
-            "project_id": project_id or "",
-            "view": eng_view_override,
-            "deployment_id": "",
-            "ambiguous_reason": "",
-            "resolution_source": "active_project" if project_id else "unresolved",
-            **base_info,
-        }
+        # Fallback: no project of this logical model is deployed on eng.
+        # Only keep active project_id if it is actually configured for eng (e.g. Fabric source credentials);
+        # otherwise leave project_id blank so the UI does not attribute another platform's project to eng.
+        active_eng_ok = True
+        if project_id and not eng_view_override:
+            try:
+                from semabridge.sync.parity_engines import get_engine_adapter
+                _ad = get_engine_adapter(eng, mode="live")
+                if _ad is not None:
+                    try:
+                        cfg_res = _ad.is_configured(project_id, owner_id=owner_id, view=None)
+                    except TypeError:
+                        cfg_res = _ad.is_configured(project_id, owner_id=owner_id)
+                    if isinstance(cfg_res, tuple) and len(cfg_res) >= 1 and isinstance(cfg_res[0], bool):
+                        active_eng_ok = cfg_res[0]
+            except Exception:
+                active_eng_ok = False
+
+        if active_eng_ok or eng_view_override:
+            per_engine[eng] = {
+                "project_id": project_id or "",
+                "view": eng_view_override,
+                "deployment_id": "",
+                "ambiguous_reason": "",
+                "resolution_source": "active_project" if project_id else "unresolved",
+                **base_info,
+            }
+        else:
+            other_pids = _find_projects_with_platform_deployment(eng, exclude_project_id=project_id, limit=3)
+            msg = f"No project for logical model '{base_logical_name}' is deployed to {eng}."
+            if other_pids:
+                msg += f" Other models deployed on {eng}: {', '.join(other_pids)}."
+            per_engine[eng] = {
+                "project_id": "",
+                "view": "",
+                "deployment_id": "",
+                "ambiguous_reason": msg,
+                "resolution_source": "unresolved",
+                **base_info,
+            }
 
     distinct_pids = []
     distinct_models = []
@@ -655,7 +686,7 @@ def check_cross_platform_parity(
             verdict = Verdict.FAIL.value
             is_pass = False
             status_str = "failed"
-            verdict_label = f"FAIL ({compared_count}/{requested_count} engines)"
+            verdict_label = f"FAIL ({len(diverging)} diverging pair{'s' if len(diverging) != 1 else ''})"
 
     # 4. Standardized legacy dicts for backward compatibility with frontend
     def _to_legacy_dict(eng_name: str) -> Dict[str, Any]:
@@ -701,6 +732,8 @@ def check_cross_platform_parity(
         "tolerance_pct": eff_tol,
         "compared_count": compared_count,
         "requested_count": requested_count,
+        "not_configured_count": sum(1 for r in results if r.status == "NOT_CONFIGURED"),
+        "diverging_count": len(diverging),
         "partial": partial,
         "results": serialized_results,
         "diverging_pairs": diverging,
