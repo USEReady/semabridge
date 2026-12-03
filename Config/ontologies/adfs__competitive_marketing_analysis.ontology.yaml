@@ -621,6 +621,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: KPI
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: KPI02
@@ -638,6 +642,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: KPI
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: COUNT_OF_PRODUCT
@@ -672,6 +680,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Product
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: NEWNEWCOUNT_OF_PRODUCT
@@ -689,6 +701,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Product
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_UNITS
@@ -761,6 +777,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS_YTD
@@ -780,6 +800,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS_YTD
@@ -799,6 +823,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS
@@ -934,6 +962,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_SPLY
@@ -953,6 +985,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS_YTD_SPLY
@@ -972,6 +1008,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS_YTD_SPLY
@@ -991,6 +1031,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE_YTD
@@ -1011,6 +1055,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: PCT_MARKET_SHARE_SPLY_YTD
@@ -1031,6 +1079,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: PCT_UNIT_MARKET_SHARE_YOY_CHANGE
@@ -1084,6 +1136,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE_SPLY
@@ -1108,6 +1164,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_UNITS_R12MS
@@ -1128,6 +1188,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS_R12M
@@ -1148,6 +1212,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS_R12M
@@ -1168,6 +1236,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE_R12M
@@ -1193,6 +1265,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: SENTIMENT_GAP
@@ -1245,6 +1321,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_VAR_PCT
@@ -1268,6 +1348,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: SUM_OF_UNITS
@@ -1413,6 +1497,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: NUMSPACE01
@@ -1490,6 +1578,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: ATINDICATOR04
@@ -1570,6 +1662,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: ATINDICATOR05A
@@ -1593,6 +1689,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_VAR_PCT2
@@ -1615,6 +1715,10 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: SUM_OF_SCORE

@@ -1951,24 +1951,52 @@ def run_truth_suite(
 
                         actual_val = sql_rows
                         mname = c.get("metric_name") or "metric"
-                        from semabridge.sync.parity_engines.base import resolve_stored_placeholder_reason
-                        ph_reason = resolve_stored_placeholder_reason(pid, mname, view_name=c.get("view_name"))
-                        if ph_reason and (
-                            not sql_rows
-                            or all(
-                                (r.get(mname) is None if isinstance(r, dict) else (r[0] is None if r else True))
-                                for r in sql_rows
+                        from semabridge.ai.bi_truth_comparison import compare_metric_execution
+                        from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
+                        from semabridge.sync.parity_engines.base import (
+                            classify_executed_value,
+                            resolve_missing_required_dimensions,
+                        )
+
+                        raw_tgt = None
+                        if isinstance(sql_rows, list) and len(sql_rows) == 1:
+                            r0 = sql_rows[0]
+                            raw_tgt = r0.get(mname, next(iter(r0.values()), None)) if isinstance(r0, dict) else (r0[0] if r0 else None)
+                        norm_tgt = normalize_metric_value(raw_tgt)
+                        missing_dims = resolve_missing_required_dimensions(pid, mname) if (raw_tgt is None and not sql_rows) or (isinstance(sql_rows, list) and len(sql_rows) <= 1 and raw_tgt is None) else []
+                        tgt_cls = classify_executed_value(
+                            platform=platform_name,
+                            query_text=sql_query,
+                            rows=sql_rows if isinstance(sql_rows, list) else [],
+                            raw_value=raw_tgt,
+                            norm_value=norm_tgt,
+                            execution_ms=0.0,
+                            columns=[],
+                            view_is_empty=(isinstance(sql_rows, list) and len(sql_rows) == 0),
+                            empty_view_name=str(c.get("view_name") or resolved_view or ""),
+                            missing_required_dimensions=missing_dims or None,
+                            project_id=pid,
+                            view_name=c.get("view_name") or resolved_view,
+                            metric_name=mname,
+                        )
+                        if tgt_cls.status != "SUCCESS":
+                            cmp_obj = compare_metric_execution(
+                                source_val=None,
+                                target_val=tgt_cls.value,
+                                not_comparable=True,
+                                target_error=tgt_cls.error,
+                                source_executed=True,
+                                target_executed=True,
                             )
-                        ):
                             ok = False
                             is_comparable = False
-                            base_verdict = "NOT_COMPARABLE"
-                            err = ph_reason
+                            base_verdict = cmp_obj.verdict.value
+                            err = cmp_obj.reason
                             cmp_details = {
-                                "rule_applied": "deployed_null_placeholder",
+                                "rule_applied": "deployed_null_placeholder" if "placeholder" in (tgt_cls.error or "").lower() else "classify_executed_value",
                                 "comparable": False,
-                                "verdict": "NOT_COMPARABLE",
-                                "reason": ph_reason,
+                                "verdict": base_verdict,
+                                "reason": cmp_obj.reason,
                             }
                         else:
                             from semabridge.reconciliation.golden_verifier import GoldenQueryVerifier
@@ -2039,29 +2067,53 @@ def run_truth_suite(
                     base_verdict = "NOT_COMPARABLE"
                     is_comparable = False
                 elif actual_val is not None:
-                    from semabridge.sync.parity_engines.base import resolve_stored_placeholder_reason
+                    from semabridge.ai.bi_truth_comparison import compare_metric_execution
+                    from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
+                    from semabridge.sync.parity_engines.base import (
+                        classify_executed_value,
+                        resolve_missing_required_dimensions,
+                    )
                     mname_bt = c.get("metric_name") or ""
-                    ph_reason = resolve_stored_placeholder_reason(pid, mname_bt, view_name=c.get("view_name"))
-                    if ph_reason and (
-                        not actual_val
-                        or (
-                            isinstance(actual_val, list)
-                            and all(
-                                (r.get(mname_bt) is None if isinstance(r, dict) and mname_bt in r else (all(v is None for v in r.values()) if isinstance(r, dict) else (r[0] is None if r else True)))
-                                for r in actual_val
-                            )
+                    raw_bt = None
+                    if isinstance(actual_val, list) and len(actual_val) == 1:
+                        r0 = actual_val[0]
+                        raw_bt = r0.get(mname_bt, next(iter(r0.values()), None)) if isinstance(r0, dict) else (r0[0] if r0 else None)
+                    norm_bt = normalize_metric_value(raw_bt)
+                    missing_dims_bt = resolve_missing_required_dimensions(pid, mname_bt) if (isinstance(actual_val, list) and len(actual_val) <= 1 and raw_bt is None and mname_bt) else []
+                    tgt_cls_bt = classify_executed_value(
+                        platform=platform_name,
+                        query_text=generated_sql or "",
+                        rows=actual_val if isinstance(actual_val, list) else [],
+                        raw_value=raw_bt,
+                        norm_value=norm_bt,
+                        execution_ms=0.0,
+                        columns=cols,
+                        view_is_empty=(isinstance(actual_val, list) and len(actual_val) == 0),
+                        empty_view_name=str(c.get("view_name") or resolved_view or ""),
+                        missing_required_dimensions=missing_dims_bt or None,
+                        project_id=pid,
+                        view_name=c.get("view_name") or resolved_view,
+                        metric_name=mname_bt,
+                    ) if (isinstance(actual_val, list) and len(actual_val) <= 1 and mname_bt) else None
+                    if tgt_cls_bt is not None and tgt_cls_bt.status != "SUCCESS":
+                        cmp_obj = compare_metric_execution(
+                            source_val=exp_val,
+                            target_val=tgt_cls_bt.value,
+                            not_comparable=True,
+                            target_error=tgt_cls_bt.error,
+                            source_executed=True,
+                            target_executed=True,
                         )
-                    ):
                         ok = False
-                        err = ph_reason
-                        reason = ph_reason
-                        base_verdict = "NOT_COMPARABLE"
+                        err = cmp_obj.reason
+                        reason = cmp_obj.reason
+                        base_verdict = cmp_obj.verdict.value
                         is_comparable = False
                         cmp_details = {
-                            "rule_applied": "deployed_null_placeholder",
+                            "rule_applied": "deployed_null_placeholder" if "placeholder" in (tgt_cls_bt.error or "").lower() else "classify_executed_value",
                             "comparable": False,
-                            "verdict": "NOT_COMPARABLE",
-                            "reason": ph_reason,
+                            "verdict": base_verdict,
+                            "reason": cmp_obj.reason,
                         }
                     else:
                         from semabridge.ai.bi_truth_comparator import compare_truth_results

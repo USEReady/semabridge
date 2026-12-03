@@ -1830,6 +1830,10 @@ metrics:
   domain: arti_fabric · Artificial Intelligence Sample 1
   concept: Cases
   semantic_view_name: SEMABRIDGE.ARTIFICIAL_INTELLIGENCE.ARTIFICIAL_INTELLIGENCE_SAMPLE_1_SEMANTIC
+  advisory_categories:
+  - translation_declined
+  advisory_notes:
+  - 'placeholder: deployed as CAST(NULL AS DOUBLE)'
   tags: []
   origin: bi
 - name: CSAT_IMPACT_AGENT
