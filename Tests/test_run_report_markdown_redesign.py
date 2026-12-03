@@ -184,3 +184,61 @@ def test_ai_assisted_confidence_and_risk_notes_are_preserved(monkeypatch):
     ai_section = md.split("### AI-assisted conversion")[1].split("## ")[0]
     assert "55%" in ai_section
     assert "review closely" in ai_section.lower()
+
+
+def test_unmatched_mapping_overrides_recorded_without_validation_error_and_in_report(monkeypatch, caplog):
+    """One unmatched mapping override is stored on OSI/SML models cleanly and shown in the run report."""
+    import logging
+    from pathlib import Path
+    from semabridge.core.engine.config import _apply_mapping_overrides_from_config
+    from semabridge.core.run_summary import RunSummary
+    from semabridge.converter.osi_to_sml import OSIToSMLConverter
+    from semabridge.intermediate.models import OSIModel, OSIDataset, OSIColumn, OSIDataType
+
+    osi = OSIModel(
+        unique_name="Sales",
+        datasets=[
+            OSIDataset(
+                unique_name="Customer",
+                columns=[OSIColumn(unique_name="CustomerKey", data_type=OSIDataType.INTEGER)],
+            )
+        ],
+    )
+    cfg_payload = {
+        "mappings_overrides": [
+            {"source_path": "datasets.NoSuchTable.columns.GhostColumn", "target_name": "RENAMED_GHOST"}
+        ]
+    }
+    with caplog.at_level(logging.WARNING):
+        _apply_mapping_overrides_from_config(osi, Path("dummy.yaml"), config_payload=cfg_payload)
+
+    assert "Could not record" not in caplog.text
+    assert osi.unmatched_mapping_overrides == ["datasets.NoSuchTable.columns.GhostColumn"]
+
+    sml = OSIToSMLConverter().from_osi(osi)
+    assert sml.unmatched_mapping_overrides == ["datasets.NoSuchTable.columns.GhostColumn"]
+
+    summary = RunSummary(
+        project_id="proj-ov",
+        run_id="run-ov-1",
+        status="SUCCESS",
+        started_at="2026-12-03T00:00:00Z",
+        source_type="pbi_desktop",
+        target_type="snowflake",
+        unmatched_mapping_overrides=list(sml.unmatched_mapping_overrides),
+    )
+    run_payload = {
+        "run_id": "run-ov-1",
+        "project_id": "proj-ov",
+        "project_name": "Override Test",
+        "status": "success",
+        "summary": summary.model_dump(),
+        "results": [{"model": "Sales", "summary": summary.model_dump(), "dropped_entities": []}],
+    }
+    _patch_snapshot(monkeypatch, [])
+    report_data = svc.build_run_report_data(run_payload, "")
+    md = svc.generate_run_report_markdown(run_payload, "")
+
+    assert report_data["unmatched_mapping_overrides"] == ["datasets.NoSuchTable.columns.GhostColumn"]
+    assert "## Unmatched Mapping Overrides" in md
+    assert "datasets.NoSuchTable.columns.GhostColumn" in md

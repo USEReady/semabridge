@@ -816,6 +816,7 @@ def _gather_run_report_data(run: Dict[str, Any]) -> Dict[str, Any]:
                     "dropped_entities": top_summary.get("dropped_entities") or [],
                     "data_backfill_results": top_summary.get("data_backfill_results") or [],
                     "cortex_validation_results": top_summary.get("cortex_validation_results") or [],
+                    "unmatched_mapping_overrides": top_summary.get("unmatched_mapping_overrides") or [],
                 }
             ]
 
@@ -847,6 +848,7 @@ def _gather_run_report_data(run: Dict[str, Any]) -> Dict[str, Any]:
     data_backfill_results: List[Dict[str, Any]] = []
     cortex_validation_results: List[Dict[str, Any]] = []
     metric_outcome_parts: List[Dict[str, Any]] = []
+    unmatched_mapping_overrides: List[str] = []
     target_type = ""
 
     for result in model_results:
@@ -863,6 +865,10 @@ def _gather_run_report_data(run: Dict[str, Any]) -> Dict[str, Any]:
         for cortex_entry in (result.get("cortex_validation_results") or summary.get("cortex_validation_results") or []):
             if isinstance(cortex_entry, dict):
                 cortex_validation_results.append({**cortex_entry, "model": model_label})
+        for ov in (result.get("unmatched_mapping_overrides") or summary.get("unmatched_mapping_overrides") or []):
+            ov_str = str(ov or "").strip()
+            if ov_str and ov_str not in unmatched_mapping_overrides:
+                unmatched_mapping_overrides.append(ov_str)
 
         snap_data = _load_snapshot_data(summary.get("sml_snapshot_id"))
         metric_outcome_parts.append(_metric_outcome_summary(
@@ -935,6 +941,7 @@ def _gather_run_report_data(run: Dict[str, Any]) -> Dict[str, Any]:
         "cortex_validation_results": cortex_validation_results,
         "upsert_deltas": _collect_upsert_deltas(model_results),
         "metric_outcomes": _merge_metric_outcomes(metric_outcome_parts),
+        "unmatched_mapping_overrides": unmatched_mapping_overrides,
     }
 
 
@@ -1051,6 +1058,7 @@ def build_run_report_data(
         "cortex_validation": cortex_validation_results,
         # UPSERT runs only: per-model delta vs the last deployed snapshot.
         "upsert_deltas": data.get("upsert_deltas") or [],
+        "unmatched_mapping_overrides": data.get("unmatched_mapping_overrides") or [],
     }
 
 
@@ -1121,6 +1129,7 @@ def generate_run_report_markdown(
                     "dropped_entities": top_summary.get("dropped_entities") or [],
                     "data_backfill_results": top_summary.get("data_backfill_results") or [],
                     "cortex_validation_results": top_summary.get("cortex_validation_results") or [],
+                    "unmatched_mapping_overrides": top_summary.get("unmatched_mapping_overrides") or [],
                 }
             ]
 
@@ -1145,6 +1154,7 @@ def generate_run_report_markdown(
     excluded_by_design_by_stage: Dict[str, List[Dict[str, Any]]] = {}
     data_backfill_results: List[Dict[str, Any]] = []
     cortex_validation_results: List[Dict[str, Any]] = []
+    unmatched_mapping_overrides: List[str] = []
     target_type = ""
 
     for result in model_results:
@@ -1161,6 +1171,10 @@ def generate_run_report_markdown(
         for cortex_entry in (result.get("cortex_validation_results") or summary.get("cortex_validation_results") or []):
             if isinstance(cortex_entry, dict):
                 cortex_validation_results.append({**cortex_entry, "model": model_label})
+        for ov in (result.get("unmatched_mapping_overrides") or summary.get("unmatched_mapping_overrides") or []):
+            ov_str = str(ov or "").strip()
+            if ov_str and ov_str not in unmatched_mapping_overrides:
+                unmatched_mapping_overrides.append(ov_str)
 
         snap_data = _load_snapshot_data(summary.get("sml_snapshot_id"))
         if snap_data:
@@ -1439,6 +1453,18 @@ def generate_run_report_markdown(
             if remediated:
                 lines.append(f"**Remediated metrics for `{cv.get('view_name')}` (replaced with NULL placeholder):** " + ", ".join(f"`{m}`" for m in remediated))
                 lines.append("")
+
+    if unmatched_mapping_overrides:
+        lines.append("## Unmatched Mapping Overrides")
+        lines.append("")
+        lines.append(
+            "These saved mapping overrides matched nothing in the extracted model "
+            "and were not applied:"
+        )
+        lines.append("")
+        for ov in unmatched_mapping_overrides:
+            lines.append(f"- `{ov}`")
+        lines.append("")
 
     return "\n".join(lines)
 

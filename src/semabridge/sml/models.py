@@ -554,6 +554,10 @@ class SMLModel(BaseModel):
         default=SEMANTIC_NAMING_VERSION,
         description="Rule used for deployed dimension/fact names (see SEMANTIC_NAMING_VERSION)",
     )
+    unmatched_mapping_overrides: list[str] = Field(
+        default_factory=list,
+        description="Saved mapping overrides that matched nothing in this model",
+    )
     
     def model_post_init(self, __context: Any) -> None:
         """Set label from unique_name if not provided."""

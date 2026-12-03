@@ -648,6 +648,10 @@ class OSIModel(OSIBaseModel):
     )
     platform_metadata: Dict[str, Any] = Field(default_factory=dict)
     # Platform-specific hints namespace e.g. {"fabric": {"lineageTag": "..."}, "snowflake": {"warehouse": "..."}}
+    unmatched_mapping_overrides: List[str] = Field(
+        default_factory=list,
+        description="Saved mapping overrides that matched nothing in this model",
+    )
 
     model_config = {
         "strict": False,  # Allow datetime serialization

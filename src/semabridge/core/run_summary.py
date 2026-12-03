@@ -155,6 +155,9 @@ class RunSummary(BaseModel):
     # read); empty unless a source adds one.
     source_warnings: List[str] = Field(default_factory=list)
 
+    # Saved mapping overrides from project config that matched nothing in the model
+    unmatched_mapping_overrides: List[str] = Field(default_factory=list)
+
     # Target credential origin (account tag / ambient config) and warnings
     target_credential_origin: Optional[str] = Field(
         default=None,

@@ -366,6 +366,13 @@ def _step10_finalize(
         self._summary.data_backfill_results = context.data_backfill_results
     if getattr(context, "cortex_validation_results", None):
         self._summary.cortex_validation_results = context.cortex_validation_results
+    _unmatched = (
+        getattr(getattr(context, "sml_model", None), "unmatched_mapping_overrides", None)
+        or getattr(getattr(context, "osi_model", None), "unmatched_mapping_overrides", None)
+        or []
+    )
+    if _unmatched:
+        self._summary.unmatched_mapping_overrides = list(_unmatched)
     if context.upsert_delta is not None:
         self._summary.upsert_delta = _annotated_upsert_delta(self._summary, context)
     if context.table_binding_plan is not None:
