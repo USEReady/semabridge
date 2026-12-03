@@ -325,6 +325,7 @@ def test_project_with_snapshots_builds_snapshot_baseline_not_live_capture():
          patch("semabridge.connectors.snowflake_connection.get_snowflake_connect_kwargs", return_value={"account": "test", "user": "test"}), \
          patch("snowflake.connector.connect") as mock_conn, \
          patch("semabridge.ontology.store.ontology_store.domains_for", return_value=[mock_domain]), \
+         patch("semabridge.repository.model_repository.ModelRepository.list_project_deployments", return_value=[{"is_latest": True, "semantic_view": "SEMABRIDGE.HR.EMPLOYEE_SEMANTIC"}]), \
          patch("semabridge.repository.model_repository.ModelRepository.get_last_deployed_snapshot", return_value=mock_snap), \
          patch("semabridge.repository.model_repository.ModelRepository.get_head", return_value=mock_snap):
 
@@ -376,6 +377,7 @@ def test_metric_edited_in_live_view_after_snapshot_triggers_expression_mismatch_
          patch("semabridge.connectors.snowflake_connection.get_snowflake_connect_kwargs", return_value={"account": "test", "user": "test"}), \
          patch("snowflake.connector.connect") as mock_conn, \
          patch("semabridge.ontology.store.ontology_store.domains_for", return_value=[mock_domain]), \
+         patch("semabridge.repository.model_repository.ModelRepository.list_project_deployments", return_value=[{"is_latest": True, "semantic_view": "SEMABRIDGE.HR.EMPLOYEE_SEMANTIC"}]), \
          patch("semabridge.repository.model_repository.ModelRepository.get_last_deployed_snapshot", return_value=mock_snap), \
          patch("semabridge.repository.model_repository.ModelRepository.get_head", return_value=mock_snap):
 

@@ -1555,6 +1555,14 @@ class FederatedOntologyLoader:
             if (getattr(model, "source_platform", None) or "").lower() == "snowflake" and sql_expr and dax_expr == sql_expr:
                 dax_expr = None
 
+            m_nab = getattr(m, "non_additive_dimension", None)
+            if isinstance(m_nab, (tuple, list)):
+                m_nab_str = ".".join(str(x) for x in m_nab if x) or None
+            else:
+                m_nab_str = str(m_nab) if m_nab else (getattr(exist_m, "non_additive_dimension", None) if exist_m else None)
+            m_adv_cats = list(getattr(m, "advisory_categories", None) or (getattr(exist_m, "advisory_categories", None) if exist_m else None) or [])
+            m_adv_notes = list(getattr(m, "advisory_notes", None) or (getattr(exist_m, "advisory_notes", None) if exist_m else None) or [])
+
             new_metrics[m_key] = DomainMetric(
                 name=metric_name_ref,
                 logical_name=m_logical,
@@ -1575,6 +1583,9 @@ class FederatedOntologyLoader:
                 domain=domain,
                 concept=m_concept,
                 semantic_view_name=resolved_sv_name or (exist_m.semantic_view_name if exist_m else None),
+                non_additive_dimension=m_nab_str,
+                advisory_categories=m_adv_cats,
+                advisory_notes=m_adv_notes,
                 tags=exist_m.tags if exist_m else [],
                 maps_to=exist_m.maps_to if exist_m else [],
                 origin="bi",

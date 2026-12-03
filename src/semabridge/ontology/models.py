@@ -339,6 +339,8 @@ class DomainMetric(_StrictModel):
     concept: Optional[str] = None
     semantic_view_name: Optional[str] = None
     non_additive_dimension: Optional[str] = None
+    advisory_categories: CleanList = Field(default_factory=list)
+    advisory_notes: CleanList = Field(default_factory=list)
     tags: CleanList = Field(default_factory=list)
     # Explicit binding to model measure names ("Measure" or "Table.Measure").
     maps_to: CleanList = Field(default_factory=list)

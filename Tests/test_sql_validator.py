@@ -213,6 +213,7 @@ def test_already_governed_semantic_view():
         dialect="snowflake",
         model_metadata=model,
         semantic_view_name="SEMABRIDGE.HUMAN_RESOURCES.HR_SEMANTIC",
+        provenance={"source": "builder", "metrics": ["avg_age"], "view": "SEMABRIDGE.HUMAN_RESOURCES.HR_SEMANTIC"},
     )
     assert res.allowed is True
     assert res.query_path == "semantic_view"

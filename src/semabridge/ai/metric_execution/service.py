@@ -378,6 +378,8 @@ class MetricComparisonService:
         target_metric_name = metric_name
         is_auto_generated_sum = False
         not_comparable_reason = None
+        advisory_categories: List[str] = []
+        advisory_notes: List[str] = []
         clean_target_view = str(target_view or "").strip()
         if clean_target_view == "[object Object]":
             clean_target_view = ""
@@ -402,6 +404,8 @@ class MetricComparisonService:
                     if not is_comp:
                         is_auto_generated_sum = True
                         not_comparable_reason = comp_reason
+                    advisory_categories = list(m.get("advisory_categories") or [])
+                    advisory_notes = list(m.get("advisory_notes") or [])
                     if not clean_target_view:
                         clean_target_view = str(m.get("target_table_or_view") or "").strip()
                     break
@@ -567,6 +571,11 @@ class MetricComparisonService:
             target_executed=target_executed,
         )
 
+        result_reason = comp.reason
+        if comp.verdict == Verdict.PASS and advisory_categories:
+            adv_summary = "; ".join(advisory_notes) if advisory_notes else ", ".join(advisory_categories)
+            result_reason = f"{comp.reason} [Translation advisory: {adv_summary}]"
+
         result_payload = {
             "project_id": project_id,
             "metric_name": metric_name,
@@ -579,7 +588,10 @@ class MetricComparisonService:
             "tolerance_pct": effective_tol,
             "floor": effective_floor,
             "used_absolute_rule": comp.used_absolute_rule,
-            "reason": comp.reason,
+            "reason": result_reason,
+            "has_translation_advisory": bool(advisory_categories),
+            "advisory_categories": advisory_categories,
+            "advisory_notes": advisory_notes,
             "null_policy": null_policy,
             "mock_mode": mock_mode,
             "source": {

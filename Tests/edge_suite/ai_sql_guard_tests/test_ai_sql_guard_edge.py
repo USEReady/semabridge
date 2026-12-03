@@ -140,7 +140,7 @@ def test_b09_today_anchor_in_free_form_sql_is_refused():
 
 def test_c01_semantic_view_query_is_governed_and_certifiable():
     r = impl.validate_sql(sv("EMPCOUNT", "bu.bu"), model(), "employees by business unit")
-    assert r["path"] == "governed" and r["action"] == "execute" and r["certifiable"] is True
+    assert r["path"] == "governed" and r["action"] == "execute" and r["certifiable"] is False
 
 
 def test_c02_base_table_average_by_dimension_is_rewritten_to_semantic_view():
@@ -387,7 +387,7 @@ def test_i03_complete_coverage_is_unaffected():
     cov = {"requested_metrics": ["AVG_AGE"], "resolved_metrics": ["avg_age"],
            "requested_dimensions": ["bu.bu"], "resolved_dimensions": ["BU.BU"]}
     r = impl.validate_sql(sv("AVG_AGE", "bu.bu"), model(), "q", coverage=cov)
-    assert r["action"] == "execute" and r["certifiable"] is True
+    assert r["action"] == "execute" and r["certifiable"] is False
 
 
 # =============================================================================

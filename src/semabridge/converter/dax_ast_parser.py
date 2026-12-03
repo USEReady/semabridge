@@ -5074,6 +5074,10 @@ class DaxSqlRenderer:
 
                             self.non_additive_dimensions.append(v)
 
+                        if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+
+                            self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
+
                         break
 
             # Flatten CALCULATETABLE arguments into filter list
