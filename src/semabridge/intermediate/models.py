@@ -650,6 +650,7 @@ class OSIModel(OSIBaseModel):
     # Platform-specific hints namespace e.g. {"fabric": {"lineageTag": "..."}, "snowflake": {"warehouse": "..."}}
     unmatched_mapping_overrides: List[str] = Field(
         default_factory=list,
+        exclude=True,
         description="Saved mapping overrides that matched nothing in this model",
     )
 

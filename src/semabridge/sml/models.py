@@ -556,6 +556,7 @@ class SMLModel(BaseModel):
     )
     unmatched_mapping_overrides: list[str] = Field(
         default_factory=list,
+        exclude=True,
         description="Saved mapping overrides that matched nothing in this model",
     )
     
