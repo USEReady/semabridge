@@ -4,6 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from decimal import Decimal
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -328,7 +329,18 @@ def resolve_deployed_placeholder_reason(
         from semabridge.governance.drift.adapters.registry import get_adapter
 
         adapter = get_adapter(str(platform or "snowflake").lower(), mode="live")
-        ddl = adapter.fetch_definition_text(view_name, connection_config=config)
+        ddl = None
+        if config:
+            try:
+                ddl = adapter.fetch_definition_text(view_name, connection_config=config)
+            except Exception:
+                ddl = None
+        if not ddl and project_id:
+            from semabridge.ai.project_connection import resolve_project_warehouse_config
+
+            wh_cfg = resolve_project_warehouse_config(project_id, connector=str(platform or "SNOWFLAKE").upper())
+            if wh_cfg:
+                ddl = adapter.fetch_definition_text(view_name, connection_config=wh_cfg)
         if not ddl:
             return None
         vdef = adapter.parse_definition(ddl, view_name=view_name)
