@@ -46,12 +46,62 @@ def _spec(project_id: str, model_key: str, include_incomplete: bool):
         model = deployed_model(project_id, model_key, store=store)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"the deploy history cannot be read: {exc}") from None
-    spec = build_space(model, BuildOptions(model_label=model.display_name, include_incomplete=include_incomplete))
+    spec = build_space(model, BuildOptions(model_label=_label(project_id, model_key, model),
+                                           location=_location(model), include_incomplete=include_incomplete))
     revision = max((v.plan_revision for v in model.views), default=0)
     return model, spec, revision
 
 
-def _sync_for(project_id: str, model_key: str, target: Dict[str, Any], *, need_warehouse: bool = False):
+def _label(project_id: str, model_key: str, model) -> str:
+    """The model's real name (pbix name; unique within a multi-pbix project), not its internal key."""
+    from semabridge.api.ai_wiring import genie_model_label
+
+    try:
+        return genie_model_label(project_id, model_key)
+    except Exception:
+        return model.display_name
+
+
+def _location(model) -> str:
+    """<catalog>.<schema> of the model's deployed views (part of the space title)."""
+    for v in model.views:
+        parts = str(v.fqn or "").split(".")
+        if len(parts) == 3:
+            return f"{parts[0]}.{parts[1]}"
+    return ""
+
+
+def _same_model_guard(project_id: str, model_key: str, client, host: str, user_id: Optional[str],
+                      fingerprint: Optional[str]):
+    """Interim rule (until conflict handling): no second Genie space for the same pbix (same_model.py)."""
+    from semabridge.api.ai_wiring import model_fingerprint
+    from semabridge.target_backends.databricks.deploy import store
+    from semabridge.target_backends.databricks.genie.same_model import same_model_conflict
+
+    def project_label(pid: str) -> Optional[str]:
+        from semabridge.api.controllers.mappings_controller import _assert_project_access
+
+        try:
+            _assert_project_access(pid, user_id)
+        except Exception:
+            return None                      # never disclose a project the user can't see
+        try:
+            from semabridge.api.services.project_projects_impl import _project_entry_from_db
+
+            return str((_project_entry_from_db(pid) or {}).get("name") or pid)
+        except Exception:
+            return pid
+
+    def guard():
+        return same_model_conflict(client=client, records=store.genie_space_records(host), project_id=project_id,
+                                   model_key=model_key, fingerprint=fingerprint,
+                                   fingerprint_of=model_fingerprint, project_label=project_label)
+
+    return guard
+
+
+def _sync_for(project_id: str, model_key: str, target: Dict[str, Any], *, need_warehouse: bool = False,
+              user_id: Optional[str] = None):
     """(GenieSpaceSync or None, problem message or None). None when no usable connection."""
     from semabridge.api.controllers.databricks_deploy_controller import _connection
     from semabridge.target_backends.databricks.ai_platform import execution_identity
@@ -74,8 +124,15 @@ def _sync_for(project_id: str, model_key: str, target: Dict[str, Any], *, need_w
         except Exception as exc:
             return None, f"no SQL warehouse could be found: {type(exc).__name__}"
     # short timeouts: the deploy screen lists every model; a write is never retried blindly anyway
-    sync = GenieSpaceSync(GenieClient(info, max_attempts=2, timeout=20), store, project_id=project_id,
-                          model_key=model_key,
+    client = GenieClient(info, max_attempts=2, timeout=20)
+    fingerprint = guard = None
+    if need_warehouse:                      # a write (create or update): record the fingerprint, check the model
+        from semabridge.api.ai_wiring import model_fingerprint
+
+        fingerprint = model_fingerprint(project_id, model_key)
+        guard = _same_model_guard(project_id, model_key, client, info.host, user_id, fingerprint)
+    sync = GenieSpaceSync(client, store, project_id=project_id,
+                          model_key=model_key, fingerprint=fingerprint, same_model_guard=guard,
                           catalog=str(target.get("catalog") or ""),
                           schema=str(target.get("schema") or target.get("schema_name") or ""),
                           warehouse_id=warehouse_id, workspace_host=info.host, identity=execution_identity(info),
@@ -143,13 +200,15 @@ def sync_genie_space(project_id: str, body: SyncRequest, request: Request) -> Di
         raise HTTPException(status_code=409, detail={
             "code": "preview_outdated",
             "message": "The space definition changed since the preview (e.g. a new deploy). Preview again."})
-    sync, problem = _sync_for(project_id, body.model_key, ctx["target"], need_warehouse=True)
+    sync, problem = _sync_for(project_id, body.model_key, ctx["target"], need_warehouse=True,
+                              user_id=ctx["user_id"])
     if sync is None:
         raise HTTPException(status_code=400, detail=problem or "no Databricks connection")
     try:
         result = sync.sync(spec, plan_revision=revision, user_id=ctx["user_id"])
     except SpaceSyncError as exc:
-        status = 409 if exc.code in ("genie_space_title_exists", "nothing_to_sync", "genie_uncertain") else 502
+        status = 409 if exc.code in ("genie_space_title_exists", "nothing_to_sync", "genie_uncertain",
+                                     "genie_same_model_exists", "genie_same_model_unverified") else 502
         raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc),
                                                         "uncertain": exc.uncertain}) from None
     logger.info("Genie space %s for project %s model %r: %s", result.get("space_id"), project_id, body.model_key,

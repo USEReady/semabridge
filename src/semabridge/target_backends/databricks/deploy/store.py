@@ -582,3 +582,69 @@ def bundle_dirs(project_id: str, model_key: str) -> Dict[int, str]:
         if folder:
             out[int(revision)] = str(folder)
     return out
+
+
+# --- per-model naming policy (multi-pbix prefixes) ------------------------------------------------
+
+#: deploy runs whose model's objects may exist in Databricks (the naming they used is binding)
+NAMING_BINDING_STATUSES = ("succeeded", "partial", "no_op", "uncertain")
+
+
+def naming_history(project_id: str, model_key: str) -> List[Dict[str, Any]]:
+    """[{status, naming}] for every metric view deploy run of one project/model,
+    oldest first. ``naming`` is the {policy, prefix} the run's plan used, or None
+    for runs recorded before per-model prefixes existed (they deployed plain names)."""
+    from sqlalchemy import select
+
+    m = _models()
+    D = m.DatabricksDeployment
+    _ensure_tables()
+    with _db().get_session() as s:
+        rows = s.execute(select(D.status, D.summary_json)
+                         .where(D.project_id == str(project_id), D.model_key == str(model_key or ""))
+                         .order_by(D.started_at, D.id)).all()
+    out: List[Dict[str, Any]] = []
+    for status, body in rows:
+        try:
+            naming = (json.loads(body) if body else {}).get("naming")
+        except (ValueError, AttributeError):
+            naming = None
+        out.append({"status": str(status or ""), "naming": naming if isinstance(naming, dict) else None})
+    return out
+
+
+# --- Genie spaces across projects (read-only; the same-model guard) -------------------------------
+
+def genie_space_records(workspace_host: Optional[str]) -> List[Dict[str, Any]]:
+    """The latest record of every Genie space SemaBridge created in one Databricks
+    workspace, any project: [{project_id, model_key (without the genie:: prefix),
+    space_id, title, fingerprint, project_deleted}]. A record is not proof that the
+    space still exists; callers verify with Genie."""
+    from sqlalchemy import select
+
+    m = _models()
+    D, O, P = m.DatabricksDeployment, m.DatabricksDeployedObject, m.Project
+    host = str(workspace_host or "").strip().lower()
+    _ensure_tables()
+    with _db().get_session() as s:
+        rows = s.execute(select(O.project_id, O.model_key, O.details_json, D.workspace_host)
+                         .join(D, D.run_id == O.run_id)
+                         .where(O.kind == "genie_space")
+                         .order_by(O.recorded_at, O.id)).all()
+        deleted = {r[0] for r in s.execute(select(P.project_id).where(P.deleted_at.isnot(None))).all()}
+        live = {r[0] for r in s.execute(select(P.project_id).where(P.deleted_at.is_(None))).all()}
+    latest: Dict[tuple, Dict[str, Any]] = {}
+    for project_id, model_key, body, run_host in rows:
+        if host and str(run_host or "").strip().lower() != host:
+            continue
+        try:
+            details = json.loads(body or "{}")
+        except ValueError:
+            details = {}
+        mk = str(model_key or "")
+        mk = mk[len(GENIE_MODEL_PREFIX):] if mk.startswith(GENIE_MODEL_PREFIX) else mk
+        latest[(str(project_id), mk)] = {
+            "project_id": str(project_id), "model_key": mk, "space_id": str(details.get("space_id") or ""),
+            "title": str(details.get("title") or ""), "fingerprint": details.get("fingerprint") or None,
+            "project_deleted": str(project_id) in deleted or str(project_id) not in live}
+    return list(latest.values())

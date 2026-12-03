@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from semabridge.target_backends.databricks.planner.anchors import Decision
 from semabridge.target_backends.databricks.planner.graph import ModelGraph
@@ -14,11 +14,12 @@ from semabridge.target_backends.databricks.planner.model import (
 )
 
 
-def view_name(graph: ModelGraph, source: str) -> str:
-    """The natural view name (allocation against other views happens in names.py)."""
-    from semabridge.target_backends.databricks.planner.names import NAMING
+def view_name(graph: ModelGraph, source: str, prefix: Optional[str] = None) -> str:
+    """The natural view name, for messages (allocation against other views happens in names.py)."""
+    from semabridge.target_backends.databricks.planner.names import NAMING, prefixed_name
 
-    return f"{NAMING.normalize(source, 'view', ('view', source))[0]}_metrics"
+    base = NAMING.normalize(source, 'view', ('view', source))[0]
+    return prefixed_name(prefix, base, "_metrics", ("view", source)) if prefix else f"{base}_metrics"
 
 
 def group(decisions: Dict[str, Decision], graph: ModelGraph, settings: PlannerSettings) -> Dict[str, List[Decision]]:
@@ -40,7 +41,7 @@ def group(decisions: Dict[str, Decision], graph: ModelGraph, settings: PlannerSe
             continue
         if allowed is not None and d.view_source not in allowed:
             d.left_out = LeftOut(d.measure, "view_not_selected",
-                                 f"its view ({view_name(graph, d.view_source)}) is not in the selected view mode")
+                                 f"its view ({view_name(graph, d.view_source, settings.name_prefix)}) is not in the selected view mode")
             d.placement = None
             continue
         by_source.setdefault(d.view_source, []).append(d)
@@ -52,7 +53,7 @@ def group(decisions: Dict[str, Decision], graph: ModelGraph, settings: PlannerSe
                 for d in ds:
                     if d.placement == "B":
                         d.left_out = LeftOut(d.measure, "mixed_view_unproven",
-                                             f"{view_name(graph, source)} also holds single-grain measures; "
+                                             f"{view_name(graph, source, settings.name_prefix)} also holds single-grain measures; "
                                              "mixing them with composed measures is not proven yet")
                         d.placement = None
                 by_source[source] = [d for d in ds if d.placement is not None]

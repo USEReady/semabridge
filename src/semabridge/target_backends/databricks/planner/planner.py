@@ -39,7 +39,8 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
     measure_order = {m: i for i, m in enumerate(order)}
     name_requests, unresolved = requests.resolve(settings, graph)                  # saved names -> identities
     events: list = []
-    vnames, vrenames = names.view_names(list(grouped), settings.reserved_view_names)   # Stage 6 (views)
+    vnames, vrenames = names.view_names(list(grouped), settings.reserved_view_names,
+                                        settings.name_prefix)   # Stage 6 (views)
     result.renames += vrenames
     for source in sorted(grouped, key=lambda s: vnames[s]):
         ds = sorted(grouped[source], key=lambda d: order.index(d.measure))

@@ -66,7 +66,7 @@ def _stub_columns(bindings: Bindings, ds: str) -> List[Dict[str, str]]:
 def plan_locations(result: PlannerResult, bindings: Bindings, settings: PlannerSettings
                    ) -> Tuple[List[Dict], List[Blocker]]:
     """(one entry per table the views read, table/model-scoped blockers)."""
-    from semabridge.target_backends.databricks.planner.names import NAMING, Allocator, _Item
+    from semabridge.target_backends.databricks.planner.names import NAMING, Allocator, _Item, prefixed_name
 
     deps = _dependencies(result)
     catalog = (settings.output_catalog or "").strip() or None
@@ -92,7 +92,13 @@ def plan_locations(result: PlannerResult, bindings: Bindings, settings: PlannerS
         status = PROPOSED if action == STUB else UNCHECKED
         base = NAMING.normalize(ds, "table", ("table", ds))[0]
         sid = SourceId("table", ds, ds)
-        items.append(_Item(None, sid, base, ds, "table", (lambda n, b=base: f"{b}_{n + 1}"), (0, ds)))
+        if settings.name_prefix:   # multi-pbix model: <prefix>_<table> (views: <prefix>_<table>_metrics)
+            pre = settings.name_prefix
+            items.append(_Item(None, sid, prefixed_name(pre, base, "", ("table", ds)), ds, "table",
+                               (lambda n, b=base, d=ds, p=pre: prefixed_name(p, f"{b}_{n + 1}", "", ("table", d))),
+                               (0, ds)))
+        else:
+            items.append(_Item(None, sid, base, ds, "table", (lambda n, b=base: f"{b}_{n + 1}"), (0, ds)))
         entries[ds] = {"dataset": ds, "status": status, "catalog": catalog, "schema": schema, "name": None,
                        "name_checked": existing is not None, "views": deps[ds], "columns": _stub_columns(bindings, ds)}
     alloc.allocate(items, reserved)

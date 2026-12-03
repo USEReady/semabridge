@@ -143,9 +143,75 @@ def _project_pbix(project_id: str, model_key: str) -> Optional[str]:
     return files[0] if files else None
 
 
-def pbix_fingerprint_for(project_id: str, model_key: str) -> Optional[str]:
+def _multi_models(project_id: str) -> List[Dict[str, str]]:
+    """Multi-pbix project: [{model_key, path, name}] in model order, with the SAME
+    model keys a run uses (sync_execution_service._assign_project_mode_naming:
+    saved source.model_views -> assign_physical_namespaces). [] for single-model
+    projects or when the config can't be read."""
+    from semabridge.api.controllers.mappings_controller import _stored_config
+    from semabridge.utils.identifiers import clean_pbix_model_name
+    from semabridge.utils.project_models import (
+        assign_model_view_names,
+        assign_physical_namespaces,
+        is_multi_mode,
+        model_entry_key,
+        saved_view_name_for,
+    )
+
+    source = (_stored_config(project_id) or {}).get("source") or {}
+    if not is_multi_mode(source):
+        return []
+    keys = [k for k in (model_entry_key(e) for e in (source.get("models") or [])) if k]
+    computed = assign_model_view_names(source)
+    views = [saved_view_name_for(source, k) or computed.get(k) or "model" for k in keys]
+    out = []
+    for key, view, namespace in zip(keys, views, assign_physical_namespaces(views)):
+        name = clean_pbix_model_name(key) if key.lower().endswith(".pbix") else key
+        out.append({"model_key": namespace, "path": key, "name": (name or view).strip()})
+    return out
+
+
+def model_pbix(project_id: str, model_key: str) -> Optional[str]:
+    """The pbix file of one model, by the run's model key (multi-pbix projects
+    matched through the saved model names; otherwise as _project_pbix)."""
     try:
-        path = _project_pbix(project_id, model_key)
+        for m in _multi_models(project_id):
+            if model_key and m["model_key"].lower() == str(model_key).lower():
+                return m["path"] if m["path"].lower().endswith(".pbix") else None
+    except Exception as exc:
+        logger.debug("models of %s unreadable: %s", project_id, exc)
+    try:
+        return _project_pbix(project_id, model_key)
+    except Exception:
+        return None
+
+
+def genie_model_label(project_id: str, model_key: str) -> str:
+    """The model's name for its Genie space: the pbix name (upload prefix removed).
+    Multi-pbix: unique within the project ("Sales", "Sales 2" for two Sales.pbix).
+    Falls back to the model key, then "Model"."""
+    from semabridge.utils.identifiers import clean_pbix_model_name
+
+    try:
+        models = _multi_models(project_id)
+    except Exception:
+        models = []
+    if models and model_key:
+        seen: Dict[str, int] = {}
+        for m in models:
+            base = m["name"] or m["model_key"]
+            n = seen.get(base.lower(), 0) + 1
+            seen[base.lower()] = n
+            if m["model_key"].lower() == str(model_key).lower():
+                return base if n == 1 else f"{base} {n}"
+    path = model_pbix(project_id, model_key)
+    return (clean_pbix_model_name(path) if path else "") or str(model_key or "") or "Model"
+
+
+def model_fingerprint(project_id: str, model_key: str) -> Optional[str]:
+    """The pbix content fingerprint of one model (the same-model check of Genie spaces)."""
+    try:
+        path = model_pbix(project_id, model_key)
         if not path:
             return None
         from semabridge.sources.fabric.fingerprint import get_pbix_fingerprint
@@ -156,12 +222,16 @@ def pbix_fingerprint_for(project_id: str, model_key: str) -> Optional[str]:
         return None
 
 
-def model_label_for(project_id: str, model_key: str) -> str:
-    try:
-        from pathlib import Path
+def pbix_fingerprint_for(project_id: str, model_key: str) -> Optional[str]:
+    """BI-Truth's source fingerprint: the same model lookup as Genie (model_pbix)."""
+    return model_fingerprint(project_id, model_key)
 
-        path = _project_pbix(project_id, model_key)
-        return Path(path).stem.split("_", 1)[-1] if path else (model_key or "")
+
+def model_label_for(project_id: str, model_key: str) -> str:
+    """BI-Truth's model name: the pbix name, as for Genie spaces (display only;
+    question identities use the model key, never this label)."""
+    try:
+        return genie_model_label(project_id, model_key)
     except Exception:
         return model_key or ""
 

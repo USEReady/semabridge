@@ -25,7 +25,7 @@ display_name / synonyms, within the YAML 1.1 limits.
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from semabridge.target_backends.databricks.planner.graph import ModelGraph
 from semabridge.target_backends.databricks.planner.model import (
@@ -328,15 +328,37 @@ def label_metadata(label: str, synonyms: Sequence[str]) -> Tuple[str, List[str],
     return _labels(label, synonyms)
 
 
-def view_names(sources: Sequence[str], reserved: Mapping[str, str]) -> Tuple[Dict[str, str], List[Rename]]:
-    """{source table: view name}: <table>_metrics, allocated in the destination
-    schema's relation namespace (existing objects are checked at deploy, 3.8)."""
+def prefixed_name(prefix: str, core: str, suffix: str, identity: Any) -> str:
+    """``<prefix>_<core><suffix>`` within Databricks' length limit; when too long the
+    middle is shortened with a stable hash, so the suffix (``_metrics``) is always kept."""
+    import hashlib
+
+    from semabridge.target_rules.databricks.naming import MAX_LEN
+
+    body = f"{prefix}_{core}"
+    if len(body) + len(suffix) <= MAX_LEN:
+        return f"{body}{suffix}"
+    digest = hashlib.sha1(repr((identity, body)).encode("utf-8")).hexdigest()[:8]
+    return f"{body[:MAX_LEN - len(suffix) - 9].rstrip('_')}_{digest}{suffix}"
+
+
+def view_names(sources: Sequence[str], reserved: Mapping[str, str],
+               prefix: Optional[str] = None) -> Tuple[Dict[str, str], List[Rename]]:
+    """{source table: view name}: <table>_metrics (multi-pbix models:
+    <prefix>_<table>_metrics), allocated in the destination schema's relation
+    namespace (existing objects are checked at deploy, 3.8)."""
     alloc = Allocator()
     items: List[_Item] = []
     for s in sorted(sources):
         base_table = NAMING.normalize(s, "view", ("view", s))[0]
-        base = NAMING.fit_length(f"{base_table}_metrics", ("view", s))
         sid = SourceId("table", s, s)
+        if prefix:
+            base = prefixed_name(prefix, base_table, "_metrics", ("view", s))
+            items.append(_Item(None, sid, base, s, "view",
+                               (lambda n, b=base_table, src=s: prefixed_name(prefix, f"{b}_{n + 1}", "_metrics",
+                                                                               ("view", src))), (0, s)))
+            continue
+        base = NAMING.fit_length(f"{base_table}_metrics", ("view", s))
         items.append(_Item(None, sid, base, s, "view",
                            (lambda n, b=base_table: f"{b}_{n + 1}_metrics"), (0, s)))
     alloc.allocate(items, {SourceId("table", s, s): v for s, v in (reserved or {}).items()})

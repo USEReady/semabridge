@@ -71,6 +71,9 @@ class BuildOptions:
     extra_instruction: Optional[str] = None
     max_data_sources: int = MAX_DATA_SOURCES
     notes: List[str] = field(default_factory=list)
+    # "<catalog>.<schema>" the model's views live in: part of the title, so models that
+    # share a name but are deployed to different places get different spaces' titles
+    location: str = ""
 
 
 def _view_line(v: DeployedView) -> str:
@@ -141,8 +144,9 @@ def build_space(model: DeployedModel, opts: BuildOptions) -> SpaceSpec:
         {"id": stable_id("instruction", model.project_id, model.model_key), "content": [instruction]}]}
 
     label = opts.model_label.strip() or "Model"
+    location = (opts.location or "").strip()
     return SpaceSpec(
-        title=f"{TITLE_PREFIX}: {label}"[:255],
+        title=(f"{TITLE_PREFIX}: {label} ({location})" if location else f"{TITLE_PREFIX}: {label}")[:255],
         description=(f"Metric views of the Power BI model '{label}' (project {model.project_id}), kept in sync by "
                      "SemaBridge. Edits made here are detected and not overwritten.")[:1000],
         serialized_space=space, included=tuple(v.fqn for v in chosen), left_out=tuple(left_out),

@@ -75,6 +75,12 @@ class PlannerSettings:
     # 3.5: the probe evidence the capabilities rest on (run id, version, gates,
     # allow-list), recorded in the plan; 3.8 re-validates it before deploying.
     evidence: Mapping[str, Any] = field(default_factory=dict)
+    # Multi-pbix projects: the model's name prefix for the objects SemaBridge creates
+    # (metric views, placeholder tables), e.g. "north" -> north_sales_metrics; None =
+    # plain names (single-model projects; models deployed before prefixes existed).
+    # ``naming`` is the decision behind it ({policy, prefix, decided_by}); deploy records it.
+    name_prefix: Optional[str] = None
+    naming: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.calculate_mode not in CALCULATE_MODES:
@@ -84,6 +90,11 @@ class PlannerSettings:
         unknown = set(self.capabilities) - Capability.ALL
         if unknown:
             raise PlannerError(f"unknown planner capabilities: {sorted(unknown)}")
+        if self.name_prefix is not None:
+            from semabridge.target_rules.databricks.naming import NAME_PATTERN
+
+            if not NAME_PATTERN.match(self.name_prefix) or len(self.name_prefix) > 64:
+                raise PlannerError(f"name_prefix must be lowercase snake_case (<= 64), got {self.name_prefix!r}")
 
     def has(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -102,6 +113,8 @@ class PlannerSettings:
                                 if self.output_catalog and self.output_schema else None),
             "existing_objects_listed": self.existing_objects is not None,
             "evidence": dict(self.evidence or {}),
+            # only for multi-pbix models, so single-model plans stay exactly as before
+            **({"naming": dict(self.naming)} if self.naming else {}),
         }
 
 

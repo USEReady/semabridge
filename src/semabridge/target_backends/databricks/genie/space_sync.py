@@ -22,7 +22,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from semabridge.target_backends.databricks.genie.client import GenieApiError, GenieClient
 from semabridge.target_backends.databricks.genie.space_builder import SpaceSpec, canonical, checksum
@@ -86,8 +86,13 @@ def _current_hash(space: Dict[str, Any]) -> str:
 class GenieSpaceSync:
     def __init__(self, client: GenieClient, store: Any, *, project_id: str, model_key: str, catalog: str,
                  schema: str, warehouse_id: Optional[str], workspace_host: str, identity: str,
-                 parent_path: Optional[str] = None) -> None:
+                 parent_path: Optional[str] = None, fingerprint: Optional[str] = None,
+                 same_model_guard: Optional[Callable[[], Optional[Tuple[str, str]]]] = None) -> None:
         self.client = client
+        #: the model's pbix fingerprint, recorded with the space (same-model check)
+        self.fingerprint = fingerprint
+        #: before a CREATE: (code, message) when another project's space is this same model
+        self.same_model_guard = same_model_guard
         self.store = store
         self.project_id = str(project_id)
         self.model_key = str(model_key or "")
@@ -137,6 +142,10 @@ class GenieSpaceSync:
                 "serialized_space": canonical(spec.serialized_space)}
         try:
             if state in (NOT_CREATED, MISSING):
+                if self.same_model_guard is not None:
+                    conflict = self.same_model_guard()
+                    if conflict:
+                        raise SpaceSyncError(conflict[1], code=conflict[0])
                 self._refuse_duplicate_title(spec.title)
                 if not self.warehouse_id:
                     raise SpaceSyncError("No SQL warehouse is known for this project's connection.",
@@ -196,6 +205,7 @@ class GenieSpaceSync:
         self.store.record_object(run_id=run_id, project_id=self.project_id, model_key=mk, kind=KIND,
                                  fqn=f"genie_space.{space_id}", outcome=outcome, body_sha256=spec.checksum,
                                  definition_hash=stored,
-                                 details={"space_id": space_id, "title": spec.title, "included": list(spec.included),
+                                 details={"space_id": space_id, "title": spec.title, "fingerprint": self.fingerprint,
+                                          "included": list(spec.included),
                                           "left_out": [dict(x) for x in spec.left_out], "by": user_id})
         self.store.finish_run(run_id, "succeeded", {"genie_space": space_id, "outcome": outcome})

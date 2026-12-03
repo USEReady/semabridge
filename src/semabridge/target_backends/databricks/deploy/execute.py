@@ -479,6 +479,10 @@ class DeployExecution:
     def _finish(self, status: str, extra: Dict[str, Any]) -> Dict[str, Any]:
         summary = {"run_id": self.run_id, "status": status, "results": [r.as_dict() for r in self.results],
                    "stopped": str(self.stopped) if self.stopped else None, **extra}
+        naming = ((self.plan or {}).get("settings") or {}).get("naming") if isinstance(self.plan, dict) else None
+        if isinstance(naming, dict) and naming.get("policy"):
+            # multi-pbix models: the naming this deploy used is binding from now on (deploy/names.py)
+            summary["naming"] = {"policy": naming.get("policy"), "prefix": naming.get("prefix")}
         if status == "failed" and not extra.get("reason") and self.results and not self.stopped:
             summary["error"] = "DeploymentError: there was work to do and nothing succeeded"
         try:

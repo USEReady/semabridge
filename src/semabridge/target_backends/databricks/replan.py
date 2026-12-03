@@ -242,6 +242,14 @@ def _settings(cache: Dict[str, Any], rows: List[Dict[str, Any]], planner_opts: O
     values["reserved_names"] = history["reserved_names"]
     values["reserved_view_names"] = history["reserved_view_names"]
     values["reserved_table_names"].update(history["reserved_table_names"])
+    # Multi-pbix models: the same per-model prefix decision as the dry run (deploy
+    # records first, then the plan cache), so re-plans keep identical names.
+    if ref.get("model_subdir"):
+        from semabridge.target_backends.databricks.deploy.names import naming_policy
+
+        naming = naming_policy(ref.get("binding_project_id") or ref.get("project_id"), ref.get("model_subdir"),
+                               cached=out.get("naming"))
+        values["naming"], values["name_prefix"] = naming, naming.get("prefix")
     return PlannerSettings(**values)
 
 
