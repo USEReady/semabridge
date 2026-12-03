@@ -71,8 +71,8 @@ class AISearchRequest(BaseModel):
 
 class NLQueryRequest(BaseModel):
     prompt: str
-    dialect: str = "SNOWFLAKE"  # 'SNOWFLAKE', 'DATABRICKS', 'DUCKDB'
-    target: Optional[str] = None  # 'SNOWFLAKE' | 'DATABRICKS' | 'LOCAL'
+    dialect: Optional[str] = None
+    target: Optional[str] = None
     project_id: Optional[str] = None
     view_name: Optional[str] = None
     semantic_view: Optional[str] = None
@@ -82,7 +82,7 @@ class NLQueryRequest(BaseModel):
 
 class ExecuteQueryRequest(BaseModel):
     sql: str
-    target: str = "SNOWFLAKE"  # 'SNOWFLAKE' | 'DATABRICKS' | 'LOCAL'
+    target: Optional[str] = None
     project_id: Optional[str] = None
     question: Optional[str] = None
     view_name: Optional[str] = None
@@ -107,7 +107,7 @@ class ExecuteQueryResponse(BaseModel):
     error: Optional[str] = None
     is_simulated: bool = False
     message: Optional[str] = None
-    dialect: str = "SNOWFLAKE"
+    dialect: str = ""
     certified: bool = False
     query_path: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)
@@ -121,7 +121,7 @@ class SaveVerifiedQueryRequest(BaseModel):
     sql: str
     confirmed: bool = False  # explicit "Is this answer correct?" confirmation
     name: Optional[str] = None
-    target: str = "SNOWFLAKE"  # 'SNOWFLAKE' | 'DATABRICKS'
+    target: Optional[str] = None
     view_name: Optional[str] = None
     is_onboarding: bool = False
     domain: Optional[str] = None
@@ -284,12 +284,28 @@ def search_semantic_layer(req: AISearchRequest, request: Request) -> List[Search
 # ---------------------------------------------------------------------------
 
 def _normalize_dialect(req: NLQueryRequest) -> str:
-    dialect = (req.target or req.dialect or "SNOWFLAKE").upper()
-    if dialect == "CORTEX":
+    raw = (req.target or req.dialect or "").strip().upper()
+    if not raw and req.project_id:
+        try:
+            from semabridge.repository.model_repository import ModelRepository
+            dep_info = ModelRepository().get_project_deployment_info(req.project_id)
+            if isinstance(dep_info, dict) and dep_info.get("platform"):
+                raw = str(dep_info["platform"]).strip().upper()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot resolve target SQL dialect for project '{req.project_id}': {exc}",
+            ) from exc
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail="Target SQL dialect could not be resolved from project deployment; specify dialect or target explicitly.",
+        )
+    if raw == "CORTEX":
         return "SNOWFLAKE"
-    if dialect in ("GENIE", "UNITY_CATALOG"):
+    if raw in ("GENIE", "UNITY_CATALOG"):
         return "DATABRICKS"
-    return dialect
+    return raw
 
 
 def _empty_plan(prompt: str, explanation: str, warnings: List[str], tables: Optional[List[str]] = None, reason_code: str = "INCOMPLETE_ANSWER") -> QueryResolutionPlan:
@@ -498,7 +514,7 @@ def _local_plan(engine, prompt: str, dialect: str, scope: ProjectScope, offline_
                         local_meta = metadata_from_domain(
                             domain,
                             view=scope.semantic_view,
-                            platform=(dialect or "snowflake").lower(),
+                            platform=(dialect or "").lower(),
                             table_grain=tg,
                             key_uniqueness=ku,
                         )

@@ -21,7 +21,7 @@
   "src/semabridge/api/controllers/projects_controller.py": 2,
   "src/semabridge/api/deps.py": 2,
   "src/semabridge/api/repo_router.py": 2,
-  "src/semabridge/api/routers/ai_router.py": 53,
+  "src/semabridge/api/routers/ai_router.py": 47,
   "src/semabridge/api/routers/bi_truth_router.py": 50,
   "src/semabridge/api/routers/comparator_router.py": 2,
   "src/semabridge/api/routers/cross_platform_router.py": 6,
