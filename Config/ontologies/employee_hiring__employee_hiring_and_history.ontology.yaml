@@ -652,6 +652,12 @@ metrics:
   tags: []
   origin: bi
   bi_description: Total headcount for the period in scope.
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: SEPARATIONS
   logical_name: SEPARATIONS
   label: Separations
@@ -692,6 +698,12 @@ metrics:
   tags: []
   origin: bi
   bi_description: Number of employees still working at the end of the period.
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: NEW_HIRES
   logical_name: NEW_HIRES
   label: New Hires
@@ -817,6 +829,12 @@ metrics:
   origin: bi
   bi_description: Active headcount in the same period one year ago - the comparison
     point for year-over-year workforce size.
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: SEPS_SPLY
   logical_name: SEPS_SPLY
   label: Seps SPLY
@@ -911,6 +929,12 @@ metrics:
   origin: bi
   bi_description: Change in active headcount vs. the same period last year (positive
     = workforce grew).
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: NEW_HIRES_YOY_VAR
   logical_name: NEW_HIRES_YOY_VAR
   label: New Hires YoY Var
@@ -987,6 +1011,12 @@ metrics:
   origin: bi
   bi_description: Percent change in active headcount vs. the same period last year
     - shows workforce growth or shrinkage.
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: NEW_HIRES_YOY_PCT_CHANGE
   logical_name: NEW_HIRES_YOY_PCT_CHANGE
   label: New Hires YoY % Change
@@ -1111,6 +1141,12 @@ metrics:
   origin: bi
   bi_description: 'Turnover rate: share of the active workforce that separated in
     the period.'
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: SEP_PCT_OF_SMLY_ACTIVES
   logical_name: SEP_PCT_OF_SMLY_ACTIVES
   label: Sep % of SMLY Actives
@@ -1136,6 +1172,12 @@ metrics:
   origin: bi
   bi_description: Turnover rate for the same period one year ago - the comparison
     point for [Sep % of Active].
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: BAD_HIRES_PCT_OF_ACTIVES
   logical_name: BAD_HIRES_PCT_OF_ACTIVES
   label: Bad hires % of actives
@@ -1159,6 +1201,12 @@ metrics:
   origin: bi
   bi_description: 'Bad-hire rate: share of the active workforce that came in as a
     bad hire.'
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: BAD_HIRES_PCT_OF_ACTIVE_SPLY
   logical_name: BAD_HIRES_PCT_OF_ACTIVE_SPLY
   label: Bad hires % of Active SPLY
@@ -1184,6 +1232,12 @@ metrics:
   origin: bi
   bi_description: Bad-hire rate for the same period one year ago - the comparison
     point for [Bad hires % of actives].
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: BAD_HIRES
   logical_name: BAD_HIRES
   label: Bad hires

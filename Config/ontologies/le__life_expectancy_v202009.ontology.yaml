@@ -1465,6 +1465,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: GDP_GOAL
   logical_name: GDP_GOAL
   label: GDP Goal
@@ -1523,6 +1529,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: GEH_GOAL
   logical_name: GEH_GOAL
   label: GEH Goal
@@ -1562,6 +1574,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: IMM_RED
   logical_name: IMM_RED
   label: IMM Red
@@ -1619,6 +1637,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: CHILD_MORTALITY_RATE
   logical_name: CHILD_MORTALITY_RATE
   label: Child Mortality Rate
@@ -1661,6 +1685,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: GEHT
   logical_name: GEHT
   label: GEHT
@@ -1683,6 +1713,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: IMMT
   logical_name: IMMT
   label: IMMT
@@ -1711,6 +1747,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: CFRT
   logical_name: CFRT
   label: CFRT
@@ -1733,6 +1775,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: LEXT
   logical_name: LEXT
   label: LEXT
@@ -1754,6 +1802,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: CLE
   logical_name: CLE
   label: CLE
@@ -1775,6 +1829,12 @@ metrics:
   semantic_view_name: SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: LE_100
   logical_name: LE_100
   label: LE-100

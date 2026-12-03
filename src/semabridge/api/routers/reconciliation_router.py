@@ -1727,66 +1727,6 @@ def _build_metrics_from_project_snapshots_or_view(project_id: str, dep_info: Dic
     return metrics_list
 
 
-_CLOSING_BALANCE_MAX_RE = re.compile(
-    r"\bFILTER\s*\(.*?\[([^\]]+)\]\s*=\s*MAX\s*\([^)]*\[([^\]]+)\]\s*\)",
-    re.IGNORECASE | re.DOTALL,
-)
-_LASTNONBLANK_RE = re.compile(r"\bLASTNONBLANK\s*\(", re.IGNORECASE)
-_MEASURE_REF_RE = re.compile(r"(?<![A-Za-z0-9_\]])\[([^\]]+)\]")
-
-
-def _enrich_closing_balance_advisories(metrics_list: List[Dict[str, Any]]) -> None:
-    """Attach closing_balance_non_additive_semantics to closing-balance metrics and transitive dependents."""
-    if not metrics_list:
-        return
-    from semabridge.converter.dax_ast_parser import (
-        ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE,
-        ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE,
-    )
-
-    flagged_keys: set[str] = set()
-    for m in metrics_list:
-        cats = list(m.get("advisory_categories") or [])
-        notes = list(m.get("advisory_notes") or [])
-        dax = str(m.get("dax_expression") or "")
-        is_direct = ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE in cats or bool(m.get("non_additive_dimension"))
-        if not is_direct and dax:
-            max_match = _CLOSING_BALANCE_MAX_RE.search(dax)
-            if max_match and max_match.group(1).strip().casefold() == max_match.group(2).strip().casefold():
-                is_direct = True
-            elif _LASTNONBLANK_RE.search(dax):
-                is_direct = True
-        if is_direct:
-            if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in cats:
-                cats.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
-                notes.append(ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE)
-            m["advisory_categories"] = cats
-            m["advisory_notes"] = notes
-            for k in (m.get("name"), m.get("logical_name"), m.get("label")):
-                if k:
-                    flagged_keys.add(str(k).strip().casefold())
-
-    changed = True
-    while changed:
-        changed = False
-        for m in metrics_list:
-            cats = list(m.get("advisory_categories") or [])
-            if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE in cats:
-                continue
-            dax = str(m.get("dax_expression") or "")
-            refs = {r.strip().casefold() for r in _MEASURE_REF_RE.findall(dax)} if dax else set()
-            if refs & flagged_keys:
-                notes = list(m.get("advisory_notes") or [])
-                cats.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
-                notes.append(ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE)
-                m["advisory_categories"] = cats
-                m["advisory_notes"] = notes
-                for k in (m.get("name"), m.get("logical_name"), m.get("label")):
-                    if k:
-                        flagged_keys.add(str(k).strip().casefold())
-                changed = True
-
-
 @router.get("/project-metrics", response_model=Dict[str, Any])
 def get_project_reconciliation_metrics(
     project_id: Optional[str] = None,
@@ -1903,8 +1843,6 @@ def get_project_reconciliation_metrics(
 
     if not metrics_list and canonical_pid:
         metrics_list = _build_metrics_from_project_snapshots_or_view(canonical_pid, dep_info)
-
-    _enrich_closing_balance_advisories(metrics_list)
 
     all_dims = []
     seen_dims = set()

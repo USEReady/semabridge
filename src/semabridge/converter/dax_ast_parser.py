@@ -5155,6 +5155,13 @@ class DaxSqlRenderer:
                         )
                     finally:
                         self._in_shifted_calculate -= 1
+                for fa in expanded_filters:
+                    cb_dim = self._extract_closing_balance_dimension(fa)
+                    if cb_dim:
+                        if cb_dim not in self.non_additive_dimensions:
+                            self.non_additive_dimensions.append(cb_dim)
+                        if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+                            self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
                 if not extra_preds:
                     return ti_sql
                 where = " AND ".join(f"({p})" for p in extra_preds)

@@ -1840,6 +1840,12 @@ def _run_drift_check_impl(
         result_events = live.events
         checked_metrics_count = sum(len(getattr(d, "metrics", []) or []) for d in target_domains)
 
+    all_warnings = list(live_warnings) if live_mode else []
+    if run_baseline_source == "snapshot":
+        all_warnings.append(
+            "Baseline was reconstructed from the project snapshot because no deploy-time baseline was recorded; expression differences may reflect DDL rendering rather than warehouse drift."
+        )
+
     return {
         "status": "DRIFT_DETECTED" if (live_mode and result_events) else status_val,
         "checked_metrics": checked_metrics_count,
@@ -1863,10 +1869,11 @@ def _run_drift_check_impl(
         "mode": "fabric_live" if live_mode else mode,
         "checked_at": now,
         "baseline_source": run_baseline_source,
+        "baseline_inferred": run_baseline_source in ("snapshot", "live_capture"),
         "baseline_at": run_baseline_at,
         "definition_source": primary_def_source,
         "definition_sources": definition_sources,
-        **({"warnings": live_warnings} if live_mode else {}),
+        **({"warnings": all_warnings} if all_warnings else {}),
     }
 
 

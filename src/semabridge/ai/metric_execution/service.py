@@ -572,7 +572,7 @@ class MetricComparisonService:
         )
 
         result_reason = comp.reason
-        if comp.verdict == Verdict.PASS and advisory_categories:
+        if advisory_categories:
             adv_summary = "; ".join(advisory_notes) if advisory_notes else ", ".join(advisory_categories)
             result_reason = f"{comp.reason} [Translation advisory: {adv_summary}]"
 

@@ -542,6 +542,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: Seps
   logical_name: SEPS
   label: Seps
@@ -576,6 +582,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: New Hires
   logical_name: NEW_HIRES
   label: New Hires
@@ -697,6 +709,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: Seps SPLY
   logical_name: SEPS_SPLY
   label: Seps SPLY
@@ -774,6 +792,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: New Hires YoY Var
   logical_name: NEW_HIRES_YOY_VAR
   label: New Hires YoY Var
@@ -830,6 +854,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: New Hires YoY % Change
   logical_name: NEW_HIRES_YOY_PCT_CHANGE
   label: New Hires YoY % Change
@@ -925,6 +955,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: TO % Norm
   logical_name: TO_PCT_NORM
   label: TO % Norm
@@ -943,6 +979,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: TO % Var
   logical_name: TO_PCT_VAR
   label: TO % Var
@@ -962,6 +1004,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: Sep%ofActive
   logical_name: SEPPCTOFACTIVE
   label: Sep%ofActive
@@ -981,6 +1029,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: Sep%ofSMLYActives
   logical_name: SEPPCTOFSMLYACTIVES
   label: Sep%ofSMLYActives
@@ -999,6 +1053,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: BadHire%ofActives
   logical_name: BADHIREPCTOFACTIVES
   label: BadHire%ofActives
@@ -1019,6 +1079,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: BadHire%ofActiveSPLY
   logical_name: BADHIREPCTOFACTIVESPLY
   label: BadHire%ofActiveSPLY
@@ -1037,6 +1103,12 @@ metrics:
   concept: Employee
   tags: []
   origin: bi
+  advisory_categories:
+  - closing_balance_non_additive_semantics
+  advisory_notes:
+  - DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension
+    table, whereas Snowflake NON ADDITIVE BY selects the last period with joined fact
+    rows; results diverge when the calendar extends past fact data.
 - name: SUM_OF_MONTHNUMBER
   logical_name: SUM_OF_MONTHNUMBER
   label: SUM_OF_MONTHNUMBER
