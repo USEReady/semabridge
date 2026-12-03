@@ -1006,11 +1006,9 @@ def _run_single_job_impl(
                 meta_cfg.get("name")
                 or local_config.get("name")
                 or local_config.get("project_name")
-                or local_config.get("display_name")
                 or requested_project_id
-                or model_label
             ).strip()
-            or model_label
+            or str(requested_project_id or "")
         )
         try:
             summary = engine.execute(

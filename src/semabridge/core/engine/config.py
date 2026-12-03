@@ -540,7 +540,6 @@ def _step2_init_identifiers(
             meta_cfg.get("name")
             or (config_dict.get("name") if isinstance(config_dict, dict) else None)
             or (config_dict.get("project_name") if isinstance(config_dict, dict) else None)
-            or (config_dict.get("display_name") if isinstance(config_dict, dict) else None)
             or project_name
             or project_id
         ).strip()

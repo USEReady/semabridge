@@ -81,7 +81,7 @@ def _step7_persist_artifacts(
             name=getattr(context, "project_name", None) or context.project_id,
             workspace_id=(
                 config.fabric.workspace_id if context.source_type == "fabric"
-                else "local" if context.source_type == "pbix"
+                else "local" if context.source_type in ("pbix", "pbi_desktop", "local")
                 else ""
             ),
             adapter=context.source_type,
@@ -89,7 +89,6 @@ def _step7_persist_artifacts(
             warehouse=proj_warehouse,
             database=proj_database,
             schema=proj_schema,
-            preserve_name=True,
         )
 
         # Commit SML to DuckDB

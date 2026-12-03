@@ -634,6 +634,64 @@ def test_step7_preserves_project_name_and_fills_target_columns(tmp_path):
         assert row2.schema == "SALES_SCHEMA"
 
 
+@pytest.mark.parametrize("source_type", ["pbix", "pbi_desktop"])
+def test_pbix_and_desktop_runs_never_overwrite_project_name(source_type):
+    """ensure_project (default, non-opt-in) + Step 2/7 keep user's project name."""
+    from semabridge.core.engine.engine import ExecutionEngine
+    from semabridge.core.settings import Settings
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.repository.orm.base import Base
+    from semabridge.repository.orm.models import Project
+    from semabridge.repository.orm.session_factory import db_manager
+    from semabridge.sml.models import SMLModel
+
+    Base.metadata.create_all(db_manager.get_engine())
+    pid = f"proj-preserve-{source_type}"
+    with db_manager.get_session() as session:
+        existing = session.get(Project, pid)
+        if existing is None:
+            session.add(Project(project_id=pid, name="User Custom Project", adapter=source_type))
+        else:
+            existing.name = "User Custom Project"
+            existing.adapter = source_type
+        session.commit()
+
+    repo = ModelRepository()
+    # Direct ensure_project call without preserve_name kwarg (unconditional default)
+    repo.ensure_project(pid, "Adventure Works DW 2020.pbix", "local", adapter=source_type)
+
+    engine = ExecutionEngine()
+    engine._db_manager = repo
+    settings = Settings()
+    config_dict = {
+        "project_id": pid,
+        "display_name": "Adventure Works DW 2020.pbix",
+        "source": {"type": source_type},
+        "target": {"type": "snowflake", "database": "DB", "schema": "SCH"},
+    }
+    ctx = engine._step2_init_identifiers(
+        settings,
+        source=source_type,
+        target="snowflake",
+        requested_project_id=pid,
+        project_name=None,
+        dataset_id=None,
+        config_dict=config_dict,
+        resolved_display_name="Adventure Works DW 2020.pbix",
+    )
+    ctx.config_payload = config_dict
+    ctx.sml_model = SMLModel(
+        unique_name="Adventure Works DW 2020",
+        label="Adventure Works DW 2020",
+    )
+    engine._step7_persist_artifacts(ctx, "v1.0")
+
+    with db_manager.get_session() as session:
+        row = session.get(Project, pid)
+        assert row is not None
+        assert row.name == "User Custom Project"
+
+
 def test_pbi_desktop_report_layer_checks_open_file_first_with_single_scan(tmp_path, monkeypatch, caplog):
     """After validate_and_resolve, extract_report_layer must not trigger allowed_source_roots or a 2nd scan."""
     import logging

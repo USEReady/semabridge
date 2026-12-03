@@ -390,7 +390,7 @@ class ModelRepository:
         warehouse: Optional[str] = None,
         database: Optional[str] = None,
         schema: Optional[str] = None,
-        preserve_name: bool = False,
+        preserve_name: bool = True,
     ) -> None:
         """Ensure the project row exists.
 
@@ -425,7 +425,7 @@ class ModelRepository:
                         should_update_name = (
                             bool(name)
                             and existing.name != name
-                            and (not preserve_name or not existing.name or existing.name == project_id)
+                            and (not preserve_name or not existing.name)
                         )
                         if should_update_name:
                             existing.name = name
