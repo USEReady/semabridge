@@ -379,6 +379,17 @@ def _create_project_run(
     # this is a no-op for them; it covers the other run types.
     sync_mode, promoted_models = _promote_initial_upsert(project_id, project_cfg, sync_mode)
 
+    parsed_init_cfg = _compat_parse_project_cfg_dict(project_cfg)
+    init_target_cfg = parsed_init_cfg.get("target") if isinstance(parsed_init_cfg.get("target"), dict) else {}
+    init_targets_list = parsed_init_cfg.get("targets") if isinstance(parsed_init_cfg.get("targets"), list) else []
+    first_init_target = init_targets_list[0] if init_targets_list and isinstance(init_targets_list[0], dict) else {}
+    resolved_init_target_type = str(
+        init_target_cfg.get("type")
+        or first_init_target.get("type")
+        or project_meta.get("target_type")
+        or ""
+    ).strip().lower() or None
+
     run = {
         "run_id": run_id,
         "id": run_id,
@@ -393,6 +404,7 @@ def _create_project_run(
             project_cfg,
             fallback=str(project_meta.get("source") or "fabric").lower(),
         ),
+        "target_type": resolved_init_target_type,
         "message": "Queued: waiting for a free execution slot.",
         "logs": [
             "LIVE Run queued. Waiting for execution engine...",
@@ -413,6 +425,7 @@ def _create_project_run(
     try:
         from semabridge.api.services.snapshot_service import _compat_capture_snapshots_for_run
         _compat_capture_snapshots_for_run(project_id=project_id, run=run, project_cfg=project_cfg, stage="before")
+        save_project_run(run)
     except Exception as exc:
         import logging
         logging.getLogger(__name__).debug("Pre-sync snapshot capture skipped for %s: %s", project_id, exc)
@@ -819,6 +832,10 @@ async def _perform_project_run_impl(run: dict, project_cfg: str, started: float)
                 pass
         run["summary"] = (sync_result or {}).get("summary") or {}
         run["results"] = (sync_result or {}).get("results") or []
+        if run["summary"].get("target_type"):
+            run["target_type"] = str(run["summary"]["target_type"]).strip().lower()
+        if run["summary"].get("last_successful_step") is not None:
+            run["final_step"] = run["summary"]["last_successful_step"]
         run["models_synced"] = int((sync_result or {}).get("models_synced") or 0)
         run["total_models"] = int((sync_result or {}).get("total_models") or 0)
         run["logs"] = _build_run_logs(sync_result or {})
@@ -1029,7 +1046,13 @@ async def _perform_project_run_impl(run: dict, project_cfg: str, started: float)
         try:
             # Per-model reports are written independently so a per-model
             # failure never clears the whole-run report flag above.
-            run["model_reports"] = write_per_model_run_reports(run, project_cfg)
+            model_reports = write_per_model_run_reports(run, project_cfg)
+            if not model_reports and run.get("report_path"):
+                _res_list = [r for r in (run.get("results") or []) if isinstance(r, dict)]
+                if len(_res_list) == 1:
+                    _m_label = str(_res_list[0].get("model") or run.get("project_name") or project_id)
+                    model_reports = [{"model": _m_label, "path": str(run["report_path"])}]
+            run["model_reports"] = model_reports
         except Exception as model_report_exc:
             logger.debug("Per-model run reports skipped for %s: %s", project_id, model_report_exc)
             run["model_reports"] = []

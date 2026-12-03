@@ -98,7 +98,12 @@ def _step9_deploy(self, context: RunContext) -> None:
                     }],
                     run_id=getattr(context, "run_id", None),
                     project_id=getattr(context, "project_id", None),
-                    model=getattr(context, "project_name", None),
+                    model=(
+                        getattr(getattr(context, "sml_model", None), "label", None)
+                        or getattr(context, "resolved_pbix_display_name", None)
+                        or getattr(getattr(context, "sml_model", None), "unique_name", None)
+                        or getattr(context, "project_name", None)
+                    ),
                 )
             except Exception as audit_error:
                 logger.warning(f"Could not record the failed deploy attempt (non-fatal): {audit_error}")

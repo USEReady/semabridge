@@ -329,7 +329,12 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
                 list(getattr(emitter, "deploy_events", None) or []),
                 run_id=getattr(context, "run_id", None),
                 project_id=getattr(context, "project_id", None),
-                model=getattr(context, "project_name", None),
+                model=(
+                    getattr(getattr(context, "sml_model", None), "label", None)
+                    or getattr(context, "resolved_pbix_display_name", None)
+                    or getattr(getattr(context, "sml_model", None), "unique_name", None)
+                    or getattr(context, "project_name", None)
+                ),
             )
             from semabridge.core.drop_ledger import DropStage as _DropStage
             _emitter_ledger = getattr(emitter, "drop_ledger", None)

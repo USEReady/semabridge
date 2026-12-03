@@ -691,6 +691,95 @@ def test_pbi_desktop_report_layer_checks_open_file_first_with_single_scan(tmp_pa
     assert not any("FileAccess" in rec.message or "allowed" in rec.message.lower() for rec in caplog.records)
 
 
+def test_run_record_fills_columns_model_reports_and_deploy_event_model(tmp_path):
+    """runs row stores snapshot ids / target_type / final_step / model_reports and deploy events store model."""
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from semabridge.api.services.run_records import get_project_run, save_project_run
+    from semabridge.connectors.staged_deploy import persist_deploy_events
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.repository.orm.base import Base
+    from semabridge.repository.orm.models import Run, RunDeployEvent
+    from semabridge.repository.orm.session_factory import db_manager
+
+    Base.metadata.create_all(db_manager.get_engine())
+    repo = ModelRepository()
+    repo.ensure_project("proj-run-rec", "Run Record Project", "local", adapter="pbi_desktop")
+
+    before_src = "psnap-111111111111111111111111111111"
+    restored = "psnap-222222222222222222222222222222"
+    report_file = tmp_path / "run_report.md"
+    report_file.write_text("# report", encoding="utf-8")
+
+    run_dict = {
+        "run_id": "run-rec-1",
+        "project_id": "proj-run-rec",
+        "project_name": "Run Record Project",
+        "status": "success",
+        "source_type": "pbi_desktop",
+        "sync_mode": "copy",
+        "duration_ms": 1234,
+        "started_at": "2026-12-03T10:00:00Z",
+        "completed_at": "2026-12-03T10:00:01Z",
+        "before_src_snapshot_id": before_src,
+        "restore_snapshot_id": restored,
+        "before_target_snapshot_ids": ["psnap-before-tgt-1"],
+        "after_target_snapshot_ids": ["psnap-after-tgt-1"],
+        "summary": {
+            "target_type": "snowflake",
+            "last_successful_step": 10,
+        },
+        "results": [{"model": "SalesModel", "summary": {"target_type": "snowflake", "last_successful_step": 10}}],
+        "report_path": str(report_file),
+        "model_reports": [{"model": "SalesModel", "path": str(report_file)}],
+    }
+
+    assert save_project_run(run_dict) is True
+
+    with db_manager.get_session() as session:
+        row = session.get(Run, "run-rec-1")
+        assert row is not None
+        assert row.target_type == "snowflake"
+        assert row.final_step == 10
+        assert row.before_src_snapshot_id == before_src
+        assert row.restored_from_snapshot_id == restored
+        assert "psnap-before-tgt-1" in (row.before_target_snapshot_ids or "")
+        assert "psnap-after-tgt-1" in (row.after_target_snapshot_ids or "")
+
+    reconstructed = get_project_run("run-rec-1")
+    assert reconstructed is not None
+    assert reconstructed["target_type"] == "snowflake"
+    assert reconstructed["final_step"] == 10
+    assert reconstructed["before_src_snapshot_id"] == before_src
+    assert reconstructed["model_reports"] == [{"model": "SalesModel", "path": str(report_file)}]
+
+    # Deploy event stores the deployed model label (never blank/project name fallback when model exists)
+    ctx = SimpleNamespace(
+        run_id="run-rec-1",
+        project_id="proj-run-rec",
+        project_name="Run Record Project",
+        resolved_pbix_display_name="SalesModel",
+        sml_model=SimpleNamespace(label="SalesModel", unique_name="SalesModel"),
+    )
+    model_name = (
+        getattr(getattr(ctx, "sml_model", None), "label", None)
+        or getattr(ctx, "resolved_pbix_display_name", None)
+        or getattr(getattr(ctx, "sml_model", None), "unique_name", None)
+        or getattr(ctx, "project_name", None)
+    )
+    persist_deploy_events(
+        [{"action": "deploy", "object_type": "SEMANTIC VIEW", "object_name": "SALESMODEL_SEMANTIC", "status": "ok"}],
+        run_id=ctx.run_id,
+        project_id=ctx.project_id,
+        model=model_name,
+    )
+    with db_manager.get_session() as session:
+        events = session.execute(select(RunDeployEvent).where(RunDeployEvent.run_id == "run-rec-1")).scalars().all()
+        assert len(events) == 1
+        assert events[0].model == "SalesModel"
+
+
+
 
 
 

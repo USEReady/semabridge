@@ -234,7 +234,7 @@ def _compat_capture_snapshots_for_run(
     )
 
     source_row = {
-        "snapshot_id": f"psnap-{uuid.uuid4().hex}",
+        "snapshot_id": f"psnap-{uuid.uuid4().hex[:30]}",
         "project_id": project_id,
         "run_id": run_id,
         "stage": stage,
@@ -262,7 +262,7 @@ def _compat_capture_snapshots_for_run(
 
     target_ids: List[str] = []
     for idx, target_descriptor in enumerate(connector_descriptors.get("targets") or []):
-        target_id = f"psnap-{uuid.uuid4().hex}"
+        target_id = f"psnap-{uuid.uuid4().hex[:30]}"
         target_ids.append(target_id)
         _compat_project_snapshots[project_id].insert(0, {
             "snapshot_id": target_id,
