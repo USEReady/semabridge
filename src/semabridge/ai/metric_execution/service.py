@@ -476,6 +476,21 @@ class MetricComparisonService:
                 logger.debug("Could not map slice filter dimensions to PBI names: %s", exc)
 
         # 4. Concurrently execute source DAX and target SQL
+        missing_required_dims: List[str] = []
+        if not mock_mode:
+            from semabridge.sync.parity_engines.base import resolve_missing_required_dimensions
+            missing_required_dims = resolve_missing_required_dimensions(
+                canonical_pid or project_id,
+                target_metric_name,
+                slice_filters,
+            )
+        missing_dims_reason = (
+            f"Metric requires dimension(s) [{', '.join(missing_required_dims)}] which are missing "
+            "from the query context (not valid at aggregate grain)."
+            if missing_required_dims
+            else None
+        )
+
         def run_source():
             if is_auto_generated_sum and not mock_mode:
                 return SourceResult(
@@ -485,6 +500,15 @@ class MetricComparisonService:
                     error=not_comparable_reason or f"Metric '{target_metric_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
                     execution_ms=0.0,
                 )
+            if missing_dims_reason:
+                return SourceResult(
+                    success=False,
+                    platform=str(source_platform or "FABRIC").upper(),
+                    query_text="-- Metric requires dimension(s) missing from query context",
+                    error=missing_dims_reason,
+                    is_not_comparable=True,
+                    execution_ms=0.0,
+                )
             return src_adapter.execute_metric(
                 metric_name=source_metric_name,
                 slice_filters=source_slice_filters,
@@ -492,6 +516,14 @@ class MetricComparisonService:
             )
 
         def run_target():
+            if missing_dims_reason:
+                return {
+                    "success": False,
+                    "platform": str(target_platform or "SNOWFLAKE").upper(),
+                    "query_text": "-- Metric requires dimension(s) missing from query context",
+                    "error": missing_dims_reason,
+                    "execution_ms": 0.0,
+                }
             return self._execute_target(
                 project_id=canonical_pid or project_id,
                 target_platform=target_platform,

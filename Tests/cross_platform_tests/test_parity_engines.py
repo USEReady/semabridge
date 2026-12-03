@@ -178,3 +178,74 @@ def test_cross_platform_verdict_label_and_counts_on_mismatch():
     assert out["compared_count"] == 2
     assert out["not_configured_count"] == 1
     assert out["diverging_count"] == 1
+
+
+def test_classify_executed_value_missing_required_dimensions_returns_no_value():
+    """A zero or numeric value produced without required dimensions must be NO_VALUE, not SUCCESS."""
+    from decimal import Decimal
+    from semabridge.sync.parity_engines.base import classify_executed_value
+
+    res = classify_executed_value(
+        platform="fabric",
+        query_text="EVALUATE ROW(\"m\", [Sample Metric])",
+        rows=[{"m": 0}],
+        raw_value=0,
+        norm_value=Decimal("0.0000"),
+        execution_ms=10.0,
+        columns=["m"],
+        missing_required_dimensions=["FACT_TABLE.DIM_A"],
+    )
+    assert res.status == "NO_VALUE"
+    assert res.value is None
+    assert res.raw_value is None
+    assert "FACT_TABLE.DIM_A" in (res.error or "")
+
+
+def test_resolve_missing_required_dimensions_reads_model_definition():
+    """Required dimensions are derived from the model definition and satisfied by matching filters."""
+    from unittest.mock import patch
+    from semabridge.sync.parity_engines.base import resolve_missing_required_dimensions
+
+    fake_metrics = {
+        "metrics": [
+            {
+                "name": "SAMPLE_METRIC",
+                "logical_name": "Sample Metric",
+                "sql_expression": 'SUM(x) OVER (PARTITION BY EXCLUDING FACT_TABLE."DIM_A")',
+                "description": "",
+            }
+        ]
+    }
+    with patch(
+        "semabridge.api.routers.reconciliation_router.get_project_reconciliation_metrics",
+        return_value=fake_metrics,
+    ):
+        assert resolve_missing_required_dimensions("proj-demo", "SAMPLE_METRIC", None) == ["FACT_TABLE.DIM_A"]
+        assert resolve_missing_required_dimensions("proj-demo", "SAMPLE_METRIC", {"FACT_TABLE.DIM_A": "v1"}) == []
+        assert resolve_missing_required_dimensions("proj-demo", "SAMPLE_METRIC", {"DIM_A": "v1"}) == []
+
+
+def test_snowflake_and_fabric_engines_return_no_value_when_required_dimension_missing():
+    """Both Snowflake and Fabric return NO_VALUE cleanly when a required dimension is absent."""
+    from unittest.mock import patch
+    from semabridge.sync.parity_engines.snowflake import SnowflakeParityEngine
+    from semabridge.sync.parity_engines.fabric import FabricParityEngine
+
+    sf_eng = SnowflakeParityEngine()
+    with patch.object(sf_eng, "is_configured", return_value=(True, "")), \
+         patch("semabridge.sync.parity_engines.snowflake.resolve_missing_required_dimensions", return_value=["FACT_TABLE.DIM_A"]):
+        sf_res = sf_eng.run("proj-demo", "db.sch.mv", "SAMPLE_METRIC")
+
+    assert sf_res.status == "NO_VALUE"
+    assert sf_res.value is None
+    assert "FACT_TABLE.DIM_A" in (sf_res.error or "")
+
+    fb_eng = FabricParityEngine()
+    with patch.object(fb_eng, "is_configured", return_value=(True, "")), \
+         patch.object(fb_eng, "_resolve_names", return_value=("Sample Metric", None)), \
+         patch("semabridge.sync.parity_engines.fabric.resolve_missing_required_dimensions", return_value=["FACT_TABLE.DIM_A"]):
+        fb_res = fb_eng.run("proj-demo", "db.sch.mv", "SAMPLE_METRIC")
+
+    assert fb_res.status == "NO_VALUE"
+    assert fb_res.value is None
+    assert "FACT_TABLE.DIM_A" in (fb_res.error or "")

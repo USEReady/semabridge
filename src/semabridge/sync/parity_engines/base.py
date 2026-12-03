@@ -117,6 +117,94 @@ def _resolve_platform_deployed_view(project_id: Optional[str], platform: str) ->
         return ""
 
 
+def _normalize_dim_token(dim: str) -> Tuple[str, str]:
+    """Return (full_normalized, column_only_normalized) for a dimension reference."""
+    cleaned = str(dim or "").strip().strip('"').strip("'").replace("]", "").replace("[", ".")
+    cleaned = ".".join(p.strip().strip('"').strip("'") for p in cleaned.split(".") if p.strip())
+    norm = cleaned.casefold()
+    col = norm.split(".")[-1] if norm else ""
+    return norm, col
+
+
+def resolve_missing_required_dimensions(
+    project_id: Optional[str],
+    metric_name: str,
+    provided_filters: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Return required dimensions declared by the model that are absent from provided_filters.
+
+    Reads the model's metric definition (sql_expression, description, non_additive_by /
+    required_dimensions) without hardcoding any metric or dimension names.
+    """
+    pid = str(project_id or "").strip()
+    m_req = str(metric_name or "").strip()
+    if not pid or not m_req:
+        return []
+
+    try:
+        from semabridge.api.routers.reconciliation_router import get_project_reconciliation_metrics
+        from semabridge.ai.bi_truth_service import _is_window_metric
+
+        data = get_project_reconciliation_metrics(pid)
+        req_fold = m_req.casefold()
+        matched_metric: Optional[Dict[str, Any]] = None
+        for m in data.get("metrics", []) or []:
+            candidates = [m.get("name"), m.get("logical_name"), m.get("label"), m.get("raw_name")]
+            if any(str(c or "").strip().casefold() == req_fold for c in candidates if c):
+                matched_metric = m
+                break
+        if not matched_metric:
+            return []
+
+        required_dims: List[str] = []
+        seen_norm: set[str] = set()
+
+        def _add_dim(d: str) -> None:
+            d_clean = str(d or "").strip()
+            if not d_clean:
+                return
+            d_norm, _ = _normalize_dim_token(d_clean)
+            if d_norm and d_norm not in seen_norm:
+                seen_norm.add(d_norm)
+                required_dims.append(d_clean)
+
+        _, win_dims = _is_window_metric(
+            matched_metric.get("sql_expression"),
+            matched_metric.get("description"),
+            matched_metric.get("name"),
+        )
+        for d in win_dims:
+            _add_dim(d)
+
+        for key in ("non_additive_by", "required_dimensions"):
+            extra = matched_metric.get(key)
+            if isinstance(extra, (list, tuple)):
+                for d in extra:
+                    _add_dim(str(d))
+
+        if not required_dims:
+            return []
+
+        provided_tokens: set[str] = set()
+        for fk, fv in (provided_filters or {}).items():
+            if fv is None:
+                continue
+            fk_norm, fk_col = _normalize_dim_token(str(fk))
+            if fk_norm:
+                provided_tokens.add(fk_norm)
+            if fk_col:
+                provided_tokens.add(fk_col)
+
+        missing: List[str] = []
+        for d in required_dims:
+            d_norm, d_col = _normalize_dim_token(d)
+            if d_norm not in provided_tokens and d_col not in provided_tokens:
+                missing.append(d)
+        return missing
+    except Exception:
+        return []
+
+
 def classify_executed_value(
     platform: str,
     query_text: str,
@@ -128,6 +216,7 @@ def classify_executed_value(
     *,
     view_is_empty: bool = False,
     empty_view_name: str = "",
+    missing_required_dimensions: Optional[List[str]] = None,
 ) -> EngineResult:
     """Classify an executed query result into SUCCESS or NO_VALUE with a specific reason."""
     if view_is_empty:
@@ -141,6 +230,22 @@ def classify_executed_value(
             error=f"The view '{empty_view_name}' exists, but holds no rows.",
             columns=columns,
             rows=[],
+        )
+    if missing_required_dimensions:
+        dims_str = ", ".join(str(d) for d in missing_required_dimensions)
+        return EngineResult(
+            platform=platform,
+            query_text=query_text,
+            status="NO_VALUE",
+            value=None,
+            raw_value=None,
+            execution_ms=execution_ms,
+            error=(
+                f"{platform}: metric requires dimension(s) [{dims_str}] which are missing "
+                "from the query context (not valid at aggregate grain)."
+            ),
+            columns=columns,
+            rows=rows,
         )
     if norm_value is not None:
         return EngineResult(

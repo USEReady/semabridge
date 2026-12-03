@@ -8,7 +8,12 @@ from typing import Any, Dict, Optional, Tuple
 from semabridge.ai.metric_execution.adapters.dax_shared import build_dax_query
 from semabridge.ai.metric_execution.adapters.fabric_adapter import FabricSourceAdapter
 from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
-from semabridge.sync.parity_engines.base import EngineResult, ParityEngineAdapter, classify_executed_value
+from semabridge.sync.parity_engines.base import (
+    EngineResult,
+    ParityEngineAdapter,
+    classify_executed_value,
+    resolve_missing_required_dimensions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +134,21 @@ class FabricParityEngine(ParityEngineAdapter):
                     )
             except Exception as comp_exc:
                 logger.debug("Could not check comparability for %s/%s: %s", project_id, metric, comp_exc)
+
+        missing_dims = [] if (custom_query or "").strip() else resolve_missing_required_dimensions(
+            project_id, metric, filters
+        )
+        if missing_dims:
+            return classify_executed_value(
+                platform=self.platform,
+                query_text=query,
+                rows=[],
+                raw_value=None,
+                norm_value=None,
+                execution_ms=(time.perf_counter() - t0) * 1000,
+                columns=[],
+                missing_required_dimensions=missing_dims,
+            )
 
         resolved_cfg = self._resolve_config(project_id, config=config)
         try:

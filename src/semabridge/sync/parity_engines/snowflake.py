@@ -13,6 +13,7 @@ from semabridge.sync.parity_engines.base import (
     _resolve_platform_deployed_view,
     _resolve_warehouse_executor_config,
     classify_executed_value,
+    resolve_missing_required_dimensions,
 )
 from semabridge.utils.logger import get_logger
 
@@ -135,6 +136,20 @@ class SnowflakeParityEngine(ParityEngineAdapter):
             )
 
         query = (custom_query or "").strip() or self.compile(clean_view, metric, filters)
+        missing_dims = [] if (custom_query or "").strip() else resolve_missing_required_dimensions(
+            project_id, metric, filters
+        )
+        if missing_dims:
+            return classify_executed_value(
+                platform=self.platform,
+                query_text=query,
+                rows=[],
+                raw_value=None,
+                norm_value=None,
+                execution_ms=0.0,
+                columns=[],
+                missing_required_dimensions=missing_dims,
+            )
 
         try:
             exec_cfg = _resolve_warehouse_executor_config(project_id, "SNOWFLAKE", owner_id=owner_id, config=config)
