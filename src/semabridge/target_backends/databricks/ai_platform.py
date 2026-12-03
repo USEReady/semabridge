@@ -136,6 +136,9 @@ class DatabricksAiPlatform(AiPlatform):
     models_for: Callable[[str], List[Any]]
     store: Any
     client_factory: Optional[Callable[[DatabricksConnectionInfo], GenieClient]] = None
+    # BI-Truth extras (optional; given by the composition root)
+    fingerprint_for: Optional[Callable[[str, str], Optional[str]]] = None
+    model_label_for: Optional[Callable[[str, str], str]] = None
     name: str = "databricks"
 
     @property
@@ -151,3 +154,20 @@ class DatabricksAiPlatform(AiPlatform):
 
     def term_source(self, project_id: str) -> RoutingTermSource:
         return PlanTermSource(self.models_for)
+
+    def truth_kit(self, project_id: str):
+        """BI-Truth for this project: a read-only SQL client and a Genie
+        conversation on the project's connection, and deployed-view cases."""
+        from semabridge.ai.bi_truth.base import TruthKit
+        from semabridge.target_backends.databricks.bi_truth.cases import DeployedViewsCaseSource
+        from semabridge.target_backends.databricks.bi_truth.runner import DatabricksTruthRunner
+        from semabridge.target_backends.databricks.client import DatabricksSqlClient
+
+        info = self.connection_for(project_id)
+        client = (self.client_factory or GenieClient)(info)
+        locator = GenieSpaceLocator(self.store, self.space_overrides_for(project_id))
+        runner = DatabricksTruthRunner(DatabricksSqlClient(info, deadline_seconds=180),   # default READ guard
+                                       GenieConversation(client))
+        source = DeployedViewsCaseSource(self.store, space_locator=locator.locate,
+                                         fingerprint_for=self.fingerprint_for, model_label_for=self.model_label_for)
+        return TruthKit(runner=runner, source=source)

@@ -28,3 +28,10 @@ class AiPlatform(ABC):
 
     @abstractmethod
     def term_source(self, project_id: str) -> RoutingTermSource: ...
+
+    def truth_kit(self, project_id: str):
+        """The platform's BI-Truth runner and case source for a project
+        (``semabridge.ai.bi_truth.base.TruthKit``), or None when the platform has
+        none. Availability is decided by TargetFeatures.bi_truth, never by a
+        project's Ask AI switch."""
+        return None

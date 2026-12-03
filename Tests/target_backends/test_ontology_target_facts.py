@@ -29,7 +29,9 @@ def test_snowflake_features_are_all_on_and_databricks_all_off() -> None:
     assert sf.pop("sql_label") == "Snowflake SQL" and all(sf.values())
     db = asdict(DATABRICKS_RULES.features)
     # live_query: Ask AI through Genie is implemented (support only; projects still opt in)
-    assert db.pop("sql_label") == "Databricks SQL" and db.pop("live_query") is True and not any(db.values())
+    # bi_truth: BI-Truth through Genie and the metric views is implemented
+    assert db.pop("sql_label") == "Databricks SQL" and db.pop("live_query") is True and db.pop("bi_truth") is True
+    assert not any(db.values())
 
 
 def test_expressiveness_capabilities_are_unchanged() -> None:

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Dict, FrozenSet, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from semabridge.ai.access import AskAiAccess, AskAiSettings
 from semabridge.ai.errors import TargetNotReady
@@ -115,6 +115,57 @@ def databricks_connection(project_id: str):
         raise TargetNotReady(f"The project's Databricks connection is not usable: {type(exc).__name__}") from None
 
 
+def _project_pbix(project_id: str, model_key: str) -> Optional[str]:
+    """The pbix file of one model of a project (single-file: the project's pbix;
+    multi-file: the file whose namespace is ``model_key``), or None."""
+    from pathlib import Path
+
+    from semabridge.api.controllers.mappings_controller import _stored_config
+    from semabridge.utils.name_translator import build_physical_namespace
+
+    source = (_stored_config(project_id) or {}).get("source") or {}
+    found: List[str] = []
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str) and value.lower().endswith(".pbix"):
+            found.append(value)
+        elif isinstance(value, dict):
+            for v in value.values():
+                collect(v)
+        elif isinstance(value, list):
+            for v in value:
+                collect(v)
+
+    collect(source)
+    files = list(dict.fromkeys(found))
+    if model_key:
+        files = [f for f in files if build_physical_namespace(Path(f).stem).lower() == str(model_key).lower()]
+    return files[0] if files else None
+
+
+def pbix_fingerprint_for(project_id: str, model_key: str) -> Optional[str]:
+    try:
+        path = _project_pbix(project_id, model_key)
+        if not path:
+            return None
+        from semabridge.sources.fabric.fingerprint import get_pbix_fingerprint
+
+        return get_pbix_fingerprint(path)
+    except Exception as exc:
+        logger.debug("pbix fingerprint of %s/%s unavailable: %s", project_id, model_key, exc)
+        return None
+
+
+def model_label_for(project_id: str, model_key: str) -> str:
+    try:
+        from pathlib import Path
+
+        path = _project_pbix(project_id, model_key)
+        return Path(path).stem.split("_", 1)[-1] if path else (model_key or "")
+    except Exception:
+        return model_key or ""
+
+
 def _databricks_platform():
     from semabridge.target_backends.databricks.ai_platform import DatabricksAiPlatform
     from semabridge.target_backends.databricks.deploy import store
@@ -125,7 +176,36 @@ def _databricks_platform():
         space_overrides_for=lambda pid: ask_ai_settings(pid).space_overrides,
         models_for=lambda pid: deployed_models(pid, store=store),
         store=store,
+        fingerprint_for=pbix_fingerprint_for,
+        model_label_for=model_label_for,
     )
+
+
+def truth_kit_for(project_id: str):
+    """The BI-Truth kit of the project's platform (None when it has none). Uses
+    the same registered platforms as Ask AI; availability is checked by the
+    caller through TargetFeatures.bi_truth, not the project's Ask AI switch."""
+    register_platforms()
+    from semabridge.api.services.target_features import stored_target_type
+
+    target = stored_target_type(project_id) or str(project_target(project_id).get("type") or "").strip().lower()
+    platform = registry.get(target)
+    return platform.truth_kit(project_id) if platform is not None else None
+
+
+def ai_parity_permission(project_id: str, user_id: Optional[str]) -> Tuple[bool, str]:
+    """May this user's BI-Truth run ask the project's AI? The same checks as Ask
+    AI (implementation, project switch, allowed users); semantic parity never
+    depends on this."""
+    from semabridge.api.services.target_features import stored_target_type
+
+    target = stored_target_type(project_id) or str(project_target(project_id).get("type") or "").strip().lower()
+    access = AskAiAccess(supports=platform_supported, settings_for=ask_ai_settings, auth_enabled=_auth_enabled)
+    try:
+        access.require(target=target, project_id=project_id, user_id=user_id)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc) or "Ask AI is not available for this project"
 
 
 def register_platforms() -> None:

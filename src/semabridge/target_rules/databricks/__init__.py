@@ -31,7 +31,7 @@ DATABRICKS_RULES = TargetRules(
     # and list its allowed users (semabridge.ai.access).
     # Snowflake's other live features (parity, RLS, reverse sync, knowledge
     # graph) have no Databricks version yet: each is switched on when it exists.
-    features=TargetFeatures(live_query=True, sql_label="Databricks SQL"),
+    features=TargetFeatures(live_query=True, bi_truth=True, sql_label="Databricks SQL"),
 )
 
 register_target_rules(DATABRICKS_RULES)

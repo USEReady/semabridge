@@ -314,6 +314,9 @@ class TargetFeatures:
     reverse_sync: bool = False
     # Ontology knowledge-graph DDL for the target.
     knowledge_graph_sql: bool = False
+    # BI-Truth: approved questions answered by Power BI and by the target, compared.
+    # Availability of the feature only; never tied to a project's Ask AI switch.
+    bi_truth: bool = False
     # How the UI names the target's SQL.
     sql_label: str = "SQL"
 

@@ -13,5 +13,6 @@ SNOWFLAKE_FEATURES = TargetFeatures(
     row_level_security=True,
     reverse_sync=True,
     knowledge_graph_sql=True,
+    bi_truth=True,
     sql_label="Snowflake SQL",
 )
