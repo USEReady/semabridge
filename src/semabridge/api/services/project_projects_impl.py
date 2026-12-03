@@ -60,22 +60,72 @@ def _raise_if_store_failed() -> None:
 
 from semabridge.domain.exceptions import NotFoundError, ValidationError
 
-def _resolve_project_account_id(payload: dict) -> str | None:
+def _resolve_project_account_id(payload: dict, project: dict | None = None) -> str | None:
+    proj = project if isinstance(project, dict) else {}
     source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
     target = payload.get("target") if isinstance(payload.get("target"), dict) else {}
     targets = payload.get("targets") if isinstance(payload.get("targets"), list) else []
     first_target = targets[0] if targets and isinstance(targets[0], dict) else {}
     account_id = (
         payload.get("account_id")
+        or proj.get("account_id")
         or source.get("identity_id")
         or source.get("account_id")
         or target.get("identity_id")
         or target.get("account_id")
         or first_target.get("identity_id")
         or first_target.get("account_id")
+        or proj.get("source_account_id")
+        or proj.get("target_account_id")
     )
     token = str(account_id or "").strip()
     return token or None
+
+
+def _resolve_project_target_fields(
+    payload: dict, project: dict | None = None
+) -> tuple[str | None, str | None, str | None]:
+    proj = project if isinstance(project, dict) else {}
+    target = payload.get("target") if isinstance(payload.get("target"), dict) else {}
+    targets = payload.get("targets") if isinstance(payload.get("targets"), list) else []
+    first_target = targets[0] if targets and isinstance(targets[0], dict) else {}
+    sf_dict = payload.get("snowflake") if isinstance(payload.get("snowflake"), dict) else {}
+    proj_target = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
+    warehouse = (
+        str(
+            target.get("warehouse")
+            or first_target.get("warehouse")
+            or sf_dict.get("warehouse")
+            or proj_target.get("warehouse")
+            or ""
+        ).strip()
+        or None
+    )
+    database = (
+        str(
+            target.get("database")
+            or first_target.get("database")
+            or sf_dict.get("database")
+            or proj_target.get("database")
+            or ""
+        ).strip()
+        or None
+    )
+    schema = (
+        str(
+            target.get("schema")
+            or target.get("schema_name")
+            or first_target.get("schema")
+            or first_target.get("schema_name")
+            or sf_dict.get("schema")
+            or sf_dict.get("schema_name")
+            or proj_target.get("schema")
+            or proj_target.get("schema_name")
+            or ""
+        ).strip()
+        or None
+    )
+    return warehouse, database, schema
 
 def _upsert_project_in_orm(
     project_id: str, project: Dict[str, Any], payload: dict, *, only_if_changed: bool = False,
@@ -113,7 +163,8 @@ def _upsert_project_in_orm(
         ).strip() or None
         adapter = str(project.get("adapter") or source.get("type") or "fabric").strip() or "fabric"
         connection_tag = str(project.get("connection_tag") or "").strip() or None
-        account_id = _resolve_project_account_id(payload)
+        account_id = _resolve_project_account_id(payload, project)
+        warehouse, database, db_schema = _resolve_project_target_fields(payload, project)
 
         with orm_db_manager.get_session() as session:
             existing = session.get(Project, pid)
@@ -127,6 +178,9 @@ def _upsert_project_in_orm(
                     and existing.workspace_id == workspace_id
                     and existing.adapter == adapter
                     and existing.account_id == account_id
+                    and (warehouse is None or existing.warehouse == warehouse)
+                    and (database is None or existing.database == database)
+                    and (db_schema is None or existing.schema == db_schema)
                     and existing.connection_tag == connection_tag
                     and (not touches_email or existing.notification_email == notification_email)
                 )
@@ -143,6 +197,12 @@ def _upsert_project_in_orm(
             existing.workspace_id = workspace_id
             existing.adapter = adapter
             existing.account_id = account_id
+            if warehouse is not None:
+                existing.warehouse = warehouse
+            if database is not None:
+                existing.database = database
+            if db_schema is not None:
+                existing.schema = db_schema
             existing.connection_tag = connection_tag
             from datetime import timezone as _tz
             existing.last_updated = datetime.now(_tz.utc)

@@ -386,6 +386,11 @@ class ModelRepository:
         adapter: str = "fabric",
         source_connection: Optional[str] = None,
         connection_tag: Optional[str] = None,
+        account_id: Optional[str] = None,
+        warehouse: Optional[str] = None,
+        database: Optional[str] = None,
+        schema: Optional[str] = None,
+        preserve_name: bool = False,
     ) -> None:
         """Ensure the project row exists.
 
@@ -417,7 +422,12 @@ class ModelRepository:
                         # Do NOT touch last_updated: avoids write contention
                         # when 50 models run in parallel on the same project.
                         changed = False
-                        if existing.name != name:
+                        should_update_name = (
+                            bool(name)
+                            and existing.name != name
+                            and (not preserve_name or not existing.name or existing.name == project_id)
+                        )
+                        if should_update_name:
                             existing.name = name
                             changed = True
                         if existing.adapter != adapter:
@@ -429,6 +439,16 @@ class ModelRepository:
                         if connection_tag and existing.connection_tag != connection_tag:
                             existing.connection_tag = connection_tag
                             changed = True
+                        for attr, val in (
+                            ("account_id", account_id),
+                            ("warehouse", warehouse),
+                            ("database", database),
+                            ("schema", schema),
+                        ):
+                            clean_val = str(val).strip() if val is not None else ""
+                            if clean_val and getattr(existing, attr, None) != clean_val:
+                                setattr(existing, attr, clean_val)
+                                changed = True
                         if changed:
                             session.commit()
                         # No write at all when nothing changed — zero contention.
@@ -442,6 +462,10 @@ class ModelRepository:
                                 source_connection=source_connection,
                                 last_updated=datetime.now(timezone.utc),
                                 connection_tag=connection_tag,
+                                account_id=(str(account_id).strip() or None) if account_id else None,
+                                warehouse=(str(warehouse).strip() or None) if warehouse else None,
+                                database=(str(database).strip() or None) if database else None,
+                                schema=(str(schema).strip() or None) if schema else None,
                             )
                         )
                         session.commit()

@@ -69,15 +69,27 @@ def _step7_persist_artifacts(
         config = context.config
 
         # Ensure project exists
+        from semabridge.core.engine.config import extract_project_target_fields
+
+        proj_account_id, proj_warehouse, proj_database, proj_schema = extract_project_target_fields(
+            config,
+            getattr(context, "config_payload", None),
+            getattr(context, "account_id", None),
+        )
         self.db_manager.ensure_project(
             project_id=context.project_id,
-            name=context.sml_model.label if context.sml_model else context.project_id,
+            name=getattr(context, "project_name", None) or context.project_id,
             workspace_id=(
                 config.fabric.workspace_id if context.source_type == "fabric"
                 else "local" if context.source_type == "pbix"
                 else ""
             ),
             adapter=context.source_type,
+            account_id=proj_account_id,
+            warehouse=proj_warehouse,
+            database=proj_database,
+            schema=proj_schema,
+            preserve_name=True,
         )
 
         # Commit SML to DuckDB

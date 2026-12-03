@@ -541,4 +541,98 @@ def test_desktop_model_label_and_view_name_never_carry_pbix_extension(monkeypatc
     assert deployed_view_name == lease_name == view_name
 
 
+def test_step7_preserves_project_name_and_fills_target_columns(tmp_path):
+    """Step 7 must keep user's project name (never model label) and fill account_id/warehouse/database/schema."""
+    from semabridge.api.services.project_projects_impl import _upsert_project_in_orm
+    from semabridge.core.engine.engine import ExecutionEngine
+    from semabridge.core.settings import Settings, SnowflakeConfig
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.repository.orm.base import Base
+    from semabridge.repository.orm.models import Account, Project
+    from semabridge.repository.orm.session_factory import db_manager
+    from semabridge.sml.models import SMLModel
+
+    Base.metadata.create_all(db_manager.get_engine())
+    with db_manager.get_session() as session:
+        if not session.get(Account, "acct-sf-1"):
+            session.add(
+                Account(
+                    id="acct-sf-1",
+                    tag="sf-prod",
+                    connector_type="snowflake",
+                    encrypted_token="{}",
+                )
+            )
+            session.commit()
+
+    repo = ModelRepository()
+    engine = ExecutionEngine()
+    engine._db_manager = repo
+
+    settings = Settings(
+        snowflake=SnowflakeConfig(
+            account="acct",
+            user="usr",
+            password="pwd",
+            warehouse="WH_ANALYTICS",
+            database="SEMABRIDGE_DB",
+            schema_name="SALES_SCHEMA",
+        )
+    )
+    config_dict = {
+        "project_id": "proj-user-1",
+        "project_metadata": {"name": "My Desktop Project"},
+        "source": {"type": "pbi_desktop"},
+        "target": {
+            "type": "snowflake",
+            "identity_id": "acct-sf-1",
+            "warehouse": "WH_ANALYTICS",
+            "database": "SEMABRIDGE_DB",
+            "schema": "SALES_SCHEMA",
+        },
+    }
+    ctx = engine._step2_init_identifiers(
+        settings,
+        source="pbi_desktop",
+        target="snowflake",
+        requested_project_id="proj-user-1",
+        project_name="My Desktop Project",
+        dataset_id=None,
+        config_dict=config_dict,
+        resolved_display_name="Adventure Works DW 2020",
+        account_id="acct-sf-1",
+    )
+    ctx.config_payload = config_dict
+    ctx.sml_model = SMLModel(
+        unique_name="Adventure Works DW 2020",
+        label="Adventure Works DW 2020",
+    )
+    engine._step7_persist_artifacts(ctx, "v1.0")
+
+    with db_manager.get_session() as session:
+        row = session.get(Project, "proj-user-1")
+        assert row is not None
+        assert row.name == "My Desktop Project"
+        assert row.account_id == "acct-sf-1"
+        assert row.warehouse == "WH_ANALYTICS"
+        assert row.database == "SEMABRIDGE_DB"
+        assert row.schema == "SALES_SCHEMA"
+
+    # Also verify _upsert_project_in_orm fills target columns without losing project name
+    _upsert_project_in_orm(
+        "proj-user-2",
+        {"name": "ORM Project", "adapter": "pbi_desktop"},
+        config_dict,
+    )
+    with db_manager.get_session() as session:
+        row2 = session.get(Project, "proj-user-2")
+        assert row2 is not None
+        assert row2.name == "ORM Project"
+        assert row2.account_id == "acct-sf-1"
+        assert row2.warehouse == "WH_ANALYTICS"
+        assert row2.database == "SEMABRIDGE_DB"
+        assert row2.schema == "SALES_SCHEMA"
+
+
+
 

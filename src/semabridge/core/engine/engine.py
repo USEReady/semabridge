@@ -236,6 +236,7 @@ class ExecutionEngine:
                 sync_mode=sync_mode,
                 config_dict=config_dict,
                 resolved_display_name=resolved_display_name,
+                account_id=account_id,
             )
             context.config_path = config_path
             context.config_payload = config_dict

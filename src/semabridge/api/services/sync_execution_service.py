@@ -1000,6 +1000,18 @@ def _run_single_job_impl(
         engine = ExecutionEngine(db_manager=repository)
 
         logger.info("Syncing model: %s (target_view=%s)", model_label, target_view_name)
+        meta_cfg = local_config.get("project_metadata") if isinstance(local_config.get("project_metadata"), dict) else {}
+        configured_project_name = (
+            str(
+                meta_cfg.get("name")
+                or local_config.get("name")
+                or local_config.get("project_name")
+                or local_config.get("display_name")
+                or requested_project_id
+                or model_label
+            ).strip()
+            or model_label
+        )
         try:
             summary = engine.execute(
                 source=engine_source_type,
@@ -1010,7 +1022,7 @@ def _run_single_job_impl(
                 dataset_id=job["dataset_id"],
                 workspace_id=resolved_workspace_id,
                 pbix_path=job["pbix_path"],
-                project_name=model_label,
+                project_name=configured_project_name,
                 tag=str(local_config.get("version_tag", "v1.0")),
                 deploy=deploy_enabled,
                 dry_run=not deploy_enabled,

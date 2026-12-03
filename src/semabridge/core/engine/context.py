@@ -25,6 +25,7 @@ class RunContext:
     target_type: Optional[Literal["snowflake", "fabric", "databricks"]] = None
     behavior: ConnectorBehavior = _dataclass_field(default_factory=ConnectorBehavior)
     account_id: Optional[str] = None  # Linked Account for multi-user credential scoping
+    project_name: Optional[str] = None  # User's configured project name (never model label)
 
     # Pre-resolved access token for an account_id-scoped Fabric connection
     # (see engine.py Step 3). FabricConfig has no token field of its own, so

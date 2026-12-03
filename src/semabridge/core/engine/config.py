@@ -378,6 +378,71 @@ def _step1_load_config(
         self._record_step(1, StepStatus.FAILED, str(e))
         raise ConfigValidationError(f"Configuration validation failed: {e}") from e
 
+def extract_project_target_fields(
+    config: Any,
+    config_dict: Optional[Dict[str, Any]] = None,
+    account_id: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Extract (account_id, warehouse, database, schema) from project config/settings."""
+    cfg_d = config_dict if isinstance(config_dict, dict) else {}
+    source_cfg = cfg_d.get("source") if isinstance(cfg_d.get("source"), dict) else {}
+    target_cfg = cfg_d.get("target") if isinstance(cfg_d.get("target"), dict) else {}
+    targets = cfg_d.get("targets") if isinstance(cfg_d.get("targets"), list) else []
+    first_target = targets[0] if targets and isinstance(targets[0], dict) else {}
+    sf_dict = cfg_d.get("snowflake") if isinstance(cfg_d.get("snowflake"), dict) else {}
+
+    resolved_account_id = (
+        str(
+            account_id
+            or cfg_d.get("account_id")
+            or source_cfg.get("identity_id")
+            or source_cfg.get("account_id")
+            or target_cfg.get("identity_id")
+            or target_cfg.get("account_id")
+            or first_target.get("identity_id")
+            or first_target.get("account_id")
+            or ""
+        ).strip()
+        or None
+    )
+
+    sf_cfg = getattr(config, "snowflake", None)
+    warehouse = (
+        str(
+            target_cfg.get("warehouse")
+            or first_target.get("warehouse")
+            or sf_dict.get("warehouse")
+            or getattr(sf_cfg, "warehouse", None)
+            or ""
+        ).strip()
+        or None
+    )
+    database = (
+        str(
+            target_cfg.get("database")
+            or first_target.get("database")
+            or sf_dict.get("database")
+            or getattr(sf_cfg, "database", None)
+            or ""
+        ).strip()
+        or None
+    )
+    schema = (
+        str(
+            target_cfg.get("schema")
+            or target_cfg.get("schema_name")
+            or first_target.get("schema")
+            or first_target.get("schema_name")
+            or sf_dict.get("schema")
+            or sf_dict.get("schema_name")
+            or getattr(sf_cfg, "schema_name", None)
+            or ""
+        ).strip()
+        or None
+    )
+    return resolved_account_id, warehouse, database, schema
+
+
 def _step2_init_identifiers(
     self,
     config: Settings,
@@ -390,6 +455,7 @@ def _step2_init_identifiers(
     sync_mode: str = "copy",
     config_dict: Optional[Dict[str, Any]] = None,
     resolved_display_name: Optional[str] = None,
+    account_id: Optional[str] = None,
 ) -> RunContext:
     """
     Step 2: Initialize identifiers.
@@ -464,6 +530,26 @@ def _step2_init_identifiers(
     # Generate unique run_id
     run_id = str(uuid.uuid4())
 
+    meta_cfg = (
+        config_dict.get("project_metadata")
+        if isinstance(config_dict, dict) and isinstance(config_dict.get("project_metadata"), dict)
+        else {}
+    )
+    resolved_project_name = (
+        str(
+            meta_cfg.get("name")
+            or (config_dict.get("name") if isinstance(config_dict, dict) else None)
+            or (config_dict.get("project_name") if isinstance(config_dict, dict) else None)
+            or (config_dict.get("display_name") if isinstance(config_dict, dict) else None)
+            or project_name
+            or project_id
+        ).strip()
+        or project_id
+    )
+    proj_account_id, proj_warehouse, proj_database, proj_schema = extract_project_target_fields(
+        config, config_dict, account_id
+    )
+
     context = RunContext(
         project_id=project_id,
         run_id=run_id,
@@ -473,6 +559,8 @@ def _step2_init_identifiers(
         target_type=target,
         behavior=behavior,
         sync_mode=sync_mode,
+        account_id=proj_account_id,
+        project_name=resolved_project_name,
         # A batch-resolved display name (sync_execution_service) doubles as
         # the view-name override for Fabric jobs; PBIX jobs consume it via
         # resolved_pbix_display_name instead (conversion/pbix.py).
@@ -498,9 +586,14 @@ def _step2_init_identifiers(
 
         self.db_manager.ensure_project(
             project_id=project_id,
-            name=project_name or project_id,
+            name=resolved_project_name,
             workspace_id=workspace_id,
             adapter=source,
+            account_id=proj_account_id,
+            warehouse=proj_warehouse,
+            database=proj_database,
+            schema=proj_schema,
+            preserve_name=True,
         )
         self.db_manager.record_run_start(
             run_id=run_id,
