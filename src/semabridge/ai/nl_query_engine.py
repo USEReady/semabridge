@@ -923,6 +923,7 @@ class NLQueryEngine:
         allowed_domains: Optional[List[str]] = None,
         deployment_error: Optional[str] = None,
         offline_draft: Optional[bool] = None,
+        project_id: Optional[str] = None,
     ) -> QueryResolutionPlan:
         """Parse natural language prompt against the auto-built project lexicon and compile SQL.
 
@@ -1774,7 +1775,11 @@ class NLQueryEngine:
             )
             val_domain = None
             if hasattr(self.ontology, "domains") and self.ontology.domains:
-                val_domain = select_domain_for_view(self.ontology, effective_semantic_view)
+                val_domain = select_domain_for_view(
+                    self.ontology,
+                    effective_semantic_view,
+                    project_id=project_id,
+                )
                 if not val_domain and target_domain and target_domain in self.ontology.domains:
                     val_domain = self.ontology.domains[target_domain]
                 if not val_domain and self.ontology.domains:

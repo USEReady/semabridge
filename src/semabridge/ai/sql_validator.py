@@ -138,11 +138,25 @@ def _metric(model, name):
 
 def _governed_parts(sql: str):
     body = _strip_literals(sql)
+    if re.search(r"\bMEASURE\s*\(", body, re.I) and not re.search(r"\bSEMANTIC_VIEW\s*\(", body, re.I):
+        metrics = [
+            m.strip().strip('`"[]')
+            for m in re.findall(r"\bMEASURE\s*\(\s*([^)]+?)\s*\)", body, re.I)
+            if m.strip()
+        ]
+        gm = re.search(r"\bGROUP\s+BY\s+(.+?)(?=\bORDER\s+BY\b|\bLIMIT\b|;|$)", body, re.I | re.S)
+        dims = [x.strip() for x in (gm.group(1) if gm else "").split(",") if x.strip()]
+        return metrics, dims
     mm = re.search(r"\bMETRICS\s+(.+?)(?=\bDIMENSIONS\b|\bWHERE\b|\)\s*(?:$|\)|\bAS\b|;|\bORDER\b|\bLIMIT\b|\bWHERE\b)|$)", body, re.I | re.S)
     dm = re.search(r"\bDIMENSIONS\s+(.+?)(?=\bMETRICS\b|\bWHERE\b|\)\s*(?:$|\)|\bAS\b|;|\bORDER\b|\bLIMIT\b)|$)", body, re.I | re.S)
     split = lambda s: [x.strip().split(".")[-1] for x in (s or "").split(",") if x.strip()]
     full = lambda s: [x.strip() for x in (s or "").split(",") if x.strip()]
     return split(mm.group(1) if mm else ""), full(dm.group(1) if dm else "")
+
+
+def _is_governed_query_text(text: str) -> bool:
+    """True for governed semantic-view or MEASURE(...) metric-view queries."""
+    return bool(re.search(r"\bSEMANTIC_VIEW\s*\(", text, re.I) or re.search(r"\bMEASURE\s*\(", text, re.I))
 
 
 _IDENT = re.compile(r'^(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")$')
@@ -303,8 +317,8 @@ def _validate(sql: str, model: Dict[str, Any], question: str = "", allow_current
     if WRITE_START.search(plain):
         return _result("refuse", "none", text, ["WRITE_STATEMENT"])
 
-    # ---- governed SQL
-    if re.search(r"\bSEMANTIC_VIEW\s*\(", text, re.I):
+    # ---- governed SQL (SEMANTIC_VIEW or MEASURE(...) metric-view syntax)
+    if _is_governed_query_text(text):
         metrics, dims = _governed_parts(text)
         flags = []
         if not model.get("metrics"):
@@ -674,11 +688,20 @@ def select_domain_for_view(federation: Any, semantic_view_name: Optional[str], p
     """
     target = _view_key(semantic_view_name)
     if not target:
-        logger.error("View name is blank or missing for project '%s'", project_id)
+        logger.debug("View name is blank or missing for project '%s'", project_id)
         return None
     t_last = target.split(".")[-1]
+    pid_norm = str(project_id or "").strip().casefold()
+    domains_iter = list((getattr(federation, "domains", {}) or {}).values())
+    if pid_norm:
+        scoped = [
+            d for d in domains_iter
+            if str(getattr(d, "source_project_id", None) or "").strip().casefold() == pid_norm
+        ]
+        if scoped:
+            domains_iter = scoped
     exact, by_last = [], []
-    for d in (getattr(federation, "domains", {}) or {}).values():
+    for d in domains_iter:
         dv = _view_key(getattr(d, "semantic_view_name", None))
         if not dv:
             continue
@@ -690,7 +713,7 @@ def select_domain_for_view(federation: Any, semantic_view_name: Optional[str], p
         return exact[0]
     if len(by_last) == 1:
         return by_last[0]
-    logger.error("View '%s' not found in current project '%s'", semantic_view_name, project_id)
+    logger.debug("View '%s' not found in current project '%s'", semantic_view_name, project_id)
     return None
 
 

@@ -492,6 +492,7 @@ def _local_plan(engine, prompt: str, dialect: str, scope: ProjectScope, offline_
                     domain = select_domain_for_view(
                         type("Fed", (), {"domains": domain_map})(),
                         scope.semantic_view,
+                        project_id=scope.project_id,
                     )
                     if domain:
                         local_meta = metadata_from_domain(
@@ -1015,6 +1016,7 @@ def execute_semantic_query(
                 domain = select_domain_for_view(
                     type("Fed", (), {"domains": domain_map})(),
                     server_resolved_view,
+                    project_id=req.project_id,
                 )
                 if domain:
                     target_platform = (req.target or "snowflake").lower()

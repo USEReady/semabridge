@@ -334,6 +334,7 @@ def test_blast_radius_uniform_response_shape_across_all_four_categories():
         "affected_bi_reports", "affected_ai_tools", "remediation_steps",
         "dependency_graph_edges", "referencing_metrics", "stated_dimension_constraints",
         "certified_queries", "bi_truth_cases", "source_model_difference", "empty_messages",
+        "project_id", "platform", "view", "lineage_source", "scope", "domain_count",
     }
 
     # 1. ADDITION
@@ -402,5 +403,42 @@ def test_dimension_constraint_extractor_best_effort_and_empty_messages():
     )
     assert len(rep_none.stated_dimension_constraints) == 0
     assert "No description comment or required query dimensions stated" in rep_none.empty_messages.get("stated_dimension_constraints", "")
+
+
+def test_sql_validator_treats_measure_query_as_governed_not_free_form():
+    """Governed MEASURE(...) queries must validate as path='governed' without FREE_FORM flag."""
+    from semabridge.ai.sql_validator import validate_and_rewrite_generated_sql
+
+    model = {
+        "view": "cat.sch.sample_metric_view",
+        "platform": "generic",
+        "metrics": [{"name": "SAMPLE_METRIC", "kind": "direct"}],
+        "dimensions": ["DIM_TABLE.DIM_COL"],
+        "tables": {},
+    }
+    res = validate_and_rewrite_generated_sql(
+        sql="SELECT MEASURE(`SAMPLE_METRIC`) FROM `cat`.`sch`.`sample_metric_view`",
+        model=model,
+        question="sample metric",
+    )
+    assert res.allowed is True
+    assert res.query_path == "semantic_view"
+    assert res.is_certified_eligible is True
+
+
+def test_select_domain_for_view_scopes_by_project_id_and_logs_debug_when_missing(caplog):
+    """select_domain_for_view filters by project_id when provided and does not log ERROR on miss."""
+    import logging
+    from types import SimpleNamespace
+    from semabridge.ai.sql_validator import select_domain_for_view
+
+    dom_a = SimpleNamespace(source_project_id="proj-a", semantic_view_name="db.sch.shared_view", name="DomA")
+    dom_b = SimpleNamespace(source_project_id="proj-b", semantic_view_name="db.sch.shared_view", name="DomB")
+    fed = SimpleNamespace(domains={"a": dom_a, "b": dom_b})
+
+    assert select_domain_for_view(fed, "db.sch.shared_view", project_id="proj-b") is dom_b
+    with caplog.at_level(logging.ERROR):
+        assert select_domain_for_view(fed, "db.sch.other_view", project_id="proj-b") is None
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
 
 
