@@ -34,7 +34,10 @@ class FabricParityEngine(ParityEngineAdapter):
         if not project_id or not metric:
             return metric, filters
         try:
-            from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+            from semabridge.api.routers.reconciliation_router import (
+                resolve_pbi_measure_and_dimensions,
+                validate_metric_dimension_pairing,
+            )
 
             dim_keys = list(filters.keys()) if filters else []
             pbi_metric, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
@@ -42,6 +45,8 @@ class FabricParityEngine(ParityEngineAdapter):
                 metric,
                 dimensions=dim_keys or None,
             )
+            if dim_keys:
+                validate_metric_dimension_pairing(project_id, metric, dim_keys)
             resolved_filters = filters
             if filters and pbi_dims and len(pbi_dims) == len(dim_keys):
                 resolved_filters = {
@@ -49,6 +54,8 @@ class FabricParityEngine(ParityEngineAdapter):
                     for i, k in enumerate(dim_keys)
                 }
             return (pbi_metric or metric), resolved_filters
+        except ValueError:
+            raise
         except Exception as exc:
             logger.debug("Could not resolve PBI names for %s/%s: %s", project_id, metric, exc)
             return metric, filters
@@ -105,7 +112,17 @@ class FabricParityEngine(ParityEngineAdapter):
         t0 = time.perf_counter()
 
         is_ok, reason = self.is_configured(project_id, owner_id=owner_id, config=config)
-        pbi_metric, resolved_filters = self._resolve_names(project_id, metric, filters)
+        try:
+            pbi_metric, resolved_filters = self._resolve_names(project_id, metric, filters)
+        except ValueError as val_exc:
+            return EngineResult(
+                platform=self.platform,
+                query_text="",
+                status="NO_VALUE",
+                value=None,
+                execution_ms=(time.perf_counter() - t0) * 1000,
+                error=str(val_exc),
+            )
         query = (custom_query or "").strip() or build_dax_query(pbi_metric, slice_filters=resolved_filters)
 
         if not is_ok:

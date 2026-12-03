@@ -472,10 +472,19 @@ class MetricComparisonService:
 
         # Map slice_filters keys from deployed table.col to original Power BI 'Table'[Col] for source DAX
         source_slice_filters = dict(slice_filters) if slice_filters else None
+        dim_validation_error: Optional[str] = None
         if source_slice_filters and not mock_mode:
             try:
-                from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+                from semabridge.api.routers.reconciliation_router import (
+                    resolve_pbi_measure_and_dimensions,
+                    validate_metric_dimension_pairing,
+                )
                 _, pbi_filter_dims, _ = resolve_pbi_measure_and_dimensions(
+                    canonical_pid or project_id,
+                    metric_name,
+                    list(source_slice_filters.keys()),
+                )
+                validate_metric_dimension_pairing(
                     canonical_pid or project_id,
                     metric_name,
                     list(source_slice_filters.keys()),
@@ -485,6 +494,8 @@ class MetricComparisonService:
                         pbi_dim: val
                         for pbi_dim, val in zip(pbi_filter_dims, source_slice_filters.values())
                     }
+            except ValueError as exc:
+                dim_validation_error = str(exc)
             except Exception as exc:
                 logger.debug("Could not map slice filter dimensions to PBI names: %s", exc)
 
@@ -504,6 +515,8 @@ class MetricComparisonService:
             else None
         )
 
+        refusal_reason = dim_validation_error or missing_dims_reason
+
         def run_source():
             if is_auto_generated_sum and not mock_mode:
                 return SourceResult(
@@ -513,12 +526,12 @@ class MetricComparisonService:
                     error=not_comparable_reason or f"Metric '{target_metric_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
                     execution_ms=0.0,
                 )
-            if missing_dims_reason:
+            if refusal_reason:
                 return SourceResult(
                     success=False,
                     platform=str(source_platform or "FABRIC").upper(),
-                    query_text="-- Metric requires dimension(s) missing from query context",
-                    error=missing_dims_reason,
+                    query_text="-- Metric/dimension validation refused before execution",
+                    error=refusal_reason,
                     execution_ms=0.0,
                 )
             return src_adapter.execute_metric(
@@ -528,12 +541,12 @@ class MetricComparisonService:
             )
 
         def run_target():
-            if missing_dims_reason:
+            if refusal_reason:
                 return {
                     "success": False,
                     "platform": str(target_platform or "SNOWFLAKE").upper(),
-                    "query_text": "-- Metric requires dimension(s) missing from query context",
-                    "error": missing_dims_reason,
+                    "query_text": "-- Metric/dimension validation refused before execution",
+                    "error": refusal_reason,
                     "execution_ms": 0.0,
                 }
             return self._execute_target(
@@ -572,7 +585,7 @@ class MetricComparisonService:
             null_policy=null_policy,
             source_error=src_res.error,
             target_error=tgt_res.get("error"),
-            not_comparable=(src_res.is_not_comparable or (is_auto_generated_sum and not mock_mode) or bool(missing_required_dims)),
+            not_comparable=(src_res.is_not_comparable or (is_auto_generated_sum and not mock_mode) or bool(refusal_reason)),
             source_executed=source_executed,
             target_executed=target_executed,
         )

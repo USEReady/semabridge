@@ -188,3 +188,71 @@ def test_resolve_pbi_measure_and_dimensions_keys_by_concept_and_attribute():
 
     assert measure == "Amount"
     assert dims == ["'Cal One'[Period]", "'Cal Two'[Period]", "'Fact'[Amount]"]
+
+
+def test_resolve_pbi_measure_and_dimensions_refuses_unknown_concept_or_attribute():
+    """Unknown concept, unknown attribute, and unqualified dimension must raise ValueError."""
+    import pytest
+    from unittest.mock import patch
+    from semabridge.ontology.models import DomainAttribute, DomainConcept
+    from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+
+    dom = DomainOntology(
+        domain="Demo_Domain",
+        id="demo__sample",
+        source_project_id="proj-demo",
+        concepts=[
+            DomainConcept(
+                name="Fact A",
+                logical_name="FACT_A",
+                attributes=[DomainAttribute(name="Dim One", logical_name="DIM_ONE", data_type="STRING")],
+            ),
+        ],
+    )
+    with patch("semabridge.api.routers.reconciliation_router._get_project_domains_for_validation", return_value=[dom]):
+        with pytest.raises(ValueError, match="Unknown concept"):
+            resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["MISSING_CONCEPT.DIM_ONE"])
+        with pytest.raises(ValueError, match="Unknown attribute"):
+            resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["FACT_A.MISSING_ATTR"])
+        with pytest.raises(ValueError, match="concept-qualified"):
+            resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["DIM_ONE"])
+
+
+def test_validate_metric_dimension_pairing_refuses_cross_fact_calendar_mispairing():
+    """Metric on Fact A paired with Fact B's calendar must be refused before query execution."""
+    import pytest
+    from unittest.mock import patch
+    from semabridge.ontology.models import CardinalityType, DomainAttribute, DomainConcept, DomainRelationship
+    from semabridge.api.routers.reconciliation_router import validate_metric_dimension_pairing
+
+    dom = DomainOntology(
+        domain="Demo_Domain",
+        id="demo__sample",
+        source_project_id="proj-demo",
+        metrics=[
+            DomainMetric(name="METRIC_A", concept="Fact A", sql_expression="COUNT(1)"),
+            DomainMetric(name="METRIC_B", concept="Fact B", sql_expression="COUNT(1)"),
+        ],
+        concepts=[
+            DomainConcept(name="Fact A", logical_name="FACT_A", attributes=[]),
+            DomainConcept(name="Fact B", logical_name="FACT_B", attributes=[]),
+            DomainConcept(name="Shared Dim", logical_name="SHARED_DIM", attributes=[]),
+            DomainConcept(name="Cal A", logical_name="CAL_A", attributes=[DomainAttribute(name="Month", logical_name="MONTH", data_type="STRING")]),
+            DomainConcept(name="Cal B", logical_name="CAL_B", attributes=[DomainAttribute(name="Month", logical_name="MONTH", data_type="STRING")]),
+        ],
+        relationships=[
+            DomainRelationship(name="r1", from_concept="Fact A", to_concept="Shared Dim", cardinality=CardinalityType.MANY_TO_ONE, is_active=True),
+            DomainRelationship(name="r2", from_concept="Fact B", to_concept="Shared Dim", cardinality=CardinalityType.MANY_TO_ONE, is_active=True),
+            DomainRelationship(name="r3", from_concept="Fact A", to_concept="Cal A", cardinality=CardinalityType.MANY_TO_ONE, is_active=True),
+            DomainRelationship(name="r4", from_concept="Fact B", to_concept="Cal B", cardinality=CardinalityType.MANY_TO_ONE, is_active=True),
+        ],
+    )
+    with patch("semabridge.api.routers.reconciliation_router._get_project_domains_for_validation", return_value=[dom]):
+        # Valid pairings pass
+        validate_metric_dimension_pairing("proj-demo", "METRIC_A", ["CAL_A.MONTH", "SHARED_DIM.K"])
+        validate_metric_dimension_pairing("proj-demo", "METRIC_B", ["CAL_B.MONTH", "SHARED_DIM.K"])
+        # Cross-fact mispairings refuse
+        with pytest.raises(ValueError, match="does not join"):
+            validate_metric_dimension_pairing("proj-demo", "METRIC_A", ["CAL_B.MONTH"])
+        with pytest.raises(ValueError, match="does not join"):
+            validate_metric_dimension_pairing("proj-demo", "METRIC_B", ["CAL_A.MONTH"])

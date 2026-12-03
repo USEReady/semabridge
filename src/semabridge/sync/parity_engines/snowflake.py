@@ -136,6 +136,26 @@ class SnowflakeParityEngine(ParityEngineAdapter):
             )
 
         query = (custom_query or "").strip() or self.compile(clean_view, metric, filters)
+        if filters and not (custom_query or "").strip():
+            try:
+                from semabridge.api.routers.reconciliation_router import (
+                    resolve_pbi_measure_and_dimensions,
+                    validate_metric_dimension_pairing,
+                )
+                dim_keys = list(filters.keys())
+                resolve_pbi_measure_and_dimensions(project_id, metric, dimensions=dim_keys)
+                validate_metric_dimension_pairing(project_id, metric, dim_keys)
+            except ValueError as val_exc:
+                return EngineResult(
+                    platform=self.platform,
+                    query_text=query,
+                    status="NO_VALUE",
+                    value=None,
+                    execution_ms=(time.perf_counter() - t0) * 1000,
+                    error=str(val_exc),
+                )
+            except Exception:
+                pass
         missing_dims = [] if (custom_query or "").strip() else resolve_missing_required_dimensions(
             project_id, metric, filters
         )

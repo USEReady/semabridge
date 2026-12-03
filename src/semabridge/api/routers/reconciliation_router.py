@@ -533,20 +533,138 @@ def resolve_pbi_measure_and_dimensions(
         d_clean = str(d or "").strip()
         if not d_clean:
             continue
-        if d_clean.startswith("'") and "[" in d_clean:
-            pbi_dims.append(d_clean)
+        if d_clean.startswith("'") and "[" in d_clean and d_clean.endswith("]"):
+            tbl_part, col_part = d_clean[:-1].split("[", 1)
+            tbl_part = tbl_part.strip().strip("'")
+            col_part = col_part.strip()
+            if project_domains:
+                if tbl_part.casefold() not in concept_map:
+                    raise ValueError(f"Unknown concept '{tbl_part}' in dimension '{d_clean}'.")
+                src_tbl = concept_map[tbl_part.casefold()]
+                cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
+                if col_part.casefold() not in cols_for_tbl:
+                    raise ValueError(f"Unknown attribute '{col_part}' on concept '{src_tbl}' in dimension '{d_clean}'.")
+                src_col = cols_for_tbl[col_part.casefold()]
+                pbi_dims.append(f"'{src_tbl}'[{src_col}]")
+            else:
+                pbi_dims.append(d_clean)
             continue
         if "." in d_clean:
             tbl_part, col_part = [p.strip().strip("'").strip('"').strip("[]") for p in d_clean.split(".", 1)]
-            src_tbl = concept_map.get(tbl_part.casefold(), tbl_part)
-            cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
-            src_col = cols_for_tbl.get(col_part.casefold(), col_part)
+            if project_domains:
+                if tbl_part.casefold() not in concept_map:
+                    raise ValueError(f"Unknown concept '{tbl_part}' in dimension '{d_clean}'.")
+                src_tbl = concept_map[tbl_part.casefold()]
+                cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
+                if col_part.casefold() not in cols_for_tbl:
+                    raise ValueError(f"Unknown attribute '{col_part}' on concept '{src_tbl}' in dimension '{d_clean}'.")
+                src_col = cols_for_tbl[col_part.casefold()]
+            else:
+                src_tbl = concept_map.get(tbl_part.casefold(), tbl_part)
+                cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
+                src_col = cols_for_tbl.get(col_part.casefold(), col_part)
             pbi_dims.append(f"'{src_tbl}'[{src_col}]")
         else:
+            if project_domains:
+                raise ValueError(f"Dimension '{d_clean}' must be concept-qualified as 'CONCEPT.ATTRIBUTE'.")
             col_part = d_clean.strip("[]")
             pbi_dims.append(f"[{col_part}]")
 
     return dax_measure_name, pbi_dims, dax_expression
+
+
+def validate_metric_dimension_pairing(
+    project_id: Optional[str],
+    metric_name: str,
+    dimensions: Optional[List[str]] = None,
+) -> None:
+    """Verify every requested dimension belongs to a concept reachable from the metric's concept.
+
+    Follows active MANY_TO_ONE and ONE_TO_ONE relationships from the metric's owning concept
+    so fact-to-fact cross-calendar mispairings are refused before building or running queries.
+    Raises ValueError with a descriptive reason on invalid pairing.
+    """
+    if not project_id or not metric_name or not dimensions:
+        return
+    project_domains = _get_project_domains_for_validation(project_id)
+    if not project_domains:
+        return
+
+    raw_metric = (metric_name or "").strip()
+    clean_metric = raw_metric.split(".")[-1].strip("[]").strip('"').casefold()
+    raw_fold = raw_metric.casefold()
+
+    metric_concept: Optional[str] = None
+    concept_map: Dict[str, str] = {}
+    adj: Dict[str, Set[str]] = {}
+    has_relationships = False
+
+    for dom in project_domains:
+        for c in getattr(dom, "concepts", []) or []:
+            c_src = str(getattr(c, "name", "") or "").strip()
+            c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
+            if c_src:
+                concept_map[c_src.casefold()] = c_src
+            if c_tgt:
+                concept_map[c_tgt.casefold()] = c_src
+        for m in getattr(dom, "metrics", []) or []:
+            cands = [
+                str(getattr(m, "name", "") or "").casefold(),
+                str(getattr(m, "logical_name", "") or "").casefold(),
+                str(getattr(m, "label", "") or "").casefold(),
+            ]
+            if clean_metric in cands or raw_fold in cands:
+                mc = str(getattr(m, "concept", None) or "").strip()
+                if mc:
+                    metric_concept = concept_map.get(mc.casefold(), mc)
+        for rel in getattr(dom, "relationships", []) or []:
+            if getattr(rel, "is_active", True) is False:
+                continue
+            has_relationships = True
+            ft = str(getattr(rel, "from_concept", None) or getattr(rel, "from_table", None) or "").strip()
+            tt = str(getattr(rel, "to_concept", None) or getattr(rel, "to_table", None) or "").strip()
+            if not ft or not tt:
+                continue
+            ft_src = concept_map.get(ft.casefold(), ft).casefold()
+            tt_src = concept_map.get(tt.casefold(), tt).casefold()
+            card = str(getattr(rel, "cardinality", "") or "").upper()
+            if "ONE_TO_MANY" in card:
+                adj.setdefault(tt_src, set()).add(ft_src)
+            elif "ONE_TO_ONE" in card:
+                adj.setdefault(ft_src, set()).add(tt_src)
+                adj.setdefault(tt_src, set()).add(ft_src)
+            else:
+                adj.setdefault(ft_src, set()).add(tt_src)
+
+    if not metric_concept or not has_relationships:
+        return
+
+    start_cf = metric_concept.casefold()
+    reachable: Set[str] = {start_cf}
+    queue = [start_cf]
+    while queue:
+        curr = queue.pop(0)
+        for nxt in adj.get(curr, ()):
+            if nxt not in reachable:
+                reachable.add(nxt)
+                queue.append(nxt)
+
+    for d in dimensions:
+        d_clean = str(d or "").strip()
+        if not d_clean:
+            continue
+        if d_clean.startswith("'") and "[" in d_clean:
+            tbl_part = d_clean.split("[", 1)[0].strip().strip("'")
+        elif "." in d_clean:
+            tbl_part = d_clean.split(".", 1)[0].strip().strip("'").strip('"').strip("[]")
+        else:
+            continue
+        dim_concept = concept_map.get(tbl_part.casefold(), tbl_part)
+        if dim_concept.casefold() not in reachable:
+            raise ValueError(
+                f"Metric '{metric_name}' (concept '{metric_concept}') does not join to "
+                f"dimension '{d_clean}' (concept '{dim_concept}')."
+            )
 
 
 @router.post("/generate-queries", response_model=Dict[str, str])
@@ -557,11 +675,19 @@ def generate_reconciliation_queries(req: GenerateQueriesRequest) -> Dict[str, st
     verifier = GoldenQueryVerifier()
     resolved_kind = _resolve_target_kind(req)
     _validate_generate_queries_request(req, resolved_kind)
-    dax_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
-        req.project_id,
-        req.metric_name,
-        req.dimensions,
-    )
+    try:
+        dax_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
+            req.project_id,
+            req.metric_name,
+            req.dimensions,
+        )
+        validate_metric_dimension_pairing(
+            req.project_id,
+            req.metric_name,
+            req.dimensions,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     dax_query = verifier.generate_dax_query(
         metric_name=req.metric_name,
         dimensions=pbi_dims,

@@ -48,12 +48,17 @@ RULE_CATEGORIES: Dict[str, str] = {
     "RULE_RELATIONSHIP_DIRECTION": "defect",
     "RULE_DATE_TABLE_NOT_MARKED": "defect",
     "RULE_METRIC_NAMING_CONVENTION": "defect",
-    "RULE_ATTRIBUTE_COLLISION": "enrichment",
+    "RULE_ATTRIBUTE_COLLISION": "info",
 }
 ENRICHMENT_RULE_CODES: Set[str] = {
     RULE_CODES.get(rule_id, rule_id)
     for rule_id, cat in RULE_CATEGORIES.items()
     if cat == "enrichment"
+}
+INFO_RULE_CODES: Set[str] = {
+    RULE_CODES.get(rule_id, rule_id)
+    for rule_id, cat in RULE_CATEGORIES.items()
+    if cat == "info"
 }
 
 
@@ -877,19 +882,24 @@ class SemanticLinter:
             pass_rate = (st["passed"] / tot) if tot > 0 else 1.0
             # Exclude only rules explicitly marked as 'enrichment' when no object has configured them
             is_enrichment = r_code in ENRICHMENT_RULE_CODES
-            excluded = is_enrichment and st["passed"] == 0 and st["failed"] > 0
+            is_info_rule = r_code in INFO_RULE_CODES
+            excluded = (is_enrichment and st["passed"] == 0 and st["failed"] > 0) or is_info_rule
             if not excluded:
                 rule_healths.append(pass_rate)
             rule_breakdown.append({
                 "rule_code": r_code,
-                "category": "enrichment" if is_enrichment else "defect",
+                "category": "info" if is_info_rule else ("enrichment" if is_enrichment else "defect"),
                 "passed_objects": st["passed"],
                 "failed_objects": st["failed"],
                 "total_objects": tot,
                 "fail_share_pct": round((st["failed"] / tot) * 100.0, 1) if tot > 0 else 0.0,
                 "pass_rate_pct": round(pass_rate * 100.0, 1),
                 "included_in_score": not excluded,
-                "exclusion_reason": "Optional enrichment rule with 0 configured objects" if excluded else None,
+                "exclusion_reason": (
+                    "Informational rule (does not penalize health score)"
+                    if is_info_rule
+                    else ("Optional enrichment rule with 0 configured objects" if excluded else None)
+                ),
             })
 
         lint_score = round((sum(rule_healths) / len(rule_healths)) * 100.0, 1) if rule_healths else 100.0
