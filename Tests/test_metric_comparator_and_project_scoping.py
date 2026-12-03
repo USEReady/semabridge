@@ -149,6 +149,14 @@ def test_attribute_collision_rule_emits_info_with_concepts():
     ql12_passed = [p for p in report.passed_checks if p.rule_code == "QL-012"]
     assert any(p.object_name == "Concept A.UniqueA" for p in ql12_passed)
 
+    ql12_rb = next(b for b in report.rule_breakdown if b["rule_code"] == "QL-012")
+    assert ql12_rb["category"] == "info"
+    assert ql12_rb["objects_inspected"] == 3
+    assert ql12_rb["unique_objects"] == 1
+    assert ql12_rb["objects_with_collisions"] == 2
+    assert ql12_rb["failed_objects"] == 0
+    assert ql12_rb["included_in_score"] is False
+
 
 def test_resolve_pbi_measure_and_dimensions_keys_by_concept_and_attribute():
     """Dimension lookup resolves by (concept, attribute) and disambiguates metric vs attribute."""
@@ -256,3 +264,42 @@ def test_validate_metric_dimension_pairing_refuses_cross_fact_calendar_mispairin
             validate_metric_dimension_pairing("proj-demo", "METRIC_A", ["CAL_B.MONTH"])
         with pytest.raises(ValueError, match="does not join"):
             validate_metric_dimension_pairing("proj-demo", "METRIC_B", ["CAL_A.MONTH"])
+
+
+def test_resolve_pbi_measure_and_dimensions_refuses_ambiguous_collision():
+    """Overlapping source/logical names inside concept_map or attr_map must raise ValueError with candidates."""
+    import pytest
+    from unittest.mock import patch
+    from semabridge.ontology.models import DomainAttribute, DomainConcept
+    from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+
+    dom = DomainOntology(
+        domain="Demo_Domain",
+        id="demo__sample",
+        source_project_id="proj-demo",
+        concepts=[
+            DomainConcept(
+                name="Fact A",
+                logical_name="FACT_A",
+                attributes=[
+                    DomainAttribute(name="Attr One", logical_name="COL_ALIAS", data_type="STRING"),
+                    DomainAttribute(name="COL_ALIAS", logical_name="COL_ALIAS_TWO", data_type="STRING"),
+                ],
+            ),
+            DomainConcept(
+                name="Fact B",
+                logical_name="CONCEPT_ALIAS",
+                attributes=[DomainAttribute(name="Dim X", logical_name="DIM_X", data_type="STRING")],
+            ),
+            DomainConcept(
+                name="CONCEPT_ALIAS",
+                logical_name="CONCEPT_ALIAS_TWO",
+                attributes=[DomainAttribute(name="Dim Y", logical_name="DIM_Y", data_type="STRING")],
+            ),
+        ],
+    )
+    with patch("semabridge.api.routers.reconciliation_router._get_project_domains_for_validation", return_value=[dom]):
+        with pytest.raises(ValueError, match="Ambiguous attribute"):
+            resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["FACT_A.COL_ALIAS"])
+        with pytest.raises(ValueError, match="Ambiguous concept"):
+            resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["CONCEPT_ALIAS.DIM_X"])

@@ -886,21 +886,32 @@ class SemanticLinter:
             excluded = (is_enrichment and st["passed"] == 0 and st["failed"] > 0) or is_info_rule
             if not excluded:
                 rule_healths.append(pass_rate)
-            rule_breakdown.append({
-                "rule_code": r_code,
-                "category": "info" if is_info_rule else ("enrichment" if is_enrichment else "defect"),
-                "passed_objects": st["passed"],
-                "failed_objects": st["failed"],
-                "total_objects": tot,
-                "fail_share_pct": round((st["failed"] / tot) * 100.0, 1) if tot > 0 else 0.0,
-                "pass_rate_pct": round(pass_rate * 100.0, 1),
-                "included_in_score": not excluded,
-                "exclusion_reason": (
-                    "Informational rule (does not penalize health score)"
-                    if is_info_rule
-                    else ("Optional enrichment rule with 0 configured objects" if excluded else None)
-                ),
-            })
+            if is_info_rule:
+                rule_breakdown.append({
+                    "rule_code": r_code,
+                    "category": "info",
+                    "objects_inspected": tot,
+                    "unique_objects": st["passed"],
+                    "objects_with_collisions": st["failed"],
+                    "passed_objects": st["passed"],
+                    "failed_objects": 0,
+                    "fail_share_pct": 0.0,
+                    "pass_rate_pct": 100.0,
+                    "included_in_score": False,
+                    "exclusion_reason": "Informational rule (does not penalize health score)",
+                })
+            else:
+                rule_breakdown.append({
+                    "rule_code": r_code,
+                    "category": "enrichment" if is_enrichment else "defect",
+                    "passed_objects": st["passed"],
+                    "failed_objects": st["failed"],
+                    "total_objects": tot,
+                    "fail_share_pct": round((st["failed"] / tot) * 100.0, 1) if tot > 0 else 0.0,
+                    "pass_rate_pct": round(pass_rate * 100.0, 1),
+                    "included_in_score": not excluded,
+                    "exclusion_reason": "Optional enrichment rule with 0 configured objects" if excluded else None,
+                })
 
         lint_score = round((sum(rule_healths) / len(rule_healths)) * 100.0, 1) if rule_healths else 100.0
 

@@ -511,22 +511,57 @@ def resolve_pbi_measure_and_dimensions(
         if dax_expression:
             break
 
-    # 2. Build concept mapping for dimensions
+    # 2. Build concept mapping for dimensions (detecting ambiguous collisions)
     concept_map: Dict[str, Any] = {}
+    ambiguous_concepts: Dict[str, List[str]] = {}
     attr_map: Dict[str, Dict[str, str]] = {}
+    ambiguous_attrs: Dict[str, Dict[str, List[str]]] = {}
+
+    def _record_map(target_dict: Dict[str, str], amb_dict: Dict[str, List[str]], key: str, val: str) -> None:
+        if key in target_dict and target_dict[key] != val:
+            cands = amb_dict.setdefault(key, [target_dict[key]])
+            if val not in cands:
+                cands.append(val)
+        else:
+            target_dict[key] = val
+
     for dom in project_domains:
         for c in getattr(dom, "concepts", []) or []:
             c_source_name = c.name
             c_target_name = getattr(c, "logical_name", None) or c.name
-            concept_map[c_target_name.casefold()] = c_source_name
-            concept_map[c_source_name.casefold()] = c_source_name
+            _record_map(concept_map, ambiguous_concepts, c_target_name.casefold(), c_source_name)
+            _record_map(concept_map, ambiguous_concepts, c_source_name.casefold(), c_source_name)
 
-            col_dict = attr_map.setdefault(c_source_name.casefold(), {})
+            c_key = c_source_name.casefold()
+            col_dict = attr_map.setdefault(c_key, {})
+            col_amb = ambiguous_attrs.setdefault(c_key, {})
             for a in getattr(c, "attributes", []) or []:
                 a_source_name = a.name
                 a_target_name = getattr(a, "logical_name", None) or a.name
-                col_dict[a_target_name.casefold()] = a_source_name
-                col_dict[a_source_name.casefold()] = a_source_name
+                _record_map(col_dict, col_amb, a_target_name.casefold(), a_source_name)
+                _record_map(col_dict, col_amb, a_source_name.casefold(), a_source_name)
+
+    def _resolve_concept_and_attr(tbl_part: str, col_part: str, raw_dim: str) -> Tuple[str, str]:
+        t_cf = tbl_part.casefold()
+        if t_cf in ambiguous_concepts:
+            raise ValueError(
+                f"Ambiguous concept '{tbl_part}' in dimension '{raw_dim}' matches multiple concepts: {ambiguous_concepts[t_cf]}."
+            )
+        if t_cf not in concept_map:
+            raise ValueError(f"Unknown concept '{tbl_part}' in dimension '{raw_dim}'.")
+        src_tbl = concept_map[t_cf]
+        c_cf = src_tbl.casefold()
+        cols_for_tbl = attr_map.get(c_cf, {})
+        col_amb_for_tbl = ambiguous_attrs.get(c_cf, {})
+        a_cf = col_part.casefold()
+        if a_cf in col_amb_for_tbl:
+            raise ValueError(
+                f"Ambiguous attribute '{col_part}' on concept '{src_tbl}' in dimension '{raw_dim}' "
+                f"matches multiple attributes: {col_amb_for_tbl[a_cf]}."
+            )
+        if a_cf not in cols_for_tbl:
+            raise ValueError(f"Unknown attribute '{col_part}' on concept '{src_tbl}' in dimension '{raw_dim}'.")
+        return src_tbl, cols_for_tbl[a_cf]
 
     pbi_dims: List[str] = []
     for d in (dimensions or []):
@@ -538,13 +573,7 @@ def resolve_pbi_measure_and_dimensions(
             tbl_part = tbl_part.strip().strip("'")
             col_part = col_part.strip()
             if project_domains:
-                if tbl_part.casefold() not in concept_map:
-                    raise ValueError(f"Unknown concept '{tbl_part}' in dimension '{d_clean}'.")
-                src_tbl = concept_map[tbl_part.casefold()]
-                cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
-                if col_part.casefold() not in cols_for_tbl:
-                    raise ValueError(f"Unknown attribute '{col_part}' on concept '{src_tbl}' in dimension '{d_clean}'.")
-                src_col = cols_for_tbl[col_part.casefold()]
+                src_tbl, src_col = _resolve_concept_and_attr(tbl_part, col_part, d_clean)
                 pbi_dims.append(f"'{src_tbl}'[{src_col}]")
             else:
                 pbi_dims.append(d_clean)
@@ -552,13 +581,7 @@ def resolve_pbi_measure_and_dimensions(
         if "." in d_clean:
             tbl_part, col_part = [p.strip().strip("'").strip('"').strip("[]") for p in d_clean.split(".", 1)]
             if project_domains:
-                if tbl_part.casefold() not in concept_map:
-                    raise ValueError(f"Unknown concept '{tbl_part}' in dimension '{d_clean}'.")
-                src_tbl = concept_map[tbl_part.casefold()]
-                cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
-                if col_part.casefold() not in cols_for_tbl:
-                    raise ValueError(f"Unknown attribute '{col_part}' on concept '{src_tbl}' in dimension '{d_clean}'.")
-                src_col = cols_for_tbl[col_part.casefold()]
+                src_tbl, src_col = _resolve_concept_and_attr(tbl_part, col_part, d_clean)
             else:
                 src_tbl = concept_map.get(tbl_part.casefold(), tbl_part)
                 cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
