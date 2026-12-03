@@ -364,3 +364,115 @@ class TestCortexAnalystSampleValues:
         table = data["semantic_model"]["tables"][0]
         assert "sample_values" not in table["dimensions"][0]
         assert "sample_values" not in table["measures"][0]
+
+
+def test_cortex_yaml_dimension_and_measure_exprs_match_generated_ddl(tmp_path, monkeypatch):
+    """Every dimension and measure expr in cortex_analyst.yaml must match deployed Snowflake DDL columns."""
+    import re
+    from pathlib import Path
+    from semabridge.connectors.snowflake_emitter import SnowflakeEmitter
+    from semabridge.core.settings import SnowflakeConfig
+
+    sf_cfg = SnowflakeConfig(
+        account="test-acct",
+        user="test-user",
+        password="test-password",
+        warehouse="TEST_WH",
+        database="TEST_DB",
+        schema_name="TEST_SCHEMA",
+        role="TEST_ROLE",
+    )
+    emitter = SnowflakeEmitter(sf_cfg)
+    sml = SMLModel(
+        unique_name="Sales_Model",
+        datasets=[
+            SMLDataset(
+                unique_name="Date",
+                source_table="Date",
+                columns=[
+                    SMLColumn(unique_name="DateKey", data_type=DataType.INTEGER, is_key=True),
+                    SMLColumn(unique_name="Date", data_type=DataType.DATE),
+                    SMLColumn(unique_name="Fiscal Year", data_type=DataType.STRING),
+                ],
+            ),
+            SMLDataset(
+                unique_name="Sales Territory",
+                source_table="Sales Territory",
+                columns=[
+                    SMLColumn(unique_name="SalesTerritoryKey", data_type=DataType.INTEGER, is_key=True),
+                    SMLColumn(unique_name="Group", data_type=DataType.STRING),
+                ],
+            ),
+            SMLDataset(
+                unique_name="Sales",
+                source_table="Sales",
+                is_fact=True,
+                columns=[
+                    SMLColumn(unique_name="SalesOrderKey", data_type=DataType.INTEGER, is_key=True),
+                    SMLColumn(unique_name="Sales Amount", data_type=DataType.DECIMAL),
+                    SMLColumn(unique_name="DateKey", data_type=DataType.INTEGER),
+                    SMLColumn(unique_name="SalesTerritoryKey", data_type=DataType.INTEGER),
+                ],
+            ),
+        ],
+        dimensions=[
+            SMLDimension(
+                unique_name="Date",
+                dataset="Date",
+                attributes=[
+                    SMLAttribute(unique_name="Date", dataset="Date", dataset_column="Date"),
+                    SMLAttribute(unique_name="Fiscal Year", dataset="Date", dataset_column="Fiscal Year"),
+                ],
+            ),
+            SMLDimension(
+                unique_name="Sales Territory",
+                dataset="Sales Territory",
+                attributes=[
+                    SMLAttribute(unique_name="Group", dataset="Sales Territory", dataset_column="Group"),
+                ],
+            ),
+        ],
+        metrics=[
+            SMLMetric(
+                unique_name="Total Sales",
+                dataset="Sales",
+                sql_expression='SUM(SALES."SALES_AMOUNT")',
+                aggregation=AggregationType.SUM,
+            )
+        ],
+    )
+
+    ddls = emitter.generate_ddls(sml)
+    ddl_text = "\n".join(ddls)
+    yaml_text = emitter.generate_cortex_yaml(sml)
+    parsed = yaml.safe_load(yaml_text)
+
+    # Extract physical column names referenced on RHS of DIMENSIONS / FACTS in generated DDL
+    ddl_phys_cols_by_alias = {}
+    for m in re.finditer(
+        r'\b([A-Z0-9_]+)\."([A-Z0-9_]+)"\s+AS\s+\1\."([A-Z0-9_]+)"',
+        ddl_text,
+    ):
+        ddl_phys_cols_by_alias.setdefault(m.group(1), set()).add(m.group(3))
+
+    for tbl in parsed["semantic_model"]["tables"]:
+        alias = emitter._id.sanitize_alias(tbl["base_table"]["table"])
+        ddl_cols = ddl_phys_cols_by_alias.get(alias, set())
+        for dim in tbl.get("dimensions", []):
+            assert dim["expr"] in ddl_cols, (
+                f"Dimension expr {dim['expr']!r} not in DDL columns {ddl_cols} for {alias}"
+            )
+        for meas in tbl.get("measures", []):
+            for _a, col in re.findall(r'\b([A-Z0-9_]+)\."([A-Z0-9_]+)"', meas["expr"]):
+                assert col in ddl_phys_cols_by_alias.get(_a, set()), (
+                    f"Measure expr column {_a}.{col} not found in generated DDL"
+                )
+
+    # Single output path per project: no stray model-name folder
+    monkeypatch.chdir(tmp_path)
+    proj_yaml = tmp_path / "output" / "reverse" / "proj-single-path" / "cortex_analyst.yaml"
+    emitter.cortex_output_path = proj_yaml
+    emitter._save_cortex_yaml_artifact(sml, yaml_text)
+    assert proj_yaml.exists()
+    assert not (tmp_path / "output" / "reverse" / "Sales_Model").exists()
+

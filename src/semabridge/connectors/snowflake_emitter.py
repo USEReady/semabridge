@@ -135,6 +135,11 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
         # (project_id, model_key) whose saved table bindings this emitter
         # reuses; set by the engine before deploy. None = no saved bindings.
         self.binding_scope: Optional[Tuple[str, str]] = None
+        # Optional canonical/staged path for cortex_analyst.yaml so project
+        # deployments write to ONE project-scoped folder instead of a stray
+        # model-name folder.
+        self.cortex_output_path: Optional[Path] = None
+        self._last_cortex_yaml: Optional[str] = None
         self._verified_tables: set[str] = set()
         # Local mapping for enriched views when behavior config lacks an explicit mapping
         self._enriched_view_mapping: Dict[str, str] = {}
@@ -1232,6 +1237,7 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
         if self.behavior.features.enable_cortex_analyst:
             sample_fetcher = self._build_sample_fetcher(sml, cur) if cur is not None else None
             cortex_yaml = self.generate_cortex_yaml(sml, sample_fetcher=sample_fetcher)
+            self._last_cortex_yaml = cortex_yaml
             self._save_cortex_yaml_artifact(sml, cortex_yaml)
 
         if getattr(self.sf_behavior, "generate_audit_yaml", False):
@@ -1249,9 +1255,19 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
         synonyms straight to Snowflake, but sample_values only ever exist in
         this side-car YAML.
         """
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(sml.unique_name or "model"))
-        safe_name = re.sub(r"_+", "_", safe_name).strip("._") or "model"
-        yaml_path = Path("output") / "reverse" / safe_name / "cortex_analyst.yaml"
+        override_path = getattr(self, "cortex_output_path", None)
+        if override_path:
+            yaml_path = Path(override_path)
+        elif self.binding_scope and self.binding_scope[0]:
+            proj_dir = re.sub(r"[^A-Za-z0-9_.-]", "_", str(self.binding_scope[0])).strip("._") or "model"
+            yaml_dir = Path("output") / "reverse" / proj_dir
+            if self.physical_namespace:
+                yaml_dir = yaml_dir / self.physical_namespace
+            yaml_path = yaml_dir / "cortex_analyst.yaml"
+        else:
+            safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(sml.unique_name or "model"))
+            safe_name = re.sub(r"_+", "_", safe_name).strip("._") or "model"
+            yaml_path = Path("output") / "reverse" / safe_name / "cortex_analyst.yaml"
         try:
             yaml_path.parent.mkdir(parents=True, exist_ok=True)
             yaml_path.write_text(cortex_yaml, encoding="utf-8")

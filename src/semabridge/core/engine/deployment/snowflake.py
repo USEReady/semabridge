@@ -263,6 +263,18 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
         physical_namespace=emitter_physical_namespace(context),
     )
     emitter.binding_scope = table_binding_scope(context)
+    _staged_paths = getattr(context, "staged_target_artifact_paths", None) or {}
+    if _staged_paths.get("yaml"):
+        emitter.cortex_output_path = Path(_staged_paths["yaml"])
+    else:
+        emitter.cortex_output_path = (
+            self._model_output_dir(
+                "reverse",
+                model_name=context.project_id,
+                model_subdir=getattr(context, "physical_namespace", None),
+            )
+            / "cortex_analyst.yaml"
+        )
     deployment_method = getattr(sf_cfg, "deployment_method", "ddl") or "ddl"
 
     # DDL path
@@ -351,7 +363,7 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
         try:
             import snowflake.connector
 
-            yaml_content = emitter.generate_cortex_yaml(context.sml_model)
+            yaml_content = getattr(emitter, "_last_cortex_yaml", None) or emitter.generate_cortex_yaml(context.sml_model)
             from semabridge.connectors.snowflake_connection import get_snowflake_connect_kwargs
             kwargs = get_snowflake_connect_kwargs(sf_cfg)
             kwargs["session_parameters"] = {

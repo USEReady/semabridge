@@ -63,9 +63,15 @@ def generate_cortex_yaml(emitter, sml, sample_fetcher=None):
                     is_measure = any(m.dataset == ds.unique_name and m.source_column == attr_col for m in sml.metrics)
                     if is_measure and ds.is_fact:
                         continue
+                    raw_dim_col = (
+                        getattr(attr, "dataset_column", None)
+                        or getattr(attr, "source_column", None)
+                        or attr.unique_name
+                    )
+                    phys_dim_col = _resolve_yaml_physical_column(emitter, ds, raw_dim_col, sml)
                     dim_def = {
                         "name": attr.unique_name,
-                        "expr": getattr(attr, "dataset_column", None) or getattr(attr, "source_column", attr.unique_name),
+                        "expr": phys_dim_col,
                         "description": getattr(attr, "description", "") or "",
                     }
                     if sample_fetcher is not None:
@@ -114,6 +120,25 @@ def generate_ddls_from_osi(emitter, osi):
     return [emitter._generate_semantic_view_from_osi(osi)]
 
 
+def _resolve_yaml_physical_column(emitter, ds, raw_col, model) -> str:
+    """Resolve physical Snowflake column name using the same resolver/sanitizer as DDL."""
+    raw = str(raw_col or "")
+    schema_mgr = getattr(emitter, "schema_manager", None)
+    if schema_mgr is not None and hasattr(schema_mgr, "_resolve_physical_column_name"):
+        try:
+            resolved = schema_mgr._resolve_physical_column_name(ds, raw, model=model)
+            if resolved:
+                return str(resolved)
+        except Exception:
+            pass
+    sanitizer = getattr(emitter, "_id", None)
+    if sanitizer is not None and hasattr(sanitizer, "sanitize_column"):
+        return str(sanitizer.sanitize_column(raw))
+    from semabridge.utils.identifiers import IdentifierSanitizer
+
+    return str(IdentifierSanitizer().sanitize_column(raw))
+
+
 def generate_cortex_yaml_from_osi(emitter, osi, sample_fetcher=None):
     output = {
         "semantic_model": {
@@ -150,9 +175,15 @@ def generate_cortex_yaml_from_osi(emitter, osi, sample_fetcher=None):
                     )
                     if is_measure and ds.is_fact:
                         continue
+                    raw_dim_col = (
+                        getattr(attr, "dataset_column", None)
+                        or getattr(attr, "source_column", None)
+                        or attr.unique_name
+                    )
+                    phys_dim_col = _resolve_yaml_physical_column(emitter, ds, raw_dim_col, osi)
                     dim_def = {
                         "name": attr.unique_name,
-                        "expr": attr.source_column,
+                        "expr": phys_dim_col,
                         "description": attr.label or "",
                     }
                     if sample_fetcher is not None:
