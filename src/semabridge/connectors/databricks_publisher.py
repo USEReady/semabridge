@@ -4557,6 +4557,32 @@ class DatabricksPublisher:
                 )
                 return None, TRANSLATION_TYPE_PRECOMPUTE_REQUIRED
 
+        # Semi-additive / NON ADDITIVE BY measures cannot be emitted as unrestricted aggregates on Databricks
+        non_add_dim = getattr(metric, "non_additive_dimension", None)
+        adv_cats = [str(c).strip().lower() for c in (getattr(metric, "advisory_categories", None) or [])]
+        if non_add_dim or any("non_additive" in c or "semi_additive" in c for c in adv_cats):
+            adv_notes = [str(n).strip() for n in (getattr(metric, "advisory_notes", None) or []) if str(n).strip()]
+            decline_reason = (
+                f"not applicable: semi-additive metric (non_additive_dimension={non_add_dim or 'inherited'}) "
+                "cannot be emitted as an unrestricted Databricks aggregate; semi-additive window emission is not supported."
+            )
+            if adv_notes:
+                decline_reason = f"{decline_reason} Advisory: {'; '.join(adv_notes)}"
+            logger.warning("Declining semi-additive metric '%s' on Databricks: %s", metric.unique_name, decline_reason)
+            if hasattr(metric, "sync_failure_reason") and not getattr(metric, "sync_failure_reason", None):
+                metric.sync_failure_reason = decline_reason
+            if hasattr(metric, "advisory_categories"):
+                cats = list(getattr(metric, "advisory_categories", None) or [])
+                if "translation_declined" not in cats:
+                    cats.append("translation_declined")
+                metric.advisory_categories = cats
+            if hasattr(metric, "advisory_notes"):
+                notes = list(getattr(metric, "advisory_notes", None) or [])
+                if decline_reason not in notes:
+                    notes.append(decline_reason)
+                metric.advisory_notes = notes
+            return None, TRANSLATION_TYPE_DAX_SKIPPED
+
         # Priority 1: Pre-translated SQL expression
         sql_expr = (metric.sql_expression or "").strip()
         if sql_expr:

@@ -561,3 +561,34 @@ def test_bi_truth_marks_stored_placeholder_as_not_comparable(monkeypatch):
     assert len(results) == 1
     assert results[0]["verdict"] == "NOT_COMPARABLE"
     assert results[0]["comparison_details"].get("rule_applied") == "deployed_null_placeholder"
+
+
+def test_databricks_publisher_declines_semi_additive_metric():
+    """DatabricksPublisher must decline non_additive_dimension metrics instead of emitting unrestricted SQL."""
+    from types import SimpleNamespace
+    from semabridge.connectors.databricks_publisher import (
+        DatabricksPublisher,
+        TRANSLATION_TYPE_DAX_SKIPPED,
+    )
+
+    pub = DatabricksPublisher.__new__(DatabricksPublisher)
+    pub._dbx_behavior = SimpleNamespace(
+        hybrid_metric_execution_enabled=False,
+        strict_precompute_for_complex=True,
+    )
+    pub._measure_translator = SimpleNamespace(classify_dax_measure_tier=lambda expr: "tier1")
+
+    metric = SimpleNamespace(
+        unique_name="EMPCOUNT",
+        expression="CALCULATE(COUNT(Employee[EmpID]), FILTER(ALL(Date), Date[Date] = MAX(Date[Date])))",
+        sql_expression="COUNT(EMPLOYEE.EMPID)",
+        non_additive_dimension="PERIODNUMBER",
+        advisory_categories=["non_additive_semantic_gap"],
+        advisory_notes=["Snowflake NON ADDITIVE BY diverges from DAX FILTER(ALL(...))"],
+        sync_failure_reason=None,
+    )
+    sql_expr, t_type = pub._resolve_measure_sql(metric, dataset=SimpleNamespace(columns=[]), sml_model=None)
+    assert sql_expr is None
+    assert t_type == TRANSLATION_TYPE_DAX_SKIPPED
+    assert "translation_declined" in metric.advisory_categories
+    assert metric.sync_failure_reason and "semi-additive" in metric.sync_failure_reason
