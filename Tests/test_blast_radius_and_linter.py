@@ -459,3 +459,27 @@ def test_select_domain_for_view_scopes_by_project_id_and_logs_error_only_when_mi
     assert any(r.levelno >= logging.ERROR for r in caplog.records)
 
 
+def test_fabric_adapter_list_consumers():
+    """FabricAdapter.list_consumers returns bound Power BI reports and [] when unconfigured."""
+    from unittest.mock import patch
+    from semabridge.governance.drift.adapters.registry import get_adapter
+
+    adapter = get_adapter("FABRIC", mode="live")
+    assert adapter.list_consumers("ds-1") == []
+
+    mock_reports = [
+        {"id": "rep-1", "name": "Sales Executive Report", "webUrl": "https://app.powerbi.com/groups/ws-1/reports/rep-1"}
+    ]
+    with patch("semabridge.sources.fabric.report_layer.list_bound_reports", return_value=mock_reports) as mock_fn:
+        consumers = adapter.list_consumers(
+            "ds-1",
+            connection_config={"workspace_id": "ws-1", "dataset_id": "ds-1", "extractor": object()},
+        )
+    mock_fn.assert_called_once()
+    assert len(consumers) == 1
+    assert consumers[0]["name"] == "Sales Executive Report"
+    assert consumers[0]["platform"] == "FABRIC"
+    assert consumers[0]["category"] == "POWERBI_REPORT"
+
+
+

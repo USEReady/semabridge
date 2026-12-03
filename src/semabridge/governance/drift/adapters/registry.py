@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Type
 
 from semabridge.governance.drift.adapters.base import PlatformAdapter
 from semabridge.governance.drift.adapters.databricks import DatabricksAdapter
+from semabridge.governance.drift.adapters.fabric import FabricAdapter
 from semabridge.governance.drift.adapters.snowflake import SnowflakeAdapter
 
 logger = logging.getLogger("semabridge.governance.drift.adapters.registry")
@@ -19,6 +20,7 @@ logger = logging.getLogger("semabridge.governance.drift.adapters.registry")
 _REGISTRY: Dict[str, Type[PlatformAdapter]] = {
     "SNOWFLAKE": SnowflakeAdapter,
     "DATABRICKS": DatabricksAdapter,
+    "FABRIC": FabricAdapter,
 }
 
 

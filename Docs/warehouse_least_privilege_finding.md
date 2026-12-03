@@ -58,3 +58,12 @@ Create a **second, read-only role/principal** for Ask AI (`/api/ai/execute-query
 1. **Ask AI (`/api/ai/execute-query` in `src/semabridge/api/routers/ai_router.py`):** Guarded by `_guard_statements(exec_sql)` + `validate_read_only_sql(exec_sql)`.
 2. **BI Truth Comparator (`src/semabridge/ai/bi_truth_service.py`):** Guarded by `validate_read_only_sql(...)` before `get_executor`.
 3. **Cross-Platform Parity (`src/semabridge/sync/cross_platform.py`):** Guarded by `validate_read_only_sql(custom_sql, warn_only=False)` before `adapter.run()`.
+
+---
+
+## Owner & Target Date
+
+- **Assigned Owner:** Snowflake & Databricks Account Owners / Platform Infra Admin (external warehouse role provisioning) + SemaBridge Backend (read-only account wiring once provisioned)
+- **Logged Date:** 2026-12-02 (updated 2026-12-03)
+- **Target Date:** Next warehouse admin maintenance window (pending creation of `SEMABRIDGE_READER` and Databricks read-only Service Principal)
+- **Current Mitigation:** All three user-influenced SQL paths (`ai_router.py`, `bi_truth_service.py`, `cross_platform.py`) enforce `validate_read_only_sql(..., warn_only=False)` (Stage 1.4).

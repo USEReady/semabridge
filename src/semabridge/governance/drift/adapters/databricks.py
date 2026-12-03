@@ -1058,3 +1058,19 @@ class DatabricksAdapter(PlatformAdapter):
         cols = [c["name"].upper() for c in schema_info.get("columns", [])]
         rows = (data.get("result") or {}).get("data_array") or []
         return cols, rows
+
+    def render_baseline_metrics(
+        self,
+        sml_data: Dict[str, Any],
+        view_name: str,
+        project_id: str,
+    ) -> Optional[Dict[str, str]]:
+        """Return None so snapshot-built Databricks baselines fall back to raw_sql_expression.
+
+        Databricks metric-view YAML generation is coupled to warehouse deployment
+        state in ``databricks_publisher.py`` and does not expose a standalone
+        offline SML-to-YAML emitter. Returning ``None`` signals ``drift_service``
+        to use the snapshot's stored ``sql_expression`` values and record
+        ``baseline_render_method="raw_sql_expression"``.
+        """
+        return None

@@ -859,7 +859,7 @@ class ModelRepository:
                         .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
                         .outerjoin(Run, Run.run_id == SnapshotRow.run_id)
                         .where(
-                            SnapshotRow.project_id != row.project_id,
+                            SnapshotRow.snapshot_id != row.snapshot_id,
                             SnapshotRow.deleted_at.is_(None),
                             SnapshotRow.deployed_at.isnot(None),
                         )
@@ -877,7 +877,8 @@ class ModelRepository:
                         if (o_db, o_sch, o_view) == (t_db, t_sch, t_view):
                             o_row.deployed_at = None
                             o_row.status = "superseded"
-                            superseded_pids.add(o_row.project_id)
+                            if o_row.project_id != row.project_id:
+                                superseded_pids.add(o_row.project_id)
 
                     if superseded_pids:
                         full_label = ".".join(p for p in (t_db, t_sch, t_view) if p)

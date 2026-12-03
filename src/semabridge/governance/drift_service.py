@@ -659,6 +659,7 @@ def record_deploy_baseline(
     definition_text: Optional[str] = None,
     platform: str = "SNOWFLAKE",
     not_deployed_objects: Optional[List[str]] = None,
+    baseline_render_method: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Store the canonical baseline in database and state."""
     if not project_id:
@@ -684,6 +685,7 @@ def record_deploy_baseline(
         source_definitions=source_definitions,
         not_deployed_objects=not_deployed_objects,
         baseline_source=baseline_source,
+        baseline_render_method=baseline_render_method,
     )
 
     state = _load_state()
@@ -834,6 +836,7 @@ def _build_baseline_from_deployment(
             deployed_at=getattr(snap, "timestamp", None),
             baseline_source="snapshot",
             platform=platform,
+            baseline_render_method=render_method,
         )
         if res is not None:
             res["baseline_render_method"] = render_method

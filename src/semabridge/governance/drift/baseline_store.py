@@ -96,6 +96,7 @@ def save_deploy_baseline(
     descriptions: Optional[Dict[str, str]] = None,
     source_definitions: Optional[Dict[str, str]] = None,
     baseline_source: str = "deploy",
+    baseline_render_method: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Persist the canonical baseline after a successful deployment.
 
@@ -147,6 +148,7 @@ def save_deploy_baseline(
             "snapshot_id": snapshot_id,
             "deployed_at": now_iso,
             "baseline_source": baseline_source,
+            "baseline_render_method": baseline_render_method or ("deploy_ddl" if definition_text else "raw_sql_expression"),
             "metrics": clean_metrics,
             "descriptions": clean_descriptions,
             "source_definitions": clean_sources,
@@ -194,6 +196,7 @@ def save_deploy_baseline(
                 "snapshot_id": snapshot_id,
                 "deployed_at": now_iso,
                 "baseline_source": baseline_source,
+                "baseline_render_method": baseline_render_method or ("deploy_ddl" if definition_text else "raw_sql_expression"),
                 "metrics": clean_metrics,
                 "descriptions": clean_descriptions,
                 "source_definitions": clean_sources,

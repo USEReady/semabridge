@@ -654,10 +654,31 @@ def check_cross_platform_parity(
     diverging: List[str] = []
 
     if compared_count < 2:
-        verdict = Verdict.NOT_COMPARABLE.value
-        is_pass = False
-        status_str = "not compared"
-        verdict_label = f"NOT_COMPARABLE ({compared_count}/{requested_count} engines)"
+        non_success = [r for r in results if r not in successful]
+        has_undeployed = any(
+            r.status == "NOT_DEPLOYED"
+            or "not deployed" in str(getattr(r, "error", "") or "").lower()
+            or "no deployed" in str(getattr(r, "error", "") or "").lower()
+            for r in non_success
+        )
+        has_non_comparable = any(
+            r.status in ("NO_VALUE", "PLACEHOLDER", "EXECUTION_FAILED")
+            and not (
+                "not deployed" in str(getattr(r, "error", "") or "").lower()
+                or "no deployed" in str(getattr(r, "error", "") or "").lower()
+            )
+            for r in non_success
+        )
+        if non_success and has_undeployed and not has_non_comparable:
+            verdict = "NOT_DEPLOYED"
+            is_pass = False
+            status_str = "not deployed"
+            verdict_label = f"NOT_DEPLOYED ({compared_count}/{requested_count} engines)"
+        else:
+            verdict = Verdict.NOT_COMPARABLE.value
+            is_pass = False
+            status_str = "not compared"
+            verdict_label = f"NOT_COMPARABLE ({compared_count}/{requested_count} engines)"
     else:
         all_passed = True
         for i in range(len(successful)):
