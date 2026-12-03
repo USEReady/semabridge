@@ -71,3 +71,38 @@ def choose_target(question: str, candidates: List[RoutingCandidate]) -> Union[As
         message=("This project has several models and the question did not name a measure or field of any of "
                  "them. Choose the model to ask: " + "; ".join(c.target.display_name for c in candidates) + "."),
         options=tuple(c.target for c in candidates))
+
+
+def _without(cand: RoutingCandidate, terms: frozenset) -> RoutingCandidate:
+    return RoutingCandidate(target=cand.target, strong_terms=cand.strong_terms - terms,
+                            weak_terms=cand.weak_terms - terms)
+
+
+def model_mismatch(question: str, candidates: List[RoutingCandidate], model_key: str) -> Optional[NeedsChoice]:
+    """The user chose ``model_key`` (multi-pbix projects): a NeedsChoice when the question
+    clearly names a MEASURE of another model -- only of others ("this looks like a question for
+    X"), or of the chosen model and others ("the models are separate"). None otherwise, also
+    when unsure: then the question goes to the chosen model as asked."""
+    if len(candidates) < 2:
+        return None
+    chosen = next((c for c in candidates if c.target.model_key == model_key), None)
+    if chosen is None:
+        return None
+    text = norm_text(question)
+    own = chosen.strong_terms | chosen.weak_terms      # a name the chosen model also has is no reason to ask
+    others = [(c, hit) for c in candidates if c is not chosen
+              for hit in [_best_match(text, _without(c, own))] if hit is not None and hit[0] == 2]
+    if not others:
+        return None
+    mine = _best_match(text, chosen)
+    names = "; ".join(f"'{hit[2]}' in {c.target.display_name}" for c, hit in others)
+    if mine is not None and mine[0] == 2:
+        return NeedsChoice(
+            message=(f"This question names measures of separate models ('{mine[2]}' in "
+                     f"{chosen.target.display_name}; {names}). The models are independent and can't be combined: "
+                     "ask each one on its own. Which model should answer?"),
+            options=(chosen.target, *(c.target for c, _ in others)))
+    return NeedsChoice(
+        message=(f"This looks like a question for another model ({names}), not for "
+                 f"{chosen.target.display_name}. Which model should answer?"),
+        options=(*(c.target for c, _ in others), chosen.target))

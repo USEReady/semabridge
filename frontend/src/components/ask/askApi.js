@@ -239,11 +239,12 @@ async function platformCall(url, body, fallback) {
 }
 
 /** Ask a new question. Returns {status: pending|completed|needs_choice|refused, token?, ...}. */
-export function askPlatform({ projectId, question, modelKey = null }) {
+export function askPlatform({ projectId, question, modelKey = null, confirmModel = false }) {
   return platformCall('/api/ai/ask', {
     project_id: projectId,
     question,
     model_key: modelKey ?? undefined,
+    confirm_model: confirmModel || undefined,
   }, 'Could not ask the question');
 }
 

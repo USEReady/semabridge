@@ -776,6 +776,7 @@ class AskRequest(BaseModel):
     project_id: str
     question: str
     model_key: Optional[str] = None      # set when the user picked a model after "needs_choice"
+    confirm_model: bool = False          # the user confirmed this model (no "another model?" check)
 
     @field_validator("project_id", "question")
     @classmethod
@@ -834,8 +835,15 @@ def ask_capabilities(request: Request, project_id: str) -> Dict[str, Any]:
         return {"registered": False, "platform": None, "capabilities": None}
     from semabridge.api.ai_wiring import ask_ai_service
 
-    caps = ask_ai_service().capabilities_for(target, project_id)
-    return {"registered": True, "platform": target, "capabilities": caps.as_dict() if caps else None}
+    service = ask_ai_service()
+    caps = service.capabilities_for(target, project_id)
+    try:
+        models = service.models(target, project_id)     # a multi-pbix project: the user picks the model
+    except Exception as exc:
+        logger.warning("Ask AI models of %s unreadable: %s", project_id, type(exc).__name__)
+        models = []
+    return {"registered": True, "platform": target, "capabilities": caps.as_dict() if caps else None,
+            "models": models}
 
 
 @router.post("/ask", response_model=Dict[str, Any])
@@ -846,7 +854,8 @@ def ask_platform(req: AskRequest, request: Request) -> Dict[str, Any]:
 
     try:
         resp = ask_ai_service().ask(user_id=_request_user_id(request), project_id=req.project_id, target_type=target,
-                                    question=req.question, model_key=req.model_key)
+                                    question=req.question, model_key=req.model_key,
+                                    confirm_model=req.confirm_model)
     except Exception as exc:
         raise _ask_ai_http(exc) from None
     return response_to_dict(resp)

@@ -106,8 +106,19 @@ class PlanTermSource(RoutingTermSource):
     """One candidate per Power BI model with verified metric views. Strong terms:
     measure names, display names, synonyms; weak: the same for fields."""
 
-    def __init__(self, models_for: Callable[[str], List[Any]]) -> None:
+    def __init__(self, models_for: Callable[[str], List[Any]],
+                 label_for: Optional[Callable[[str, str], str]] = None) -> None:
         self._models_for = models_for
+        #: the model's real name (pbix name) for display; its internal key otherwise
+        self._label_for = label_for
+
+    def _label(self, project_id: str, model: Any) -> str:
+        if self._label_for is not None:
+            try:
+                return self._label_for(str(project_id), model.model_key) or model.display_name
+            except Exception:
+                pass
+        return model.display_name
 
     def candidates(self, project_id: str) -> List[RoutingCandidate]:
         out: List[RoutingCandidate] = []
@@ -122,7 +133,7 @@ class PlanTermSource(RoutingTermSource):
                     weak += [f.name, f.display_name, *f.synonyms]
             out.append(RoutingCandidate(
                 target=AskTarget(project_id=str(project_id), model_key=model.model_key,
-                                 display_name=model.display_name),
+                                 display_name=self._label(project_id, model)),
                 strong_terms=norm_terms(strong), weak_terms=norm_terms(weak)))
         return out
 
@@ -153,7 +164,7 @@ class DatabricksAiPlatform(AiPlatform):
                                    workspace_host=info.host, identity=execution_identity(info))
 
     def term_source(self, project_id: str) -> RoutingTermSource:
-        return PlanTermSource(self.models_for)
+        return PlanTermSource(self.models_for, self.model_label_for)
 
     def truth_kit(self, project_id: str):
         """BI-Truth for this project: a read-only SQL client and a Genie

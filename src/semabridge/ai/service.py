@@ -9,7 +9,7 @@ its existing Ask AI path in ``ai_router`` is unchanged.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from semabridge.ai.access import AskAiAccess
 from semabridge.ai.analyst.base import (
@@ -26,7 +26,7 @@ from semabridge.ai.analyst.base import (
 from semabridge.ai.errors import CapabilityNotSupported, FeatureNotSupported, ScopeMismatch
 from semabridge.ai.platforms.base import AiPlatform
 from semabridge.ai.platforms.registry import PlatformRegistry
-from semabridge.ai.routing.matcher import choose_target
+from semabridge.ai.routing.matcher import choose_target, model_mismatch
 from semabridge.ai.scope import ConversationScope
 
 
@@ -57,8 +57,17 @@ class AskAiService:
         platform = self._registry.get(target_type)
         return platform.capabilities if platform else None
 
+    def models(self, target_type: Optional[str], project_id: str) -> List[Dict[str, str]]:
+        """The project's models Ask AI can answer from ({model_key, display_name}), in order.
+        A multi-pbix project shows them as a choice; every question then names its model."""
+        platform = self._registry.get(target_type)
+        if platform is None:
+            return []
+        return [{"model_key": c.target.model_key, "display_name": c.target.display_name or c.target.model_key}
+                for c in platform.term_source(project_id).candidates(project_id)]
+
     def ask(self, *, user_id: Optional[str], project_id: str, target_type: str, question: str,
-            model_key: Optional[str] = None) -> AskResponse:
+            model_key: Optional[str] = None, confirm_model: bool = False) -> AskResponse:
         platform = self._platform(target_type)
         self._access.require(target=platform.name, project_id=project_id, user_id=user_id)
         candidates = platform.term_source(project_id).candidates(project_id)
@@ -69,6 +78,11 @@ class AskAiService:
                                                   "project."), capabilities=platform.capabilities,
                                    platform=platform.name)
             target: Union[AskTarget, NeedsChoice] = chosen
+            if not confirm_model:
+                # multi-pbix: the question names another model's measure -> ask before sending it
+                mismatch = model_mismatch(question, candidates, model_key)
+                if mismatch is not None:
+                    return AskResponse(answer=mismatch, capabilities=platform.capabilities, platform=platform.name)
         else:
             target = self._matcher(question, candidates)
         if isinstance(target, NeedsChoice):
@@ -108,11 +122,23 @@ class AskAiService:
         claims = self._scope.verify(token, user_id=user_id, project_id=project_id)
         if claims.handle.backend != backend.name:
             raise ScopeMismatch("This conversation is not available to you. Ask the question again.")
-        target = AskTarget(project_id=project_id, model_key=claims.model_key, display_name=claims.model_key or "")
+        target = AskTarget(project_id=project_id, model_key=claims.model_key,
+                           display_name=self._model_name(platform, project_id, claims.model_key))
         if dict(backend.binding(target)) != dict(claims.binding):
             raise ScopeMismatch("The project's Ask AI settings or connection changed since this conversation "
                                 "started. Ask the question again.")
         return platform, backend, target, claims.handle
+
+    @staticmethod
+    def _model_name(platform: AiPlatform, project_id: str, model_key: str) -> str:
+        """The model's display name for a follow-up / poll (its key when it can't be read)."""
+        try:
+            for c in platform.term_source(project_id).candidates(project_id):
+                if c.target.model_key == model_key:
+                    return c.target.display_name or model_key or ""
+        except Exception:
+            pass
+        return model_key or ""
 
     def _wrap(self, answer: AnalystAnswer, backend: AnalystBackend, platform: AiPlatform, target: AskTarget,
               user_id: Optional[str]) -> AskResponse:

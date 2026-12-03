@@ -357,3 +357,100 @@ def test_databricks_backend_without_space_is_not_ready() -> None:
     plat.space_overrides_for = lambda pid: {}
     with pytest.raises(TargetNotReady, match="No Genie space"):
         plat.analyst("p").ask(AnalystRequest("q", _t(""), "u"))
+
+
+# --- multi-pbix projects: the user picks the model; real names everywhere ---------------------------
+
+def test_service_lists_the_models_to_choose_from() -> None:
+    be = FakeBackend(ASYNC, {}, [])
+    svc, _ = _service(be, cands=[_cand("NORTH", strong=["x"]), _cand("SOUTH", strong=["y"])])
+    assert svc.models("fakeplat", "p") == [{"model_key": "NORTH", "display_name": "NORTH"},
+                                           {"model_key": "SOUTH", "display_name": "SOUTH"}]
+    assert svc.models("unregistered", "p") == []
+
+
+def test_chosen_model_is_used_without_word_routing() -> None:
+    """A multi-pbix question names its model: no word routing, no guessing (a question naming
+    another model's measure is first confirmed; confirmed, it goes to the chosen model)."""
+    be = FakeBackend(ASYNC, {}, [Completed(None, text="ok")])
+    svc, _ = _service(be, cands=[_cand("AI", strong=["revenue won"]), _cand("SALES", strong=["totalsales"])])
+    svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="What is Revenue Won?", model_key="SALES",
+            confirm_model=True)
+    assert be.calls == [("ask", "What is Revenue Won?", "SALES")]
+
+
+def test_follow_up_answer_carries_the_model_name() -> None:
+    be = FakeBackend(ASYNC, {"space_id": "s1"}, [Completed(H, text="42"), Completed(H, text="43")])
+    named = RoutingCandidate(target=AskTarget(project_id="p", model_key="AI", display_name="AI Sample 2"),
+                             strong_terms=norm_terms(["revenue"]))
+    svc, _ = _service(be, cands=[named])
+    r1 = svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="revenue?")
+    r2 = svc.follow_up(user_id="u1", project_id="p", target_type="fakeplat", token=r1.token, question="more")
+    assert response_to_dict(r2)["model"] == {"model_key": "AI", "display_name": "AI Sample 2"}
+
+
+def test_databricks_routing_candidates_use_the_real_model_name() -> None:
+    from semabridge.target_backends.databricks.ai_platform import PlanTermSource
+    from semabridge.target_backends.databricks.deployed_views import DeployedItem, DeployedModel, DeployedView
+
+    view = DeployedView(view="v", fqn="c.s.v", readiness="real", plan_revision=1, comment="",
+                        fields=(), measures=(DeployedItem("revenue", "Revenue"),))
+    model = DeployedModel(project_id="p", model_key="ARTIFICIAL_INTELLIGENCE_SAMPLE_2", views=[view])
+    named = PlanTermSource(lambda pid: [model], lambda pid, mk: "Artificial Intelligence Sample 2")
+    assert named.candidates("p")[0].target.display_name == "Artificial Intelligence Sample 2"
+    plain = PlanTermSource(lambda pid: [model])
+    assert plain.candidates("p")[0].target.display_name == "ARTIFICIAL_INTELLIGENCE_SAMPLE_2"
+    broken = PlanTermSource(lambda pid: [model], lambda pid, mk: (_ for _ in ()).throw(RuntimeError("x")))
+    assert broken.candidates("p")[0].target.display_name == "ARTIFICIAL_INTELLIGENCE_SAMPLE_2"
+
+
+# --- "this looks like another model's question" (multi-pbix, model chosen) -----------------------
+
+def _two_models():
+    return [RoutingCandidate(target=AskTarget(project_id="p", model_key="AI", display_name="AI Sample 2"),
+                             strong_terms=norm_terms(["revenue won"]), weak_terms=norm_terms(["territory", "region"])),
+            RoutingCandidate(target=AskTarget(project_id="p", model_key="SALES", display_name="Store_Sales"),
+                             strong_terms=norm_terms(["totalsales", "store count"]), weak_terms=norm_terms(["territory"]))]
+
+
+def test_question_for_another_model_asks_before_sending() -> None:
+    be = FakeBackend(ASYNC, {}, [Completed(None, text="ok")])
+    svc, _ = _service(be, cands=_two_models())
+    r = svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="What is TotalSales?", model_key="AI")
+    assert isinstance(r.answer, NeedsChoice) and not be.calls                  # nothing sent to the wrong space
+    assert "Store_Sales" in r.answer.message and [o.model_key for o in r.answer.options] == ["SALES", "AI"]
+    # the user confirms: sent to the model they picked, no second check
+    svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="What is TotalSales?", model_key="AI",
+            confirm_model=True)
+    assert be.calls == [("ask", "What is TotalSales?", "AI")]
+
+
+def test_question_naming_both_models_says_they_are_separate() -> None:
+    be = FakeBackend(ASYNC, {}, [])
+    svc, _ = _service(be, cands=_two_models())
+    r = svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="Compare TotalSales with Revenue Won",
+                model_key="SALES")
+    assert isinstance(r.answer, NeedsChoice) and "separate" in r.answer.message and not be.calls
+    assert [o.model_key for o in r.answer.options] == ["SALES", "AI"]
+
+
+def test_own_or_unclear_questions_go_straight_through() -> None:
+    be = FakeBackend(ASYNC, {}, [Completed(None, text="a"), Completed(None, text="b"), Completed(None, text="c")])
+    svc, _ = _service(be, cands=_two_models())
+    for q in ("What is Revenue Won?", "Revenue Won by territory", "how are we doing?"):
+        svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question=q, model_key="AI")
+    assert [c[2] for c in be.calls] == ["AI", "AI", "AI"]                        # fields shared or no match: no prompt
+
+
+def test_a_measure_both_models_have_is_no_reason_to_ask() -> None:
+    be = FakeBackend(ASYNC, {}, [Completed(None, text="ok")])
+    svc, _ = _service(be, cands=[_cand("a", strong=["total sales"]), _cand("b", strong=["total sales", "margin"])])
+    svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="What is Total Sales?", model_key="a")
+    assert be.calls == [("ask", "What is Total Sales?", "a")]
+
+
+def test_single_model_projects_are_never_checked() -> None:
+    be = FakeBackend(ASYNC, {}, [Completed(None, text="ok")])
+    svc, _ = _service(be, cands=[_two_models()[0]])
+    svc.ask(user_id="u1", project_id="p", target_type="fakeplat", question="What is TotalSales?", model_key="AI")
+    assert be.calls == [("ask", "What is TotalSales?", "AI")]

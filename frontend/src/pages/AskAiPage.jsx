@@ -35,6 +35,23 @@ import { BTN_PRIMARY } from '../components/ask/askStyles';
 const THREAD_KEY = 'semabridge.ask.thread';
 const CERTIFIED_KEY = 'semabridge.ask.certified';
 const TARGET_KEY = 'semabridge.ask.target';
+const MODEL_KEY_PREFIX = 'semabridge.ask.model.';
+
+/** The model an answer card belongs to (its answer says; else the model it was asked with). */
+function cardModel(entry) {
+  return entry?.answer?.model?.model_key ?? entry?.modelKey ?? null;
+}
+
+/** The model last chosen for this project (multi-pbix), or its first model. */
+function storedModel(projectId, models) {
+  let saved = null;
+  try {
+    saved = window.localStorage.getItem(MODEL_KEY_PREFIX + projectId);
+  } catch {
+    /* storage unavailable */
+  }
+  return models.some((m) => m.model_key === saved) ? saved : (models[0]?.model_key ?? null);
+}
 
 function readStore(storage, key, fallback) {
   try {
@@ -92,6 +109,15 @@ export default function AskAiPage() {
   const [capsState, setCapsState] = useState({ project: null, caps: null });
   const askCaps = capsState.project === projectId ? capsState.caps : null;
   const genie = Boolean(askCaps?.registered);
+  // Multi-pbix projects: every model is independent, so the user picks which one to ask
+  // (each has its own Genie space); a single-model project shows no choice.
+  const askModels = genie && Array.isArray(askCaps?.models) ? askCaps.models : [];
+  const multiModel = askModels.length > 1;
+  const [modelChoice, setModelChoice] = useState({ project: null, key: null });
+  const modelKey = multiModel && modelChoice.project === projectId
+    && askModels.some((m) => m.model_key === modelChoice.key)
+    ? modelChoice.key
+    : (multiModel ? storedModel(projectId, askModels) : null);
   const pollers = useRef(new Map());
   const [certified, setCertified] = useState(() => readStore(window.sessionStorage, CERTIFIED_KEY, []));
 
@@ -207,11 +233,11 @@ export default function AskAiPage() {
   }, []);
 
   const askGenie = useCallback(
-    (question, project, modelKey = null, existingId = null) => {
+    (question, project, chosenModel = null, existingId = null, confirmModel = false) => {
       const id = existingId || `q${nextId++}`;
-      if (existingId) patch(id, { status: 'loading', answer: null, error: null, token: null });
-      else setThread((t) => [...t, { id, kind: 'genie', question, projectId: project, status: 'loading' }]);
-      runGenie(id, project, () => askPlatform({ projectId: project, question, modelKey }));
+      if (existingId) patch(id, { status: 'loading', answer: null, error: null, token: null, modelKey: chosenModel });
+      else setThread((t) => [...t, { id, kind: 'genie', question, projectId: project, status: 'loading', modelKey: chosenModel }]);
+      runGenie(id, project, () => askPlatform({ projectId: project, question, modelKey: chosenModel, confirmModel }));
     },
     [runGenie],
   );
@@ -219,7 +245,8 @@ export default function AskAiPage() {
   const followUpGenie = (entry, question) => {
     const id = `q${nextId++}`;
     patch(entry.id, { followedUp: true });
-    setThread((t) => [...t, { id, kind: 'genie', question, projectId: entry.projectId, status: 'loading', isFollowUp: true }]);
+    setThread((t) => [...t, { id, kind: 'genie', question, projectId: entry.projectId, status: 'loading', isFollowUp: true,
+      followUpOf: entry.question, modelKey: cardModel(entry) }]);
     runGenie(id, entry.projectId, () => followUpPlatform({ projectId: entry.projectId, token: entry.token, question }));
   };
 
@@ -229,15 +256,28 @@ export default function AskAiPage() {
       if (!question) return;
       setDraft('');
       if (genie) {
-        askGenie(question, projectId);
+        askGenie(question, projectId, multiModel ? modelKey : null);
         return;
       }
       const id = `q${nextId++}`;
       setThread((t) => [...t, { id, question, target, projectId, status: 'loading' }]);
       runEntry(id, question, target, projectId);
     },
-    [target, projectId, runEntry, genie, askGenie],
+    [target, projectId, runEntry, genie, askGenie, multiModel, modelKey],
   );
+
+  // Switching model starts fresh: earlier answers belong to the other model's conversations.
+  const chooseModel = (key, mark = true) => {
+    if (key === modelKey) return;
+    setModelChoice({ project: projectId, key });
+    try {
+      window.localStorage.setItem(MODEL_KEY_PREFIX + projectId, key);
+    } catch {
+      /* storage unavailable: the choice lasts for this page only */
+    }
+    const name = askModels.find((m) => m.model_key === key)?.display_name || key;
+    if (mark && thread.length > 0) setThread((t) => [...t, { id: `m${nextId++}`, kind: 'marker', text: `Now asking: ${name}` }]);
+  };
 
   // /ask?q=… → prefill and ask once, then drop q so a reload does not re-ask.
   useEffect(() => {
@@ -307,6 +347,24 @@ export default function AskAiPage() {
             </select>
           </label>
         )}
+        {multiModel && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
+            Model
+            <select
+              aria-label="Model"
+              value={modelKey || ''}
+              onChange={(e) => chooseModel(e.target.value)}
+              disabled={busy}
+              title="This project has several Power BI models; each has its own Genie space. Questions and follow-ups go to the model chosen here."
+              style={{ padding: '5px 8px', borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-input)', color: 'var(--text-primary)', fontSize: 12, maxWidth: 240 }}
+            >
+              {askModels.map((m) => (
+                <option key={m.model_key} value={m.model_key}>{m.display_name || m.model_key}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' }}>
         <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Run on</span>
         {genie ? (
           <span title="Databricks projects answer through Genie" style={{ padding: '5px 10px', borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-surface)', fontSize: 12, fontWeight: 600 }}>
@@ -341,6 +399,7 @@ export default function AskAiPage() {
           })}
         </div>
         )}
+        </span>
         {thread.length > 0 && (
           <button
             type="button"
@@ -387,7 +446,11 @@ export default function AskAiPage() {
                   </div>
                 </div>
               ) : (
-                thread.map((entry) => (
+                thread.map((entry) => (entry.kind === 'marker' ? (
+                  <div key={entry.id} role="status" style={{ alignSelf: 'center', fontSize: 11.5, color: 'var(--text-tertiary)', padding: '2px 10px', borderRadius: 10, border: '1px solid var(--border-main)' }}>
+                    {entry.text}
+                  </div>
+                ) : (
                   <React.Fragment key={entry.id}>
                     <div
                       style={{
@@ -402,16 +465,26 @@ export default function AskAiPage() {
                         wordBreak: 'break-word',
                       }}
                     >
+                      {entry.isFollowUp && entry.followUpOf && (
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 3 }}>
+                          Follow-up to “{entry.followUpOf}”
+                        </div>
+                      )}
                       {entry.question}
                     </div>
                     {entry.kind === 'genie' ? (
                       <GenieAnswerCard
                         entry={entry}
                         busy={busy}
-                        canFollowUp={Boolean(askCaps?.capabilities?.follow_ups && entry.token && !entry.followedUp)}
+                        canFollowUp={Boolean(askCaps?.capabilities?.follow_ups && entry.token && !entry.followedUp
+                          && (!multiModel || cardModel(entry) === modelKey))}
                         onFollowUp={(q) => followUpGenie(entry, q)}
-                        onPickModel={(modelKey) => askGenie(entry.question, entry.projectId, modelKey, entry.id)}
-                        onRetry={entry.isFollowUp ? null : () => askGenie(entry.question, entry.projectId, null, entry.id)}
+                        onPickModel={(picked) => {
+                          // an explicit pick: ask that model (no second check); multi-pbix also selects it
+                          if (multiModel && picked && picked !== modelKey) chooseModel(picked);
+                          askGenie(entry.question, entry.projectId, picked, entry.id, true);
+                        }}
+                        onRetry={entry.isFollowUp ? null : () => askGenie(entry.question, entry.projectId, entry.modelKey || null, entry.id)}
                       />
                     ) : (
                       <AnswerCard
@@ -423,7 +496,7 @@ export default function AskAiPage() {
                       />
                     )}
                   </React.Fragment>
-                ))
+                )))
               )}
               <div ref={threadEndRef} />
             </div>
