@@ -398,7 +398,7 @@ def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolut
     """Ask Cortex Analyst; returns (plan, error)."""
     if not scope.semantic_view:
         if not scope.project_id:
-            return None, "select a project in Scope to query its deployed Snowflake semantic view"
+            return None, "select a project in Scope to query its deployed semantic view"
         reason = scope.deploy_error or "the project has no deployed semantic view"
         return None, f"semantic view unknown: {reason}"
     try:
@@ -406,7 +406,7 @@ def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolut
 
         sf = resolve_project_warehouse_config(scope.project_id, "SNOWFLAKE")
         if sf is None or not getattr(sf, "private_key", None):
-            return None, "the project's Snowflake connection has no key-pair private key"
+            return None, "the project's target connection has no key-pair private key"
         resp = call_cortex_analyst(prompt=prompt, semantic_view=scope.semantic_view, config=sf)
         sql = (resp.get("generated_sql") or "").strip()
         if not sql:
@@ -1038,6 +1038,21 @@ def execute_semantic_query(
         if not is_match:
             raise HTTPException(status_code=400, detail="query targets a view outside this project")
 
+    target = (req.target or "").strip().upper()
+    if not target and req.project_id:
+        try:
+            from semabridge.repository.model_repository import ModelRepository
+            dep_info = ModelRepository().get_project_deployment_info(req.project_id)
+            if isinstance(dep_info, dict) and dep_info.get("platform"):
+                target = str(dep_info["platform"]).strip().upper()
+        except Exception:
+            target = ""
+    if not target:
+        raise HTTPException(
+            status_code=400,
+            detail="Execution target could not be resolved from project deployment; specify target explicitly.",
+        )
+
     model_meta = None
     tg, ku = _resolve_project_grain_and_keys(req.project_id)
     if req.project_id:
@@ -1054,7 +1069,7 @@ def execute_semantic_query(
                     project_id=req.project_id,
                 )
                 if domain:
-                    target_platform = (req.target or "snowflake").lower()
+                    target_platform = target.lower()
                     model_meta = metadata_from_domain(
                         domain,
                         view=server_resolved_view,
@@ -1094,7 +1109,6 @@ def execute_semantic_query(
 
     validate_read_only_sql(exec_sql)
 
-    target = (req.target or "SNOWFLAKE").upper()
     if target in ("SNOWFLAKE", "CORTEX"):
         is_free_form = "SEMANTIC_VIEW(" not in exec_sql.upper()
         if is_free_form and ontology_store.query_engine:
