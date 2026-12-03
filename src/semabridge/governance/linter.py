@@ -886,17 +886,15 @@ class SemanticLinter:
             excluded = (is_enrichment and st["passed"] == 0 and st["failed"] > 0) or is_info_rule
             if not excluded:
                 rule_healths.append(pass_rate)
+            granularity = "model" if r_code in {"QL-001", "QL-005"} else ("per_attribute" if r_code == "QL-012" else "per_object")
             if is_info_rule:
                 rule_breakdown.append({
                     "rule_code": r_code,
                     "category": "info",
+                    "granularity": granularity,
                     "objects_inspected": tot,
                     "unique_objects": st["passed"],
                     "objects_with_collisions": st["failed"],
-                    "passed_objects": st["passed"],
-                    "failed_objects": 0,
-                    "fail_share_pct": 0.0,
-                    "pass_rate_pct": 100.0,
                     "included_in_score": False,
                     "exclusion_reason": "Informational rule (does not penalize health score)",
                 })
@@ -904,6 +902,7 @@ class SemanticLinter:
                 rule_breakdown.append({
                     "rule_code": r_code,
                     "category": "enrichment" if is_enrichment else "defect",
+                    "granularity": granularity,
                     "passed_objects": st["passed"],
                     "failed_objects": st["failed"],
                     "total_objects": tot,

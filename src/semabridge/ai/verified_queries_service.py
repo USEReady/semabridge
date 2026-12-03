@@ -361,6 +361,36 @@ def list_verified_queries_for_project(
         return items
 
 
+def _is_verified_query_deployment_superseded(
+    project_id: str,
+    item: Dict[str, Any],
+) -> Tuple[bool, Optional[str]]:
+    """Return (is_superseded, reason) if the certified query's deployment is superseded or inactive."""
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+
+        repo = ModelRepository()
+        deps = repo.list_project_deployments(project_id, include_unmanaged=True)
+        if not deps:
+            return False, None
+        item_view = str(item.get("view_name") or "").strip().casefold()
+        item_snap = str(item.get("deployment_snapshot_id") or "").strip()
+        latest_deps = [d for d in deps if d.get("is_latest")]
+        if item_view:
+            matching_latest = [
+                d for d in latest_deps
+                if str(d.get("semantic_view") or "").strip().casefold() == item_view
+                or str(d.get("view") or "").strip().casefold() == item_view.split(".")[-1].strip('"')
+            ]
+            if not matching_latest:
+                return True, "This question's verified query was certified against a deployment that has been superseded."
+            if item_snap and all(str(d.get("snapshot_id") or "").strip() != item_snap for d in matching_latest):
+                return True, "This question's verified query was certified against an older deployment snapshot that has been superseded."
+        return False, None
+    except Exception:
+        return False, None
+
+
 def find_matching_verified_query(
     project_id: str,
     question: str,
@@ -369,7 +399,12 @@ def find_matching_verified_query(
     target: Optional[str] = None,
     exclude_failed_certification: bool = True,
 ) -> Optional[Dict[str, Any]]:
-    """Return a saved verified query whose normalized question matches ``question``."""
+    """Return a saved verified query whose normalized question matches ``question``.
+
+    If the certified query's deployment has been superseded, returns a withholding marker
+    dict ``{"_withheld": True, "reason": ...}`` so callers refuse reuse rather than
+    serving stale certification or silently regenerating.
+    """
     q_norm = _normalize_question(question)
     if not q_norm or not project_id:
         return None
@@ -388,6 +423,9 @@ def find_matching_verified_query(
         item_target = str(item.get("target") or "").strip().upper()
         if t_norm and t_norm != "LOCAL" and item_target and item_target != t_norm:
             continue
+        is_sup, sup_reason = _is_verified_query_deployment_superseded(project_id, item)
+        if is_sup:
+            return {"_withheld": True, "reason": sup_reason, "name": item.get("name") or item.get("question")}
         return item
     return None
 

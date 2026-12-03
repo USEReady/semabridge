@@ -169,8 +169,8 @@ def _resolve_logical_model_info(project_id: Optional[str]) -> Dict[str, str]:
 
     if not logical_id and logical_name:
         try:
-            from semabridge.core.upsert_delta import normalize_model_name
-            logical_id = normalize_model_name(logical_name)
+            from semabridge.ontology.models import model_key
+            logical_id = model_key(logical_name)
         except Exception:
             logical_id = logical_name.lower().replace(" ", "_")
 

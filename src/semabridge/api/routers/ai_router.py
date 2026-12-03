@@ -624,6 +624,25 @@ def _resolve_nl(req: NLQueryRequest, engine: Any, dialect: str, scope: ProjectSc
                 target=req.target or dialect,
                 exclude_failed_certification=True,
             )
+            if matched_vqr and matched_vqr.get("_withheld"):
+                reason = str(matched_vqr.get("reason") or "Verified query withheld because deployment was superseded.")
+                return QueryResolutionPlan(
+                    original_prompt=req.prompt,
+                    generated_sql=None,
+                    sql=None,
+                    confidence_score=0.0,
+                    explanation=reason,
+                    answerable=False,
+                    refused=True,
+                    refusal_reason=reason,
+                    engine=(req.target or dialect or "local").lower(),
+                    is_draft=False,
+                    answered_by_view=scope.semantic_view,
+                    view=scope.semantic_view,
+                    semantic_view=scope.semantic_view,
+                    query_path="verified_query_superseded",
+                    is_certified=False,
+                )
             if matched_vqr and matched_vqr.get("sql"):
                 v_sql = str(matched_vqr["sql"]).strip()
                 v_name = str(matched_vqr.get("name") or matched_vqr.get("question") or matched_vqr.get("id") or "")

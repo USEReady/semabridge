@@ -617,10 +617,12 @@ def validate_metric_dimension_pairing(
     clean_metric = raw_metric.split(".")[-1].strip("[]").strip('"').casefold()
     raw_fold = raw_metric.casefold()
 
-    metric_concept: Optional[str] = None
+    metric_concepts: List[str] = []
     concept_map: Dict[str, str] = {}
     adj: Dict[str, Set[str]] = {}
     has_relationships = False
+    metrics_by_key: Dict[str, Any] = {}
+    matched_metric_obj: Any = None
 
     for dom in project_domains:
         for c in getattr(dom, "concepts", []) or []:
@@ -636,41 +638,85 @@ def validate_metric_dimension_pairing(
                 str(getattr(m, "logical_name", "") or "").casefold(),
                 str(getattr(m, "label", "") or "").casefold(),
             ]
-            if clean_metric in cands or raw_fold in cands:
+            for ck in cands:
+                if ck:
+                    metrics_by_key.setdefault(ck, m)
+            if matched_metric_obj is None and (clean_metric in cands or raw_fold in cands):
+                matched_metric_obj = m
                 mc = str(getattr(m, "concept", None) or "").strip()
                 if mc:
-                    metric_concept = concept_map.get(mc.casefold(), mc)
+                    metric_concepts.append(concept_map.get(mc.casefold(), mc))
+
+    # Infer owning concepts from SQL/DAX if m.concept is missing
+    if matched_metric_obj is not None and not metric_concepts:
+        dax_t = str(getattr(matched_metric_obj, "dax_expression", None) or "")
+        sql_t = str(getattr(matched_metric_obj, "sql_expression", None) or "")
+        for tbl_ref in re.findall(r"'([^']+)'\s*\[", dax_t):
+            c_res = concept_map.get(tbl_ref.strip().casefold())
+            if c_res and c_res not in metric_concepts:
+                metric_concepts.append(c_res)
+        for tbl_ref in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\.', sql_t):
+            c_res = concept_map.get(tbl_ref.strip().casefold())
+            if c_res and c_res not in metric_concepts:
+                metric_concepts.append(c_res)
+
+    # Collect USERELATIONSHIP pairs activated by this metric (or transitively referenced measures)
+    activated_pairs: Set[Tuple[str, str]] = set()
+    if matched_metric_obj is not None:
+        visited_m: Set[str] = {clean_metric, raw_fold}
+        stack_m = [matched_metric_obj]
+        while stack_m:
+            cur_m = stack_m.pop()
+            cur_dax = str(getattr(cur_m, "dax_expression", None) or "")
+            for m_ur in re.finditer(
+                r"\bUSERELATIONSHIP\s*\(\s*'([^']+)'\s*\[[^\]]+\]\s*,\s*'([^']+)'\s*\[[^\]]+\]\s*\)",
+                cur_dax,
+                re.I,
+            ):
+                t1 = concept_map.get(m_ur.group(1).strip().casefold(), m_ur.group(1).strip()).casefold()
+                t2 = concept_map.get(m_ur.group(2).strip().casefold(), m_ur.group(2).strip()).casefold()
+                activated_pairs.add((t1, t2))
+                activated_pairs.add((t2, t1))
+            for ref in re.findall(r"(?<!')\[([^\]]+)\]", cur_dax):
+                rk = ref.strip().casefold()
+                if rk and rk not in visited_m and rk in metrics_by_key:
+                    visited_m.add(rk)
+                    stack_m.append(metrics_by_key[rk])
+
+    for dom in project_domains:
         for rel in getattr(dom, "relationships", []) or []:
-            if getattr(rel, "is_active", True) is False:
-                continue
-            has_relationships = True
             ft = str(getattr(rel, "from_concept", None) or getattr(rel, "from_table", None) or "").strip()
             tt = str(getattr(rel, "to_concept", None) or getattr(rel, "to_table", None) or "").strip()
             if not ft or not tt:
                 continue
             ft_src = concept_map.get(ft.casefold(), ft).casefold()
             tt_src = concept_map.get(tt.casefold(), tt).casefold()
+            is_active = getattr(rel, "is_active", True) is not False
+            if not is_active and (ft_src, tt_src) not in activated_pairs:
+                continue
+            has_relationships = True
             card = str(getattr(rel, "cardinality", "") or "").upper()
             if "ONE_TO_MANY" in card:
                 adj.setdefault(tt_src, set()).add(ft_src)
-            elif "ONE_TO_ONE" in card:
+            elif "ONE_TO_ONE" in card or "MANY_TO_MANY" in card:
                 adj.setdefault(ft_src, set()).add(tt_src)
                 adj.setdefault(tt_src, set()).add(ft_src)
             else:
                 adj.setdefault(ft_src, set()).add(tt_src)
 
-    if not metric_concept or not has_relationships:
+    if not metric_concepts or not has_relationships:
         return
 
-    start_cf = metric_concept.casefold()
-    reachable: Set[str] = {start_cf}
-    queue = [start_cf]
+    reachable: Set[str] = {mc.casefold() for mc in metric_concepts}
+    queue = list(reachable)
     while queue:
         curr = queue.pop(0)
         for nxt in adj.get(curr, ()):
             if nxt not in reachable:
                 reachable.add(nxt)
                 queue.append(nxt)
+
+    metric_concept = ", ".join(metric_concepts)
 
     for d in dimensions:
         d_clean = str(d or "").strip()

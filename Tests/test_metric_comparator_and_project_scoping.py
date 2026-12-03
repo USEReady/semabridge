@@ -151,10 +151,13 @@ def test_attribute_collision_rule_emits_info_with_concepts():
 
     ql12_rb = next(b for b in report.rule_breakdown if b["rule_code"] == "QL-012")
     assert ql12_rb["category"] == "info"
+    assert ql12_rb["granularity"] == "per_attribute"
     assert ql12_rb["objects_inspected"] == 3
     assert ql12_rb["unique_objects"] == 1
     assert ql12_rb["objects_with_collisions"] == 2
-    assert ql12_rb["failed_objects"] == 0
+    assert "failed_objects" not in ql12_rb
+    assert "fail_share_pct" not in ql12_rb
+    assert "pass_rate_pct" not in ql12_rb
     assert ql12_rb["included_in_score"] is False
 
 
@@ -303,3 +306,72 @@ def test_resolve_pbi_measure_and_dimensions_refuses_ambiguous_collision():
             resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["FACT_A.COL_ALIAS"])
         with pytest.raises(ValueError, match="Ambiguous concept"):
             resolve_pbi_measure_and_dimensions("proj-demo", "M1", ["CONCEPT_ALIAS.DIM_X"])
+
+
+def test_validate_metric_dimension_pairing_userelationship_many_to_many_and_inferred_concept():
+    """USERELATIONSHIP activates inactive edges, MANY_TO_MANY bridges traverse, and missing concept infers from SQL/DAX."""
+    from unittest.mock import patch
+    from semabridge.ontology.models import CardinalityType, DomainAttribute, DomainConcept, DomainRelationship
+    from semabridge.api.routers.reconciliation_router import validate_metric_dimension_pairing
+
+    dom = DomainOntology(
+        domain="Demo_Domain",
+        id="demo__sample",
+        source_project_id="proj-demo",
+        metrics=[
+            DomainMetric(
+                name="INACTIVE_ROLE_METRIC",
+                concept="Fact A",
+                dax_expression="CALCULATE(SUM('Fact A'[Amt]), USERELATIONSHIP('Fact A'[AltDate], 'Cal Alt'[Date]))",
+                sql_expression="SUM(FACT_A.AMT)",
+            ),
+            DomainMetric(
+                name="INFERRED_METRIC",
+                concept=None,
+                dax_expression="SUM('Fact A'[Amt])",
+                sql_expression="SUM(FACT_A.AMT)",
+            ),
+        ],
+        concepts=[
+            DomainConcept(name="Fact A", logical_name="FACT_A", attributes=[]),
+            DomainConcept(name="Cal Alt", logical_name="CAL_ALT", attributes=[DomainAttribute(name="Month", logical_name="MONTH", data_type="STRING")]),
+            DomainConcept(name="Bridge", logical_name="BRIDGE", attributes=[]),
+            DomainConcept(name="Dim Via Bridge", logical_name="DIM_VIA_BRIDGE", attributes=[DomainAttribute(name="Code", logical_name="CODE", data_type="STRING")]),
+        ],
+        relationships=[
+            DomainRelationship(name="r_inactive", from_concept="Fact A", to_concept="Cal Alt", cardinality=CardinalityType.MANY_TO_ONE, is_active=False),
+            DomainRelationship(name="r_m2m", from_concept="Bridge", to_concept="Fact A", cardinality=CardinalityType.MANY_TO_MANY, is_active=True),
+            DomainRelationship(name="r_bridge_dim", from_concept="Bridge", to_concept="Dim Via Bridge", cardinality=CardinalityType.MANY_TO_ONE, is_active=True),
+        ],
+    )
+    with patch("semabridge.api.routers.reconciliation_router._get_project_domains_for_validation", return_value=[dom]):
+        # Inactive role activated by USERELATIONSHIP
+        validate_metric_dimension_pairing("proj-demo", "INACTIVE_ROLE_METRIC", ["CAL_ALT.MONTH"])
+        # Bridge reached in reverse via MANY_TO_MANY + inferred concept when m.concept is None
+        validate_metric_dimension_pairing("proj-demo", "INFERRED_METRIC", ["DIM_VIA_BRIDGE.CODE"])
+
+
+def test_find_matching_verified_query_withholds_when_deployment_superseded():
+    """Certified queries bound to a superseded deployment must be withheld from reuse."""
+    from unittest.mock import MagicMock, patch
+    from semabridge.ai.verified_queries_service import find_matching_verified_query
+
+    fake_items = [{
+        "id": "vq1",
+        "name": "vq_sample",
+        "question": "sample question",
+        "sql": "SELECT 1",
+        "view_name": "DB.SCH.OLD_VIEW",
+        "target": "SNOWFLAKE",
+    }]
+    fake_repo = MagicMock()
+    fake_repo.list_project_deployments.return_value = [
+        {"semantic_view": "DB.SCH.NEW_VIEW", "view": "NEW_VIEW", "snapshot_id": "snap-2", "is_latest": True},
+    ]
+    with patch("semabridge.ai.verified_queries_service.list_verified_queries_for_project", return_value=fake_items), \
+         patch("semabridge.repository.model_repository.ModelRepository", return_value=fake_repo):
+        res = find_matching_verified_query("proj-demo", "sample question", target="SNOWFLAKE")
+
+    assert res is not None
+    assert res.get("_withheld") is True
+    assert "superseded" in (res.get("reason") or "").lower()
