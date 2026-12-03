@@ -259,17 +259,19 @@ class ExecutionEngine:
                 source_type=source,
                 target_type=target,
             )
-            # Back-fill step 1 (config load) which ran before the summary existed.
+            # Back-fill steps 1 and 2 (which ran before self._summary existed);
+            # both already logged via _record_step() when _summary was None.
             self._summary.add_step(
                 step_number=1,
-                step_name=STEP_NAMES.get(1, "Load Configuration"),
+                step_name=STEP_NAMES.get(1, "Load & Validate Configuration"),
                 status=StepStatus.SUCCESS,
                 message="Configuration validated",
             )
-            logger.info(
-                "Stage 1: %s - %s",
-                STEP_NAMES.get(1, "Load Configuration"),
-                "Configuration validated",
+            self._summary.add_step(
+                step_number=2,
+                step_name=STEP_NAMES.get(2, "Initialize Identifiers"),
+                status=StepStatus.SUCCESS,
+                message=f"run_id={context.run_id[:8]}...",
             )
             
             # Step 3: Resolve Authentication

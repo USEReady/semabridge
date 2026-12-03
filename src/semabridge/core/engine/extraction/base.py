@@ -172,4 +172,9 @@ def _extract_pbi_desktop(
     if report_layer and hasattr(source_format, "report_layer"):
         source_format.report_layer = report_layer
 
+    if hasattr(self, "_record_step"):
+        table_count = len(tmsl.get("model", {}).get("tables", []) if isinstance(tmsl, dict) else [])
+        self._record_step(
+            4, StepStatus.SUCCESS, f"Extracted {table_count} tables from Power BI Desktop"
+        )
     return source_format

@@ -840,6 +840,107 @@ def test_key_uniqueness_cached_per_run_across_steps_8_and_9(caplog):
     assert len(query_calls) == 2
 
 
+def test_desktop_logging_no_duplicate_stage1_and_all_steps_in_success_summary(tmp_path, monkeypatch, caplog):
+    """Stage 1 is logged once and steps_completed / SUCCESS console details include Steps 1-10."""
+    import logging
+    from types import SimpleNamespace
+    from semabridge.api.services.sync_execution_service import _build_console_details
+    from semabridge.core.engine.engine import ExecutionEngine
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.repository.orm.base import Base
+    from semabridge.repository.orm.session_factory import db_manager
+    from semabridge.sources.base import ModelIdentity
+    from semabridge.sources.pbi_desktop.adapter import PbiDesktopModelCheck
+
+    Base.metadata.create_all(db_manager.get_engine())
+    monkeypatch.setenv("pbi_desktop_source", "1")
+    for k, v in (
+        ("SNOWFLAKE_ACCOUNT", "test-acct"),
+        ("SNOWFLAKE_USER", "test-user"),
+        ("SNOWFLAKE_PASSWORD", "test-pwd"),
+        ("SNOWFLAKE_WAREHOUSE", "TEST_WH"),
+        ("SNOWFLAKE_DATABASE", "TEST_DB"),
+        ("SNOWFLAKE_SCHEMA", "TEST_SCH"),
+    ):
+        monkeypatch.setenv(k, v)
+
+    fake_tmsl = {
+        "model": {
+            "name": "LogTest",
+            "tables": [
+                {
+                    "name": "Sales",
+                    "columns": [{"name": "Amount", "dataType": "double"}],
+                    "partitions": [{"name": "p1", "source": {"type": "m", "expression": "let x=1 in x"}}],
+                }
+            ],
+        }
+    }
+
+    class FakeAdapter:
+        source_type = "pbi_desktop"
+
+        def validate_and_resolve(self, *args, **kwargs):
+            return PbiDesktopModelCheck(
+                identities=[ModelIdentity(source_type="pbi_desktop", model_id="localhost:50000/db1", display_name="LogTest")],
+                warnings=[],
+                by_ref={},
+            )
+
+        def extract_model(self, identity, **kwargs):
+            return fake_tmsl
+
+        def extract_stats(self, identity, tmsl=None):
+            return SimpleNamespace(row_counts={}, warnings=[])
+
+        def extract_report_layer(self, identity, tmsl=None):
+            return SimpleNamespace(field_aliases=[], unresolved=[], ambiguous=[], reports=[], warnings=[])
+
+    from semabridge.core.run_summary import StepStatus
+    monkeypatch.setattr("semabridge.sources.base.get_source_adapter", lambda _t: FakeAdapter())
+    monkeypatch.setattr(
+        ExecutionEngine,
+        "_step8_convert_to_target",
+        lambda self, ctx: self._record_step(8, StepStatus.SUCCESS, "Target format generated"),
+    )
+
+    engine = ExecutionEngine()
+    engine._db_manager = ModelRepository()
+    monkeypatch.chdir(tmp_path)
+
+    cfg_dict = {
+        "project_id": "proj-log-test",
+        "project_metadata": {"name": "Log Test"},
+        "source": {"type": "pbi_desktop", "models": [{"display_name": "LogTest"}]},
+        "target": {"type": "snowflake"},
+    }
+
+    with caplog.at_level(logging.INFO):
+        summary = engine.execute(
+            source="pbi_desktop",
+            target="snowflake",
+            project_id="proj-log-test",
+            dataset_id="localhost:50000/db1",
+            config_dict=cfg_dict,
+            project_name="Log Test",
+            deploy=False,
+            dry_run=False,
+        )
+
+    stage1_lines = [r.message for r in caplog.records if "Stage 1:" in r.message]
+    assert len(stage1_lines) == 1
+
+    step_nums = [s.step_number for s in summary.steps_completed]
+    assert step_nums == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+    details = _build_console_details(summary.model_dump())
+    for step_num in range(1, 11):
+        assert any(f"Step {step_num}:" in line for line in details["lines"]), (
+            f"Missing Step {step_num} in SUCCESS summary lines: {details['lines']}"
+        )
+
+
+
 
 
 
