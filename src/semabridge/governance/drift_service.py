@@ -795,12 +795,37 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
         metrics_dict: Dict[str, str] = {}
         source_defs: Dict[str, str] = {}
         for m in data.get("metrics", []):
-            m_name = m.get("name")
+            m_name = m.get("name") or m.get("unique_name")
             if m_name:
                 sql = m.get("sql_expression") or m.get("expression") or ""
                 dax = m.get("dax_expression") or m.get("source_expression") or ""
                 metrics_dict[m_name] = sql
                 source_defs[m_name] = dax
+
+        # When the snapshot has full dataset metadata, render it through the same
+        # Snowflake DDL path used at deploy time so expressions match deployed DDL form.
+        if data.get("datasets"):
+            try:
+                from semabridge.connectors.snowflake_emitter import SnowflakeEmitter
+                from semabridge.core.settings import get_settings
+                from semabridge.governance.drift.adapters.registry import get_adapter
+                from semabridge.sml.models import SMLModel
+
+                sml = SMLModel.model_validate(data)
+                emitter = SnowflakeEmitter(get_settings().snowflake, project_id=project_id)
+                ddls = emitter.generate_ddls(sml)
+                adapter = get_adapter("snowflake", mode="mock")
+                rendered_metrics: Dict[str, str] = {}
+                for ddl in ddls:
+                    if "SEMANTIC VIEW" in ddl.upper():
+                        vdef = adapter.parse_definition(ddl, view_name=view_name)
+                        for obj in getattr(vdef, "objects", []) or []:
+                            if getattr(obj, "kind", None) == "METRIC" and getattr(obj, "name", None):
+                                rendered_metrics[obj.name] = getattr(obj, "expression", "") or ""
+                if rendered_metrics:
+                    metrics_dict = rendered_metrics
+            except Exception as ddl_exc:
+                logger.debug("Snapshot DDL rendering fallback to raw sql_expression for %s: %s", project_id, ddl_exc)
 
         if not metrics_dict:
             return None
