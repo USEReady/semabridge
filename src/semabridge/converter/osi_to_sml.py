@@ -611,10 +611,16 @@ class OSIToSMLConverter(BaseConverter):
             is_hidden=osi_metric.is_hidden,
             complexity_tier=1,
             sync_enabled=False,
+            is_placeholder=True,
             sync_failure_reason=(
                 "not applicable: the Power BI measure refers to column(s) missing from the "
                 f"source model, so it is broken in Power BI too: {', '.join(missing_refs[:5])}"
             ),
+            advisory_categories=["translation_declined"],
+            advisory_notes=[
+                "not applicable: the Power BI measure refers to column(s) missing from the "
+                f"source model, so it is broken in Power BI too: {', '.join(missing_refs[:5])}"
+            ],
             access_modifier=osi_metric.access_modifier,
             synonyms=list(osi_metric.synonyms),
             synonym_sources=dict(osi_metric.synonym_sources),

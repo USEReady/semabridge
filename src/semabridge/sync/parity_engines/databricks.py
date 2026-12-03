@@ -207,6 +207,9 @@ class DatabricksParityEngine(ParityEngineAdapter):
                     columns=qres.columns,
                     view_is_empty=view_is_empty,
                     empty_view_name=clean_view,
+                    project_id=project_id,
+                    view_name=clean_view,
+                    metric_name=metric,
                 )
         except Exception as exc:
             return EngineResult(

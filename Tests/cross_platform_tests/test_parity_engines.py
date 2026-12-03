@@ -456,3 +456,34 @@ def test_validate_project_view_names_owning_project():
 
     with pytest.raises(ValueError, match="belongs to project\\(s\\): proj-b"):
         repo.validate_project_view("proj-a", "SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC")
+
+
+def test_classify_executed_value_reads_stored_decline_reason(monkeypatch):
+    """classify_executed_value returns NO_VALUE from stored ontology decline reason without warehouse calls."""
+    from types import SimpleNamespace
+    from semabridge.ontology.store import ontology_store
+    from semabridge.sync.parity_engines.base import classify_executed_value
+
+    fake_metric = SimpleNamespace(
+        name="BAD_METRIC",
+        advisory_categories=["translation_declined"],
+        advisory_notes=["declined: COUNTBLANK on a text or untyped column"],
+        is_placeholder=True,
+        sync_failure_reason="declined: COUNTBLANK on a text or untyped column",
+    )
+    fake_domain = SimpleNamespace(metrics=[fake_metric])
+    monkeypatch.setattr(ontology_store, "domains_for", lambda pid: [fake_domain] if pid == "proj-test" else [])
+
+    res = classify_executed_value(
+        platform="databricks",
+        query_text="SELECT BAD_METRIC FROM v",
+        rows=[[None]],
+        raw_value=None,
+        norm_value=None,
+        execution_ms=12.0,
+        columns=["BAD_METRIC"],
+        project_id="proj-test",
+        metric_name="BAD_METRIC",
+    )
+    assert res.status == "NO_VALUE"
+    assert "COUNTBLANK on a text or untyped column" in (res.error or "")

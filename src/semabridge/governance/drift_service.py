@@ -779,10 +779,7 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
         repo = ModelRepository()
         snap = None
         if hasattr(repo, "get_last_deployed_snapshot"):
-            try:
-                snap = repo.get_last_deployed_snapshot(project_id, view_name)
-            except TypeError:
-                snap = repo.get_last_deployed_snapshot(project_id)
+            snap = repo.get_last_deployed_snapshot(project_id, view_name=view_name)
         if not snap and hasattr(repo, "get_head"):
             snap = repo.get_head(project_id)
         if not snap:

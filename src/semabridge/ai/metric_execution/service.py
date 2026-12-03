@@ -316,9 +316,9 @@ class MetricComparisonService:
                         raw_val = first_row[0] if len(first_row) > 0 else None
 
                 if raw_val is None:
-                    from semabridge.sync.parity_engines.base import resolve_deployed_placeholder_reason
-                    placeholder_reason = resolve_deployed_placeholder_reason(
-                        project_id, clean_view, metric_name, platform=norm_platform, config=wh_cfg or resolved_tgt_cfg
+                    from semabridge.sync.parity_engines.base import resolve_stored_placeholder_reason
+                    placeholder_reason = resolve_stored_placeholder_reason(
+                        project_id, metric_name, view_name=clean_view
                     )
                     if placeholder_reason:
                         return {

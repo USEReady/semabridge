@@ -314,6 +314,78 @@ def resolve_missing_required_dimensions(
         return []
 
 
+def resolve_stored_placeholder_reason(
+    project_id: Optional[str],
+    metric_name: Optional[str],
+    *,
+    view_name: Optional[str] = None,
+) -> Optional[str]:
+    """Return a stored decline/placeholder reason from ontology or local DB metadata (no warehouse call)."""
+    if not project_id or not metric_name:
+        return None
+    target_fold = str(metric_name).strip().casefold()
+    if not target_fold:
+        return None
+
+    # 1. Check ontology_store (stored at translate/load time)
+    try:
+        from semabridge.ontology.store import ontology_store
+
+        for dom in ontology_store.domains_for(project_id):
+            for m in getattr(dom, "metrics", []) or []:
+                if str(getattr(m, "name", "") or "").strip().casefold() != target_fold:
+                    continue
+                cats = [str(c).strip().lower() for c in (getattr(m, "advisory_categories", None) or [])]
+                notes = [str(n).strip() for n in (getattr(m, "advisory_notes", None) or []) if str(n).strip()]
+                if "translation_declined" in cats or "placeholder" in cats:
+                    detail = "; ".join(notes) if notes else "translation declined"
+                    return f"Target metric '{metric_name}' is a deployed NULL placeholder ({detail})."
+                for note in notes:
+                    if re.match(r"^(?:declined:|not applicable:|placeholder:|CAST\s*\(\s*NULL\b)", note, re.I):
+                        return f"Target metric '{metric_name}' is a deployed NULL placeholder ({note})."
+                if getattr(m, "is_placeholder", False):
+                    reason = getattr(m, "sync_failure_reason", None) or ("; ".join(notes) if notes else "")
+                    if reason:
+                        return f"Target metric '{metric_name}' is a deployed NULL placeholder ({reason})."
+                    return f"Target metric '{metric_name}' is a deployed NULL placeholder and is not a measurement."
+    except Exception:
+        pass
+
+    # 2. Check local DB baseline/snapshot metadata (no warehouse round-trip)
+    try:
+        import json
+        from sqlalchemy import select
+        from semabridge.repository.model_repository import ModelRepository, _deserialize_sml_blob
+        from semabridge.repository.orm.project_models import DriftBaselineRow
+
+        repo = ModelRepository()
+        norm_pid = project_id[5:] if project_id.startswith("proj-") else project_id
+        cand_pids = list(dict.fromkeys([project_id, norm_pid, f"proj-{norm_pid}"]))
+        with repo._session() as session:
+            b_rows = session.execute(
+                select(DriftBaselineRow)
+                .where(DriftBaselineRow.project_id.in_(cand_pids))
+                .order_by(DriftBaselineRow.updated_at.desc())
+                .limit(10)
+            ).scalars().all()
+            for row in b_rows:
+                if view_name and row.view_name and view_name.replace('"', "").upper() not in row.view_name.replace('"', "").upper():
+                    continue
+                data = json.loads(row.payload_json) if isinstance(row.payload_json, str) else (row.payload_json or {})
+                for k, expr in (data.get("metrics") or {}).items():
+                    if str(k).strip().casefold() == target_fold:
+                        expr_s = str(expr or "").strip()
+                        if re.match(r"^(?:CAST\s*\(\s*NULL\b|NULL\b)", expr_s, re.I):
+                            desc = str((data.get("descriptions") or {}).get(k) or "").strip()
+                            if desc:
+                                return f"Target metric '{metric_name}' is a deployed NULL placeholder ({desc})."
+                            return f"Target metric '{metric_name}' is a deployed NULL placeholder and is not a measurement."
+                        return None
+    except Exception:
+        pass
+    return None
+
+
 def resolve_deployed_placeholder_reason(
     project_id: Optional[str],
     view_name: Optional[str],
@@ -375,8 +447,15 @@ def classify_executed_value(
     empty_view_name: str = "",
     missing_required_dimensions: Optional[List[str]] = None,
     placeholder_reason: Optional[str] = None,
+    project_id: Optional[str] = None,
+    view_name: Optional[str] = None,
+    metric_name: Optional[str] = None,
 ) -> EngineResult:
     """Classify an executed query result into SUCCESS or NO_VALUE with a specific reason."""
+    if raw_value is None and not placeholder_reason and project_id and metric_name:
+        placeholder_reason = resolve_stored_placeholder_reason(
+            project_id, metric_name, view_name=view_name
+        )
     if placeholder_reason:
         return EngineResult(
             platform=platform,
