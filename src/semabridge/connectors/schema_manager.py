@@ -96,6 +96,8 @@ class SnowflakeSchemaManager:
         # the two apart.
         self._newly_added_columns: Dict[str, set[str]] = {}
         self._live_schema_metadata: Dict[str, set[str]] = {}
+        self._key_uniqueness_cache: Dict[Tuple[Any, ...], Tuple[bool, int, int]] = {}
+        self._key_uniqueness_checked: set[Any] = set()
         self._schema_cache_ttl_seconds = int(os.getenv("SEMABRIDGE_SCHEMA_CACHE_TTL_SECONDS", "300"))
 
     def _get_cached_schema_metadata(self) -> Optional[Dict[str, set[str]]]:
@@ -2647,18 +2649,25 @@ class SnowflakeSchemaManager:
             self._declared_pk_cache = result
         return result
 
-    def check_key_uniqueness(self, table_name: str, columns: List[str], cursor: Optional[Any] = None) -> Optional[bool]:
-        """Check whether columns form a unique key in data using the KEY UNIQUENESS query.
-
-        Returns True if proven unique (COUNT(DISTINCT) == COUNT(*)),
-        False if proven non-unique (COUNT(DISTINCT) < COUNT(*)),
-        or None if check cannot be performed (e.g. offline / no cursor).
-        """
+    def _get_key_uniqueness_stats(
+        self, table_name: str, columns: List[str], cursor: Optional[Any] = None
+    ) -> Optional[Tuple[bool, int, int]]:
+        """Query and memoize (is_unique, total_rows, distinct_rows) for (table, columns)."""
         table_upper = str(table_name or "").strip('"').upper()
         cols = [str(c).strip('"') for c in columns or [] if c]
-        cur = cursor or getattr(self, "_active_cursor", None)
-        if cur is None or not cols:
+        if not cols or not table_upper:
             return None
+        cache = getattr(self, "_key_uniqueness_cache", None)
+        if cache is None:
+            cache = self._key_uniqueness_cache = {}
+        cache_key = (self._schema_fqn().upper(), table_upper, tuple(c.upper() for c in cols))
+        if cache_key in cache:
+            return cache[cache_key]
+
+        cur = cursor or getattr(self, "_active_cursor", None)
+        if cur is None:
+            return None
+
         col_list = ", ".join(f'"{c}"' for c in cols)
         try:
             self._execute_sql(
@@ -2669,10 +2678,23 @@ class SnowflakeSchemaManager:
             )
             row = cur.fetchone() or (0, 0)
             total, distinct = int(row[0] or 0), int(row[1] or 0)
-            return (distinct == total) if total > 0 else True
+            is_unique = (distinct == total) if total > 0 else True
+            stats = (is_unique, total, distinct)
+            cache[cache_key] = stats
+            return stats
         except Exception as exc:
             logger.debug("Key uniqueness check skipped for %s: %s", table_upper, exc)
             return None
+
+    def check_key_uniqueness(self, table_name: str, columns: List[str], cursor: Optional[Any] = None) -> Optional[bool]:
+        """Check whether columns form a unique key in data using the KEY UNIQUENESS query.
+
+        Returns True if proven unique (COUNT(DISTINCT) == COUNT(*)),
+        False if proven non-unique (COUNT(DISTINCT) < COUNT(*)),
+        or None if check cannot be performed (e.g. offline / no cursor).
+        """
+        stats = self._get_key_uniqueness_stats(table_name, columns, cursor=cursor)
+        return stats[0] if stats is not None else None
 
     def warn_if_key_not_unique(self, table_name: str, columns: List[str], cursor: Optional[Any] = None) -> None:
         """Log a WARNING when a declared primary key isn't unique in the data.
@@ -2685,24 +2707,15 @@ class SnowflakeSchemaManager:
         checked = getattr(self, "_key_uniqueness_checked", None)
         if checked is None:
             checked = self._key_uniqueness_checked = set()
-        cur = cursor or getattr(self, "_active_cursor", None)
-        if cur is None or not cols or (table_upper, tuple(cols)) in checked:
+        warn_key = (self._schema_fqn().upper(), table_upper, tuple(c.upper() for c in cols))
+        if not cols or warn_key in checked:
             return
-        checked.add((table_upper, tuple(cols)))
-        col_list = ", ".join(f'"{c}"' for c in cols)
-        try:
-            self._execute_sql(
-                cur,
-                f"SELECT COUNT(*), COUNT(DISTINCT {col_list}) FROM {self._schema_fqn()}.\"{table_upper}\"",
-                context=f"KEY UNIQUENESS {table_upper}",
-                expected_failure=True,
-            )
-            row = cur.fetchone() or (0, 0)
-            total, distinct = int(row[0] or 0), int(row[1] or 0)
-        except Exception as exc:
-            logger.debug("Key uniqueness check skipped for %s: %s", table_upper, exc)
+        stats = self._get_key_uniqueness_stats(table_upper, cols, cursor=cursor)
+        if stats is None:
             return
-        if distinct < total:
+        checked.add(warn_key)
+        is_unique, total, distinct = stats
+        if not is_unique:
             logger.warning(
                 "Primary key %s on %s is not unique in the data (%d rows, %d distinct); "
                 "the semantic view keeps it as modelled.",

@@ -77,6 +77,9 @@ def _convert_to_snowflake_target(self, context: RunContext) -> None:
         physical_namespace=emitter_physical_namespace(context),
     )
     emitter.binding_scope = table_binding_scope(context)
+    if getattr(emitter, "schema_manager", None) is not None:
+        emitter.schema_manager._key_uniqueness_cache = context.key_uniqueness_cache
+        emitter.schema_manager._key_uniqueness_checked = context.key_uniqueness_warned
     if getattr(emitter, "semantic_view_builder", None) is not None:
         resolved_pid = (
             (getattr(context, "config_payload", None) or {}).get("binding_project_id")

@@ -779,6 +779,68 @@ def test_run_record_fills_columns_model_reports_and_deploy_event_model(tmp_path)
         assert events[0].model == "SalesModel"
 
 
+def test_key_uniqueness_cached_per_run_across_steps_8_and_9(caplog):
+    """Key uniqueness COUNT(DISTINCT) runs at most once per (table, cols) across Steps 8 and 9 of a run."""
+    import logging
+    from semabridge.connectors.schema_manager import SnowflakeSchemaManager
+    from semabridge.core.behavior import ConnectorBehavior
+    from semabridge.core.engine.context import RunContext
+    from semabridge.core.settings import Settings, SnowflakeConfig
+    from semabridge.utils.identifiers import IdentifierSanitizer
+
+    sf_cfg = SnowflakeConfig(
+        account="acct",
+        user="usr",
+        password="pwd",
+        warehouse="WH",
+        database="DB",
+        schema_name="SCH",
+    )
+    behavior = ConnectorBehavior()
+    sanitizer = IdentifierSanitizer()
+
+    query_calls = []
+
+    class FakeCursor:
+        def execute(self, sql, *args, **kwargs):
+            query_calls.append(sql)
+
+        def fetchone(self):
+            return (10, 8)  # non-unique: 10 rows, 8 distinct
+
+    ctx1 = RunContext(project_id="p", run_id="r1", config=Settings(), start_time=0.0, source_type="pbix")
+    sm_step8 = SnowflakeSchemaManager(sf_cfg, behavior, sanitizer, connection_manager=None)
+    sm_step8._execute_sql = lambda cur, sql, **kw: cur.execute(sql)
+    sm_step8._key_uniqueness_cache = ctx1.key_uniqueness_cache
+    sm_step8._key_uniqueness_checked = ctx1.key_uniqueness_warned
+
+    sm_step9 = SnowflakeSchemaManager(sf_cfg, behavior, sanitizer, connection_manager=None)
+    sm_step9._execute_sql = lambda cur, sql, **kw: cur.execute(sql)
+    sm_step9._key_uniqueness_cache = ctx1.key_uniqueness_cache
+    sm_step9._key_uniqueness_checked = ctx1.key_uniqueness_warned
+
+    cur = FakeCursor()
+    with caplog.at_level(logging.WARNING):
+        assert sm_step8.check_key_uniqueness("SALES", ["ORDERKEY"], cursor=cur) is False
+        sm_step8.warn_if_key_not_unique("SALES", ["ORDERKEY"], cursor=cur)
+        assert sm_step9.check_key_uniqueness("SALES", ["ORDERKEY"], cursor=cur) is False
+        sm_step9.warn_if_key_not_unique("SALES", ["ORDERKEY"], cursor=cur)
+
+    # Single query across both checks in both Step 8 and Step 9 (down from 4 queries)
+    assert len(query_calls) == 1
+    assert sum(1 for r in caplog.records if "not unique" in r.message) == 1
+
+    # Fresh RunContext (new run) does NOT reuse the previous run's cache
+    ctx2 = RunContext(project_id="p", run_id="r2", config=Settings(), start_time=0.0, source_type="pbix")
+    sm_next_run = SnowflakeSchemaManager(sf_cfg, behavior, sanitizer, connection_manager=None)
+    sm_next_run._execute_sql = lambda c, sql, **kw: c.execute(sql)
+    sm_next_run._key_uniqueness_cache = ctx2.key_uniqueness_cache
+    sm_next_run._key_uniqueness_checked = ctx2.key_uniqueness_warned
+    assert sm_next_run.check_key_uniqueness("SALES", ["ORDERKEY"], cursor=cur) is False
+    assert len(query_calls) == 2
+
+
+
 
 
 

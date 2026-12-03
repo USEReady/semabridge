@@ -158,3 +158,6 @@ class RunContext:
     # Target credential origin (account tag / ambient config) and warnings
     target_credential_origin: Optional[str] = None
     target_warnings: list[str] = _dataclass_field(default_factory=list)
+    # Per-run cache for Snowflake KEY UNIQUENESS (COUNT(DISTINCT)) queries shared across Steps 8 and 9.
+    key_uniqueness_cache: Dict[Any, Any] = _dataclass_field(default_factory=dict)
+    key_uniqueness_warned: set[Any] = _dataclass_field(default_factory=set)

@@ -180,6 +180,9 @@ def preview_table_bindings(context: RunContext) -> Dict[str, Any]:
             physical_namespace=emitter_physical_namespace(context),
         )
         emitter.binding_scope = table_binding_scope(context)
+        if getattr(emitter, "schema_manager", None) is not None:
+            emitter.schema_manager._key_uniqueness_cache = context.key_uniqueness_cache
+            emitter.schema_manager._key_uniqueness_checked = context.key_uniqueness_warned
         plan = emitter.preview_table_bindings(context.sml_model)
         blocked = [t for t in plan if t.get("action") == "blocked"]
         warnings: List[Dict[str, Any]] = []
@@ -263,6 +266,9 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
         physical_namespace=emitter_physical_namespace(context),
     )
     emitter.binding_scope = table_binding_scope(context)
+    if getattr(emitter, "schema_manager", None) is not None:
+        emitter.schema_manager._key_uniqueness_cache = context.key_uniqueness_cache
+        emitter.schema_manager._key_uniqueness_checked = context.key_uniqueness_warned
     _staged_paths = getattr(context, "staged_target_artifact_paths", None) or {}
     if _staged_paths.get("yaml"):
         emitter.cortex_output_path = Path(_staged_paths["yaml"])
