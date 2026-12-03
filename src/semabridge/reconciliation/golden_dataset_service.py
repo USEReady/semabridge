@@ -625,6 +625,40 @@ def reconcile_golden_dataset_end_to_end(
     except Exception as persist_err:
         logger.debug("Could not persist Golden Dataset comparison run: %s", persist_err)
 
+    is_stale = False
+    staleness_warning: Optional[str] = None
+    if upload_timestamp and project_id:
+        try:
+            up_dt = datetime.fromisoformat(str(upload_timestamp).replace("Z", "+00:00"))
+            if up_dt.tzinfo is None:
+                up_dt = up_dt.replace(tzinfo=timezone.utc)
+            from semabridge.repository.model_repository import ModelRepository
+            from semabridge.repository.orm.snapshot_models import SnapshotRow
+
+            with ModelRepository()._session() as db:
+                latest_snap = (
+                    db.query(SnapshotRow)
+                    .filter(
+                        SnapshotRow.project_id == project_id,
+                        SnapshotRow.deleted_at.is_(None),
+                        SnapshotRow.deployed_at.isnot(None),
+                    )
+                    .order_by(SnapshotRow.deployed_at.desc())
+                    .first()
+                )
+                if latest_snap and latest_snap.deployed_at:
+                    dep_dt = latest_snap.deployed_at
+                    if dep_dt.tzinfo is None:
+                        dep_dt = dep_dt.replace(tzinfo=timezone.utc)
+                    if up_dt < dep_dt:
+                        is_stale = True
+                        staleness_warning = (
+                            f"Uploaded fixture ({up_dt.isoformat()}) is older than the latest "
+                            f"deployed semantic view ({dep_dt.isoformat()})."
+                        )
+        except Exception:
+            pass
+
     return {
         "success": True,
         "run_id": run_id,
@@ -657,6 +691,8 @@ def reconcile_golden_dataset_end_to_end(
         "source_kind": "UPLOAD",
         "upload_filename": filename or "uploaded_dataset.csv",
         "upload_timestamp": upload_timestamp or datetime.now(timezone.utc).isoformat(),
+        "is_stale": is_stale,
+        "staleness_warning": staleness_warning,
         "execution_ms": round(duration_ms, 2),
         "timestamp": time.time(),
     }

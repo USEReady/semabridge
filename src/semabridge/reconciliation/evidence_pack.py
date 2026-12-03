@@ -48,6 +48,8 @@ def build_evidence_pdf(
         f"{'Metric':<32} {'Status':<14} {'DAX/SQL Rows':<14} {'Max Delta %':<12} {'Badge'}",
         "-" * 92,
     ]
+    if not records:
+        lines.append("(No reconciliation runs recorded for this project.)")
     for r in records:
         metric = str(r.get("metric_name") or "")[:30]
         status = str(r.get("status") or "")[:12]
@@ -182,6 +184,8 @@ def build_evidence_xlsx(
         "Approved At",
         "Created At",
     ]]
+    if not records:
+        lines.append("(No reconciliation runs recorded for this project.)")
     for r in records:
         detail_rows.append([
             r.get("audit_trail_id") or audit_id,
