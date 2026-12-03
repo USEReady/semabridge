@@ -108,3 +108,81 @@ def test_sync_without_workspace_fails_with_same_standard_message():
 
     sync_msg = str(exc_info.value)
     assert sync_msg == "Fabric source has no workspace: set source.workspace_id in the project settings."
+
+
+def test_non_fabric_runs_never_receive_env_fabric_workspace(monkeypatch, tmp_path):
+    """pbi_desktop and pbix runs must never receive FABRIC_WORKSPACE_ID from .env."""
+    from types import SimpleNamespace
+    from semabridge.api.services.sync_execution_service import _persist_model_version
+    from semabridge.sources.pbi_desktop.discovery import DiscoveredDesktopInstance
+
+    env_ws = "env-fabric-ws-9999"
+    monkeypatch.setenv("FABRIC_WORKSPACE_ID", env_ws)
+    monkeypatch.setenv("pbi_desktop_source", "1")
+    monkeypatch.setattr(
+        "semabridge.api.services.sync_execution_service.get_settings",
+        lambda: SimpleNamespace(fabric=SimpleNamespace(workspace_id=env_ws)),
+    )
+
+    # 1. pbi_desktop run
+    inst = DiscoveredDesktopInstance(
+        port=51111,
+        workspace_folder="ws-desk",
+        workspace_dir=str(tmp_path),
+        msmdsrv_pid=11,
+        parent_pbidesktop_pid=10,
+        database_name="db-desk",
+        file_name="DesktopSales.pbix",
+        file_path=str(tmp_path / "DesktopSales.pbix"),
+        file_method="command_line",
+        window_title="DesktopSales - Power BI Desktop",
+    )
+    monkeypatch.setattr("semabridge.sources.pbi_desktop.adapter.discover_running_instances", lambda *a, **kw: [inst])
+
+    # 2. pbix file
+    pbix_file = tmp_path / "FileSales.pbix"
+    pbix_file.write_bytes(b"PK\x03\x04")
+
+    recorded = []
+
+    def mock_run_parallel_jobs(**kwargs):
+        ws = kwargs.get("resolved_workspace_id")
+        recorded.append(("parallel", ws))
+        # Also verify _persist_model_version writes no env Fabric workspace
+        captured_mv = {}
+
+        class FakeRepo:
+            def get_snapshot(self, _id):
+                return None
+
+            def insert_model_version(self, **mv_kwargs):
+                captured_mv.update(mv_kwargs)
+                return "ver-1"
+
+        _persist_model_version(FakeRepo(), {}, {"run_id": "run-1"}, "DesktopSales", ws)
+        recorded.append(("model_version", captured_mv.get("workspace_id")))
+        return []
+
+    desktop_cfg = {
+        "project_id": "proj-desk-ws",
+        "source": {
+            "type": "pbi_desktop",
+            "models": [{"display_name": "DesktopSales", "file_path": str(tmp_path / "DesktopSales.pbix")}],
+        },
+        "target": {"type": "snowflake"},
+    }
+    pbix_cfg = {
+        "project_id": "proj-pbix-ws",
+        "source": {"type": "pbix", "pbix_path": str(pbix_file)},
+        "target": {"type": "snowflake"},
+    }
+
+    with patch("semabridge.api.services.sync_execution_service._run_parallel_jobs", mock_run_parallel_jobs):
+        execute_sync_request({"content": yaml.dump(desktop_cfg), "dry_run": False}, lambda x: x)
+        execute_sync_request({"content": yaml.dump(pbix_cfg), "dry_run": False}, lambda x: x)
+
+    assert len(recorded) == 4
+    for _kind, ws_val in recorded:
+        assert ws_val != env_ws
+        assert ws_val == "local"
+

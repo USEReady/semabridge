@@ -1530,14 +1530,6 @@ def execute_sync_request(payload: Dict[str, Any], normalize_yaml_windows_path_fi
     for job in sync_jobs:
         job["project_run_id"] = project_run_id
         job["log_project_id"] = requested_project_id
-    settings = get_settings()
-
-    _fabric_env_workspace_id = ""
-    try:
-        _fabric_env_workspace_id = settings.fabric.workspace_id or ""
-    except Exception:
-        pass  # Fabric not configured in .env — credentials come from Account table via identity_id
-
     deploy_enabled = bool((target_cfg or {}).get("deploy", True))
     dry_run = bool(payload.get("dry_run", False))
     if dry_run:
@@ -1545,12 +1537,17 @@ def execute_sync_request(payload: Dict[str, Any], normalize_yaml_windows_path_fi
 
     if source_type == "fabric":
         resolved_workspace_id = _fabric_source_workspace(config, source_cfg, "")
+    elif target_type == "fabric":
+        resolved_workspace_id = str(
+            (target_cfg.get("workspace_id") if isinstance(target_cfg, dict) else None)
+            or (config.get("fabric", {}) or {}).get("workspace_id")
+            or "default"
+        )
+    elif source_type in ("pbi_desktop", "pbix", "local"):
+        resolved_workspace_id = "local"
     else:
         resolved_workspace_id = str(
             source_cfg.get("workspace_id")
-            or (target_cfg.get("workspace_id") if isinstance(target_cfg, dict) else None)
-            or (config.get("fabric", {}) or {}).get("workspace_id")
-            or _fabric_env_workspace_id
             or "default"
         )
 
