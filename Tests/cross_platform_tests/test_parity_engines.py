@@ -592,3 +592,44 @@ def test_databricks_publisher_declines_semi_additive_metric():
     assert t_type == TRANSLATION_TYPE_DAX_SKIPPED
     assert "translation_declined" in metric.advisory_categories
     assert metric.sync_failure_reason and "semi-additive" in metric.sync_failure_reason
+
+
+def test_cross_platform_partial_verdict_is_not_pass(monkeypatch):
+    """When 2 of 3 engines return identical values and 1 returns NO_VALUE, verdict must be PARTIAL_PASS, not PASS."""
+    from semabridge.sync import cross_platform
+    from semabridge.sync.parity_engines.base import EngineResult
+
+    monkeypatch.setattr(
+        cross_platform,
+        "_resolve_engine_targets",
+        lambda **kwargs: {
+            "logical_model_id": "m1",
+            "logical_model_name": "M1",
+            "cross_project": False,
+            "cross_model": False,
+            "cross_project_note": "",
+            "engines": {
+                "snowflake": {"project_id": "p1", "view": "V1", "platform": "SNOWFLAKE", "config": {}},
+                "fabric": {"project_id": "p2", "view": "V2", "platform": "FABRIC", "config": {}},
+                "databricks": {"project_id": "p3", "view": "V3", "platform": "DATABRICKS", "config": {}},
+            },
+        },
+    )
+
+    class _FakeAdapter:
+        def __init__(self, plat):
+            self.platform = plat
+
+        def run(self, **kwargs):
+            if self.platform == "databricks":
+                return EngineResult(platform="databricks", query_text="SELECT 1", status="NO_VALUE", value=None, error="empty view")
+            return EngineResult(platform=self.platform, query_text="SELECT 1", status="SUCCESS", value=100.0, raw_value=100.0)
+
+    monkeypatch.setattr("semabridge.sync.parity_engines.get_engine_adapter", lambda plat, mode="live": _FakeAdapter(plat))
+    res = cross_platform.check_cross_platform_parity(
+        metric_name="M1",
+        engines=["snowflake", "fabric", "databricks"],
+        mode="live",
+    )
+    assert res["verdict"] == "PARTIAL_PASS"
+    assert res["verdict_label"] == "PARTIAL PASS (2/3 engines)"

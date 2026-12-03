@@ -674,8 +674,8 @@ def check_cross_platform_parity(
                     diverging.append(f"{r1.platform} vs {r2.platform}: {cmp_res.reason}")
 
         if all_passed:
-            verdict = Verdict.PASS.value
-            is_pass = True
+            verdict = "PARTIAL_PASS" if partial else Verdict.PASS.value
+            is_pass = not partial
             status_str = f"partial ({compared_count}/{requested_count})" if partial else "passed"
             verdict_label = (
                 f"PARTIAL PASS ({compared_count}/{requested_count} engines)"
