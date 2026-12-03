@@ -114,6 +114,19 @@ def _upsert_project_in_orm(
         adapter = str(project.get("adapter") or source.get("type") or "fabric").strip() or "fabric"
         connection_tag = str(project.get("connection_tag") or "").strip() or None
         account_id = _resolve_project_account_id(payload)
+        targets = payload.get("targets") if isinstance(payload.get("targets"), list) else []
+        first_tgt = targets[0] if targets and isinstance(targets[0], dict) else {}
+        target_db = str(
+            project.get("database")
+            or first_tgt.get("database")
+            or first_tgt.get("catalog")
+            or ""
+        ).strip() or None
+        target_schema = str(
+            project.get("schema")
+            or first_tgt.get("schema")
+            or ""
+        ).strip() or None
 
         with orm_db_manager.get_session() as session:
             existing = session.get(Project, pid)
@@ -128,6 +141,8 @@ def _upsert_project_in_orm(
                     and existing.adapter == adapter
                     and existing.account_id == account_id
                     and existing.connection_tag == connection_tag
+                    and (not target_db or existing.database == target_db)
+                    and (not target_schema or existing.schema == target_schema)
                     and (not touches_email or existing.notification_email == notification_email)
                 )
                 if unchanged:
@@ -144,6 +159,10 @@ def _upsert_project_in_orm(
             existing.adapter = adapter
             existing.account_id = account_id
             existing.connection_tag = connection_tag
+            if target_db:
+                existing.database = target_db
+            if target_schema:
+                existing.schema = target_schema
             from datetime import timezone as _tz
             existing.last_updated = datetime.now(_tz.utc)
             if touches_email:
