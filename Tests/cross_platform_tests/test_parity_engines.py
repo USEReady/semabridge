@@ -487,3 +487,18 @@ def test_classify_executed_value_reads_stored_decline_reason(monkeypatch):
     )
     assert res.status == "NO_VALUE"
     assert "COUNTBLANK on a text or untyped column" in (res.error or "")
+
+
+def test_drift_service_has_no_direct_platform_emitter_import():
+    """drift_service must delegate DDL rendering through drift adapters, never import emitters directly."""
+    from pathlib import Path
+
+    src = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "semabridge"
+        / "governance"
+        / "drift_service.py"
+    ).read_text(encoding="utf-8")
+    assert "SnowflakeEmitter" not in src
+    assert "DatabricksPublisher" not in src

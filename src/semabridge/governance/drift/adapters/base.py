@@ -115,3 +115,16 @@ class PlatformAdapter(ABC):
     ) -> Tuple[List[str], List[List[Any]]]:
         """Execute a read SQL statement and return (columns, rows)."""
         raise NotImplementedError(f"Direct SQL execution is not implemented for platform '{self.platform_name}'")
+
+    def render_baseline_metrics(
+        self,
+        sml_data: Dict[str, Any],
+        view_name: str,
+        project_id: str,
+    ) -> Optional[Dict[str, str]]:
+        """Render metric expressions from a snapshot SML dict via this platform's DDL emitter.
+
+        Returns a ``{metric_name: sql_expression}`` dict when supported, or ``None``
+        to fall back to raw ``sql_expression`` values stored in the snapshot.
+        """
+        return None

@@ -770,7 +770,11 @@ def _project_has_active_deployment(project_id: Optional[str]) -> bool:
         return False
 
 
-def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional[Dict[str, Any]]:
+def _build_baseline_from_deployment(
+    project_id: str,
+    view_name: str,
+    platform: str = "SNOWFLAKE",
+) -> Optional[Dict[str, Any]]:
     """Construct baseline from deployed snapshot if available."""
     try:
         if not _project_has_active_deployment(project_id):
@@ -799,30 +803,25 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
                 metrics_dict[m_name] = sql
                 source_defs[m_name] = dax
 
-        # When the snapshot has full dataset metadata, render it through the same
-        # Snowflake DDL path used at deploy time so expressions match deployed DDL form.
+        render_method = "raw_sql_expression"
         if data.get("datasets"):
             try:
-                from semabridge.connectors.snowflake_emitter import SnowflakeEmitter
-                from semabridge.core.settings import get_settings
                 from semabridge.governance.drift.adapters.registry import get_adapter
-                from semabridge.sml.models import SMLModel
 
-                sml = SMLModel.model_validate(data)
-                emitter = SnowflakeEmitter(get_settings().snowflake, project_id=project_id)
-                ddls = emitter.generate_ddls(sml)
-                adapter = get_adapter("snowflake", mode="mock")
-                rendered_metrics: Dict[str, str] = {}
-                for ddl in ddls:
-                    if "SEMANTIC VIEW" in ddl.upper():
-                        vdef = adapter.parse_definition(ddl, view_name=view_name)
-                        for obj in getattr(vdef, "objects", []) or []:
-                            if getattr(obj, "kind", None) == "METRIC" and getattr(obj, "name", None):
-                                rendered_metrics[obj.name] = getattr(obj, "expression", "") or ""
+                adapter = get_adapter(str(platform or "SNOWFLAKE").lower(), mode="mock")
+                rendered_metrics = adapter.render_baseline_metrics(
+                    data, view_name=view_name, project_id=project_id
+                )
                 if rendered_metrics:
                     metrics_dict = rendered_metrics
+                    render_method = "adapter_ddl"
             except Exception as ddl_exc:
-                logger.debug("Snapshot DDL rendering fallback to raw sql_expression for %s: %s", project_id, ddl_exc)
+                logger.debug(
+                    "Snapshot DDL rendering fallback to raw sql_expression for %s (%s): %s",
+                    project_id,
+                    platform,
+                    ddl_exc,
+                )
 
         if not metrics_dict:
             return None
@@ -834,9 +833,12 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
             source_definitions=source_defs,
             deployed_at=getattr(snap, "timestamp", None),
             baseline_source="snapshot",
+            platform=platform,
         )
-        if res is not None and getattr(snap, "snapshot_id", None):
-            res["snapshot_id"] = snap.snapshot_id
+        if res is not None:
+            res["baseline_render_method"] = render_method
+            if getattr(snap, "snapshot_id", None):
+                res["snapshot_id"] = snap.snapshot_id
         return res
     except Exception as exc:
         logger.warning("Failed to build baseline from deployment for %s: %s", project_id, exc)
@@ -1238,7 +1240,7 @@ def _run_drift_check_impl(
         if base and base.get("baseline_source") == "snapshot" and not _project_has_active_deployment(project_id):
             base = None
         if not base and project_id and _project_has_active_deployment(project_id):
-            base = _build_baseline_from_deployment(project_id, sv)
+            base = _build_baseline_from_deployment(project_id, sv, platform=platform)
         dom_for_sv = next((d for d in target_domains if getattr(d, "semantic_view_name", None) and (_full_view_key(d.semantic_view_name) == _full_view_key(sv) or _view_key(d.semantic_view_name) == _view_key(sv))), None)
 
         if not base:

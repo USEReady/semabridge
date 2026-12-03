@@ -1161,3 +1161,28 @@ class SnowflakeAdapter(PlatformAdapter):
             return cols, rows
         finally:
             conn.close()
+
+    def render_baseline_metrics(
+        self,
+        sml_data: Dict[str, Any],
+        view_name: str,
+        project_id: str,
+    ) -> Optional[Dict[str, str]]:
+        """Render metric expressions from SML via SnowflakeEmitter and parse_definition."""
+        if not sml_data.get("datasets"):
+            return None
+        from semabridge.connectors.snowflake_emitter import SnowflakeEmitter
+        from semabridge.core.settings import get_settings
+        from semabridge.sml.models import SMLModel
+
+        sml = SMLModel.model_validate(sml_data)
+        emitter = SnowflakeEmitter(get_settings().snowflake, project_id=project_id)
+        ddls = emitter.generate_ddls(sml)
+        rendered: Dict[str, str] = {}
+        for ddl in ddls:
+            if "SEMANTIC VIEW" in ddl.upper():
+                vdef = self.parse_definition(ddl, view_name=view_name)
+                for obj in getattr(vdef, "objects", []) or []:
+                    if getattr(obj, "kind", None) == "METRIC" and getattr(obj, "name", None):
+                        rendered[obj.name] = getattr(obj, "expression", "") or ""
+        return rendered or None
