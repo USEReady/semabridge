@@ -621,8 +621,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: KPI
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: KPI02
@@ -640,8 +638,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: KPI
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: COUNT_OF_PRODUCT
@@ -659,8 +655,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Product
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: NEWCOUNT_OF_PRODUCT
@@ -678,8 +672,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Product
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: NEWNEWCOUNT_OF_PRODUCT
@@ -697,8 +689,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Product
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS
@@ -717,8 +707,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SALES_DOL
@@ -737,8 +725,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SENTIMENT
@@ -756,8 +742,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD
@@ -777,8 +761,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS_YTD
@@ -798,8 +780,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS_YTD
@@ -819,8 +799,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS
@@ -840,8 +818,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS
@@ -861,8 +837,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE
@@ -885,8 +859,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_CATEGORY_VOLUME
@@ -905,8 +877,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_COMPETE_VOLUME
@@ -926,8 +896,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_CATEGORY_COMPETE_SHARE
@@ -947,8 +915,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_SPLY
@@ -968,8 +934,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_SPLY
@@ -989,8 +953,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS_YTD_SPLY
@@ -1010,8 +972,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS_YTD_SPLY
@@ -1031,8 +991,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE_YTD
@@ -1053,8 +1011,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_MARKET_SHARE_SPLY_YTD
@@ -1075,8 +1031,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_UNIT_MARKET_SHARE_YOY_CHANGE
@@ -1130,8 +1084,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE_SPLY
@@ -1156,8 +1108,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_R12MS
@@ -1178,8 +1128,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_VANARSDEL_UNITS_R12M
@@ -1200,8 +1148,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_OTHER_UNITS_R12M
@@ -1222,8 +1168,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: PCT_UNITS_MARKET_SHARE_R12M
@@ -1249,8 +1193,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SENTIMENT_GAP
@@ -1281,8 +1223,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_VAR
@@ -1305,8 +1245,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_VAR_PCT
@@ -1330,8 +1268,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_UNITS
@@ -1349,8 +1285,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_REVENUE
@@ -1368,8 +1302,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR01
@@ -1392,8 +1324,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR02
@@ -1483,8 +1413,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: NUMSPACE01
@@ -1502,8 +1430,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: NUMSPACE02
@@ -1521,8 +1447,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR03
@@ -1566,8 +1490,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR04
@@ -1589,8 +1511,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR05
@@ -1627,8 +1547,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR04A
@@ -1652,8 +1570,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ATINDICATOR05A
@@ -1677,8 +1593,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: TOTAL_UNITS_YTD_VAR_PCT2
@@ -1701,8 +1615,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: SalesFact
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_SCORE
@@ -1722,8 +1634,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Sentiment
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVERAGE_OF_SCORE
@@ -1743,8 +1653,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Sentiment
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: NEW_DEMO_MEASURE
@@ -1764,8 +1672,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Sentiment
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_MONTHNO
@@ -1782,8 +1688,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Date
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_YEAR
@@ -1800,8 +1704,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Date
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_SORT
@@ -1819,8 +1721,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: Indicators
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_KPI
@@ -1838,8 +1738,6 @@ metrics:
   domain: adfs · Competitive Marketing Analysis
   concept: KPI
   semantic_view_name: SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_ANALYSIS_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 relationships:

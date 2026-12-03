@@ -1752,6 +1752,8 @@ class FederatedOntologyLoader:
                     if not (k == "stale" and v is False)
                     and not (k == "maps_to" and not v)
                     and not (k == "derives_from" and not v)
+                    and not (k == "advisory_categories" and not v)
+                    and not (k == "advisory_notes" and not v)
                     and not (k == "policies" and not v)
                     and not (k == "relationship_type" and v == "JOIN")
                 }

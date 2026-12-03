@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity, Play, Check, X, Clock, AlertTriangle, AlertCircle, CheckCircle2,
@@ -451,12 +451,17 @@ export default function DriftMonitoringPage() {
     setFindingsPage(1);
   }
 
+  const activeScopeRef = useRef({ selectedProjectId, selectedView, driftMode });
+  activeScopeRef.current = { selectedProjectId, selectedView, driftMode };
+
   // Load drift events
   const refreshEvents = useCallback(async () => {
+    const reqScope = { selectedProjectId, selectedView, driftMode };
     try {
       const modeParam = driftMode ? `?mode=${encodeURIComponent(driftMode)}` : '';
       // Always fetch global drift overview to populate last_checks and all project events
       const globalRes = await authFetch(`/api/drift/events${modeParam}`);
+      if (activeScopeRef.current.selectedProjectId !== reqScope.selectedProjectId) return;
       let globalLastChecks = {};
       let globalEvs = [];
       if (globalRes.ok) {
@@ -485,6 +490,23 @@ export default function DriftMonitoringPage() {
         if (findingsSort) queryParams.set('sort', findingsSort);
 
         const pRes = await authFetch(`/api/drift/events?${queryParams.toString()}`);
+        if (
+          activeScopeRef.current.selectedProjectId !== reqScope.selectedProjectId ||
+          activeScopeRef.current.selectedView !== reqScope.selectedView
+        ) {
+          return;
+        }
+        if (pRes.status === 400 && searchParams.has('view')) {
+          setSearchParams(
+            (prev) => {
+              const next = new URLSearchParams(prev);
+              next.delete('view');
+              return next;
+            },
+            { replace: true }
+          );
+          return;
+        }
         if (pRes.ok) {
           const pData = await pRes.json();
           if (pData.last_checks && typeof pData.last_checks === 'object') {
@@ -569,16 +591,9 @@ export default function DriftMonitoringPage() {
     const timer = setTimeout(() => {
       if (!ignore) refreshEvents();
     }, 0);
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return;
-      }
-      refreshEvents();
-    }, 30000);
     return () => {
       ignore = true;
       clearTimeout(timer);
-      clearInterval(interval);
     };
   }, [refreshEvents]);
 

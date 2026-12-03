@@ -1478,28 +1478,33 @@ class ModelRepository:
             raise ValueError("View name cannot be empty.")
 
         target = str(view).strip()
-        deployments = self.list_project_deployments(project_id, include_unmanaged=True)
+        deployments = self.list_project_deployments(project_id, include_unmanaged=False)
 
         def _clean_parts(s: str) -> List[str]:
             return [p.strip().strip('"').upper() for p in s.split(".") if p.strip()]
 
         t_parts = _clean_parts(target)
 
-        for dep in deployments:
-            sv = dep.get("semantic_view") or ""
-            d_parts = _clean_parts(sv)
-            v_name = (dep.get("view") or "").strip().strip('"').upper()
-            d_schema = (dep.get("schema") or "").strip().strip('"').upper()
-            d_db = (dep.get("database") or "").strip().strip('"').upper()
+        def _match_deployments(dep_list: List[Dict[str, Any]]) -> Optional[str]:
+            for dep in dep_list:
+                sv = dep.get("semantic_view") or ""
+                d_parts = _clean_parts(sv)
+                v_name = (dep.get("view") or "").strip().strip('"').upper()
+                d_schema = (dep.get("schema") or "").strip().strip('"').upper()
 
-            if target.upper() == sv.upper() or target.replace('"', '').upper() == sv.replace('"', '').upper():
-                return dep["semantic_view"]
-            if len(t_parts) == 1 and t_parts[0] == v_name:
-                return dep["semantic_view"]
-            if len(t_parts) == 2 and t_parts[0] == d_schema and t_parts[1] == v_name:
-                return dep["semantic_view"]
-            if len(t_parts) == 3 and t_parts == d_parts:
-                return dep["semantic_view"]
+                if target.upper() == sv.upper() or target.replace('"', '').upper() == sv.replace('"', '').upper():
+                    return dep["semantic_view"]
+                if len(t_parts) == 1 and t_parts[0] == v_name:
+                    return dep["semantic_view"]
+                if len(t_parts) == 2 and t_parts[0] == d_schema and t_parts[1] == v_name:
+                    return dep["semantic_view"]
+                if len(t_parts) == 3 and t_parts == d_parts:
+                    return dep["semantic_view"]
+            return None
+
+        matched = _match_deployments(deployments)
+        if matched:
+            return matched
 
         with self._session() as session:
             proj = session.execute(
@@ -1513,8 +1518,57 @@ class ModelRepository:
                 if len(t_parts) == 2 and p_sch and t_parts[0] == p_sch:
                     return f'"{proj[0]}"."{proj[1]}"."{t_parts[1]}"' if proj[0] else target
 
+        owners: List[str] = []
+        with self._session() as session:
+            dep_rows = session.execute(
+                select(
+                    SnapshotRow.project_id,
+                    SnapshotRow.view_name,
+                    SnapshotRow.target_database,
+                    SnapshotRow.target_schema,
+                    Project.database,
+                    Project.schema,
+                )
+                .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
+                .where(
+                    and_(
+                        SnapshotRow.project_id != project_id,
+                        SnapshotRow.deleted_at.is_(None),
+                        SnapshotRow.status == "success",
+                    )
+                )
+            ).all()
+            for r_pid, r_vname, r_tdb, r_tsch, p_db, p_sch in dep_rows:
+                raw_vn = (r_vname or "").strip().strip('"').strip('`')
+                if not raw_vn:
+                    continue
+                v_parts = _clean_parts(raw_vn)
+                if len(v_parts) == 3:
+                    r_parts = v_parts
+                elif len(v_parts) == 2:
+                    r_db = (r_tdb or p_db or "").strip().strip('"').upper()
+                    r_parts = [r_db, v_parts[0], v_parts[1]] if r_db else v_parts
+                else:
+                    r_db = (r_tdb or p_db or "").strip().strip('"').upper()
+                    r_sch = (r_tsch or p_sch or "").strip().strip('"').upper()
+                    r_parts = [p for p in (r_db, r_sch, v_parts[0]) if p]
+                if (
+                    (len(t_parts) == 1 and r_parts and t_parts[0] == r_parts[-1])
+                    or (len(t_parts) == 2 and len(r_parts) >= 2 and t_parts == r_parts[-2:])
+                    or (len(t_parts) == 3 and r_parts == t_parts)
+                ):
+                    if r_pid and r_pid not in owners:
+                        owners.append(r_pid)
+
+        if not owners and len(t_parts) == 1:
+            unmanaged = self.list_project_deployments(project_id, include_unmanaged=True)
+            matched = _match_deployments(unmanaged)
+            if matched:
+                return matched
+
+        owner_clause = f" (belongs to project(s): {', '.join(owners)})" if owners else ""
         raise ValueError(
-            f"View '{view}' is neither deployed by project '{project_id}' nor found in its schema."
+            f"View '{view}' is neither deployed by project '{project_id}' nor found in its schema.{owner_clause}"
         )
 
     def rollback(

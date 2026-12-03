@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { authFetch } from '../utils/api';
 import { normalizeViewName, getViewBadgeLabel, canonicalViewName, isViewMatch } from '../utils/viewUtils';
@@ -16,6 +16,10 @@ export function useDeployedViews(projectId) {
   const [views, setViews] = useState([]);
   const [loading, setLoading] = useState(Boolean(projectId));
   const [error, setError] = useState(null);
+
+  const activeProjectRef = useRef(projectId);
+  activeProjectRef.current = projectId;
+  const abortRef = useRef(null);
 
   // Synchronously reset views and set loading to true when projectId changes
   if (projectId !== currentProjectId) {
@@ -40,19 +44,29 @@ export function useDeployedViews(projectId) {
   }, [projectId]);
 
   const fetchViews = useCallback(async () => {
-    if (!projectId) {
+    const reqProjectId = projectId;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    if (!reqProjectId) {
       setViews([]);
       setLoading(false);
       return;
     }
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch(`/api/projects/${encodeURIComponent(projectId)}/deployed-views`);
+      const res = await authFetch(`/api/projects/${encodeURIComponent(reqProjectId)}/deployed-views`, {
+        signal: controller.signal,
+      });
       if (!res.ok) {
         throw new Error(`Failed to load deployed views (${res.status})`);
       }
       const data = await res.json();
+      if (activeProjectRef.current !== reqProjectId) return;
       const rawViews = Array.isArray(data) ? data : [];
       const deduped = [];
       const seenCanonical = new Set();
@@ -84,13 +98,17 @@ export function useDeployedViews(projectId) {
         return timeB - timeA;
       });
 
+      if (activeProjectRef.current !== reqProjectId) return;
       setViews(deduped);
     } catch (err) {
+      if (err?.name === 'AbortError' || activeProjectRef.current !== reqProjectId) return;
       console.error('Error fetching deployed views:', err);
       setError(String(err?.message || err));
       setViews([]);
     } finally {
-      setLoading(false);
+      if (activeProjectRef.current === reqProjectId) {
+        setLoading(false);
+      }
     }
   }, [projectId]);
 
@@ -116,7 +134,7 @@ export function useDeployedViews(projectId) {
 
   // Determine selected view: URL query param -> latest view fallback
   const selectedView = useMemo(() => {
-    if (loading || !projectId || !views || views.length === 0) {
+    if (loading || !projectId || projectId !== currentProjectId || !views || views.length === 0) {
       return '';
     }
     if (urlView && views.length > 0) {

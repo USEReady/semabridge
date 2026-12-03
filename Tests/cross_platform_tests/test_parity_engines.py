@@ -397,3 +397,62 @@ def test_classify_executed_value_returns_no_value_for_placeholder():
     assert res.status == "NO_VALUE"
     assert res.value is None
     assert "NULL placeholder" in (res.error or "")
+
+
+def test_all_config_ontologies_parse_with_zero_errors():
+    """Every ontology YAML in Config/ontologies/ must parse cleanly with zero load errors."""
+    from pathlib import Path
+    from semabridge.ontology.federated_loader import FederatedOntologyLoader
+
+    ont_dir = Path(__file__).resolve().parents[2] / "Config" / "ontologies"
+    files = sorted(ont_dir.glob("*.ontology.yaml"))
+    assert len(files) > 0
+    errors = []
+    for p in files:
+        try:
+            FederatedOntologyLoader.parse_yaml_string(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append((p.name, str(exc)))
+    assert errors == []
+
+
+def test_ontology_health_returns_503_on_load_errors(monkeypatch):
+    """GET /api/ontology/projects/health must not return 200 when ontology files failed to load."""
+    from semabridge.api.routers import domain_ontology_router
+    from semabridge.ontology.store import ontology_store
+
+    monkeypatch.setattr(
+        ontology_store,
+        "load_errors",
+        [{"file": "broken.ontology.yaml", "error": "Unknown key 'bad_field'"}],
+    )
+    resp = domain_ontology_router.get_projects_ontology_health(project_ids="proj-hr")
+    assert getattr(resp, "status_code", 200) == 503
+
+
+def test_validate_project_view_names_owning_project():
+    """validate_project_view rejects a view belonging to another project and names its owner."""
+    from datetime import datetime, timezone
+    import pytest
+    from semabridge.repository.model_repository import ModelRepository
+    from semabridge.repository.orm.models import Project, SnapshotRow
+
+    repo = ModelRepository()
+
+    with repo._session() as session:
+        session.add(Project(project_id="proj-a", name="A", adapter="databricks"))
+        session.add(Project(project_id="proj-b", name="B", adapter="snowflake", database="SEMABRIDGE", schema="LIFE_EXPECTANCY"))
+        session.add(
+            SnapshotRow(
+                snapshot_id="snap-1",
+                project_id="proj-b",
+                timestamp=datetime.now(timezone.utc),
+                version_tag="v1",
+                status="success",
+                view_name="SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC",
+            )
+        )
+        session.commit()
+
+    with pytest.raises(ValueError, match="belongs to project\\(s\\): proj-b"):
+        repo.validate_project_view("proj-a", "SEMABRIDGE.LIFE_EXPECTANCY.LIFE_EXPECTANCY_V202009_SEMANTIC")

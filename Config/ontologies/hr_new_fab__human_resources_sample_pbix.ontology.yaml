@@ -510,8 +510,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: BU
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -530,8 +528,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Date
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -576,8 +572,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -622,8 +616,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -643,8 +635,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -666,8 +656,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -686,8 +674,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -707,8 +693,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -729,8 +713,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -776,8 +758,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -825,8 +805,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -882,8 +860,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -907,8 +883,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -964,8 +938,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -986,8 +958,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -1010,8 +980,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -1035,8 +1003,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Employee
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: false
@@ -1258,8 +1224,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Date
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: true
@@ -1277,8 +1241,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Date
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: true
@@ -1296,8 +1258,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Date
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: true
@@ -1315,8 +1275,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Date
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: true
@@ -1334,8 +1292,6 @@ metrics:
   domain: hr_new_fab · Human Resources Sample PBIX
   concept: Date
   semantic_view_name: SEMABRIDGE.HUMAN_RESOURCES.HUMAN_RESOURCES_SAMPLE_PBIX_SEMANTIC
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
   is_synthesized: true

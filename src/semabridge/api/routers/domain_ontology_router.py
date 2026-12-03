@@ -247,6 +247,17 @@ def get_domain(domain_name: str) -> Dict[str, Any]:
     """Retrieve full details and raw YAML for a specific domain (by name or id)."""
     dom = ontology_store.get_domain(domain_name)
     if dom is None:
+        errs = list(ontology_store.load_errors or [])
+        needle = str(domain_name or "").strip().casefold()
+        matched = [
+            e for e in errs
+            if needle and (needle in str(e.get("file", "")).casefold() or needle.replace(" ", "_") in str(e.get("file", "")).casefold())
+        ]
+        if matched:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": f"Domain '{domain_name}' failed to load.", "load_errors": matched},
+            )
         raise HTTPException(status_code=404, detail=f"Domain '{domain_name}' not found.")
     yaml_text = FederatedOntologyLoader.dump_domain_yaml(dom)
     return {
@@ -910,23 +921,40 @@ def _domains_for_project(project_id: str, fed: Any) -> List[Any]:
 
 
 @project_router.get("/health", response_model=Dict[str, Any])  # hardcoding-ok: route path
-def get_projects_ontology_health(project_ids: str = "") -> Dict[str, Any]:
+def get_projects_ontology_health(project_ids: str = "") -> Any:
     """Ontology health for several projects at once: ``?project_ids=a,b,c``."""
+    from fastapi.responses import JSONResponse
     from semabridge.ontology.quality import project_ontology_health
 
     fed = ontology_store.get_federated_ontology()
     ids = [p.strip() for p in project_ids.split(",") if p.strip()][:500]
-    return {
-        "projects": {pid: project_ontology_health(_domains_for_project(pid, fed), fed) for pid in ids}
+    load_errors = list(ontology_store.load_errors or [])
+    payload = {
+        "projects": {pid: project_ontology_health(_domains_for_project(pid, fed), fed) for pid in ids},
+        "load_errors": load_errors,
+        "degraded": bool(load_errors),
     }
+    if load_errors:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 @project_router.get("/{project_id}/health", response_model=Dict[str, Any])  # hardcoding-ok: route path
-def get_project_ontology_health(project_id: str) -> Dict[str, Any]:
+def get_project_ontology_health(project_id: str) -> Any:
+    from fastapi.responses import JSONResponse
     from semabridge.ontology.quality import project_ontology_health
 
     fed = ontology_store.get_federated_ontology()
-    return {"project_id": project_id, **project_ontology_health(_domains_for_project(project_id, fed), fed)}
+    load_errors = list(ontology_store.load_errors or [])
+    payload = {
+        "project_id": project_id,
+        **project_ontology_health(_domains_for_project(project_id, fed), fed),
+        "load_errors": load_errors,
+        "degraded": bool(load_errors),
+    }
+    if load_errors:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 # ----------------------------------------------------------------------

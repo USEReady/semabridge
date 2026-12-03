@@ -1326,8 +1326,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: ESCALATIONS
@@ -1346,8 +1344,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SLA_COMPLIANCE
@@ -1367,8 +1363,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CASES_MOMPCT
@@ -1388,8 +1382,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CASES_PCT_BY_PRODUCT
@@ -1411,8 +1403,6 @@ metrics:
   - CASE_COUNT
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CASES_PCT_BY_SUBJECT
@@ -1434,8 +1424,6 @@ metrics:
   - CASE_COUNT
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CSAT_IMPACT
@@ -1461,8 +1449,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CSAT_IMPACT_SUBJECT
@@ -1488,8 +1474,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CSAT_IMPACT_PRODUCTS
@@ -1515,8 +1499,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CSAT_IMPACT_AGENT
@@ -1542,8 +1524,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: REVENUE_WON
@@ -1563,8 +1543,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: REVENUE_IN_PIPELINE
@@ -1591,8 +1569,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: FORECAST_PCT
@@ -1647,8 +1623,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: FORECAST
@@ -1680,8 +1654,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: OPPORTUNITY_COUNT_IN_PIPELINE
@@ -1703,8 +1675,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: OPPORTUNITY_COUNT
@@ -1724,8 +1694,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: COUNT_OF_WON
@@ -1745,8 +1713,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: COUNT_OF_LOST
@@ -1766,8 +1732,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: CLOSE_PCT
@@ -1788,8 +1752,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: REVENUE_OPEN
@@ -1809,8 +1771,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: FORECAST_ADJUSTMENT_VALUE
@@ -1830,8 +1790,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunity Forecast Adjustment
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: REV_GOAL
@@ -1874,8 +1832,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Owners
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_ANNUAL_REVENUE
@@ -1892,8 +1848,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Accounts
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_NUMBER_OF_EMPLOYEES
@@ -1910,8 +1864,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Accounts
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_ACCOUNTOWNERSEQ
@@ -1928,8 +1880,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Accounts
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_RESOLUTION_MINUTES
@@ -1946,8 +1896,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_CSAT
@@ -1964,8 +1912,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_MINUTES_TO_FIRST_CONTACT
@@ -1981,8 +1927,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_ACTIVITIES
@@ -1999,8 +1943,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Cases
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_LATITUDE
@@ -2016,8 +1958,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Contacts
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_LONGITUDE
@@ -2033,8 +1973,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Contacts
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_CONTACTSEQ
@@ -2051,8 +1989,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Contacts
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_BUDGET
@@ -2069,8 +2005,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_VALUE
@@ -2087,8 +2021,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_DAYSTOCLOSE
@@ -2105,8 +2037,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_DISCOUNT
@@ -2123,8 +2053,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_PROBABILITY
@@ -2141,8 +2069,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: AVG_OF_PROBABILITY_RAW
@@ -2159,8 +2085,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_OPPORTUNITYSEQ
@@ -2177,8 +2101,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunities
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_DAYSEQ
@@ -2195,8 +2117,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_YEAR
@@ -2213,8 +2133,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_RELATIVE_07_DAY_PERIOD
@@ -2230,8 +2148,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_RELATIVE_30_DAY_PERIOD
@@ -2247,8 +2163,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_RELATIVE_MONTH
@@ -2265,8 +2179,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Opportunity Calendar
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_MINOPPVALUE
@@ -2283,8 +2195,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Products
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 - name: SUM_OF_MAXOPPVALUE
@@ -2301,8 +2211,6 @@ metrics:
   business_rules: []
   domain: aia · Artificial Intelligence Sample
   concept: Products
-  advisory_categories: []
-  advisory_notes: []
   tags: []
   origin: bi
 relationships:
