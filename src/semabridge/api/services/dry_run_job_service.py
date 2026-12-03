@@ -963,11 +963,17 @@ def _plan_blockers(result: Dict[str, Any], overrides: List[Dict[str, Any]], targ
         shown = ", ".join(sorted(set(duplicates))[:5])
         issues.append(f"{len(set(duplicates))} duplicate target name(s) after your edits ({shown})")
 
-    conflicts = result.get("blocking_conflicts")
-    if conflicts is None:
-        conflicts = (result.get("ontology_changes") or {}).get("blocking_conflicts")
-    if conflicts:
-        issues.append(f"{len(conflicts)} ontology blocking conflict(s)")
+    raw_conflicts = result.get("blocking_conflicts")
+    if raw_conflicts is None:
+        raw_conflicts = (result.get("ontology_changes") or {}).get("blocking_conflicts")
+    ontology_conflicts = [
+        c for c in (raw_conflicts or [])
+        if isinstance(c, dict)
+        and str(c.get("type") or "").strip().lower() != "view_ownership_conflict"
+        and str(c.get("validation_code") or "").strip().upper() != "VIEW_OWNERSHIP_CONFLICT"
+    ]
+    if ontology_conflicts:
+        issues.append(f"{len(ontology_conflicts)} ontology blocking conflict(s)")
     return issues
 
 

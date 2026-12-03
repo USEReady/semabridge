@@ -1033,6 +1033,11 @@ def _run_single_job_impl(
                 physical_namespace=job.get("physical_namespace"),
                 batch_model_count=int(job.get("batch_model_count") or 1),
                 batch_name_registry=batch_name_registry,
+                confirm_view_takeover=bool(
+                    request.get("confirm_view_takeover")
+                    or request.get("takeover_confirmed")
+                    or (local_config.get("options") or {}).get("confirm_view_takeover")
+                ),
             )
             summary_data = summary.model_dump(mode="json")
             job_ok = str(summary_data.get("status", "")).upper() == "SUCCESS"

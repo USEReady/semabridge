@@ -24,6 +24,7 @@ const TITLES = {
   already_running: 'Sync already running',
   blocked: 'Dry run has unresolved issues',
   removed_fields: 'Fields will be removed',
+  view_ownership_conflict: 'Target view owned by another project',
 };
 
 const MAX_REMOVED_SHOWN = 50;
@@ -237,6 +238,16 @@ export default function DuplicateSyncDialog() {
         <button type="button" style={PRIMARY_BTN} onClick={() => answer('confirm')}>Sync anyway</button>
       </>
     );
+  } else if (kind === 'view_ownership_conflict') {
+    footer = (
+      <>
+        <button type="button" style={SECONDARY_BTN} onClick={() => answer('cancel')}>Cancel sync</button>
+        {projectId && (
+          <button type="button" style={SECONDARY_BTN} onClick={() => answer('open_dry_run')}>Rename target view</button>
+        )}
+        <button type="button" style={PRIMARY_BTN} onClick={() => answer('confirm')}>Confirm takeover and deploy</button>
+      </>
+    );
   } else if (kind === 'blocked') {
     footer = (
       <>
@@ -276,6 +287,12 @@ export default function DuplicateSyncDialog() {
           {message || 'The check for models already synced by another project could not run.'}
           {' '}Nothing was deployed yet.
         </p>
+      )}
+      {kind === 'view_ownership_conflict' && (
+        <BlockedBody
+          detail={{ ...detail, blockers: detail?.conflicts || detail?.blockers || [] }}
+          message={message || 'This target view was last deployed by another project. Rename the target view or confirm a takeover before deploying.'}
+        />
       )}
       {kind === 'blocked' && <BlockedBody detail={detail} message={message} />}
       {kind === 'removed_fields' && <RemovedFieldsBody detail={detail} message={message} />}

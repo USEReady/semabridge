@@ -92,6 +92,9 @@ class RunContext:
     # Dry run: Step 8 builds the target DDL (against the live schema) for
     # the preview but writes no target artifacts.
     dry_run: bool = False
+    # Cross-project view ownership check & explicit takeover confirmation.
+    confirm_view_takeover: bool = False
+    view_ownership_conflict: Optional[Dict[str, Any]] = None
 
     # Threaded through so Step 6's OSI→SML conversion can apply
     # metric-name mapping overrides to the OSI model's DAX bracket

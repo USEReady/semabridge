@@ -494,7 +494,16 @@ async function sendWithSyncConflictPrompt(projectId, payload, send) {
             if (detail?.project_id) targetProjectId = String(detail.project_id);
             const choice = await requestSyncConflictDecision(kind, targetProjectId, detail);
             if ((kind === 'duplicate' || kind === 'duplicate_check_failed') && choice === 'confirm') {
-                body = { ...body, acknowledge_duplicates: true };
+                const hasOverwrite = Array.isArray(detail?.duplicates) && detail.duplicates.some((d) => d?.overwrites);
+                body = {
+                    ...body,
+                    acknowledge_duplicates: true,
+                    ...(hasOverwrite ? { confirm_view_takeover: true } : {}),
+                };
+                continue;
+            }
+            if (kind === 'view_ownership_conflict' && choice === 'confirm') {
+                body = { ...body, confirm_view_takeover: true, acknowledge_duplicates: true };
                 continue;
             }
             if (kind === 'removed_fields' && choice === 'confirm') {

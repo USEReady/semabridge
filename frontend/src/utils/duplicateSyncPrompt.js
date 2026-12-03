@@ -57,6 +57,7 @@ export function syncConflictKind(err) {
   const detail = err?.payload?.detail;
   const status = typeof detail === 'object' && detail ? String(detail.status || '') : '';
   if (err?.status === 409 && status === 'duplicate') return 'duplicate';
+  if (err?.status === 409 && status === 'view_ownership_conflict') return 'view_ownership_conflict';
   if (err?.status === 409 && status === 'duplicate_check_failed') return 'duplicate_check_failed';
   if (err?.status === 409 && (status === 'already_running' || status === 'running')) return 'already_running';
   if (err?.status === 409 && status === 'blocked') return 'blocked';

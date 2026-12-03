@@ -756,6 +756,8 @@ async def _perform_project_run_impl(run: dict, project_cfg: str, started: float)
             sync_mode = "copy"
         sync_payload["sync_mode"] = sync_mode
         sync_payload["force"] = bool(run.get("force", False))
+        if run.get("confirm_view_takeover"):
+            sync_payload["confirm_view_takeover"] = True
 
         # See _RUN_SEMAPHORE's module-level comment: the single shared cap
         # on concurrent project syncs across every dispatch path. A queued
@@ -1108,7 +1110,13 @@ def _effective_sync_mode(project_id: str, config_yaml: str, payload: Dict[str, A
     )
 
 
-async def _assert_sync_ready(project_id: str, config_yaml: str, *, force: bool = False) -> Optional[str]:
+async def _assert_sync_ready(
+    project_id: str,
+    config_yaml: str,
+    *,
+    force: bool = False,
+    confirm_view_takeover: bool = False,
+) -> Optional[str]:
     """Server-side dry-run gate shared by every SYNC entry point. Raises
     ValidationError (multi-model) or HTTPException 409 (single-model) when
     the project has unresolved dry-run blockers."""
@@ -1156,7 +1164,34 @@ async def _assert_sync_ready(project_id: str, config_yaml: str, *, force: bool =
             },
         )
     blockers = collect_blockers_fn(auto_map_res)
+    if confirm_view_takeover:
+        blockers = [
+            b for b in blockers
+            if str((b or {}).get("type") or "").strip().lower() != "view_ownership_conflict"
+            and str((b or {}).get("validation_code") or "").strip().upper() != "VIEW_OWNERSHIP_CONFLICT"
+        ]
     if blockers:
+        ownership_only = all(
+            str((b or {}).get("type") or "").strip().lower() == "view_ownership_conflict"
+            or str((b or {}).get("validation_code") or "").strip().upper() == "VIEW_OWNERSHIP_CONFLICT"
+            for b in blockers
+        )
+        if ownership_only:
+            first_msg = str((blockers[0] or {}).get("message") or (blockers[0] or {}).get("validation_message") or "")
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "status": "view_ownership_conflict",
+                    "mode": "DRY_RUN",
+                    "blocking_issue_count": len(blockers),
+                    "conflicts": blockers,
+                    "blockers": blockers,
+                    "message": first_msg or (
+                        f"Project has {len(blockers)} target view ownership conflict(s). "
+                        "Rename the target view or confirm a takeover before deploying."
+                    ),
+                },
+            )
         raise HTTPException(
             status_code=409,
             detail={
@@ -1215,6 +1250,33 @@ def _initial_copy_notice(models: List[str]) -> str:
 
 def _non_interactive_hint() -> str:
     return "open the project and start the sync there to confirm"
+
+
+def _find_config_view_ownership_conflicts(project_id: str, config_yaml: str) -> List[Dict[str, Any]]:
+    """Return blocker dicts for any planned target view currently owned by another project."""
+    import yaml as _yaml
+    from semabridge.api.services.duplicate_sync_service import _planned_models, _target_location
+    from semabridge.core.view_ownership import find_target_view_ownership_conflict
+
+    parsed = _yaml.safe_load(config_yaml) if isinstance(config_yaml, str) else (config_yaml or {})
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("source"), dict) or not parsed.get("source"):
+        return []
+    db_name, schema_name = _target_location(parsed)
+    planned = _planned_models(parsed)
+    conflicts: List[Dict[str, Any]] = []
+    for item in planned:
+        view_name = item.get("view_name")
+        if not view_name:
+            continue
+        conflict = find_target_view_ownership_conflict(
+            project_id,
+            view_name,
+            database=db_name or None,
+            schema=schema_name or None,
+        )
+        if conflict is not None:
+            conflicts.append(conflict.to_blocker_dict())
+    return conflicts
 
 
 async def _sync_safety_checks(
@@ -1280,6 +1342,37 @@ async def _sync_safety_checks(
                         if interactive else
                         f"{', '.join(models)} already synced by project {', '.join(others)}; "
                         f"{_non_interactive_hint()}"
+                    ),
+                },
+            )
+
+    # Explicit cross-project target view ownership check (covers force=True,
+    # non-interactive triggers, and cases where acknowledge_duplicates only
+    # accepted content overlap without confirming a live view takeover).
+    if not bool(payload.get("confirm_view_takeover", False)):
+        try:
+            view_conflicts = await asyncio.to_thread(_find_config_view_ownership_conflicts, project_id, config_yaml)
+        except Exception as exc:  # noqa: BLE001 -- fail closed
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "status": "view_ownership_check_failed",
+                    "error": str(exc),
+                    "message": f"Could not verify target view ownership ({exc}); sync not started.",
+                },
+            )
+        if view_conflicts:
+            first_msg = str(view_conflicts[0].get("message") or "")
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "status": "view_ownership_conflict",
+                    "conflicts": view_conflicts,
+                    "blockers": view_conflicts,
+                    "message": (
+                        first_msg
+                        if interactive else
+                        f"{first_msg} ({_non_interactive_hint()})"
                     ),
                 },
             )
@@ -1689,7 +1782,10 @@ async def _start_project_run_request(
             if scope_models:
                 config_override = _scope_config_to_models(config_override, scope_models)
             dry_run_project_id = await _assert_sync_ready(
-                project_id, config_override, force=bool(payload.get("force", False)),
+                project_id,
+                config_override,
+                force=bool(payload.get("force", False)),
+                confirm_view_takeover=bool(payload.get("confirm_view_takeover", False)),
             )
             checks = await _sync_safety_checks(
                 project_id, config_override, payload,
@@ -1738,6 +1834,8 @@ async def _start_project_run_request(
         if user_id is not None and str(user_id).strip():
             run["user_id"] = user_id
         run["force"] = force
+        if payload.get("confirm_view_takeover"):
+            run["confirm_view_takeover"] = True
         if scope_models:
             run["scope_models"] = list(scope_models)
         if promoted_models:

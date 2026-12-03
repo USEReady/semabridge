@@ -112,6 +112,17 @@ def _convert_to_snowflake_target(self, context: RunContext) -> None:
     if getattr(context, "dry_run", False):
         # Preview only: the drops/placeholders above are what a sync would
         # report; no target artifact is written or promoted.
+        from semabridge.core.view_ownership import enforce_target_view_ownership
+
+        sf_cfg = emitter.config
+        enforce_target_view_ownership(
+            context,
+            context.deployed_view_name,
+            database=getattr(sf_cfg, "database", None),
+            schema=getattr(sf_cfg, "schema_name", None),
+            sf_config=sf_cfg,
+            dry_run=True,
+        )
         return
 
     output_dir = self._model_output_dir(

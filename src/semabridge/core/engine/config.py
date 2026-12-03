@@ -569,6 +569,10 @@ def _step2_init_identifiers(
             or (resolved_display_name if source == "fabric" else None)
         ),
         resolved_pbix_display_name=resolved_display_name,
+        confirm_view_takeover=bool(
+            (isinstance(config_dict, dict) and (config_dict.get("confirm_view_takeover") or config_dict.get("takeover_confirmed")))
+            or getattr(getattr(config, "options", None), "confirm_view_takeover", False)
+        ),
     )
 
     # Register the project + run row in the DB immediately.

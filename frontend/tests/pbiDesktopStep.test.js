@@ -330,3 +330,15 @@ test('Project config status: pbi_desktop counts as connected when saved files re
   assert.equal(closedStatus.files[0].open, false);
 });
 
+test('syncConflictKind recognizes view_ownership_conflict 409 for takeover prompt', async () => {
+  const { syncConflictKind } = await import('../src/utils/duplicateSyncPrompt.js');
+  assert.equal(
+    syncConflictKind({ status: 409, payload: { detail: { status: 'view_ownership_conflict' } } }),
+    'view_ownership_conflict',
+  );
+  assert.equal(
+    syncConflictKind({ status: 409, payload: { detail: { status: 'duplicate' } } }),
+    'duplicate',
+  );
+});
+

@@ -135,6 +135,9 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
         # (project_id, model_key) whose saved table bindings this emitter
         # reuses; set by the engine before deploy. None = no saved bindings.
         self.binding_scope: Optional[Tuple[str, str]] = None
+        # Optional owning project_id stamped onto live Snowflake semantic views
+        # via ALTER SEMANTIC VIEW ... SET COMMENT = 'Created by SemaBridge | project=<id>'.
+        self.project_id: Optional[str] = None
         # Optional canonical/staged path for cortex_analyst.yaml so project
         # deployments write to ONE project-scoped folder instead of a stray
         # model-name folder.
@@ -954,6 +957,7 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                 # simply stays None and Step 10 falls back to today's
                 # un-reconciled behavior.
                 if _last_qualified_view_name:
+                    self._stamp_view_signature_comment(cur, _last_qualified_view_name)
                     try:
                         cur.execute(
                             f"SELECT GET_DDL('SEMANTIC_VIEW', '{_last_qualified_view_name}')"
@@ -1036,6 +1040,20 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                 self.last_deployment_error = str(exc)
                 logger.error("[%s] FAILED model=%s: %s", path_type, model_name, exc, exc_info=True)
             return False
+
+    def _stamp_view_signature_comment(self, cursor: Any, qualified_view_name: str) -> None:
+        """Stamp the SemaBridge ownership signature comment onto a live semantic view."""
+        project_id = str(getattr(self, "project_id", None) or "").strip()
+        if not project_id or not qualified_view_name:
+            return
+        try:
+            from semabridge.core.view_ownership import format_view_signature_comment
+
+            comment_text = format_view_signature_comment(project_id).replace("'", "''")
+            stmt = f"ALTER SEMANTIC VIEW IF EXISTS {qualified_view_name} SET COMMENT = '{comment_text}'"
+            self.connection_manager._execute_sql(cursor, stmt, context="stamp-view-signature")
+        except Exception as exc:
+            logger.debug("Could not stamp signature comment on %s (non-fatal): %s", qualified_view_name, exc)
 
     @staticmethod
     def _first_semantic_view_ref(ddl: str) -> Optional[Tuple[str, str, str]]:

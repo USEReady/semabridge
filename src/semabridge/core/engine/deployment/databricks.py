@@ -54,6 +54,27 @@ def _deploy_to_databricks(self, context: RunContext) -> None:
     are resolved from the linked Account row.
     """
     from semabridge.connectors.databricks_publisher import DatabricksPublisher
+    from semabridge.core.view_ownership import enforce_target_view_ownership
+    from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+
+    raw_view_name = (
+        getattr(getattr(context, "sml_model", None), "unique_name", None)
+        or getattr(getattr(context, "sml_model", None), "label", None)
+        or context.project_id
+        or "model"
+    )
+    _, target_view_name = resolve_desktop_model_and_view_name(raw_view_name, "databricks")
+    context.deployed_view_name = target_view_name
+    enforce_target_view_ownership(
+        context,
+        target_view_name,
+        model_label=(
+            getattr(getattr(context, "sml_model", None), "label", None)
+            or getattr(getattr(context, "sml_model", None), "unique_name", None)
+            or context.project_name
+        ),
+        dry_run=False,
+    )
 
     # Check for per-account identity_id scoping
     target_configs = getattr(context.config, "targets", None) or []

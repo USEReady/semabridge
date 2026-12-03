@@ -179,6 +179,7 @@ class ExecutionEngine:
         physical_namespace: Optional[str] = None,
         batch_model_count: int = 1,
         batch_name_registry: Optional[Any] = None,
+        confirm_view_takeover: bool = False,
     ) -> RunSummary:
         """
         Execute the full 10-step pipeline.
@@ -241,6 +242,9 @@ class ExecutionEngine:
             context.config_path = config_path
             context.config_payload = config_dict
             context.dry_run = bool(dry_run)
+            context.confirm_view_takeover = bool(
+                confirm_view_takeover or getattr(context, "confirm_view_takeover", False)
+            )
             if dry_run:
                 # Dry runs are previews, not runs: tag the row so run
                 # listings can leave it out.

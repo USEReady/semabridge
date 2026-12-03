@@ -259,12 +259,43 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
     """Inner helper to perform Snowflake deployment with resolved config."""
     from semabridge.connectors.snowflake_emitter import SnowflakeEmitter
     from semabridge.core.engine.targets.snowflake import emitter_physical_namespace
+    from semabridge.core.view_ownership import enforce_target_view_ownership
+    from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+
+    payload = getattr(context, "config_payload", None) or {}
+    logical_project_id = str(payload.get("binding_project_id") or context.project_id or "").strip()
+    model_label = (
+        getattr(getattr(context, "sml_model", None), "label", None)
+        or getattr(context, "resolved_pbix_display_name", None)
+        or getattr(getattr(context, "sml_model", None), "unique_name", None)
+        or getattr(context, "project_name", None)
+    )
+    raw_view_name = (
+        getattr(getattr(context, "sml_model", None), "unique_name", None)
+        or getattr(getattr(context, "sml_model", None), "label", None)
+        or "model"
+    )
+    _, safe_view_name = resolve_desktop_model_and_view_name(raw_view_name, "snowflake")
+    context.deployed_view_name = safe_view_name
+
+    # Cross-project view ownership check: never overwrite another project's
+    # view silently without explicit takeover confirmation.
+    enforce_target_view_ownership(
+        context,
+        safe_view_name,
+        database=getattr(sf_cfg, "database", None),
+        schema=getattr(sf_cfg, "schema_name", None),
+        sf_config=sf_cfg,
+        model_label=model_label,
+        dry_run=False,
+    )
 
     emitter = SnowflakeEmitter(
         sf_cfg,
         behavior=context.behavior,
         physical_namespace=emitter_physical_namespace(context),
     )
+    emitter.project_id = logical_project_id or None
     emitter.binding_scope = table_binding_scope(context)
     if getattr(emitter, "schema_manager", None) is not None:
         emitter.schema_manager._key_uniqueness_cache = context.key_uniqueness_cache

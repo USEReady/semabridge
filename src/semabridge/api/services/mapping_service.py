@@ -841,6 +841,17 @@ def _compat_collect_dry_run_blockers(preview_result: Dict[str, Any]) -> List[Dic
             "validation_code": str(mapping.get("validation_code") or "").strip().upper(),
             "validation_message": str(mapping.get("validation_message") or "").strip(),
         })
+
+    if isinstance(preview_result, dict):
+        conflicts = preview_result.get("blocking_conflicts") or []
+        if isinstance(conflicts, list):
+            for conflict in conflicts:
+                if not isinstance(conflict, dict):
+                    continue
+                ctype = str(conflict.get("type") or "").strip().lower()
+                vcode = str(conflict.get("validation_code") or "").strip().upper()
+                if ctype == "view_ownership_conflict" or vcode == "VIEW_OWNERSHIP_CONFLICT":
+                    blockers.append(dict(conflict))
     return blockers
 
 
@@ -1094,6 +1105,7 @@ async def auto_map_compat(payload: dict):
                     "content": config_yaml or None,
                     "dry_run": True,
                     "user_id": user_id,
+                    "confirm_view_takeover": bool((payload or {}).get("confirm_view_takeover", False)),
                 }
                 if sync_mode:
                     sync_models_payload["sync_mode"] = sync_mode
@@ -1274,6 +1286,38 @@ async def auto_map_compat(payload: dict):
 
         compatibility_score = round(max(0.0, 100.0 - score_deductions), 1)
 
+    ownership_blockers: list = []
+    if not bool((payload or {}).get("confirm_view_takeover", False)) and isinstance(sync_result, dict):
+        seen_voc: set = set()
+        for _row in (sync_result.get("results") or []):
+            if not isinstance(_row, dict):
+                continue
+            _voc = (_row.get("summary") or {}).get("view_ownership_conflict") if isinstance(_row.get("summary"), dict) else None
+            if isinstance(_voc, dict):
+                _k = str(_voc.get("id") or _voc.get("qualified_view") or _voc.get("view_name") or "")
+                if _k not in seen_voc:
+                    seen_voc.add(_k)
+                    ownership_blockers.append(_voc)
+    if not ownership_blockers and parsed_config and not bool((payload or {}).get("confirm_view_takeover", False)):
+        try:
+            from semabridge.api.services.duplicate_sync_service import _planned_models, _target_location
+            from semabridge.core.view_ownership import find_target_view_ownership_conflict
+
+            _db_name, _schema_name = _target_location(parsed_config)
+            _planned = _planned_models(parsed_config)
+            _logical_pid = str(project_id or data.get("project_id") or "")
+            for _pm in _planned:
+                _voc_obj = find_target_view_ownership_conflict(
+                    _logical_pid,
+                    _pm.get("view_name"),
+                    database=_db_name,
+                    schema=_schema_name,
+                )
+                if _voc_obj is not None:
+                    ownership_blockers.append(_voc_obj.to_blocker_dict())
+        except Exception:
+            pass
+
     return {
         "project_id": data.get("project_id") or project_id,
         "source_fields": data.get("source_fields", []),
@@ -1283,6 +1327,8 @@ async def auto_map_compat(payload: dict):
         "collisions": collision_names,
         "diagnostics": diagnostics,
         "schema_conflicts": schema_conflicts,
+        "blocking_conflicts": ownership_blockers,
+        "view_ownership_conflict": ownership_blockers[0] if ownership_blockers else None,
         "compatibility_score": compatibility_score,
         "upsert_delta": (sync_result.get("results") or [{}])[0].get("upsert_delta") if isinstance(sync_result, dict) else None,
         "results": sync_result.get("results") if isinstance(sync_result, dict) else [],

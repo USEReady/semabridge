@@ -738,10 +738,17 @@ export function StepMappingOptions({
             dryRunData?.ontology_changes?.conflict_resolution?.resolved?.length > 0 ||
             hasOntologyChanges(dryRunData?.ontology_changes)) && (
             <div className="mb-3 p-3 rounded-lg border border-main bg-surface-raised text-xs space-y-1.5">
-              <div className="font-bold text-primary">Ontology changes</div>
+              <div className="font-bold text-primary">
+                {(dryRunData?.blocking_conflicts || []).some((b) => b?.type === 'view_ownership_conflict')
+                  ? 'Deploy blockers & ontology changes'
+                  : 'Ontology changes'}
+              </div>
               {(dryRunData?.blocking_conflicts || []).map((b, i) => (
                 <div key={`blk-${i}`} className="text-red-500 font-medium">
-                  Blocker: {b.message} (Choose a namespace or priority order before deploying.)
+                  Blocker: {b.message}
+                  {b?.type === 'view_ownership_conflict'
+                    ? ''
+                    : ' (Choose a namespace or priority order before deploying.)'}
                 </div>
               ))}
               <OntologyConflictResolver

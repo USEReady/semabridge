@@ -158,6 +158,9 @@ class RunSummary(BaseModel):
     # Saved mapping overrides from project config that matched nothing in the model
     unmatched_mapping_overrides: List[str] = Field(default_factory=list)
 
+    # Cross-project target view ownership conflict surfaced during dry run
+    view_ownership_conflict: Optional[Dict[str, Any]] = None
+
     # Target credential origin (account tag / ambient config) and warnings
     target_credential_origin: Optional[str] = Field(
         default=None,

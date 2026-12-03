@@ -42,6 +42,7 @@ class DryRunRequest(BaseModel):
     selected_sources: List[str]
     # Sync mode chosen in the wizard (copy/upsert); overrides the saved one.
     sync_mode: Optional[str] = None
+    confirm_view_takeover: bool = False
 
 class UpdateMappingRequest(BaseModel):
     target_name: Optional[str] = None
@@ -67,6 +68,7 @@ class DeployRequest(BaseModel):
     # the duplicate / removed-fields warning, or chose a sync mode for this run.
     acknowledge_duplicates: bool = False
     acknowledge_removed_fields: bool = False
+    confirm_view_takeover: bool = False
     sync_mode: Optional[str] = None
 
 # --- Router ---
@@ -579,6 +581,7 @@ async def _run_dry_run_pipeline(
     selected_sources: List[str],
     sync_mode_override: Optional[str] = None,
     all_sources: Optional[List[str]] = None,
+    confirm_view_takeover: bool = False,
 ) -> Dict[str, Any]:
     """The actual dry-run pipeline: builds a preview project, runs the real
     extraction -> OSI -> SML pipeline with dry_run=True, builds entity
@@ -710,6 +713,7 @@ async def _run_dry_run_pipeline(
         "binding_project_id": project_id,
         # Run only the dry-run model; naming is computed over every model.
         "scope_source_refs": scope_source_refs,
+        "confirm_view_takeover": bool(confirm_view_takeover),
         # Pass account_id and user_id so credential scoping works for the
         # transient preview project (not in ORM, so sync_models can't resolve
         # account_id automatically via the DB lookup).
@@ -1033,6 +1037,34 @@ async def _run_dry_run_pipeline(
         }
 
     ontology_blockers = list((ontology_report or {}).get("blocking_conflicts") or [])
+    view_ownership_blockers: List[Dict[str, Any]] = []
+    seen_ownership_keys: set = set()
+    if not confirm_view_takeover:
+        for _r in results:
+            _summary = _r.get("summary") or {}
+            _voc = _summary.get("view_ownership_conflict") if isinstance(_summary, dict) else None
+            if isinstance(_voc, dict):
+                _k = str(_voc.get("id") or _voc.get("qualified_view") or _voc.get("view_name") or "")
+                if _k not in seen_ownership_keys:
+                    seen_ownership_keys.add(_k)
+                    view_ownership_blockers.append(_voc)
+        if not view_ownership_blockers and model_plan and model_plan.get("view_name"):
+            from semabridge.core.view_ownership import find_target_view_ownership_conflict
+
+            _logical_pid = (
+                project_id if project_id and not _is_preview_project_id(project_id)
+                else preview_project_id
+            )
+            _voc_obj = find_target_view_ownership_conflict(
+                _logical_pid,
+                str(model_plan.get("view_name")),
+                database=target_config.get("database"),
+                schema=target_config.get("schema") or target_config.get("schema_name"),
+            )
+            if _voc_obj is not None:
+                view_ownership_blockers.append(_voc_obj.to_blocker_dict())
+
+    combined_blockers = [*ontology_blockers, *view_ownership_blockers]
 
     if target_connector == "snowflake":
         if not target_account_id:
@@ -1093,7 +1125,8 @@ async def _run_dry_run_pipeline(
             "formula_overrides_ignored": (ontology_report or {}).get("formula_overrides_ignored") or [],
             "conflict_resolution": (ontology_report or {}).get("conflict_resolution") or {},
         },
-        "blocking_conflicts": ontology_blockers,
+        "blocking_conflicts": combined_blockers,
+        "view_ownership_conflict": view_ownership_blockers[0] if view_ownership_blockers else None,
         "table_binding_plan": table_binding_plan,
         "summary": {
             "total_fields": len(filtered_mappings),
@@ -1103,6 +1136,7 @@ async def _run_dry_run_pipeline(
             "predicted_failures": predicted_failure_count,
             "extraction_failed": extraction_failed,
             "ontology_blockers": len(ontology_blockers),
+            "view_ownership_blockers": len(view_ownership_blockers),
             "warnings": dry_run_warnings,
             "target_credential_origin": target_cred_origin,
         },
@@ -1167,6 +1201,7 @@ async def dry_run_mapping(
             target_config=request.target_config,
             selected_sources=selected_sources,
             sync_mode_override=request.sync_mode,
+            confirm_view_takeover=bool(request.confirm_view_takeover),
         )
 
     except ValidationError as e:
@@ -1375,6 +1410,7 @@ async def deploy_mappings(
             "user_id": request_user_id,
             "acknowledge_duplicates": request.acknowledge_duplicates,
             "acknowledge_removed_fields": request.acknowledge_removed_fields,
+            "confirm_view_takeover": bool(request.confirm_view_takeover),
         }
         if request.sync_mode:
             run_payload["sync_mode"] = request.sync_mode

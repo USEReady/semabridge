@@ -72,8 +72,20 @@ def _fabric_model_name(context: RunContext) -> str:
 def _deploy_to_fabric(self, context: RunContext) -> None:
     """Deploy to Fabric with multi-account isolation."""
     from semabridge.connectors.fabric_publisher import FabricPublisher
+    from semabridge.core.view_ownership import enforce_target_view_ownership
 
-    context.deployed_view_name = _fabric_model_name(context)
+    target_model_name = _fabric_model_name(context)
+    context.deployed_view_name = target_model_name
+    enforce_target_view_ownership(
+        context,
+        target_model_name,
+        model_label=(
+            getattr(getattr(context, "sml_model", None), "label", None)
+            or getattr(getattr(context, "sml_model", None), "unique_name", None)
+            or context.project_name
+        ),
+        dry_run=False,
+    )
 
     # Check for per-account identity_id scoping
     target_configs = getattr(context.config, "targets", None) or []
