@@ -1314,12 +1314,21 @@ class ModelRepository:
                 dep_at = row.deployed_at or row.timestamp
                 dep_at_str = dep_at.isoformat() if hasattr(dep_at, "isoformat") else str(dep_at) if dep_at else None
 
+                dep_source_model_id = None
+                if dep_model_name:
+                    try:
+                        from semabridge.ontology.project_models import model_key
+                        dep_source_model_id = model_key(dep_model_name) or None
+                    except Exception:
+                        dep_source_model_id = None
+
                 deployments.append({
                     "database": db,
                     "schema": schema,
                     "view": view_name,
                     "semantic_view": semantic_view,
                     "model_name": dep_model_name,
+                    "source_model_id": dep_source_model_id,
                     "platform": platform,
                     "deployed_at": dep_at_str,
                     "run_id": row.run_id,

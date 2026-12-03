@@ -5,6 +5,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -33,10 +34,12 @@ def is_comparable_against_source(metric: Any) -> Tuple[bool, str]:
         m_name = str(metric.get("name") or metric.get("unique_name") or "").strip()
         m_label = str(metric.get("label") or metric.get("logical_name") or metric.get("raw_name") or m_name).strip()
         is_synth = metric.get("is_synthesized")
+        dax_expr = str(metric.get("dax_expression") or "").strip()
     else:
         m_name = str(getattr(metric, "name", None) or getattr(metric, "unique_name", None) or "").strip()
         m_label = str(getattr(metric, "label", None) or getattr(metric, "logical_name", None) or m_name).strip()
         is_synth = getattr(metric, "is_synthesized", None)
+        dax_expr = str(getattr(metric, "dax_expression", None) or "").strip()
 
     if is_synth is True:
         return (
@@ -47,12 +50,22 @@ def is_comparable_against_source(metric: Any) -> Tuple[bool, str]:
         return True, ""
 
     # Legacy fallback for already-persisted ontology JSONs synced before `is_synthesized`
-    # was recorded at extraction time. Replace/remove once all stored models are re-synced.
-    if m_name.upper().startswith("SUM_OF_") and m_label == m_name:
-        return (
-            False,
-            f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
+    # was recorded at extraction time: detect auto-generated column aggregates (SUM_OF_*, AVG_OF_*, etc.)
+    # consistently across projects, without touching real authored measures.
+    upper_name = m_name.upper()
+    norm_label = re.sub(r"[^A-Z0-9]+", "_", m_label.upper()).strip("_")
+    if upper_name.startswith(("SUM_OF_", "AVG_OF_", "MIN_OF_", "MAX_OF_")) and (
+        m_label == m_name or norm_label == upper_name
+    ):
+        is_simple_col_agg = (
+            not dax_expr
+            or bool(re.match(r"^(?:SUM|AVERAGE|MIN|MAX)\s*\(\s*'[^']+'\s*\[[^\]]+\]\s*\)$", dax_expr, re.I))
         )
+        if is_simple_col_agg:
+            return (
+                False,
+                f"Metric '{m_name}' was auto-generated for the target warehouse and does not exist in the source Power BI / Fabric model.",
+            )
     return True, ""
 
 

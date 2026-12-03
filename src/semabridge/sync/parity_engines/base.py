@@ -126,15 +126,92 @@ def _normalize_dim_token(dim: str) -> Tuple[str, str]:
     return norm, col
 
 
+_DAX_TIME_INTEL_RE = None
+
+
+def _extract_dax_context_requirements(
+    dax_expr: Optional[str],
+    metrics_by_key: Optional[Dict[str, Dict[str, Any]]] = None,
+    visited: Optional[set] = None,
+) -> Tuple[List[str], List[str]]:
+    """Extract (exact_column_dims, date_table_dims) required by a DAX expression.
+
+    Inspects DAX time-intelligence functions (e.g. SAMEPERIODLASTYEAR, DATEADD, TOTALYTD),
+    SELECTEDVALUE('Table'[Col]) calls, and transitively referenced [Measure] expressions.
+    """
+    import re
+
+    expr = str(dax_expr or "")
+    if not expr.strip():
+        return [], []
+
+    exact_dims: List[str] = []
+    date_dims: List[str] = []
+    seen_exact: set[str] = set()
+    seen_date: set[str] = set()
+
+    def _add_exact(tbl: str, col: str) -> None:
+        tok = f"{tbl.strip()}.{col.strip()}"
+        k = tok.casefold()
+        if k not in seen_exact:
+            seen_exact.add(k)
+            exact_dims.append(tok)
+
+    def _add_date(tbl: str, col: str) -> None:
+        tok = f"{tbl.strip()}.{col.strip()}"
+        k = tok.casefold()
+        if k not in seen_date:
+            seen_date.add(k)
+            date_dims.append(tok)
+
+    time_intel_funcs = (
+        r"SAMEPERIODLASTYEAR|DATEADD|DATESYTD|DATESMTD|DATESQTD|PARALLELPERIOD|"
+        r"PREVIOUSMONTH|PREVIOUSYEAR|PREVIOUSQUARTER|PREVIOUSDAY|"
+        r"NEXTMONTH|NEXTYEAR|NEXTQUARTER|TOTALYTD|TOTALMTD|TOTALQTD|"
+        r"OPENINGBALANCEMONTH|CLOSINGBALANCEMONTH|OPENINGBALANCEYEAR|CLOSINGBALANCEYEAR|"
+        r"DATESINPERIOD|DATESBETWEEN"
+    )
+    for m in re.finditer(
+        rf"\b(?:{time_intel_funcs})\s*\([^)]*?'([^']+)'\s*\[([^\]]+)\]",
+        expr,
+        re.I,
+    ):
+        _add_date(m.group(1), m.group(2))
+
+    for m in re.finditer(r"\bSELECTEDVALUE\s*\(\s*'([^']+)'\s*\[([^\]]+)\]", expr, re.I):
+        _add_exact(m.group(1), m.group(2))
+
+    if metrics_by_key is not None:
+        v = visited if visited is not None else set()
+        for ref in re.findall(r"(?<!')\[([^\]]+)\]", expr):
+            rk = ref.strip().casefold()
+            if not rk or rk in v:
+                continue
+            ref_m = metrics_by_key.get(rk)
+            if ref_m and ref_m.get("dax_expression"):
+                v.add(rk)
+                sub_exact, sub_date = _extract_dax_context_requirements(
+                    ref_m.get("dax_expression"), metrics_by_key, v
+                )
+                for d in sub_exact:
+                    t, c = d.split(".", 1)
+                    _add_exact(t, c)
+                for d in sub_date:
+                    t, c = d.split(".", 1)
+                    _add_date(t, c)
+
+    return exact_dims, date_dims
+
+
 def resolve_missing_required_dimensions(
     project_id: Optional[str],
     metric_name: str,
     provided_filters: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
-    """Return required dimensions declared by the model that are absent from provided_filters.
+    """Return required dimensions or date context declared by the model that are absent from provided_filters.
 
-    Reads the model's metric definition (sql_expression, description, non_additive_by /
-    required_dimensions) without hardcoding any metric or dimension names.
+    Reads the model's metric definition (sql_expression, dax_expression, description,
+    non_additive_by / required_dimensions) without hardcoding any metric or dimension names.
     """
     pid = str(project_id or "").strip()
     m_req = str(metric_name or "").strip()
@@ -146,27 +223,33 @@ def resolve_missing_required_dimensions(
         from semabridge.ai.bi_truth_service import _is_window_metric
 
         data = get_project_reconciliation_metrics(pid)
+        all_metrics = data.get("metrics", []) or []
         req_fold = m_req.casefold()
         matched_metric: Optional[Dict[str, Any]] = None
-        for m in data.get("metrics", []) or []:
+        metrics_by_key: Dict[str, Dict[str, Any]] = {}
+        for m in all_metrics:
             candidates = [m.get("name"), m.get("logical_name"), m.get("label"), m.get("raw_name")]
-            if any(str(c or "").strip().casefold() == req_fold for c in candidates if c):
+            for c in candidates:
+                ck = str(c or "").strip().casefold()
+                if ck:
+                    metrics_by_key.setdefault(ck, m)
+            if matched_metric is None and any(str(c or "").strip().casefold() == req_fold for c in candidates if c):
                 matched_metric = m
-                break
         if not matched_metric:
             return []
 
-        required_dims: List[str] = []
+        required_exact: List[str] = []
+        required_date: List[str] = []
         seen_norm: set[str] = set()
 
-        def _add_dim(d: str) -> None:
+        def _add_exact_dim(d: str) -> None:
             d_clean = str(d or "").strip()
             if not d_clean:
                 return
             d_norm, _ = _normalize_dim_token(d_clean)
             if d_norm and d_norm not in seen_norm:
                 seen_norm.add(d_norm)
-                required_dims.append(d_clean)
+                required_exact.append(d_clean)
 
         _, win_dims = _is_window_metric(
             matched_metric.get("sql_expression"),
@@ -174,32 +257,57 @@ def resolve_missing_required_dimensions(
             matched_metric.get("name"),
         )
         for d in win_dims:
-            _add_dim(d)
+            _add_exact_dim(d)
 
         for key in ("non_additive_by", "required_dimensions"):
             extra = matched_metric.get(key)
             if isinstance(extra, (list, tuple)):
                 for d in extra:
-                    _add_dim(str(d))
+                    _add_exact_dim(str(d))
 
-        if not required_dims:
+        dax_exact, dax_date = _extract_dax_context_requirements(
+            matched_metric.get("dax_expression"),
+            metrics_by_key=metrics_by_key,
+            visited={req_fold},
+        )
+        for d in dax_exact:
+            _add_exact_dim(d)
+        for d in dax_date:
+            d_norm, _ = _normalize_dim_token(d)
+            if d_norm and d_norm not in seen_norm:
+                seen_norm.add(d_norm)
+                required_date.append(d)
+
+        if not required_exact and not required_date:
             return []
 
         provided_tokens: set[str] = set()
+        provided_tables: set[str] = set()
         for fk, fv in (provided_filters or {}).items():
             if fv is None:
                 continue
             fk_norm, fk_col = _normalize_dim_token(str(fk))
             if fk_norm:
                 provided_tokens.add(fk_norm)
+                if "." in fk_norm:
+                    provided_tables.add(fk_norm.split(".", 1)[0])
             if fk_col:
                 provided_tokens.add(fk_col)
 
         missing: List[str] = []
-        for d in required_dims:
+        for d in required_exact:
             d_norm, d_col = _normalize_dim_token(d)
             if d_norm not in provided_tokens and d_col not in provided_tokens:
                 missing.append(d)
+        for d in required_date:
+            d_norm, d_col = _normalize_dim_token(d)
+            d_tbl = d_norm.split(".", 1)[0] if "." in d_norm else ""
+            if (
+                d_norm not in provided_tokens
+                and d_col not in provided_tokens
+                and (not d_tbl or d_tbl not in provided_tables)
+            ):
+                missing.append(f"{d} (date context)")
         return missing
     except Exception:
         return []

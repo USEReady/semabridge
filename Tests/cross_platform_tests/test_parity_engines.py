@@ -249,3 +249,86 @@ def test_snowflake_and_fabric_engines_return_no_value_when_required_dimension_mi
     assert fb_res.status == "NO_VALUE"
     assert fb_res.value is None
     assert "FACT_TABLE.DIM_A" in (fb_res.error or "")
+
+
+def test_resolve_missing_required_dimensions_detects_dax_time_intelligence_and_selectedvalue():
+    """Time-intelligence, SELECTEDVALUE, and transitive measure references require context at aggregate grain."""
+    from unittest.mock import patch
+    from semabridge.sync.parity_engines.base import resolve_missing_required_dimensions
+
+    fake_metrics = {
+        "metrics": [
+            {
+                "name": "BASE_METRIC",
+                "logical_name": "Base Metric",
+                "dax_expression": "SUM('Fact'[Val])",
+                "sql_expression": "SUM(FACT.VAL)",
+                "description": "",
+            },
+            {
+                "name": "PRIOR_PERIOD_METRIC",
+                "logical_name": "Prior Period Metric",
+                "dax_expression": "CALCULATE([Base Metric], SAMEPERIODLASTYEAR('Cal'[Date]))",
+                "sql_expression": "",
+                "description": "",
+            },
+            {
+                "name": "VARIANCE_METRIC",
+                "logical_name": "Variance Metric",
+                "dax_expression": "[Base Metric] - [Prior Period Metric]",
+                "sql_expression": "",
+                "description": "",
+            },
+            {
+                "name": "SELECTED_METRIC",
+                "logical_name": "Selected Metric",
+                "dax_expression": "SELECTEDVALUE('DimTable'[DimCol], 0)",
+                "sql_expression": "",
+                "description": "",
+            },
+        ]
+    }
+    with patch(
+        "semabridge.api.routers.reconciliation_router.get_project_reconciliation_metrics",
+        return_value=fake_metrics,
+    ):
+        assert resolve_missing_required_dimensions("proj-demo", "BASE_METRIC", None) == []
+        missing_prior = resolve_missing_required_dimensions("proj-demo", "PRIOR_PERIOD_METRIC", None)
+        assert len(missing_prior) == 1 and "Cal.Date" in missing_prior[0]
+        # Any filter on the date table satisfies date context
+        assert resolve_missing_required_dimensions("proj-demo", "PRIOR_PERIOD_METRIC", {"CAL.MONTH": "April"}) == []
+        # Transitive reference from VARIANCE_METRIC -> PRIOR_PERIOD_METRIC
+        missing_var = resolve_missing_required_dimensions("proj-demo", "VARIANCE_METRIC", None)
+        assert len(missing_var) == 1 and "Cal.Date" in missing_var[0]
+        # SELECTEDVALUE requires exact column
+        assert resolve_missing_required_dimensions("proj-demo", "SELECTED_METRIC", None) == ["DimTable.DimCol"]
+        assert resolve_missing_required_dimensions("proj-demo", "SELECTED_METRIC", {"DIMTABLE.DIMCOL": "X"}) == []
+
+
+def test_is_comparable_against_source_excludes_legacy_generated_aggregates_consistently():
+    """Legacy SUM_OF_* and AVG_OF_* column aggregates are excluded regardless of label spacing."""
+    from semabridge.ai.metric_execution.service import is_comparable_against_source
+
+    ok_sum, _ = is_comparable_against_source({
+        "name": "SUM_OF_COL_A",
+        "label": "Sum of Col A",
+        "is_synthesized": None,
+        "dax_expression": "SUM('Dim'[Col A])",
+    })
+    assert ok_sum is False
+
+    ok_avg, _ = is_comparable_against_source({
+        "name": "AVG_OF_COL_B",
+        "label": "AVG_OF_COL_B",
+        "is_synthesized": None,
+        "dax_expression": "AVERAGE('Dim'[Col B])",
+    })
+    assert ok_avg is False
+
+    ok_real, _ = is_comparable_against_source({
+        "name": "COUNT_OF_ITEMS",
+        "label": "Count of Items",
+        "is_synthesized": None,
+        "dax_expression": "COUNTROWS('Fact')",
+    })
+    assert ok_real is True

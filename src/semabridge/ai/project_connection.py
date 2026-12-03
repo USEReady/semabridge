@@ -61,6 +61,27 @@ def _project_meta(project_id: str) -> Dict[str, Any]:
                         meta["source_config"] = assembled["source"]
             except Exception:
                 pass
+        if not meta.get("source_model_id") or not meta.get("model_name"):
+            try:
+                from semabridge.ontology.store import ontology_store
+                from semabridge.ontology.project_models import model_key
+
+                doms = ontology_store.domains_for(project_id) if hasattr(ontology_store, "domains_for") else []
+                for dom in doms:
+                    smid = getattr(dom, "source_model_id", None)
+                    d_name = getattr(dom, "name", None) or getattr(dom, "domain", None)
+                    if smid and not meta.get("source_model_id"):
+                        meta["source_model_id"] = smid
+                    if d_name and not meta.get("model_name"):
+                        # Strip optional "<project> · " prefix if present
+                        clean_name = d_name.split("·", 1)[-1].strip() if "·" in d_name else d_name
+                        meta["model_name"] = clean_name
+                        if not meta.get("source_model_id") and clean_name:
+                            meta["source_model_id"] = model_key(clean_name) or None
+                    if meta.get("source_model_id") and meta.get("model_name"):
+                        break
+            except Exception:
+                pass
         return meta
     except Exception as exc:
         logger.debug("Project metadata unavailable for %s: %s", project_id, exc)
