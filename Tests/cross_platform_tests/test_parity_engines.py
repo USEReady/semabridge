@@ -378,3 +378,22 @@ def test_closing_balance_non_additive_emits_advisory():
         dataset_name="Fact",
     )
     assert ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE in (res.advisory_categories or [])
+
+
+def test_classify_executed_value_returns_no_value_for_placeholder():
+    """Deployed NULL placeholder metrics return NO_VALUE rather than SUCCESS-with-None."""
+    from semabridge.sync.parity_engines.base import classify_executed_value
+
+    res = classify_executed_value(
+        platform="SNOWFLAKE",
+        query_text="SELECT * FROM SEMANTIC_VIEW(...)",
+        rows=[{"M1": None}],
+        raw_value=None,
+        norm_value=None,
+        execution_ms=12.0,
+        columns=["M1"],
+        placeholder_reason="Target metric 'M1' is a deployed NULL placeholder (not applicable: depends on non-additive metric).",
+    )
+    assert res.status == "NO_VALUE"
+    assert res.value is None
+    assert "NULL placeholder" in (res.error or "")

@@ -780,7 +780,7 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
         snap = None
         if hasattr(repo, "get_last_deployed_snapshot"):
             try:
-                snap = repo.get_last_deployed_snapshot(project_id, model_name=view_name)
+                snap = repo.get_last_deployed_snapshot(project_id, view_name)
             except TypeError:
                 snap = repo.get_last_deployed_snapshot(project_id)
         if not snap and hasattr(repo, "get_head"):
@@ -830,7 +830,7 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
         if not metrics_dict:
             return None
 
-        return record_deploy_baseline(
+        res = record_deploy_baseline(
             project_id=project_id,
             view_name=view_name,
             metrics=metrics_dict,
@@ -838,6 +838,9 @@ def _build_baseline_from_deployment(project_id: str, view_name: str) -> Optional
             deployed_at=getattr(snap, "timestamp", None),
             baseline_source="snapshot",
         )
+        if res is not None and getattr(snap, "snapshot_id", None):
+            res["snapshot_id"] = snap.snapshot_id
+        return res
     except Exception as exc:
         logger.warning("Failed to build baseline from deployment for %s: %s", project_id, exc)
         return None

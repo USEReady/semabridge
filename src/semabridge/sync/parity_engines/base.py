@@ -313,6 +313,43 @@ def resolve_missing_required_dimensions(
         return []
 
 
+def resolve_deployed_placeholder_reason(
+    project_id: Optional[str],
+    view_name: Optional[str],
+    metric_name: str,
+    *,
+    platform: str = "snowflake",
+    config: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Return a non-empty reason if ``metric_name`` is deployed as a CAST(NULL AS ...) placeholder."""
+    if not view_name or not metric_name:
+        return None
+    try:
+        from semabridge.governance.drift.adapters.registry import get_adapter
+
+        adapter = get_adapter(str(platform or "snowflake").lower(), mode="live")
+        ddl = adapter.fetch_definition_text(view_name, connection_config=config)
+        if not ddl:
+            return None
+        vdef = adapter.parse_definition(ddl, view_name=view_name)
+        target_fold = str(metric_name).strip().casefold()
+        for obj in getattr(vdef, "objects", []) or []:
+            if getattr(obj, "kind", None) != "METRIC":
+                continue
+            if str(getattr(obj, "name", "") or "").strip().casefold() != target_fold:
+                continue
+            expr = str(getattr(obj, "expression", "") or "").strip()
+            if re.match(r"^(?:CAST\s*\(\s*NULL\b|NULL\b)", expr, re.I):
+                cmt = str(getattr(obj, "comment", None) or getattr(obj, "description", None) or "").strip()
+                if cmt:
+                    return f"Target metric '{metric_name}' is a deployed NULL placeholder ({cmt})."
+                return f"Target metric '{metric_name}' is a deployed NULL placeholder and is not a measurement."
+            return None
+    except Exception:
+        return None
+    return None
+
+
 def classify_executed_value(
     platform: str,
     query_text: str,
@@ -325,8 +362,21 @@ def classify_executed_value(
     view_is_empty: bool = False,
     empty_view_name: str = "",
     missing_required_dimensions: Optional[List[str]] = None,
+    placeholder_reason: Optional[str] = None,
 ) -> EngineResult:
     """Classify an executed query result into SUCCESS or NO_VALUE with a specific reason."""
+    if placeholder_reason:
+        return EngineResult(
+            platform=platform,
+            query_text=query_text,
+            status="NO_VALUE",
+            value=None,
+            raw_value=None,
+            execution_ms=execution_ms,
+            error=placeholder_reason,
+            columns=columns,
+            rows=[],
+        )
     if view_is_empty:
         return EngineResult(
             platform=platform,

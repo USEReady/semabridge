@@ -315,6 +315,23 @@ class MetricComparisonService:
                     elif isinstance(first_row, (list, tuple)):
                         raw_val = first_row[0] if len(first_row) > 0 else None
 
+                if raw_val is None:
+                    from semabridge.sync.parity_engines.base import resolve_deployed_placeholder_reason
+                    placeholder_reason = resolve_deployed_placeholder_reason(
+                        project_id, clean_view, metric_name, platform=norm_platform, config=wh_cfg or resolved_tgt_cfg
+                    )
+                    if placeholder_reason:
+                        return {
+                            "success": False,
+                            "platform": norm_platform,
+                            "query_text": query,
+                            "raw_value": None,
+                            "columns": qres.columns,
+                            "rows": qres.rows,
+                            "execution_ms": (time.perf_counter() - t0) * 1000,
+                            "error": placeholder_reason,
+                        }
+
                 return {
                     "success": True,
                     "platform": norm_platform,
