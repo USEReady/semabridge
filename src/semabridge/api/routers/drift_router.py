@@ -613,6 +613,7 @@ class AIImpactCheckRequest(BaseModel):
     max_questions: Optional[int] = None
     offline_draft: bool = False
     dialect: Optional[str] = None
+    drift_event_id: Optional[str] = None
 
 
 @router.post("/ai-impact-check", response_model=Dict[str, Any])
@@ -635,6 +636,7 @@ def perform_ai_impact_check(req: AIImpactCheckRequest) -> Dict[str, Any]:
             max_questions=req.max_questions,
             offline_draft=req.offline_draft,
             dialect=req.dialect,
+            drift_event_id=req.drift_event_id,
         )
         return report.model_dump()
     except Exception as exc:

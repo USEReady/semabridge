@@ -261,6 +261,35 @@ class MetricComparisonRunRow(Base):
         return f"<MetricComparisonRunRow(id={self.id}, metric={self.metric_name}, verdict={self.verdict})>"
 
 
+class AIImpactRunRow(Base):
+    """Persisted AI Impact Check run for description drift traceability."""
+
+    __tablename__ = "ai_impact_runs"
+    __table_args__ = (
+        Index("ix_ai_impact_run_proj", "project_id"),
+        Index("ix_ai_impact_run_event", "drift_event_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    project_id: Mapped[Optional[str]] = mapped_column(String(PROJECT_ID_LENGTH), nullable=True)
+    drift_event_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    view_name: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    object_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, default="METRIC")
+    classification: Mapped[str] = mapped_column(String(32), nullable=False, default="UNCLASSIFIED")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed")
+    question_source: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    questions_tested: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    questions_compared: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    questions_changed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    questions_unchanged: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    questions_not_comparable: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    overall_impact: Mapped[str] = mapped_column(String(32), nullable=False, default="NOT_ASSESSED")
+    partial_failure_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[datetime] = mapped_column(_UTC_DT, server_default=func.now(), nullable=False)
+
+
 # Backward-compatible aliases (names used by the ontology_validations branch).
 QueryExecutionHistory = AIQueryExecutionRow
 VerifiedQuery = AIVerifiedQueryRow

@@ -102,6 +102,7 @@ export default function AIImpactModal({
           view_name: viewName || undefined,
           baseline_description: baselineDesc,
           live_description: liveDesc,
+          drift_event_id: event?.id || event?.event_id || undefined,
         }),
       });
       const data = await res.json();
@@ -192,6 +193,15 @@ export default function AIImpactModal({
           {table && (
             <span style={{ color: 'var(--text-secondary)' }}>
               Table: <code style={{ color: 'var(--text-primary)' }}>{table}</code>
+            </span>
+          )}
+          {report && (
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {report.run_id ? (
+                <>Run ID: <code style={{ color: 'var(--text-primary)' }}>{report.run_id}</code></>
+              ) : (
+                'Session only (not persisted)'
+              )}
             </span>
           )}
         </div>

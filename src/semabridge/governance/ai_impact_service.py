@@ -117,6 +117,8 @@ class QuestionImpactResult(BaseModel):
 
 
 class AIImpactReport(BaseModel):
+    run_id: Optional[str] = None
+    drift_event_id: Optional[str] = None
     project_id: Optional[str] = None
     object_name: str
     kind: str = "METRIC"   # "METRIC" | "DIMENSION"
@@ -276,6 +278,7 @@ def run_ai_impact_check(
     bypass_cache: bool = False,
     offline_draft: bool = False,
     dialect: Optional[str] = None,
+    drift_event_id: Optional[str] = None,
 ) -> AIImpactReport:
     """Compare question routing and resolution under baseline vs live description without warehouse writes."""
     obj_clean = str(object_name or metric_name or "").strip()
@@ -830,6 +833,7 @@ def run_ai_impact_check(
         partial_failure_reason = f"Some question sources failed to query: {', '.join(failed_sources)}"
 
     report = AIImpactReport(
+        drift_event_id=drift_event_id,
         project_id=project_id,
         object_name=obj_clean,
         kind=knd_upper,
@@ -861,5 +865,36 @@ def run_ai_impact_check(
 
     if run_status == AIImpactRunStatus.COMPLETED.value and cache_eligible:
         _AI_IMPACT_CACHE[cache_key] = report
+
+    try:
+        import json
+        from semabridge.repository.orm.session_factory import db_manager
+        from semabridge.repository.orm.ai_models import AIImpactRunRow
+
+        with db_manager.get_session() as sess:
+            row = AIImpactRunRow(
+                project_id=report.project_id,
+                drift_event_id=report.drift_event_id,
+                view_name=report.view_name,
+                object_name=report.object_name,
+                kind=report.kind,
+                classification=report.classification,
+                status=report.status,
+                question_source=report.question_source,
+                questions_tested=report.questions_tested,
+                questions_compared=report.questions_compared,
+                questions_changed=report.questions_changed,
+                questions_unchanged=report.questions_unchanged,
+                questions_not_comparable=report.questions_not_comparable,
+                overall_impact=report.overall_impact,
+                partial_failure_reason=report.partial_failure_reason,
+                results_json=json.dumps([q.model_dump() for q in report.questions]),
+            )
+            sess.add(row)
+            sess.commit()
+            sess.refresh(row)
+            report.run_id = row.id
+    except Exception as persist_exc:
+        logger.warning("Failed to persist AI impact run for %s: %s", obj_clean, persist_exc)
 
     return report

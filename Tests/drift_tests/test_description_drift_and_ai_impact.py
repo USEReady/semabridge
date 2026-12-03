@@ -190,6 +190,58 @@ class TestDescriptionDriftAndAIImpact(unittest.TestCase):
         self.assertEqual(q_res.question, test_question)
         self.assertTrue(q_res.object_choice_changed or q_res.refusal_changed or q_res.sql_changed)
 
+    def test_ai_impact_removal_of_caveat_governed_deployed_view(self):
+        """Governed path: deployed view with offline_draft=False detects routing change on caveat removal."""
+        active_hc = DomainMetric(
+            name="ACTIVE_HEADCOUNT",
+            sql_expression="COUNT(CASE WHEN STATUS = 'ACTIVE' THEN EMP_ID END)",
+            description="Active internal employees currently on payroll",
+        )
+        total_hc = DomainMetric(
+            name="TOTAL_WORKFORCE",
+            sql_expression="COUNT(EMP_ID)",
+            description="Total headcount including contract and seasonal workers",
+        )
+        concept = DomainConcept(
+            name="EMPLOYEE",
+            attributes=[
+                DomainAttribute(name="STATUS", data_type="VARCHAR"),
+                DomainAttribute(name="EMP_ID", data_type="INTEGER"),
+            ],
+        )
+        ont = FederatedEnterpriseOntology(
+            domains={
+                "workforce": DomainOntology(
+                    domain="workforce",
+                    semantic_view_name="DB.SCH.WORKFORCE_SEMANTIC",
+                    concepts=[concept],
+                    metrics=[active_hc, total_hc],
+                )
+            }
+        )
+        test_question = "What is our internal employees currently on payroll?"
+
+        with patch(
+            "semabridge.repository.model_repository.ModelRepository.get_project_deployment_info",
+            return_value={"platform": "SNOWFLAKE", "semantic_view": "DB.SCH.WORKFORCE_SEMANTIC"},
+        ):
+            report = run_ai_impact_check(
+                object_name="ACTIVE_HEADCOUNT",
+                project_id="proj-workforce",
+                view_name="DB.SCH.WORKFORCE_SEMANTIC",
+                baseline_description="Active internal employees currently on payroll",
+                live_description=None,
+                ontology=ont,
+                custom_questions=[test_question],
+                offline_draft=False,
+                bypass_cache=True,
+            )
+
+        self.assertEqual(report.status, "completed")
+        self.assertEqual(report.questions_tested, 1)
+        self.assertEqual(report.classification, "TEXT_REMOVED")
+        self.assertTrue(report.any_object_changed or report.any_refusal_changed or report.any_sql_changed)
+
     def test_ai_impact_addition_where_baseline_had_no_description(self):
         """5. An addition where the baseline had no description reports as an addition, with its own wording."""
         metric = DomainMetric(
