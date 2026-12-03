@@ -506,7 +506,6 @@ class MetricComparisonService:
                     platform=str(source_platform or "FABRIC").upper(),
                     query_text="-- Metric requires dimension(s) missing from query context",
                     error=missing_dims_reason,
-                    is_not_comparable=True,
                     execution_ms=0.0,
                 )
             return src_adapter.execute_metric(
@@ -560,7 +559,7 @@ class MetricComparisonService:
             null_policy=null_policy,
             source_error=src_res.error,
             target_error=tgt_res.get("error"),
-            not_comparable=(src_res.is_not_comparable or (is_auto_generated_sum and not mock_mode)),
+            not_comparable=(src_res.is_not_comparable or (is_auto_generated_sum and not mock_mode) or bool(missing_required_dims)),
             source_executed=source_executed,
             target_executed=target_executed,
         )
