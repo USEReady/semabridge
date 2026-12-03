@@ -615,6 +615,7 @@ function CrossPlatformView({ projectId }) {
       const res = await authFetch('/api/cross-platform/parity-check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        timeoutMs: 180000,
         body: JSON.stringify({
           project_id: reqProject || undefined,
           project_ids: Object.keys(activeProjectIds).length > 0 ? activeProjectIds : undefined,
@@ -635,16 +636,22 @@ function CrossPlatformView({ projectId }) {
         });
       } else {
         const err = await res.json().catch(() => ({}));
+        const msg = err.detail || 'Parity check request failed';
         setParity({
           parity_passed: false,
-          error: err.detail || 'Parity check request failed',
+          verdict: 'ERROR',
+          verdict_label: /timed out/i.test(msg) ? 'REQUEST TIMED OUT' : 'EXECUTION ERROR',
+          error: msg,
         });
       }
     } catch (exc) {
       if (activeProjectRef.current === reqProject && runSeqRef.current === seq) {
+        const msg = String(exc?.message || exc);
         setParity({
           parity_passed: false,
-          error: String(exc?.message || exc),
+          verdict: 'ERROR',
+          verdict_label: /timed out/i.test(msg) ? 'REQUEST TIMED OUT' : 'EXECUTION ERROR',
+          error: msg,
         });
       }
     } finally {
