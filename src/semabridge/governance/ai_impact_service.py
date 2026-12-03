@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+from enum import Enum
 import logging
 import os
 from typing import Dict, List, Optional, Set, Tuple
@@ -35,8 +36,37 @@ from semabridge.ontology.models import (
 
 logger = logging.getLogger("semabridge.governance.ai_impact")
 
+
+class QuestionImpactStatus(str, Enum):
+    CHANGED = "CHANGED"
+    UNCHANGED = "UNCHANGED"
+    NOT_COMPARABLE = "NOT_COMPARABLE"
+
+
+class OverallImpact(str, Enum):
+    HIGH_IMPACT = "HIGH_IMPACT"
+    MEDIUM_IMPACT = "MEDIUM_IMPACT"
+    NO_DETECTED_IMPACT = "NO_DETECTED_IMPACT"
+    NOT_ASSESSED = "NOT_ASSESSED"
+
+
+class AIImpactRunStatus(str, Enum):
+    COMPLETED = "completed"
+    NO_COVERING_QUESTIONS = "no_covering_questions"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class DescriptionClassification(str, Enum):
+    TEXT_ADDED = "TEXT_ADDED"
+    TEXT_REMOVED = "TEXT_REMOVED"
+    TEXT_REWORDED = "TEXT_REWORDED"
+    NO_CHANGE = "NO_CHANGE"
+    UNCLASSIFIED = "UNCLASSIFIED"
+
+
 # In-memory cache keyed by (project_id, view_name, model_version, object_name, baseline_description, live_description)
-_AI_IMPACT_CACHE: Dict[Tuple[str, str, int, str, str, str], AIImpactReport] = {}
+_AI_IMPACT_CACHE: Dict[Tuple[str, str, int, str, str, str], "AIImpactReport"] = {}
 
 
 def clear_ai_impact_cache() -> None:
@@ -57,8 +87,8 @@ def get_max_questions() -> int:
         ai_cfg = getattr(settings, "ai_impact", None) or getattr(settings, "drift", None)
         if ai_cfg and hasattr(ai_cfg, "max_questions"):
             return int(ai_cfg.max_questions)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to read ai_impact max_questions from settings; using default 5: %s", exc)
     return 5
 
 
@@ -110,7 +140,7 @@ class AIImpactReport(BaseModel):
     any_sql_changed: bool = False
     any_grouping_or_filter_changed: bool = False
     any_refusal_changed: bool = False
-    overall_impact: str = "NO_DETECTED_IMPACT"  # "HIGH_IMPACT" | "MEDIUM_IMPACT" | "NO_DETECTED_IMPACT"
+    overall_impact: str = OverallImpact.NOT_ASSESSED.value
     risk_summary: str = ""
     sampling_disclaimer: str = (
         "Evidence from sampled questions, not a guarantee that no other questions are affected. "
@@ -244,6 +274,8 @@ def run_ai_impact_check(
     custom_questions: Optional[List[str]] = None,
     max_questions: Optional[int] = None,
     bypass_cache: bool = False,
+    offline_draft: bool = False,
+    dialect: Optional[str] = None,
 ) -> AIImpactReport:
     """Compare question routing and resolution under baseline vs live description without warehouse writes."""
     obj_clean = str(object_name or metric_name or "").strip()
@@ -262,16 +294,18 @@ def run_ai_impact_check(
     # Determine default question cap from configuration/env/default
     max_cap = max_questions or get_max_questions()
 
-    # Determine baseline model version for cache key
+    # Determine baseline model version for cache key; never cache under fallback 0 on lookup error
     model_version = 0
+    cache_eligible = custom_questions is None
     if project_id and view_name:
         try:
             from semabridge.governance.drift.baseline_store import get_active_baseline
             active_base = get_active_baseline(project_id, view_name)
             if active_base and isinstance(active_base, dict):
                 model_version = active_base.get("version", 0)
-        except Exception:
-            model_version = 0
+        except Exception as exc:
+            logger.warning("Failed to look up active baseline version for cache key (%s, %s): %s", project_id, view_name, exc)
+            cache_eligible = False
 
     # Caching check keyed by (project_id, view_name, model_version, object_name, baseline_description, live_description)
     cache_key = (
@@ -282,17 +316,125 @@ def run_ai_impact_check(
         base_raw,
         live_raw,
     )
-    if not bypass_cache and custom_questions is None and cache_key in _AI_IMPACT_CACHE:
+    if not bypass_cache and cache_eligible and cache_key in _AI_IMPACT_CACHE:
         return copy.deepcopy(_AI_IMPACT_CACHE[cache_key])
 
-    # Classify description change (Addition vs Removal vs Rewording)
+    # Classify description change (Addition vs Removal vs Rewording vs No Change / Unclassified)
     if not base_raw and live_raw:
-        classification = "TEXT_ADDED"
+        classification = DescriptionClassification.TEXT_ADDED.value
     elif base_raw and not live_raw:
-        classification = "TEXT_REMOVED"
+        classification = DescriptionClassification.TEXT_REMOVED.value
     else:
         diff_info = classify_and_diff_description(base_raw, live_raw)
-        classification = diff_info.get("classification") or "TEXT_REWORDED"
+        classification = diff_info.get("classification") or DescriptionClassification.UNCLASSIFIED.value
+
+    # Enforce explicit offline_draft opt-in when no deployed view is provided
+    if not view_name and not offline_draft and (project_id is not None or custom_questions is None):
+        failure_msg = "NO_DEPLOYED_VIEW: No deployed semantic view specified; pass offline_draft=True to evaluate an undeployed draft explicitly."
+        return AIImpactReport(
+            project_id=project_id,
+            object_name=obj_clean,
+            kind=knd_upper,
+            table=table,
+            view_name=view_name,
+            baseline_description=baseline_description,
+            live_description=live_description,
+            classification=classification,
+            status=AIImpactRunStatus.FAILED.value,
+            question_source=None,
+            questions_tested=0,
+            questions_changed=0,
+            questions_unchanged=0,
+            max_questions_cap=max_cap,
+            cap_applied=False,
+            questions=[],
+            overall_impact=OverallImpact.NOT_ASSESSED.value,
+            risk_summary=failure_msg,
+            sampling_disclaimer="",
+            partial_failure_reason=failure_msg,
+        )
+
+    # Resolve effective SQL dialect from explicit argument or project deployment (never silently default to SNOWFLAKE)
+    effective_dialect: Optional[str] = str(dialect).strip().upper() if dialect else None
+    if not effective_dialect and project_id:
+        try:
+            from semabridge.repository.model_repository import ModelRepository
+            dep_info = ModelRepository().get_project_deployment_info(project_id)
+            if isinstance(dep_info, dict) and dep_info.get("platform"):
+                effective_dialect = str(dep_info["platform"]).strip().upper()
+        except Exception as exc:
+            failure_msg = f"Cannot resolve target SQL dialect for project '{project_id}': {exc}"
+            logger.warning(failure_msg)
+            return AIImpactReport(
+                project_id=project_id,
+                object_name=obj_clean,
+                kind=knd_upper,
+                table=table,
+                view_name=view_name,
+                baseline_description=baseline_description,
+                live_description=live_description,
+                classification=classification,
+                status=AIImpactRunStatus.FAILED.value,
+                question_source=None,
+                questions_tested=0,
+                questions_changed=0,
+                questions_unchanged=0,
+                max_questions_cap=max_cap,
+                cap_applied=False,
+                questions=[],
+                overall_impact=OverallImpact.NOT_ASSESSED.value,
+                risk_summary=failure_msg,
+                sampling_disclaimer="",
+                partial_failure_reason=failure_msg,
+            )
+        if not effective_dialect:
+            failure_msg = f"Cannot resolve target SQL dialect for project '{project_id}': no deployment platform recorded."
+            return AIImpactReport(
+                project_id=project_id,
+                object_name=obj_clean,
+                kind=knd_upper,
+                table=table,
+                view_name=view_name,
+                baseline_description=baseline_description,
+                live_description=live_description,
+                classification=classification,
+                status=AIImpactRunStatus.FAILED.value,
+                question_source=None,
+                questions_tested=0,
+                questions_changed=0,
+                questions_unchanged=0,
+                max_questions_cap=max_cap,
+                cap_applied=False,
+                questions=[],
+                overall_impact=OverallImpact.NOT_ASSESSED.value,
+                risk_summary=failure_msg,
+                sampling_disclaimer="",
+                partial_failure_reason=failure_msg,
+            )
+    if not effective_dialect and not project_id and custom_questions is None:
+        failure_msg = "Cannot resolve target SQL dialect: neither dialect nor project_id was provided."
+        return AIImpactReport(
+            project_id=project_id,
+            object_name=obj_clean,
+            kind=knd_upper,
+            table=table,
+            view_name=view_name,
+            baseline_description=baseline_description,
+            live_description=live_description,
+            classification=classification,
+            status=AIImpactRunStatus.FAILED.value,
+            question_source=None,
+            questions_tested=0,
+            questions_changed=0,
+            questions_unchanged=0,
+            max_questions_cap=max_cap,
+            cap_applied=False,
+            questions=[],
+            overall_impact=OverallImpact.NOT_ASSESSED.value,
+            risk_summary=failure_msg,
+            sampling_disclaimer="",
+            partial_failure_reason=failure_msg,
+        )
 
     # 1. Resolve active ontology - fail cleanly if not loadable (no dummy stubs)
     fed = ontology
@@ -300,7 +442,8 @@ def run_ai_impact_check(
         try:
             from semabridge.ontology.store import DomainOntologyStore
             fed = DomainOntologyStore().get_federated_ontology()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load ontology for AI impact check: %s", exc)
             fed = None
 
     if fed is None:
@@ -315,7 +458,7 @@ def run_ai_impact_check(
             baseline_description=baseline_description,
             live_description=live_description,
             classification=classification,
-            status="failed",
+            status=AIImpactRunStatus.FAILED.value,
             question_source=None,
             questions_tested=0,
             questions_changed=0,
@@ -323,7 +466,7 @@ def run_ai_impact_check(
             max_questions_cap=max_cap,
             cap_applied=False,
             questions=[],
-            overall_impact="NO_DETECTED_IMPACT",
+            overall_impact=OverallImpact.NOT_ASSESSED.value,
             risk_summary=failure_msg,
             sampling_disclaimer="",
             partial_failure_reason=failure_msg,
@@ -373,7 +516,7 @@ def run_ai_impact_check(
                 baseline_description=baseline_description,
                 live_description=live_description,
                 classification=classification,
-                status="failed",
+                status=AIImpactRunStatus.FAILED.value,
                 question_source=None,
                 questions_tested=0,
                 questions_changed=0,
@@ -381,7 +524,7 @@ def run_ai_impact_check(
                 max_questions_cap=max_cap,
                 cap_applied=False,
                 questions=[],
-                overall_impact="NO_DETECTED_IMPACT",
+                overall_impact=OverallImpact.NOT_ASSESSED.value,
                 risk_summary=risk_summary,
                 sampling_disclaimer="",
                 partial_failure_reason=failure_reason,
@@ -398,7 +541,7 @@ def run_ai_impact_check(
             baseline_description=baseline_description,
             live_description=live_description,
             classification=classification,
-            status="no_covering_questions",
+            status=AIImpactRunStatus.NO_COVERING_QUESTIONS.value,
             question_source=None,
             questions_tested=0,
             questions_changed=0,
@@ -406,11 +549,11 @@ def run_ai_impact_check(
             max_questions_cap=max_cap,
             cap_applied=False,
             questions=[],
-            overall_impact="NO_DETECTED_IMPACT",
+            overall_impact=OverallImpact.NOT_ASSESSED.value,
             risk_summary=risk_summary,
             sampling_disclaimer=disclaimer,
         )
-        if custom_questions is None:
+        if cache_eligible:
             _AI_IMPACT_CACHE[cache_key] = report
         return report
 
@@ -504,28 +647,20 @@ def run_ai_impact_check(
     run_status = "completed"
 
     # 5. Run each question twice
-    effective_dialect = "SNOWFLAKE"
-    if project_id:
-        try:
-            from semabridge.repository.model_repository import ModelRepository
-            dep_info = ModelRepository().get_project_deployment_info(project_id)
-            if isinstance(dep_info, dict) and dep_info.get("platform"):
-                effective_dialect = str(dep_info["platform"]).upper()
-        except Exception:
-            pass
-    offline_draft_flag = not bool(view_name)
+    resolve_dialect = effective_dialect or "SNOWFLAKE"
+    offline_draft_flag = bool(offline_draft)
 
     for q in questions:
         try:
             plan_base = engine_base.resolve_query(
                 q,
-                dialect=effective_dialect,
+                dialect=resolve_dialect,
                 semantic_view=view_name,
                 offline_draft=offline_draft_flag,
             )
             plan_live = engine_live.resolve_query(
                 q,
-                dialect=effective_dialect,
+                dialect=resolve_dialect,
                 semantic_view=view_name,
                 offline_draft=offline_draft_flag,
             )
@@ -642,18 +777,20 @@ def run_ai_impact_check(
         )
 
     # 6. Overall Impact & Risk Formulation
-    changed_count = sum(1 for r in results if r.status == "CHANGED")
-    unchanged_count = sum(1 for r in results if r.status == "UNCHANGED")
-    not_comparable_count = sum(1 for r in results if r.status == "NOT_COMPARABLE")
+    changed_count = sum(1 for r in results if r.status == QuestionImpactStatus.CHANGED.value)
+    unchanged_count = sum(1 for r in results if r.status == QuestionImpactStatus.UNCHANGED.value)
+    not_comparable_count = sum(1 for r in results if r.status == QuestionImpactStatus.NOT_COMPARABLE.value)
     compared_count = changed_count + unchanged_count
     sample_is_weak = (not_comparable_count > compared_count) or (compared_count == 0 and len(results) > 0)
 
-    if any_object_changed or any_refusal_changed:
-        overall_impact = "HIGH_IMPACT"
+    if len(results) == 0 or run_status != AIImpactRunStatus.COMPLETED.value:
+        overall_impact = OverallImpact.NOT_ASSESSED.value
+    elif any_object_changed or any_refusal_changed:
+        overall_impact = OverallImpact.HIGH_IMPACT.value
     elif any_sql_changed or any_grouping_changed:
-        overall_impact = "MEDIUM_IMPACT"
+        overall_impact = OverallImpact.MEDIUM_IMPACT.value
     else:
-        overall_impact = "NO_DETECTED_IMPACT"
+        overall_impact = OverallImpact.NO_DETECTED_IMPACT.value
 
     if classification == "TEXT_REMOVED":
         base_risk = (
@@ -722,7 +859,7 @@ def run_ai_impact_check(
         partial_failure_reason=partial_failure_reason,
     )
 
-    if run_status == "completed" and custom_questions is None:
+    if run_status == AIImpactRunStatus.COMPLETED.value and cache_eligible:
         _AI_IMPACT_CACHE[cache_key] = report
 
     return report

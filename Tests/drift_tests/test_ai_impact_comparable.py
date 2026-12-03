@@ -166,3 +166,98 @@ def test_three_outcomes_and_weak_sample(monkeypatch):
     assert report.questions[0].status == "NOT_COMPARABLE"
     assert report.questions[1].status == "NOT_COMPARABLE"
     assert report.questions[2].status == "UNCHANGED"
+
+
+def test_ai_impact_refuses_implicit_offline_draft_and_missing_dialect(monkeypatch):
+    """Missing view_name without offline_draft=True refuses with NO_DEPLOYED_VIEW, and unresolvable dialect refuses."""
+    from semabridge.governance.ai_impact_service import AIImpactRunStatus, OverallImpact
+
+    r_no_view = run_ai_impact_check(
+        object_name="REVENUE",
+        project_id="proj-test",
+        view_name=None,
+        baseline_description="old",
+        live_description="new",
+        bypass_cache=True,
+    )
+    assert r_no_view.status == AIImpactRunStatus.FAILED.value
+    assert r_no_view.overall_impact == OverallImpact.NOT_ASSESSED.value
+    assert "NO_DEPLOYED_VIEW" in (r_no_view.partial_failure_reason or "")
+
+    monkeypatch.setattr(
+        "semabridge.repository.model_repository.ModelRepository.get_project_deployment_info",
+        lambda self, pid: None,
+    )
+    r_no_dialect = run_ai_impact_check(
+        object_name="REVENUE",
+        project_id="proj-test",
+        view_name="DB.SCH.VIEW",
+        baseline_description="old",
+        live_description="new",
+        bypass_cache=True,
+    )
+    assert r_no_dialect.status == AIImpactRunStatus.FAILED.value
+    assert r_no_dialect.overall_impact == OverallImpact.NOT_ASSESSED.value
+    assert "Cannot resolve target SQL dialect" in (r_no_dialect.partial_failure_reason or "")
+
+
+def test_ai_impact_not_assessed_when_zero_questions_and_cache_not_poisoned(monkeypatch):
+    """Zero covering questions returns NOT_ASSESSED, and version lookup error skips cache write."""
+    from semabridge.governance.ai_impact_service import (
+        AIImpactRunStatus,
+        OverallImpact,
+        _AI_IMPACT_CACHE,
+        clear_ai_impact_cache,
+    )
+
+    clear_ai_impact_cache()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr("semabridge.governance.drift.baseline_store.get_active_baseline", _boom)
+    monkeypatch.setattr(
+        "semabridge.repository.model_repository.ModelRepository.get_project_deployment_info",
+        lambda self, pid: {"platform": "DATABRICKS"},
+    )
+    mock_fed = MagicMock()
+    mock_fed.domains = {}
+    monkeypatch.setattr(
+        "semabridge.governance.ai_impact_service._collect_sample_questions",
+        lambda **kwargs: ([], None, 0, []),
+    )
+
+    report = run_ai_impact_check(
+        object_name="REVENUE",
+        project_id="proj-dbx",
+        view_name="CAT.SCH.VIEW",
+        baseline_description="old",
+        live_description="new",
+        ontology=mock_fed,
+    )
+    assert report.status == AIImpactRunStatus.NO_COVERING_QUESTIONS.value
+    assert report.overall_impact == OverallImpact.NOT_ASSESSED.value
+    assert len(_AI_IMPACT_CACHE) == 0
+
+
+def test_frontend_ai_impact_enums_match_backend():
+    """frontend/src/constants/aiImpactEnums.js must match Python Enum values 1-for-1."""
+    from pathlib import Path
+    from semabridge.governance.ai_impact_service import (
+        AIImpactRunStatus,
+        DescriptionClassification,
+        OverallImpact,
+        QuestionImpactStatus,
+    )
+
+    js_path = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "src"
+        / "constants"
+        / "aiImpactEnums.js"
+    )
+    js_text = js_path.read_text(encoding="utf-8")
+    for enum_cls in (QuestionImpactStatus, OverallImpact, AIImpactRunStatus, DescriptionClassification):
+        for member in enum_cls:
+            assert f"'{member.value}'" in js_text or f'"{member.value}"' in js_text

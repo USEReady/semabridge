@@ -16,6 +16,12 @@ import {
 import Modal from '../common/Modal';
 import { authFetch, formatApiErrorMessage } from '../../utils/api';
 import FormattedDiffText from './FormattedDiffText';
+import {
+  AI_IMPACT_RUN_STATUS,
+  DESCRIPTION_CLASSIFICATION,
+  OVERALL_IMPACT,
+  QUESTION_IMPACT_STATUS,
+} from '../../constants/aiImpactEnums';
 
 const BTN = {
   display: 'inline-flex',
@@ -63,13 +69,21 @@ export default function AIImpactModal({
     || '';
   const effectiveClassification = rawClassification
     ? rawClassification.toUpperCase().replace(/\s+/g, '_')
-    : ((!baselineDesc && liveDesc) ? 'TEXT_ADDED' : ((baselineDesc && !liveDesc) ? 'TEXT_REMOVED' : 'TEXT_REWORDED'));
+    : ((!baselineDesc && liveDesc)
+      ? DESCRIPTION_CLASSIFICATION.TEXT_ADDED
+      : ((baselineDesc && !liveDesc)
+        ? DESCRIPTION_CLASSIFICATION.TEXT_REMOVED
+        : DESCRIPTION_CLASSIFICATION.UNCLASSIFIED));
 
-  const classificationLabel = effectiveClassification === 'TEXT_ADDED'
+  const classificationLabel = effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_ADDED
     ? (!baselineDesc ? 'TEXT ADDED (NEW COMMENT)' : 'TEXT ADDED')
-    : effectiveClassification === 'TEXT_REMOVED'
+    : effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_REMOVED
       ? 'TEXT REMOVED'
-      : 'TEXT REWORDED';
+      : effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_REWORDED
+        ? 'TEXT REWORDED'
+        : effectiveClassification === DESCRIPTION_CLASSIFICATION.NO_CHANGE
+          ? 'NO CHANGE'
+          : 'UNCLASSIFIED';
 
   const runCheck = async () => {
     if (!objectName) return;
@@ -159,14 +173,14 @@ export default function AIImpactModal({
             padding: '2px 8px',
             borderRadius: 4,
             fontWeight: 700,
-            background: effectiveClassification === 'TEXT_ADDED'
+            background: effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_ADDED
               ? 'rgba(34, 197, 94, 0.15)'
-              : effectiveClassification === 'TEXT_REMOVED'
+              : effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_REMOVED
                 ? 'rgba(239, 68, 68, 0.15)'
                 : 'rgba(59, 130, 246, 0.15)',
-            color: effectiveClassification === 'TEXT_ADDED'
+            color: effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_ADDED
               ? 'var(--color-success, #22c55e)'
-              : effectiveClassification === 'TEXT_REMOVED'
+              : effectiveClassification === DESCRIPTION_CLASSIFICATION.TEXT_REMOVED
                 ? 'var(--color-error, #ef4444)'
                 : 'var(--accent-blue, #3b82f6)',
           }}>
@@ -200,8 +214,30 @@ export default function AIImpactModal({
         {/* Report Results */}
         {!loading && report && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {/* If NO covering questions found */}
-            {report.status === 'no_covering_questions' || report.questions_tested === 0 ? (
+            {/* If check FAILED */}
+            {report.status === AI_IMPACT_RUN_STATUS.FAILED ? (
+              <div style={{
+                padding: '12px 14px',
+                borderRadius: 8,
+                background: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.25)',
+                color: 'var(--text-primary)',
+                fontSize: 12,
+              }}>
+                <div style={{ fontWeight: 700, marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <XCircle size={15} style={{ color: 'var(--color-error)' }} />
+                    <span>AI Impact Check Failed</span>
+                  </span>
+                  <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 4, background: 'var(--color-error)', color: '#fff' }}>
+                    {(report.overall_impact || OVERALL_IMPACT.NOT_ASSESSED).replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <div style={{ lineHeight: 1.5 }}>
+                  {report.partial_failure_reason || report.risk_summary || 'AI impact evaluation could not complete.'}
+                </div>
+              </div>
+            ) : report.status === AI_IMPACT_RUN_STATUS.NO_COVERING_QUESTIONS || report.questions_tested === 0 ? (
               <div style={{
                 padding: '12px 14px',
                 borderRadius: 8,
@@ -210,9 +246,14 @@ export default function AIImpactModal({
                 color: 'var(--text-primary)',
                 fontSize: 12,
               }}>
-                <div style={{ fontWeight: 700, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <HelpCircle size={15} style={{ color: 'var(--color-warning)' }} />
-                  <span>No Covering Questions Found</span>
+                <div style={{ fontWeight: 700, marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <HelpCircle size={15} style={{ color: 'var(--color-warning)' }} />
+                    <span>No Covering Questions Found</span>
+                  </span>
+                  <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 4, background: 'var(--color-warning)', color: '#fff' }}>
+                    {(report.overall_impact || OVERALL_IMPACT.NOT_ASSESSED).replace(/_/g, ' ')}
+                  </span>
                 </div>
                 <div style={{ lineHeight: 1.5 }}>
                   No certified queries, BI-truth cases, or query history cover <code style={{ color: 'var(--accent-blue)', fontWeight: 600 }}>{objectName}</code>; no synthetic questions were generated.
@@ -228,30 +269,40 @@ export default function AIImpactModal({
                   padding: '12px 14px',
                   borderRadius: 8,
                   border: '1px solid var(--border-main)',
-                  background: report.overall_impact === 'HIGH_IMPACT'
+                  background: report.overall_impact === OVERALL_IMPACT.HIGH_IMPACT
                     ? 'rgba(239, 68, 68, 0.08)'
-                    : (report.overall_impact === 'MEDIUM_IMPACT' ? 'rgba(234, 179, 8, 0.08)' : 'rgba(34, 197, 94, 0.08)'),
+                    : (report.overall_impact === OVERALL_IMPACT.MEDIUM_IMPACT || report.overall_impact === OVERALL_IMPACT.NOT_ASSESSED
+                      ? 'rgba(234, 179, 8, 0.08)'
+                      : 'rgba(34, 197, 94, 0.08)'),
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 8,
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {report.overall_impact === 'HIGH_IMPACT' ? (
+                      {report.overall_impact === OVERALL_IMPACT.HIGH_IMPACT ? (
                         <ShieldAlert size={18} style={{ color: 'var(--color-error)' }} />
+                      ) : report.overall_impact === OVERALL_IMPACT.NOT_ASSESSED ? (
+                        <AlertTriangle size={18} style={{ color: 'var(--color-warning)' }} />
                       ) : (
                         <ShieldCheck size={18} style={{ color: 'var(--color-success)' }} />
                       )}
                       <div>
                         <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {report.overall_impact === 'HIGH_IMPACT' && 'High AI Impact: Routing or refusal divergence detected'}
-                          {report.overall_impact === 'MEDIUM_IMPACT' && 'Moderate AI Impact: Grouping, filter or SQL shift detected'}
-                          {report.overall_impact === 'NO_DETECTED_IMPACT' && 'No AI Impact Detected on Sampled Questions'}
+                          {report.overall_impact === OVERALL_IMPACT.HIGH_IMPACT && 'High AI Impact: Routing or refusal divergence detected'}
+                          {report.overall_impact === OVERALL_IMPACT.MEDIUM_IMPACT && 'Moderate AI Impact: Grouping, filter or SQL shift detected'}
+                          {report.overall_impact === OVERALL_IMPACT.NO_DETECTED_IMPACT && 'No AI Impact Detected on Sampled Questions'}
+                          {report.overall_impact === OVERALL_IMPACT.NOT_ASSESSED && 'AI Impact Not Fully Assessed'}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
                           Source: <strong>{report.question_source?.replace('_', ' ') || 'test suite'}</strong> &bull; Ran <strong>{report.questions_tested}</strong> question(s) (<strong>{report.questions_compared ?? (report.questions_changed + report.questions_unchanged)}</strong> compared{report.questions_not_comparable > 0 ? `, ${report.questions_not_comparable} not comparable` : ''}) &bull; <strong>{report.questions_changed}</strong> changed, <strong>{report.questions_unchanged}</strong> unchanged
                           {report.cap_applied && <span style={{ marginLeft: 6, color: 'var(--text-tertiary)' }}>(capped at {report.max_questions_cap})</span>}
                         </div>
+                        {report.partial_failure_reason && (
+                          <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4, fontWeight: 600 }}>
+                            Partial failure: {report.partial_failure_reason}
+                          </div>
+                        )}
                         {report.sample_is_weak && (
                           <div style={{ fontSize: 11, color: 'var(--color-warning)', marginTop: 4, fontWeight: 600 }}>
                             ⚠️ Weak sample: Majority of questions were not comparable (refused or could not resolve on both sides).
@@ -266,12 +317,14 @@ export default function AIImpactModal({
                       padding: '3px 8px',
                       borderRadius: 4,
                       textTransform: 'uppercase',
-                      background: report.overall_impact === 'HIGH_IMPACT'
+                      background: report.overall_impact === OVERALL_IMPACT.HIGH_IMPACT
                         ? 'var(--color-error)'
-                        : (report.overall_impact === 'MEDIUM_IMPACT' ? 'var(--color-warning)' : 'var(--color-success)'),
+                        : (report.overall_impact === OVERALL_IMPACT.MEDIUM_IMPACT || report.overall_impact === OVERALL_IMPACT.NOT_ASSESSED
+                          ? 'var(--color-warning)'
+                          : 'var(--color-success)'),
                       color: '#fff',
                     }}>
-                      {report.overall_impact.replace('_', ' ')}
+                      {report.overall_impact.replace(/_/g, ' ')}
                     </span>
                   </div>
 
@@ -342,18 +395,20 @@ export default function AIImpactModal({
                               fontWeight: 700,
                               padding: '2px 7px',
                               borderRadius: 4,
-                              background: q.status === 'CHANGED'
+                              background: q.status === QUESTION_IMPACT_STATUS.CHANGED
                                 ? 'rgba(239, 68, 68, 0.15)'
-                                : (q.status === 'NOT_COMPARABLE'
+                                : (q.status === QUESTION_IMPACT_STATUS.NOT_COMPARABLE
                                   ? 'rgba(234, 179, 8, 0.15)'
                                   : 'rgba(34, 197, 94, 0.15)'),
-                              color: q.status === 'CHANGED'
+                              color: q.status === QUESTION_IMPACT_STATUS.CHANGED
                                 ? 'var(--color-error)'
-                                : (q.status === 'NOT_COMPARABLE'
+                                : (q.status === QUESTION_IMPACT_STATUS.NOT_COMPARABLE
                                   ? 'var(--color-warning)'
                                   : 'var(--color-success)'),
                             }}>
-                              {q.status === 'CHANGED' ? 'CHANGED' : (q.status === 'NOT_COMPARABLE' ? 'NOT COMPARABLE' : 'UNCHANGED')}
+                              {q.status === QUESTION_IMPACT_STATUS.CHANGED
+                                ? 'CHANGED'
+                                : (q.status === QUESTION_IMPACT_STATUS.NOT_COMPARABLE ? 'NOT COMPARABLE' : 'UNCHANGED')}
                             </span>
                           </div>
 

@@ -178,6 +178,7 @@ class TestDescriptionDriftAndAIImpact(unittest.TestCase):
             live_description=live_desc,
             ontology=ont,
             custom_questions=[test_question],
+            offline_draft=True,
         )
 
         self.assertIsInstance(report, AIImpactReport)
@@ -258,6 +259,8 @@ class TestDescriptionDriftAndAIImpact(unittest.TestCase):
             baseline_description="Old comment",
             live_description="New comment",
             project_id="nonexistent-project-id",
+            view_name="DB.SCH.V",
+            dialect="SNOWFLAKE",
         )
 
         self.assertEqual(report.status, "no_covering_questions")
@@ -436,6 +439,8 @@ class TestDescriptionDriftAndAIImpact(unittest.TestCase):
             report = run_ai_impact_check(
                 object_name="HC",
                 project_id="p1",
+                view_name="DB.SCH.V",
+                dialect="SNOWFLAKE",
                 ontology=ont,
                 baseline_description="Old comment",
                 live_description="New comment",
@@ -449,6 +454,8 @@ class TestDescriptionDriftAndAIImpact(unittest.TestCase):
         with patch("semabridge.ontology.store.DomainOntologyStore.get_federated_ontology", side_effect=RuntimeError("Ontology storage offline")):
             report = run_ai_impact_check(
                 object_name="TEST_METRIC",
+                view_name="DB.SCH.V",
+                dialect="SNOWFLAKE",
                 ontology=None,
                 baseline_description="Old",
                 live_description="New",

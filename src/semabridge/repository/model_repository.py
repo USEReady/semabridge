@@ -1560,12 +1560,6 @@ class ModelRepository:
                     if r_pid and r_pid not in owners:
                         owners.append(r_pid)
 
-        if not owners and len(t_parts) == 1:
-            unmanaged = self.list_project_deployments(project_id, include_unmanaged=True)
-            matched = _match_deployments(unmanaged)
-            if matched:
-                return matched
-
         owner_clause = f" (belongs to project(s): {', '.join(owners)})" if owners else ""
         raise ValueError(
             f"View '{view}' is neither deployed by project '{project_id}' nor found in its schema.{owner_clause}"
