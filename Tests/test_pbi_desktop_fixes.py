@@ -480,3 +480,65 @@ def test_pbi_desktop_report_layer_path_safety(tmp_path, monkeypatch):
     assert report_layer_open.reports == ["Report.pbix"]
 
 
+def test_desktop_model_label_and_view_name_never_carry_pbix_extension(monkeypatch):
+    from semabridge.api.services.sync_execution_service import _build_sync_jobs, model_plan_for_job
+    from semabridge.sources.pbi_desktop.adapter import PbiDesktopAdapter
+    from semabridge.sources.pbi_desktop.discovery import DiscoveredDesktopInstance
+    from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+
+    monkeypatch.setenv("pbi_desktop_source", "true")
+
+    # 1. Single canonical helper resolves both label and view name
+    label, view_name = resolve_desktop_model_and_view_name("X.pbix", "snowflake")
+    assert label == "X"
+    assert view_name == "X_SEMANTIC"
+
+    # 2. Adapter display_name strips .pbix even when file_name ends with .pbix
+    inst = DiscoveredDesktopInstance(
+        port=51234,
+        workspace_folder="ws-x",
+        workspace_dir="C:/ws-x",
+        msmdsrv_pid=101,
+        parent_pbidesktop_pid=100,
+        database_name="db-x",
+        file_name="X.pbix",
+        file_path="C:/Models/X.pbix",
+        file_method="command_line",
+        window_title="X - Power BI Desktop",
+    )
+    adapter = PbiDesktopAdapter()
+    res = adapter.validate_and_resolve(
+        [{"display_name": "X.pbix"}],
+        instances_provider=lambda: [inst],
+    )
+    assert len(res.identities) == 1
+    assert res.identities[0].display_name == "X"
+
+    # 3. Target lease name equals deployed view name for Desktop model "X.pbix"
+    monkeypatch.setattr("semabridge.sources.pbi_desktop.adapter.discover_running_instances", lambda *a, **kw: [inst])
+    cfg = {
+        "source": {
+            "type": "pbi_desktop",
+            "models": [{"display_name": "X.pbix", "file_path": "C:/Models/X.pbix"}],
+        },
+        "target": {"type": "snowflake"},
+    }
+    sync_jobs, _source_type, target_type, _scfg, _tcfg = _build_sync_jobs(cfg)
+    assert len(sync_jobs) == 1
+    assert sync_jobs[0]["model_label"] == "X"
+    lease_label, lease_name = resolve_desktop_model_and_view_name(
+        str(sync_jobs[0].get("resolved_display_name") or sync_jobs[0]["model_label"]),
+        target_type,
+    )
+    assert lease_label == "X"
+    assert lease_name == "X_SEMANTIC"
+    assert ".pbix" not in lease_label.lower()
+    assert "PBIX" not in lease_name
+
+    # 4. Deployment view name agrees with lease_name for the resolved model label
+    from semabridge.utils.name_translator import get_target_deployment_name
+    deployed_view_name = get_target_deployment_name(lease_label, "snowflake")
+    assert deployed_view_name == lease_name == view_name
+
+
+

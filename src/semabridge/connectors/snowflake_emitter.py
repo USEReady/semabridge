@@ -414,9 +414,9 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                     clear_allowed_absent_tables,
                 )
                 clear_allowed_absent_tables()
-                from semabridge.utils.name_translator import get_target_deployment_name
+                from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
                 _view_raw = getattr(model, "label", None) or getattr(model, "unique_name", None) or "model"
-                _safe_sv = get_target_deployment_name(_view_raw, "snowflake")
+                _, _safe_sv = resolve_desktop_model_and_view_name(_view_raw, "snowflake")
                 _allowed_objs = {_safe_sv.upper()}
                 for _ds in getattr(model, "datasets", []) or []:
                     _ds_name = getattr(_ds, "unique_name", "") or getattr(_ds, "name", "")
@@ -608,9 +608,9 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                     self.schema_manager._preflight_check_osi(cur, model)
 
                 # Step 2a: UPSERT bootstrap/preserve decision
-                from semabridge.utils.name_translator import get_target_deployment_name
+                from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
                 view_name_raw = getattr(model, "label", None) or getattr(model, "unique_name", None) or "model"
-                safe_view_name = get_target_deployment_name(view_name_raw, "snowflake")
+                _, safe_view_name = resolve_desktop_model_and_view_name(view_name_raw, "snowflake")
                 full_view_name = f'"{self.config.database}"."{self.config.schema_name}"."{safe_view_name}"'
 
                 existing_tables: dict[str, dict[str, Any]] = {}
@@ -1409,9 +1409,9 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
         local filesystem access is required.  A semantic-model registration
         call is then executed so Cortex Analyst can discover the file.
         """
-        from semabridge.utils.name_translator import get_target_deployment_name
+        from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
         model_name_raw = getattr(sml, "unique_name", None) or getattr(sml, "label", None) or "model"
-        model_name = get_target_deployment_name(model_name_raw, "snowflake")
+        _, model_name = resolve_desktop_model_and_view_name(model_name_raw, "snowflake")
         stage_fqn = (
             f"{self.config.database}.{self.config.schema_name}.SEMABRIDGE_CORTEX"
         )

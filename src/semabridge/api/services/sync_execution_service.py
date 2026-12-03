@@ -485,22 +485,28 @@ def _build_sync_jobs(
                 check = adapter.validate_and_resolve([raw_model])
                 ident = check.identities[0]
                 resolved_pbix_path = adapter._resolved_file_paths.get(ident.model_id)
+                from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+                clean_label, _ = resolve_desktop_model_and_view_name(ident.display_name)
                 sync_jobs.append(
                     {
                         "dataset_id": ident.model_id,
                         "pbix_path": resolved_pbix_path,
-                        "model_label": ident.display_name,
+                        "model_label": clean_label,
+                        "resolved_display_name": clean_label,
                         "source_ref": ident.model_id,
                         "file_path": resolved_pbix_path,
                     }
                 )
             except Exception as exc:
                 err_msg = f"Open {fname} in Power BI Desktop and try again"
+                from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+                clean_label, _ = resolve_desktop_model_and_view_name(fname)
                 sync_jobs.append(
                     {
                         "dataset_id": None,
                         "pbix_path": None,
-                        "model_label": clean_pbix_model_name(fname) or fname,
+                        "model_label": clean_label or fname,
+                        "resolved_display_name": clean_label or fname,
                         "source_ref": ref_str,
                         "resolution_error": err_msg,
                     }
@@ -965,7 +971,9 @@ def _run_single_job_impl(
         preview["mappings_overrides"] = _config_with_model_scoped_overrides(
             {"mappings_overrides": preview.get("mappings_overrides") or []}, job
         ).get("mappings_overrides") or []
-    target_view_name = get_target_deployment_name(
+    from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+
+    _, target_view_name = resolve_desktop_model_and_view_name(
         str(job.get("resolved_display_name") or model_label), target_type
     )
     lock_key = _target_lock_key(local_config, target_view_name)

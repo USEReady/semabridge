@@ -99,8 +99,8 @@ def _step7_persist_artifacts(
         t_vn = getattr(context, "deployed_view_name", None)
         if not t_vn and context.sml_model:
             try:
-                from semabridge.utils.name_translator import get_target_deployment_name
-                t_vn = get_target_deployment_name(
+                from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+                _, t_vn = resolve_desktop_model_and_view_name(
                     getattr(context.sml_model, "unique_name", None) or getattr(context.sml_model, "label", None) or "model",
                     "snowflake",
                 )

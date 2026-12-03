@@ -88,9 +88,9 @@ def _convert_to_snowflake_target(self, context: RunContext) -> None:
     if not context.sml_model:
         raise ConversionError("No SML model available for target conversion. Ensure Stage 6 completed successfully.")
 
-    from semabridge.utils.name_translator import get_target_deployment_name
+    from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
 
-    context.deployed_view_name = get_target_deployment_name(
+    _, context.deployed_view_name = resolve_desktop_model_and_view_name(
         getattr(context.sml_model, "unique_name", None)
         or getattr(context.sml_model, "label", None)
         or "model",

@@ -145,7 +145,7 @@ test('Saved config: never saves port, PID or database name', () => {
     models: [
       {
         file_path: 'C:/reports/Sales.pbix',
-        display_name: 'Sales.pbix',
+        display_name: 'Sales',
       },
     ],
   });

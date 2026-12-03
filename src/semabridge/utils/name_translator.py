@@ -98,6 +98,30 @@ class TargetLockManager:
 target_lock_manager = TargetLockManager()
 
 
+def resolve_desktop_model_and_view_name(
+    raw_name: str | Path | None,
+    platform: str = "snowflake",
+) -> Tuple[str, str]:
+    """Return ``(model_label, deployment_view_name)`` with ``.pbix`` stripped.
+
+    Single source of truth shared by target leasing, PBI Desktop extraction,
+    conversion, snapshot recording, and target deployment so the leased name
+    and deployed semantic view name are always identical.
+    """
+    from semabridge.utils.identifiers import clean_pbix_model_name
+
+    text = str(raw_name or "").strip()
+    if not text:
+        label = ""
+    elif text.lower().endswith(".pbix") or "/" in text or "\\" in text:
+        label = clean_pbix_model_name(text)
+    else:
+        label = text
+
+    view_name = get_target_deployment_name(label, platform) if label else ""
+    return label, view_name
+
+
 def get_pbix_deployment_view_name(pbix_path: str, platform: str = "snowflake") -> str:
     """
     Derives the deployment view name for a single PBIX file from its OWN

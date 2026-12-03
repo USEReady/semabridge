@@ -126,7 +126,9 @@ def _extract_pbi_desktop(
         from pathlib import Path
         file_name = Path(path_candidate).stem
 
-    model_name = saved_display_name or file_name
+    from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+
+    model_name, _ = resolve_desktop_model_and_view_name(saved_display_name or file_name)
     if not model_name:
         raise ExtractionError(
             f"Power BI Desktop extraction requires a display_name in the saved model configuration "
@@ -163,9 +165,8 @@ def _extract_pbi_desktop(
         unresolved_report_field_references=unresolved_refs,
         ambiguous_report_aliases=ambiguous_aliases,
     )
-    from semabridge.utils.identifiers import clean_pbix_model_name
     if hasattr(source_format, "dataset_name"):
-        source_format.dataset_name = clean_pbix_model_name(str(model_name))
+        source_format.dataset_name = str(model_name)
     context.resolved_pbix_display_name = str(model_name)
 
     if report_layer and hasattr(source_format, "report_layer"):

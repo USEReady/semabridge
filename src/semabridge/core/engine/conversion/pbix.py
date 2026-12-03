@@ -73,8 +73,10 @@ def _convert_pbix_to_sml(self, context: RunContext) -> SMLModel:
     # set it, so their view name is derived exactly as before.
     resolved_display_name = getattr(context, "resolved_pbix_display_name", None)
     if resolved_display_name:
-        display_name = resolved_display_name
-        ds_id = resolved_display_name
+        from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+        clean_resolved, _ = resolve_desktop_model_and_view_name(resolved_display_name)
+        display_name = clean_resolved or resolved_display_name
+        ds_id = display_name
 
     # Phase 1: TMSL → OSI
     source_data = {

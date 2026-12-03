@@ -245,7 +245,8 @@ class PbiDesktopAdapter(SemanticSourceAdapter):
                 )
 
             model_id = f"localhost:{matched_inst.port}/{matched_inst.database_name}"
-            display_name = clean_pbix_model_name(matched_inst.file_name)
+            from semabridge.utils.name_translator import resolve_desktop_model_and_view_name
+            display_name, _ = resolve_desktop_model_and_view_name(matched_inst.file_name)
 
             ident = ModelIdentity(
                 source_type="pbi_desktop",

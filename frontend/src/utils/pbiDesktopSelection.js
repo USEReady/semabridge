@@ -115,9 +115,12 @@ export function formatInspectSummary(summary) {
 export function buildPbiDesktopSourceConfig(selectedFiles = []) {
   return {
     type: 'pbi_desktop',
-    models: selectedFiles.map((f) => ({
-      file_path: f.file_path,
-      display_name: f.file_name || f.display_name || f.file_path.split(/[\\/]/).pop(),
-    })),
+    models: selectedFiles.map((f) => {
+      const rawName = f.file_name || f.display_name || f.file_path.split(/[\\/]/).pop() || '';
+      return {
+        file_path: f.file_path,
+        display_name: String(rawName).replace(/\.pbix$/i, ''),
+      };
+    }),
   };
 }
