@@ -340,7 +340,8 @@ def test_blast_radius_uniform_response_shape_across_all_four_categories():
     # 1. ADDITION
     rep_add = sim.simulate_impact("NEW_METRIC", target_type="METRIC", change_type="ADD", category="ADDITION")
     assert set(rep_add.model_dump().keys()) == expected_keys
-    assert "referencing_metrics" in rep_add.empty_messages
+    assert rep_add.lineage_source == "ontology"
+    assert isinstance(rep_add.empty_messages, dict) and "referencing_metrics" in rep_add.empty_messages
     assert "stated_dimension_constraints" in rep_add.empty_messages
     assert "certified_queries" in rep_add.empty_messages
     assert "bi_truth_cases" in rep_add.empty_messages
@@ -348,10 +349,14 @@ def test_blast_radius_uniform_response_shape_across_all_four_categories():
     # 2. DELETION
     rep_del = sim.simulate_impact("HEADCOUNT", target_type="METRIC", change_type="DROP", category="DELETION")
     assert set(rep_del.model_dump().keys()) == expected_keys
+    assert rep_del.lineage_source in {"ontology", "ontology+warehouse"}
+    assert isinstance(rep_del.empty_messages, dict)
 
     # 3. EXPRESSION_DRIFT
     rep_expr = sim.simulate_impact("HEADCOUNT", target_type="METRIC", change_type="MODIFY_EXPRESSION", category="EXPRESSION_DRIFT")
     assert set(rep_expr.model_dump().keys()) == expected_keys
+    assert rep_expr.lineage_source in {"ontology", "ontology+warehouse"}
+    assert isinstance(rep_expr.empty_messages, dict)
 
     # 4. DESCRIPTION_DRIFT
     rep_desc = sim.simulate_impact("HEADCOUNT", target_type="METRIC", change_type="MODIFY_DESCRIPTION", category="DESCRIPTION_DRIFT")
@@ -405,8 +410,8 @@ def test_dimension_constraint_extractor_best_effort_and_empty_messages():
     assert "No description comment or required query dimensions stated" in rep_none.empty_messages.get("stated_dimension_constraints", "")
 
 
-def test_sql_validator_treats_measure_query_as_governed_not_free_form():
-    """Governed MEASURE(...) queries must validate as path='governed' without FREE_FORM flag."""
+def test_sql_validator_requires_builder_provenance_for_certification_eligibility():
+    """Governed MEASURE(...) queries are certifiable ONLY with builder provenance; untagged overrides are not."""
     from semabridge.ai.sql_validator import validate_and_rewrite_generated_sql
 
     model = {
@@ -416,18 +421,27 @@ def test_sql_validator_treats_measure_query_as_governed_not_free_form():
         "dimensions": ["DIM_TABLE.DIM_COL"],
         "tables": {},
     }
-    res = validate_and_rewrite_generated_sql(
-        sql="SELECT MEASURE(`SAMPLE_METRIC`) FROM `cat`.`sch`.`sample_metric_view`",
+    sql = "SELECT MEASURE(`SAMPLE_METRIC`) FROM `cat`.`sch`.`sample_metric_view`"
+
+    # 1. Untagged custom override -> NOT certifiable, NEVER classified as governed semantic_view
+    res_untagged = validate_and_rewrite_generated_sql(sql=sql, model=model, question="sample metric")
+    assert res_untagged.is_certified_eligible is False
+    assert res_untagged.query_path != "semantic_view"
+
+    # 2. Builder-tagged provenance -> governed and certifiable
+    res_tagged = validate_and_rewrite_generated_sql(
+        sql=sql,
         model=model,
         question="sample metric",
+        provenance={"source": "builder", "view": "cat.sch.sample_metric_view", "metrics": ["SAMPLE_METRIC"]},
     )
-    assert res.allowed is True
-    assert res.query_path == "semantic_view"
-    assert res.is_certified_eligible is True
+    assert res_tagged.allowed is True
+    assert res_tagged.query_path == "semantic_view"
+    assert res_tagged.is_certified_eligible is True
 
 
-def test_select_domain_for_view_scopes_by_project_id_and_logs_debug_when_missing(caplog):
-    """select_domain_for_view filters by project_id when provided and does not log ERROR on miss."""
+def test_select_domain_for_view_scopes_by_project_id_and_logs_error_only_when_missing(caplog):
+    """select_domain_for_view filters by project_id when provided and logs ERROR only on a genuine miss."""
     import logging
     from types import SimpleNamespace
     from semabridge.ai.sql_validator import select_domain_for_view
@@ -436,9 +450,12 @@ def test_select_domain_for_view_scopes_by_project_id_and_logs_debug_when_missing
     dom_b = SimpleNamespace(source_project_id="proj-b", semantic_view_name="db.sch.shared_view", name="DomB")
     fed = SimpleNamespace(domains={"a": dom_a, "b": dom_b})
 
-    assert select_domain_for_view(fed, "db.sch.shared_view", project_id="proj-b") is dom_b
+    with caplog.at_level(logging.ERROR):
+        assert select_domain_for_view(fed, "db.sch.shared_view", project_id="proj-b") is dom_b
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+
     with caplog.at_level(logging.ERROR):
         assert select_domain_for_view(fed, "db.sch.other_view", project_id="proj-b") is None
-    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+    assert any(r.levelno >= logging.ERROR for r in caplog.records)
 
 

@@ -154,9 +154,24 @@ def _governed_parts(sql: str):
     return split(mm.group(1) if mm else ""), full(dm.group(1) if dm else "")
 
 
-def _is_governed_query_text(text: str) -> bool:
-    """True for governed semantic-view or MEASURE(...) metric-view queries."""
-    return bool(re.search(r"\bSEMANTIC_VIEW\s*\(", text, re.I) or re.search(r"\bMEASURE\s*\(", text, re.I))
+def _has_builder_provenance(provenance: Optional[Dict[str, Any]]) -> bool:
+    """True only when the caller explicitly tagged the SQL as produced by a governed builder."""
+    if not isinstance(provenance, dict):
+        return False
+    return (
+        provenance.get("source") == "builder"
+        and bool(str(provenance.get("view") or "").strip())
+        and bool(provenance.get("metrics"))
+    )
+
+
+def _is_governed_query_text(text: str, provenance: Optional[Dict[str, Any]] = None) -> bool:
+    """True for SEMANTIC_VIEW(...) queries, or builder-tagged MEASURE(...) metric-view queries."""
+    if re.search(r"\bSEMANTIC_VIEW\s*\(", text, re.I):
+        return True
+    if _has_builder_provenance(provenance) and re.search(r"\bMEASURE\s*\(", text, re.I):
+        return True
+    return False
 
 
 _IDENT = re.compile(r'^(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")$')
@@ -280,7 +295,8 @@ def _coverage_gaps(coverage: Optional[Dict[str, Any]]) -> List[str]:
 
 
 def validate_sql(sql: str, model: Dict[str, Any], question: str = "", *,
-                 allow_current_date: bool = False, coverage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                 allow_current_date: bool = False, coverage: Optional[Dict[str, Any]] = None,
+                 provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Validate one engine-generated SQL statement against the model. Never raises for bad SQL.
 
     allow_current_date: set by the caller when the NL engine resolved an explicit "as of now" intent
@@ -290,6 +306,8 @@ def validate_sql(sql: str, model: Dict[str, Any], question: str = "", *,
        "resolved_dimensions": [...], "requested_splits": [...], "resolved_splits": [...],
        "unresolved": ["<phrase the engine could not map>"]}
       Any gap -> refuse with INCOMPLETE_ANSWER (the SQL would answer a smaller question).
+    provenance: optional builder origin tag {"source": "builder", "view": ..., "metrics": [...]}.
+      Only queries with confirmed builder provenance may set certifiable=True.
     """
     gaps = _coverage_gaps(coverage)
     if gaps:
@@ -297,15 +315,18 @@ def validate_sql(sql: str, model: Dict[str, Any], question: str = "", *,
         return _result("refuse", "none", sql or "", ["INCOMPLETE_ANSWER"], unmapped=gaps,
                        suggestion="Part of the question could not be answered: " + "; ".join(gaps))
     try:
-        result = _validate(sql, model, question, allow_current_date)
+        result = _validate(sql, model, question, allow_current_date, provenance=provenance)
     except Exception as exc:  # noqa: BLE001 - a validator error must never let SQL through unchecked
         logger.warning("SQL validation failed; refusing: %s", exc)
         result = _result("refuse", "none", sql or "", ["UNPARSEABLE"], suggestion=str(exc))
+    if not _has_builder_provenance(provenance):
+        result["certifiable"] = False
     logger.info("Ask AI SQL validation: action=%s path=%s flags=%s", result["action"], result["path"], result["flags"])
     return result
 
 
-def _validate(sql: str, model: Dict[str, Any], question: str = "", allow_current_date: bool = False) -> Dict[str, Any]:
+def _validate(sql: str, model: Dict[str, Any], question: str = "", allow_current_date: bool = False,
+              provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     text = (sql or "").strip()
     if not text:
         return _result("refuse", "none", "", ["EMPTY_SQL"])
@@ -317,8 +338,8 @@ def _validate(sql: str, model: Dict[str, Any], question: str = "", allow_current
     if WRITE_START.search(plain):
         return _result("refuse", "none", text, ["WRITE_STATEMENT"])
 
-    # ---- governed SQL (SEMANTIC_VIEW or MEASURE(...) metric-view syntax)
-    if _is_governed_query_text(text):
+    # ---- governed SQL (SEMANTIC_VIEW or builder-tagged MEASURE(...) metric-view syntax)
+    if _is_governed_query_text(text, provenance=provenance):
         metrics, dims = _governed_parts(text)
         flags = []
         if not model.get("metrics"):
@@ -713,7 +734,7 @@ def select_domain_for_view(federation: Any, semantic_view_name: Optional[str], p
         return exact[0]
     if len(by_last) == 1:
         return by_last[0]
-    logger.debug("View '%s' not found in current project '%s'", semantic_view_name, project_id)
+    logger.error("View '%s' not found in current project '%s'", semantic_view_name, project_id)
     return None
 
 
@@ -886,6 +907,7 @@ def validate_and_rewrite_generated_sql(
     question: str = "",
     allow_current_date: bool = False,
     coverage: Optional[Dict[str, Any]] = None,
+    provenance: Optional[Dict[str, Any]] = None,
     **kwargs: Any,
 ) -> SQLValidationResult:
     """Validate engine SQL with metadata built by the caller (metadata_from_domain).
@@ -908,7 +930,8 @@ def validate_and_rewrite_generated_sql(
         effective_model = {"metrics": [], "tables": {}, "dimensions": []}
     effective_question = question or kwargs.get("prompt") or ""
     r = validate_sql(sql, effective_model, effective_question,
-                     allow_current_date=allow_current_date, coverage=coverage)
+                     allow_current_date=allow_current_date, coverage=coverage,
+                     provenance=provenance or kwargs.get("provenance"))
     flags = r[_FLAGS_KEY]
     res = SQLValidationResult(
         allowed=r["action"] != "refuse",

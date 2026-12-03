@@ -1790,9 +1790,20 @@ class NLQueryEngine:
                 if val_domain
                 else None
             )
+            builder_provenance = (
+                {
+                    "source": "builder",
+                    "view": effective_semantic_view,
+                    "project_id": project_id,
+                    "metrics": [m.name for m in detected_metrics],
+                }
+                if (effective_semantic_view and detected_metrics)
+                else None
+            )
             val_res = validate_and_rewrite_generated_sql(
                 sql=generated_sql,
                 model=val_model,
+                provenance=builder_provenance,
                 question=clean_prompt,
             )
             guard_assumptions = val_res.assumptions
