@@ -109,3 +109,82 @@ def test_project_with_metrics_never_shows_no_metrics_in_this_project():
     linter = SemanticLinter()
     report = linter.lint_ontology(fed, allowed_domains=allowed)
     assert report.metrics_checked > 0, "proj-hr has metrics, so metrics_checked must be > 0"
+
+
+def test_attribute_collision_rule_emits_info_with_concepts():
+    """QL-012 emits INFO for attributes shared across concepts and PASS for unique attributes."""
+    from semabridge.ontology.models import DomainAttribute, DomainConcept
+
+    dom = DomainOntology(
+        domain="Demo_Domain",
+        id="demo__sample",
+        source_project_id="proj-demo",
+        concepts=[
+            DomainConcept(
+                name="Concept A",
+                logical_name="CONCEPT_A",
+                attributes=[
+                    DomainAttribute(name="SharedAttr", logical_name="SHARED_ATTR", data_type="STRING"),
+                    DomainAttribute(name="UniqueA", logical_name="UNIQUE_A", data_type="STRING"),
+                ],
+            ),
+            DomainConcept(
+                name="Concept B",
+                logical_name="CONCEPT_B",
+                attributes=[
+                    DomainAttribute(name="SharedAttr", logical_name="SHARED_ATTR", data_type="STRING"),
+                ],
+            ),
+        ],
+    )
+    fed = FederatedOntologyLoader.merge_domains([dom])
+    report = SemanticLinter().lint_ontology(fed, allowed_domains=["Demo_Domain", "demo__sample"])
+
+    ql12_issues = [i for i in report.issues if i.rule_code == "QL-012"]
+    assert len(ql12_issues) == 1
+    assert ql12_issues[0].severity == "INFO"
+    assert ql12_issues[0].object_name == "SharedAttr"
+    assert ql12_issues[0].affected_objects == ["Concept A", "Concept B"]
+
+    ql12_passed = [p for p in report.passed_checks if p.rule_code == "QL-012"]
+    assert any(p.object_name == "Concept A.UniqueA" for p in ql12_passed)
+
+
+def test_resolve_pbi_measure_and_dimensions_keys_by_concept_and_attribute():
+    """Dimension lookup resolves by (concept, attribute) and disambiguates metric vs attribute."""
+    from unittest.mock import patch
+    from semabridge.ontology.models import DomainAttribute, DomainConcept
+    from semabridge.api.routers.reconciliation_router import resolve_pbi_measure_and_dimensions
+
+    dom = DomainOntology(
+        domain="Demo_Domain",
+        id="demo__sample",
+        source_project_id="proj-demo",
+        metrics=[DomainMetric(name="AMOUNT", logical_name="Amount", label="Amount", dax_expression="SUM(Fact[Amount])")],
+        concepts=[
+            DomainConcept(
+                name="Cal One",
+                logical_name="CAL_ONE",
+                attributes=[DomainAttribute(name="Period", logical_name="PERIOD", data_type="STRING")],
+            ),
+            DomainConcept(
+                name="Cal Two",
+                logical_name="CAL_TWO",
+                attributes=[DomainAttribute(name="Period", logical_name="PERIOD", data_type="STRING")],
+            ),
+            DomainConcept(
+                name="Fact",
+                logical_name="FACT",
+                attributes=[DomainAttribute(name="Amount", logical_name="AMOUNT", data_type="NUMBER")],
+            ),
+        ],
+    )
+    with patch("semabridge.api.routers.reconciliation_router._get_project_domains_for_validation", return_value=[dom]):
+        measure, dims, _ = resolve_pbi_measure_and_dimensions(
+            "proj-demo",
+            "AMOUNT",
+            ["CAL_ONE.PERIOD", "CAL_TWO.PERIOD", "FACT.AMOUNT"],
+        )
+
+    assert measure == "Amount"
+    assert dims == ["'Cal One'[Period]", "'Cal Two'[Period]", "'Fact'[Amount]"]

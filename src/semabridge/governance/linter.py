@@ -31,6 +31,7 @@ RULE_CODES: Dict[str, str] = {
     "RULE_RELATIONSHIP_DIRECTION": "QL-009",
     "RULE_DATE_TABLE_NOT_MARKED": "QL-010",
     "RULE_METRIC_NAMING_CONVENTION": "QL-011",
+    "RULE_ATTRIBUTE_COLLISION": "QL-012",
 }
 
 # Explicit rule classification: 'defect' rules always weight the health score even at 0%;
@@ -47,6 +48,7 @@ RULE_CATEGORIES: Dict[str, str] = {
     "RULE_RELATIONSHIP_DIRECTION": "defect",
     "RULE_DATE_TABLE_NOT_MARKED": "defect",
     "RULE_METRIC_NAMING_CONVENTION": "defect",
+    "RULE_ATTRIBUTE_COLLISION": "enrichment",
 }
 ENRICHMENT_RULE_CODES: Set[str] = {
     RULE_CODES.get(rule_id, rule_id)
@@ -287,6 +289,73 @@ class SemanticLinter:
                         remediation="",
                     )
                 )
+
+        # 1c. Rule: Cross-Concept Attribute Name Collision (INFO)
+        #     Normal dimensional modelling often shares attribute names (e.g. Date, Month, Country)
+        #     across concepts; flag as INFO so callers know which names require concept qualification.
+        attr_by_norm: Dict[str, List[Tuple[str, str, str]]] = {}
+        scoped_concepts_for_attrs = (
+            [(dom.domain, c) for dom in domain_list for c in dom.concepts]
+            if domain_list
+            else ([] if allowed_cf else [(c.domain, c) for c in ontology.concepts.values()])
+        )
+        for dom_name, c in scoped_concepts_for_attrs:
+            c_name = str(getattr(c, "name", "") or "").strip()
+            if not c_name:
+                continue
+            for a in getattr(c, "attributes", []) or []:
+                a_name = str(getattr(a, "name", "") or "").strip()
+                nk = _norm_metric_name(a_name)
+                if nk:
+                    attr_by_norm.setdefault(nk, []).append((dom_name or getattr(c, "domain", "") or "", c_name, a_name))
+
+        reported_attr_keys: Set[str] = set()
+        for nk, entries in sorted(attr_by_norm.items()):
+            distinct_concepts: List[str] = []
+            distinct_domains: List[str] = []
+            seen_c: Set[str] = set()
+            for d_name, c_name, _ in entries:
+                if c_name.casefold() not in seen_c:
+                    seen_c.add(c_name.casefold())
+                    distinct_concepts.append(c_name)
+                if d_name and d_name not in distinct_domains:
+                    distinct_domains.append(d_name)
+            if len(distinct_concepts) > 1:
+                reported_attr_keys.add(nk)
+                rep_attr_name = entries[0][2]
+                issues.append(
+                    LintIssue(
+                        rule_id="RULE_ATTRIBUTE_COLLISION",
+                        severity="INFO",
+                        object_type="ATTRIBUTE",
+                        object_name=rep_attr_name,
+                        domain=", ".join(distinct_domains) if distinct_domains else None,
+                        message=(
+                            f"Attribute '{rep_attr_name}' appears in {len(distinct_concepts)} concepts: "
+                            f"{', '.join(distinct_concepts)}. Always qualify by concept."
+                        ),
+                        remediation="Use concept-qualified references (CONCEPT.ATTRIBUTE) when slicing or filtering.",
+                        affected_objects=distinct_concepts,
+                    )
+                )
+
+        for dom_name, c in scoped_concepts_for_attrs:
+            c_name = str(getattr(c, "name", "") or "").strip()
+            for a in getattr(c, "attributes", []) or []:
+                a_name = str(getattr(a, "name", "") or "").strip()
+                nk = _norm_metric_name(a_name)
+                if nk and nk not in reported_attr_keys:
+                    passed_checks.append(
+                        LintIssue(
+                            rule_id="RULE_ATTRIBUTE_COLLISION",
+                            severity="PASS",
+                            object_type="ATTRIBUTE",
+                            object_name=f"{c_name}.{a_name}" if c_name else a_name,
+                            domain=dom_name or getattr(c, "domain", "") or None,
+                            message=f"Attribute '{a_name}' is unique to concept '{c_name}'.",
+                            remediation="",
+                        )
+                    )
 
         # 2. Rule: Unresolved References (E13, E14) — attributed to the domain that declares
         #    them, scoped like every other rule, and de-duplicated (the same relationship can be
