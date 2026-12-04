@@ -255,6 +255,53 @@ def build_fabric_config(
     return fabric_config, access_token
 
 
+class DatabricksAccountIncomplete(ValueError):
+    """A saved Databricks account lacks its host or its own credentials."""
+
+
+def _same_host(a: Optional[str], b: Optional[str]) -> bool:
+    def norm(h: Optional[str]) -> str:
+        v = str(h or "").strip().lower()
+        for prefix in ("https://", "http://"):
+            if v.startswith(prefix):
+                v = v[len(prefix):]
+        return v.rstrip("/")
+
+    return bool(norm(a)) and norm(a) == norm(b)
+
+
+def databricks_account_bundle(env_map: dict) -> Tuple[str, str, Optional[str], Optional[str], Optional[str]]:
+    """(host, auth_type, token, client_id, client_secret) of a saved Databricks account,
+    taken ONLY from that account: a login is one bundle. The server's DATABRICKS_*
+    values are never mixed in -- a user-typed host must never receive the server's
+    token, and a user's account must never act with the server's identity.
+
+    Raises DatabricksAccountIncomplete when the host or the account's own
+    credentials for its auth type are missing."""
+    host = str(env_map.get("DATABRICKS_HOST") or "").strip()
+    token = env_map.get("DATABRICKS_TOKEN") or None
+    access_token = env_map.get("DATABRICKS_ACCESS_TOKEN") or None
+    client_id = env_map.get("DATABRICKS_CLIENT_ID") or None
+    client_secret = env_map.get("DATABRICKS_CLIENT_SECRET") or None
+    auth_type = str(env_map.get("DATABRICKS_AUTH_TYPE") or "").strip().lower()
+    if not auth_type:
+        auth_type = ("service_principal" if client_id and client_secret
+                     else "interactive" if access_token and not token else "pat")
+    if not host:
+        raise DatabricksAccountIncomplete("This Databricks account has no host.")
+    if auth_type == "service_principal":
+        if not (client_id and client_secret):
+            raise DatabricksAccountIncomplete("This Databricks account has no client ID and secret.")
+        return host, auth_type, None, client_id, client_secret
+    if auth_type == "interactive":
+        if not access_token:
+            raise DatabricksAccountIncomplete("This Databricks account has no sign-in token; sign in again.")
+        return host, auth_type, access_token, None, None
+    if not token:
+        raise DatabricksAccountIncomplete("This Databricks account has no token.")
+    return host, auth_type, token, None, None
+
+
 def build_databricks_config(
     account: Account,
     db: Session,
@@ -271,24 +318,20 @@ def build_databricks_config(
         A new DatabricksConfig instance.
     """
     env_map = _load_credential_env_map(account, db)
+    host, auth_type, token, client_id, client_secret = databricks_account_bundle(env_map)
 
-    # Resolve base_config token (SecretStr → str)
-    base_token: Optional[str] = None
-    if base_config.token:
-        base_token = base_config.token.get_secret_value()
-
-    # Resolve base_config client_secret (SecretStr → str)
-    base_client_secret: Optional[str] = None
-    if base_config.client_secret:
-        base_client_secret = base_config.client_secret.get_secret_value()
+    # The warehouse is not a credential: the server's default applies only to the
+    # server's own workspace (another workspace auto-discovers its warehouse).
+    warehouse_id = env_map.get("DATABRICKS_WAREHOUSE_ID") or (
+        base_config.warehouse_id if _same_host(host, base_config.host) else "") or ""
 
     config = DatabricksConfig(
-        host=env_map.get("DATABRICKS_HOST") or base_config.host,
-        token=env_map.get("DATABRICKS_TOKEN") or base_token,
-        auth_type=env_map.get("DATABRICKS_AUTH_TYPE") or base_config.auth_type,
-        client_id=env_map.get("DATABRICKS_CLIENT_ID") or base_config.client_id,
-        client_secret=env_map.get("DATABRICKS_CLIENT_SECRET") or base_client_secret,
-        warehouse_id=env_map.get("DATABRICKS_WAREHOUSE_ID") or base_config.warehouse_id,
+        host=host,
+        token=token,
+        auth_type=auth_type,
+        client_id=client_id,
+        client_secret=client_secret,
+        warehouse_id=warehouse_id,
         # Structural — from base config
         catalog=base_config.catalog,
         schema_name=base_config.schema_name,

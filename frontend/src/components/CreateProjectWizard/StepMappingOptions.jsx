@@ -14,6 +14,9 @@ import MultiFileDryRunStatus from './MultiFileDryRunStatus';
 import UpsertChangesView, { OntologyChangesList } from '../UpsertChangesView';
 import PanelBoundary from '../common/PanelBoundary';
 import TableBindingPlan from '../TableBindingPlan';
+import DatabricksPlanPanel from '../DatabricksPlanPanel';
+import ReadableDryRunError from '../common/ReadableDryRunError';
+import { newerPlan, plannedDetailsBySourcePath, plannedNamesBySourcePath } from '../../utils/databricksPlan.js';
 import { resolveMultiModelReadiness, flattenSectionRows } from '../../utils/multiFileDryRunReadiness';
 
 const hasOntologyChanges = (c) => Boolean(c && typeof c === 'object' && (
@@ -169,6 +172,7 @@ export function StepMappingOptions({
   onBulkResolved,
   onSynonymUpdate,
   projectId,
+  deployProjectId = '',
   // Multi-model dry run (multiple PBIX files or multiple Fabric models):
   // when set, a background dry-run job is in flight/complete -- render one
   // collapsible section per model instead of the single-model table below.
@@ -186,7 +190,30 @@ export function StepMappingOptions({
   onMultiSynonymUpdate,
   onRetryMultiFile,
   onRemoveMultiFile,
+  // Databricks: planner options chosen on screen (written to the project config)
+  // and the per-row "reset to automatic" action.
+  plannerOptions = null,
+  onPlannerOptionsChange,
+  onResetRow,
 }) {
+  // Databricks: the newest plan (dry run, then re-plans; an older response never wins).
+  const dryRunPlan = dryRunData?.databricks_view_plan || null;
+  const [replanned, setReplanned] = useState(null);
+  const currentPlan = useMemo(() => {
+    if (!dryRunPlan) return null;
+    if (!replanned || replanned.__basis !== dryRunPlan) return dryRunPlan;
+    return newerPlan(dryRunPlan, replanned.plan);
+  }, [dryRunPlan, replanned]);
+  const plannedNames = useMemo(
+    () => (String(primaryTargetConnector || '').toLowerCase() === 'databricks' && currentPlan
+      ? plannedNamesBySourcePath(currentPlan) : null),
+    [currentPlan, primaryTargetConnector],
+  );
+  const plannedDetails = useMemo(
+    () => (String(primaryTargetConnector || '').toLowerCase() === 'databricks' && currentPlan
+      ? plannedDetailsBySourcePath(currentPlan) : null),
+    [currentPlan, primaryTargetConnector],
+  );
   const [autoMappingMode, setAutoMappingMode] = useState(true);
   const [rows, setRows] = useState([]);
   const [needsRefresh, setNeedsRefresh] = useState(false);
@@ -258,10 +285,16 @@ export function StepMappingOptions({
     field_count: effectiveRows.filter(row => String(row.target_field || '').trim()).length,
   }), [primaryTargetConnector, effectiveRows]);
   const targetDestination = useMemo(() => {
+    // Databricks: where the metric views go (catalog.schema), not a field name.
+    if (String(primaryTargetConnector || '').toLowerCase() === 'databricks') {
+      const location = currentPlan?.settings?.output_location;
+      if (location) return location;
+    }
     const firstMapped = effectiveRows.find((row) => String(row?.target_field || '').trim());
     if (firstMapped?.target_field) return firstMapped.target_field;
+    if (String(primaryTargetConnector || '').toLowerCase().includes('databricks')) return '<catalog>.<schema>.<table>';
     return `${String(primaryTargetConnector || 'target').toUpperCase()}.PUBLIC.<TABLE>`;
-  }, [effectiveRows, primaryTargetConnector]);
+  }, [effectiveRows, primaryTargetConnector, currentPlan]);
 
   const explicitTables = useMemo(() => {
     const names = isMultiFileRun
@@ -483,7 +516,7 @@ export function StepMappingOptions({
   // What the user still has to decide before continuing, in plain words.
   const decisions = [];
   if (dryRunFailed && !isMultiFileRun) {
-    decisions.push({ tone: 'error', text: <><b>The check failed.</b> {dryRunError || mappingError || 'See the error above, fix the connection, then run the check again.'}</>, action: null });
+    decisions.push({ tone: 'error', text: <><b>The check failed.</b> <ReadableDryRunError error={dryRunError || mappingError} fallback="See the error above, fix the connection, then run the check again." /></>, action: null });
   }
   if (isMultiFileRun && multiJobHasFailures) {
     decisions.push({ tone: 'error', text: <><b>{multiReadiness.failedCount} model{multiReadiness.failedCount === 1 ? '' : 's'} failed the check</b></>, action: ['Review', 'grid'] });
@@ -647,7 +680,7 @@ export function StepMappingOptions({
 
       {mappingError && !mappingLoading && !dryRunFailed && (
         <div style={{ border: '1px solid rgba(239, 68, 68, 0.45)', background: 'rgba(239, 68, 68, 0.12)', color: 'var(--color-error)', borderRadius: 8, padding: '10px 12px', fontSize: 12 }}>
-          {mappingError}
+          <ReadableDryRunError error={mappingError} />
         </div>
       )}
 
@@ -663,6 +696,7 @@ export function StepMappingOptions({
       {multiDryRunJob?.job_id && (showAllMappings || isLoading || multiJobHasFailures) && (
         <div ref={mappingTableRef}>
           <MultiFileDryRunStatus
+            targetPlatform={primaryTargetConnector || 'snowflake'}
             sections={multiSections}
             jobStatus={multiJobStatus}
             projectId={projectId}
@@ -681,6 +715,9 @@ export function StepMappingOptions({
             onSynonymUpdate={onMultiSynonymUpdate}
             onRetryFile={onRetryMultiFile}
             onRemoveFile={onRemoveMultiFile}
+            plannerOptions={plannerOptions}
+            onPlannerOptionsChange={onPlannerOptionsChange}
+            onResetRow={onResetRow}
           />
         </div>
       )}
@@ -688,9 +725,27 @@ export function StepMappingOptions({
       {/* ── New DryRunMappingTable — shown after a successful dry run ─────── */}
       {!multiDryRunJob?.job_id && showAllMappings && dryRunStatus === 'success' && detectedMappings.length > 0 && (
         <div ref={mappingTableRef}>
-          <PanelBoundary name="Target tables">
-            <TableBindingPlan plan={dryRunData?.table_binding_plan} style={{ marginTop: 0, marginBottom: 12 }} />
-          </PanelBoundary>
+          {/* Databricks with a plan: the table binding is shown in the plan's Tables tab. */}
+          {!(currentPlan && String(primaryTargetConnector || '').toLowerCase() === 'databricks') && (
+            <PanelBoundary name="Target tables">
+              <TableBindingPlan plan={dryRunData?.table_binding_plan} style={{ marginTop: 0, marginBottom: 12 }} />
+            </PanelBoundary>
+          )}
+          {currentPlan && String(primaryTargetConnector || '').toLowerCase() === 'databricks' && (
+            <PanelBoundary name="Databricks plan">
+              <DatabricksPlanPanel
+                plan={currentPlan}
+                bindingPlan={dryRunData?.table_binding_plan}
+                projectId={projectId}
+                deployProjectId={deployProjectId}
+                rows={detectedMappings}
+                plannerOptions={plannerOptions}
+                onPlannerOptionsChange={onPlannerOptionsChange}
+                onPlanChange={(plan) => setReplanned({ __basis: dryRunPlan, plan })}
+                saveOptions={Boolean(projectId) && projectId !== 'preview' && !String(projectId).startsWith('preview-')}
+              />
+            </PanelBoundary>
+          )}
           {(dryRunData?.blocking_conflicts?.length > 0 ||
             dryRunData?.ontology_changes?.conflict_resolution?.resolved?.length > 0 ||
             hasOntologyChanges(dryRunData?.ontology_changes)) && (
@@ -715,7 +770,7 @@ export function StepMappingOptions({
               />
             </div>
           )}
-          <UpsertChangesView delta={dryRunData?.upsert_delta} modelLabel={dryRunData?.model_name || dryRunData?.label} isDryRun>
+          <UpsertChangesView delta={dryRunData?.upsert_delta} modelLabel={dryRunData?.model_name || dryRunData?.label} isDryRun targetType={primaryTargetConnector || ''}>
             <DryRunMappingTable
               mappings={detectedMappings}
               summary={dryRunData?.summary}
@@ -738,6 +793,11 @@ export function StepMappingOptions({
               onReSync={onRunDryRun}
               droppedEntities={dryRunData?.dropped_entities || []}
               unresolvedReportFieldReferences={dryRunData?.unresolved_report_field_references || []}
+              targetPlatform={primaryTargetConnector || 'snowflake'}
+              sqlDialect={dryRunData?.sql_dialect || null}
+              plannedNames={plannedNames}
+              plannedDetails={plannedDetails}
+              onResetRow={onResetRow ? (rowId) => onResetRow(rowId, null) : null}
             />
           </UpsertChangesView>
         </div>

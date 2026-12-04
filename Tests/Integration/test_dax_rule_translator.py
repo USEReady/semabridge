@@ -232,9 +232,10 @@ def test_performance():
         for i in range(1000)
     ]
     
-    start = time.time()
+    start = time.perf_counter()
     simple_count = sum(1 for dax in test_metrics if is_simple_metric(dax))
-    elapsed = time.time() - start
+    # perf_counter: time.time() is too coarse on Windows and can measure 0 s
+    elapsed = max(time.perf_counter() - start, 1e-9)
     
     print(f"Classified {len(test_metrics)} metrics in {elapsed:.3f} seconds")
     print(f"Average time per metric: {(elapsed/len(test_metrics))*1000:.3f}ms")

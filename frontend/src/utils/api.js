@@ -1861,14 +1861,156 @@ export const api = {
         return handleResponse(res);
     },
 
-    async deployMappings(projectId, fieldMappings) {
+    // ── Databricks metric-view plan (re-plan without a new dry run) ──────────
+    async replanDatabricks(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId || 'preview')}/databricks/replan`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    // Read-only: every model's newest plan (wherever the wizard stored it) and
+    // its last verified deployment, so the project page needs no wizard state.
+    async listDatabricksPlans(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/plans`);
+        return handleResponse(res);
+    },
+
+    // Capability probes: status is read-only (no Databricks call); run creates and
+    // drops its own test metric views in the chosen existing schema.
+    async getDatabricksProbeStatus(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/probes`);
+        return handleResponse(res);
+    },
+
+    async runDatabricksProbes(projectId, { catalog, schema }) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/probes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ probe_catalog: catalog, probe_schema: schema }),
+        });
+        return handleResponse(res);
+    },
+
+    async getDatabricksPlan(projectId, { cacheProjectId = '', modelSubdir = '' } = {}) {
+        const qs = new URLSearchParams();
+        if (cacheProjectId) qs.set('cache_project_id', cacheProjectId);
+        if (modelSubdir) qs.set('model_subdir', modelSubdir);
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId || 'preview')}/databricks/plan?${qs}`);
+        return handleResponse(res);
+    },
+
+    // ── Databricks deploy (3.8b): preview -> confirm -> run status; reconcile; re-verify ──
+    async previewDatabricksDeploy(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/preview`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async confirmDatabricksDeploy(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async getDatabricksDeployRun(projectId, runId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/runs/${encodeURIComponent(runId)}`);
+        return handleResponse(res);
+    },
+
+    // Genie space per Power BI model (deploy screen)
+    async listGenieSpaces(projectId, includeIncomplete = false) {
+        const q = includeIncomplete ? '?include_incomplete=true' : '';
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces${q}`);
+        return handleResponse(res);
+    },
+
+    async previewGenieSpace(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces/preview`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async syncGenieSpace(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces/sync`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async reconcileDatabricksDeploy(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/reconcile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async getDatabricksOpenSteps(projectId, modelSubdir) {
+        const q = modelSubdir ? `?model_subdir=${encodeURIComponent(modelSubdir)}` : '';
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/open-steps${q}`);
+        return handleResponse(res);
+    },
+
+    async resolveDatabricksDeployStep(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async reverifyDatabricksDeploy(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/reverify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async saveDatabricksPlannerOptions(projectId, options) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/planner-options`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(options || {}),
+        });
+        return handleResponse(res);
+    },
+
+    // Reset one field to automatic naming (removes its saved name).
+    async resetMappingOverride(projectId, sourcePath, model = '') {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/mapping-overrides/reset`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_path: sourcePath, ...(model ? { model } : {}) }),
+        });
+        return handleResponse(res);
+    },
+
+    async deployMappings(projectId, fieldMappings, targetType = '') {
         // Same sync-start checks and dialog as Run now (duplicate, removed
         // fields, already running, dry-run blocked).
         const send = async (body, targetProjectId) => {
             const res = await authFetch(`${API_BASE_URL}/projects/${targetProjectId}/deploy`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...body, field_mappings: fieldMappings }),
+                body: JSON.stringify({ ...body, field_mappings: fieldMappings, ...(targetType ? { target_type: targetType } : {}) }),
             });
             return handleResponse(res);
         };
