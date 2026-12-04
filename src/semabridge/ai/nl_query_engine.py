@@ -12,8 +12,8 @@ from __future__ import annotations
 import difflib
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
-from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from pydantic import BaseModel, Field, model_validator
 
 from semabridge.ai.nlp_lexicon import (
     _NUMERIC_TYPES,
@@ -51,8 +51,45 @@ _DAX_INVALID_RE = re.compile(
 )
 
 
+AskAIResponseStatus = Literal["success", "refusal", "validation_failure", "metadata_unavailable"]
+
+ASK_AI_REASON_CODES = (
+    "NO_DEPLOYED_VIEW",
+    "VERIFIED_QUERY_WITHHELD",
+    "UNANSWERABLE_METRIC",
+    "FAN_OUT",
+    "CURRENT_DATE_ANCHOR",
+    "AMBIGUOUS_METRIC",
+    "UNKNOWN_METRIC",
+    "UNKNOWN_DIMENSION",
+    "INCOMPLETE_ANSWER",
+    "UNSUPPORTED_DIALECT",
+    "AMBIGUOUS_SEMANTIC_VIEW",
+    "VALIDATION_FAILED",
+    "PLAN_CHECK_FAILED",
+    "REFUSED",
+    "METADATA_UNAVAILABLE",
+    "CORTEX_UNAVAILABLE",
+    "NO_PROJECT_DOMAINS",
+    "ENGINE_NOT_INITIALIZED",
+)
+
+_METADATA_REASON_CODES = frozenset({
+    "METADATA_UNAVAILABLE",
+    "CORTEX_UNAVAILABLE",
+    "NO_PROJECT_DOMAINS",
+    "ENGINE_NOT_INITIALIZED",
+})
+_VALIDATION_REASON_CODES = frozenset({
+    "VALIDATION_FAILED",
+    "PLAN_CHECK_FAILED",
+    "REFUSED",
+})
+
+
 class QueryResolutionPlan(BaseModel):
-    """Execution plan generated from a natural language query."""
+    """Execution plan generated from a natural language query covering all 4 response modes."""
+    status: AskAIResponseStatus = "success"
     original_prompt: str
     detected_metrics: List[str] = Field(default_factory=list)
     detected_dimensions: List[str] = Field(default_factory=list)
@@ -61,7 +98,7 @@ class QueryResolutionPlan(BaseModel):
     derived_from_metrics: List[str] = Field(default_factory=list)
     resolved_tables: List[str] = Field(default_factory=list)
     join_clauses: List[str] = Field(default_factory=list)
-    generated_sql: Optional[str] = ""
+    generated_sql: Optional[str] = None
     sql: Optional[str] = None
     confidence_score: float = 0.0
     explanation: str = ""
@@ -94,6 +131,37 @@ class QueryResolutionPlan(BaseModel):
     verified_query_id: Optional[str] = None
     verified_query_name: Optional[str] = None
     verified_query_question: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _normalize_mode_fields(self) -> "QueryResolutionPlan":
+        rc_upper = (self.reason_code or "").strip().upper()
+        if self.status == "success":
+            if rc_upper in _METADATA_REASON_CODES:
+                self.status = "metadata_unavailable"
+            elif not self.plan_checks_passed or rc_upper in _VALIDATION_REASON_CODES:
+                self.status = "validation_failure"
+            elif self.refused or not self.answerable:
+                self.status = "refusal"
+
+        if self.status != "success":
+            self.generated_sql = None
+            self.sql = None
+            self.answerable = False
+            self.refused = True
+            if self.status == "validation_failure":
+                self.plan_checks_passed = False
+                self.reason_code = self.reason_code or "VALIDATION_FAILED"
+            elif self.status == "metadata_unavailable":
+                self.reason_code = self.reason_code or "METADATA_UNAVAILABLE"
+            else:
+                self.reason_code = self.reason_code or "INCOMPLETE_ANSWER"
+            self.reason_text = self.reason_text or self.explanation or "Query could not be resolved."
+        else:
+            if self.generated_sql == "":
+                self.generated_sql = None
+            self.reason_code = None
+            self.reason_text = None
+        return self
 
 
 class NLQueryEngine:
@@ -1506,6 +1574,7 @@ class NLQueryEngine:
             )
 
             return QueryResolutionPlan(
+                status="refusal",
                 original_prompt=clean_prompt,
                 detected_metrics=[m.label or m.name for m in detected_metrics],
                 detected_dimensions=dim_names,
@@ -1514,7 +1583,7 @@ class NLQueryEngine:
                 derived_from_metrics=derived_from_metrics,
                 resolved_tables=[],
                 join_clauses=[],
-                generated_sql="",
+                generated_sql=None,
                 sql=None,
                 confidence_score=0.0,
                 explanation=reason_text,

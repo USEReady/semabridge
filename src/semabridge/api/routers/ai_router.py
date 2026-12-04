@@ -308,13 +308,21 @@ def _normalize_dialect(req: NLQueryRequest) -> str:
     return raw
 
 
-def _empty_plan(prompt: str, explanation: str, warnings: List[str], tables: Optional[List[str]] = None, reason_code: str = "INCOMPLETE_ANSWER") -> QueryResolutionPlan:
+def _empty_plan(
+    prompt: str,
+    explanation: str,
+    warnings: List[str],
+    tables: Optional[List[str]] = None,
+    reason_code: str = "INCOMPLETE_ANSWER",
+    status: str = "refusal",
+) -> QueryResolutionPlan:
     return QueryResolutionPlan(
+        status=status,
         original_prompt=prompt,
         detected_metrics=[],
         detected_dimensions=[],
         resolved_tables=tables or [],
-        generated_sql="",
+        generated_sql=None,
         sql=None,
         confidence_score=0.0,
         explanation=explanation,
@@ -489,7 +497,8 @@ def _local_plan(engine, prompt: str, dialect: str, scope: ProjectScope, offline_
                 ontology_store.seed_demo_domains()
                 if ontology_store.query_engine:
                     return _local_plan(ontology_store.query_engine, prompt, dialect, scope, offline_label)
-        plan.generated_sql = ""
+        plan.status = "refusal"
+        plan.generated_sql = None
         plan.sql = None
         plan.guard_checks = []
         return plan
@@ -529,12 +538,13 @@ def _local_plan(engine, prompt: str, dialect: str, scope: ProjectScope, offline_
             question=prompt,
         )
         if not validation.allowed:
+            plan.status = "validation_failure"
             plan.answerable = False
             plan.refused = True
-            plan.reason_code = validation.warnings[0] if validation.warnings else "REFUSED"
+            plan.reason_code = validation.warnings[0] if validation.warnings else "VALIDATION_FAILED"
             plan.reason_text = validation.refusal_reason or "Query rejected by governance guard."
             plan.explanation = plan.reason_text
-            plan.generated_sql = ""
+            plan.generated_sql = None
             plan.sql = None
             plan.guard_checks = []
             plan.plan_checks_passed = False
@@ -589,7 +599,13 @@ def resolve_natural_language_query(req: NLQueryRequest, request: Request) -> Que
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
     engine = ontology_store.query_engine
     if not engine:
-        raise HTTPException(status_code=500, detail="NL Query Engine not initialized.")
+        return _empty_plan(
+            req.prompt,
+            "NL Query Engine metadata is not initialized yet.",
+            ["NL Query Engine not initialized."],
+            reason_code="ENGINE_NOT_INITIALIZED",
+            status="metadata_unavailable",
+        )
     _require_project_access(req.project_id, request)
 
     dialect = _normalize_dialect(req)
@@ -604,6 +620,8 @@ def resolve_natural_language_query(req: NLQueryRequest, request: Request) -> Que
             req.prompt,
             scope.routing_message or "The question matches several semantic views; choose one.",
             ["ambiguous semantic view: " + ", ".join(scope.candidate_views)],
+            reason_code="AMBIGUOUS_SEMANTIC_VIEW",
+            status="refusal",
         )
         plan.answerable = False
         plan.candidate_views = list(scope.candidate_views)
@@ -643,8 +661,9 @@ def _resolve_nl(req: NLQueryRequest, engine: Any, dialect: str, scope: ProjectSc
             if matched_vqr and matched_vqr.get("_withheld"):
                 reason = str(matched_vqr.get("reason") or "Verified query withheld because deployment was superseded.")
                 return QueryResolutionPlan(
+                    status="refusal",
                     original_prompt=req.prompt,
-                    generated_sql="",
+                    generated_sql=None,
                     sql=None,
                     confidence_score=0.0,
                     explanation=reason,
@@ -700,11 +719,19 @@ def _resolve_nl(req: NLQueryRequest, engine: Any, dialect: str, scope: ProjectSc
                     "Cortex unavailable (key-pair auth not configured or service unreachable); "
                     "no automatic fallback without explicit choice."
                 ],
+                reason_code="CORTEX_UNAVAILABLE",
+                status="metadata_unavailable",
             )
         return _local_plan(engine, req.prompt, dialect, scope, offline_label=True)
 
     if scope.allowed_domains is not None and not scope.allowed_domains:
-        return _empty_plan(req.prompt, "The selected project has no ontology domains attached or generated yet.", ["no project domains"])
+        return _empty_plan(
+            req.prompt,
+            "The selected project has no ontology domains attached or generated yet.",
+            ["no project domains"],
+            reason_code="NO_PROJECT_DOMAINS",
+            status="metadata_unavailable",
+        )
     return _local_plan(engine, req.prompt, dialect, scope, offline_label=explicit_local or req.allow_offline_draft)
 
 

@@ -86,5 +86,6 @@ def test_missing_deployed_view_refuses_rather_than_silent_draft():
         plan = eng.resolve_query("What is total revenue?", dialect="SNOWFLAKE")
     assert plan.answerable is False
     assert plan.refused is True
+    assert plan.status == "refusal"
     assert plan.reason_code == "NO_DEPLOYED_VIEW"
-    assert plan.generated_sql == ""
+    assert plan.generated_sql is None
