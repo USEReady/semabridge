@@ -25,6 +25,14 @@ def _pdf_escape(text: str) -> str:
     )
 
 
+def _resolve_record_status(r: Dict[str, Any]) -> str:
+    """Resolve display status/verdict without collapsing PARTIAL_PASS into PASS."""
+    verdict = str(r.get("verdict") or "").upper()
+    if r.get("partial") or verdict == "PARTIAL_PASS":
+        return str(r.get("verdict_label") or "PARTIAL_PASS")
+    return str(r.get("verdict_label") or r.get("verdict") or r.get("status") or "")
+
+
 def build_evidence_pdf(
     records: List[Dict[str, Any]],
     *,
@@ -45,18 +53,18 @@ def build_evidence_pdf(
         f"Project: {project_id or 'All Projects'}",
         f"Approver Sign-Off: {approver or 'Pending sign-off'}" + (f" ({approved_at})" if approved_at else ""),
         "-" * 92,
-        f"{'Metric':<32} {'Status':<14} {'DAX/SQL Rows':<14} {'Max Delta %':<12} {'Badge'}",
+        f"{'Metric':<30} {'Status':<18} {'DAX/SQL Rows':<14} {'Max Delta %':<12} {'Badge'}",
         "-" * 92,
     ]
     if not records:
         lines.append("(No reconciliation runs recorded for this project.)")
     for r in records:
-        metric = str(r.get("metric_name") or "")[:30]
-        status = str(r.get("status") or "")[:12]
+        metric = str(r.get("metric_name") or "")[:28]
+        status = _resolve_record_status(r)[:18]
         rows_str = f"{r.get('dax_row_count', 0)}/{r.get('sql_row_count', 0)}"
         delta = f"{float(r.get('max_percentage_delta') or 0.0):.4f}%"
         badge = str(r.get("certification_badge") or r.get("approved_by") or "")[:24]
-        lines.append(f"{metric:<32} {status:<14} {rows_str:<14} {delta:<12} {badge}")
+        lines.append(f"{metric:<30} {status:<18} {rows_str:<14} {delta:<12} {badge}")
         if r.get("approved_by"):
             lines.append(f"   Approved by: {r['approved_by']} at {r.get('approved_at', '')} | Audit: {r.get('audit_trail_id', audit_id)}")
 
@@ -184,15 +192,13 @@ def build_evidence_xlsx(
         "Approved At",
         "Created At",
     ]]
-    if not records:
-        lines.append("(No reconciliation runs recorded for this project.)")
     for r in records:
         detail_rows.append([
             r.get("audit_trail_id") or audit_id,
             r.get("project_id") or project_id or "",
             r.get("domain") or "",
             r.get("metric_name") or "",
-            r.get("status") or "",
+            _resolve_record_status(r),
             r.get("certification_badge") or "",
             int(r.get("dax_row_count") or 0),
             int(r.get("sql_row_count") or 0),
