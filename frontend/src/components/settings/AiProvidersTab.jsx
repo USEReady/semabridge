@@ -40,9 +40,9 @@ const PROVIDER_KINDS = [
 ];
 
 export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
-  const [providerKind, setProviderKind] = useState("snowflake_cortex");
+  const [providerKind, setProviderKind] = useState("anthropic");
   const [displayName, setDisplayName] = useState("");
-  const [modelName, setModelName] = useState("claude-3-5-sonnet");
+  const [modelName, setModelName] = useState("claude-sonnet-4-20250514");
   const [customModel, setCustomModel] = useState(false);
   const [endpointUrl, setEndpointUrl] = useState("");
   const [apiKey, setApiKey] = useState("");

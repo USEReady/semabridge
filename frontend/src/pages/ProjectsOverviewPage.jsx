@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Play, Eye, CheckCircle2, AlertTriangle, ArrowRight, Plus } from "lucide-react";
 import { api } from "../lib/api";
+import { formatRunTime, shortRunTag } from "../components/RunDetailInspector";
 
 export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject }) {
   const [runs, setRuns] = useState([]);
@@ -247,23 +248,52 @@ export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject
 
       {runs.length > 0 && (
         <div className="space-y-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Durable Run Queue History
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Recent Activity
+            </h2>
+            <Link to="/runs" className="text-[11px] text-cyan-400 hover:underline">
+              Open Sync &amp; Dry-Run Tabs →
+            </Link>
+          </div>
           <div className="rounded-lg border border-slate-800 bg-slate-900/30 divide-y divide-slate-800 text-xs">
-            {runs.slice(0, 6).map((r) => (
-              <div key={r.run_id} className="px-4 py-2.5 flex items-center justify-between">
-                <div className="font-mono text-[11px] text-slate-300">
-                  {r.run_id} · <span className="text-cyan-300">{r.run_kind}</span>
+            {runs.slice(0, 5).map((r) => {
+              const pName =
+                (r.project_name && !String(r.project_name).startsWith("proj-") && r.project_name) ||
+                projects.find((p) => p.project_id === r.project_id)?.name ||
+                r.project_id;
+              return (
+                <div key={r.run_id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-semibold text-slate-100 truncate">{pName}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                        r.run_kind === "sync"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-cyan-500/15 text-cyan-300"
+                      }`}
+                    >
+                      {r.run_kind === "sync" ? "Sync" : "Dry Run"}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500 shrink-0">{shortRunTag(r.run_id)}</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] shrink-0">
+                    <span className="text-slate-400">{formatRunTime(r.created_at)}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] ${
+                        r.status === "succeeded"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : r.status === "failed"
+                          ? "bg-rose-500/15 text-rose-300"
+                          : "bg-slate-800 text-slate-200"
+                      }`}
+                    >
+                      {r.status}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3 text-[11px]">
-                  <span className="text-slate-400">by {r.triggered_by}</span>
-                  <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-slate-200">
-                    {r.status}
-                  </span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

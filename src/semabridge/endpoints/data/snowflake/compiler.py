@@ -21,10 +21,25 @@ from semabridge.sir import (
 )
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect, qualify_table, quote_ident, render_data_type
 
-_RESERVED_TABLE_ALIASES: Set[str] = {
-    "DATE", "ORDER", "USER", "GROUP", "SELECT", "WHERE", "FROM", "TABLE", "VIEW",
-    "COLUMN", "CASE", "WHEN", "JOIN", "VALUES", "DISTINCT", "ALL", "SCHEMA", "DATABASE",
+_SNOWFLAKE_RESERVED_WORDS: Set[str] = {
+    "ACCOUNT", "ALL", "ALTER", "AND", "ANY", "AS", "BETWEEN", "BY", "CASE", "CAST", "CHECK",
+    "COLUMN", "CONNECT", "CONNECTION", "CONSTRAINT", "CREATE", "CROSS", "CURRENT", "CURRENT_DATE",
+    "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DATABASE", "DATE", "DELETE", "DISTINCT",
+    "DROP", "ELSE", "EXISTS", "FALSE", "FOLLOWING", "FOR", "FROM", "FULL", "GRANT", "GROUP",
+    "GSCLUSTER", "HAVING", "ILIKE", "IN", "INCREMENT", "INNER", "INSERT", "INTERSECT", "INTO",
+    "IS", "ISSUE", "JOIN", "LATERAL", "LEFT", "LIKE", "LOCALTIME", "LOCALTIMESTAMP", "MINUS",
+    "NATURAL", "NOT", "NULL", "OF", "ON", "OR", "ORDER", "ORGANIZATION", "QUALIFY", "REGEXP",
+    "REVOKE", "RIGHT", "RLIKE", "ROW", "ROWS", "SAMPLE", "SCHEMA", "SELECT", "SET", "SOME",
+    "START", "TABLE", "TABLESAMPLE", "THEN", "TO", "TRIGGER", "TRUE", "TRY_CAST", "UNION",
+    "UNIQUE", "UPDATE", "USER", "USING", "VALUES", "VIEW", "WHEN", "WHENEVER", "WHERE", "WITH",
 }
+
+
+def _safe_snowflake_ident(raw: str, prefix: str) -> str:
+    name = to_upper_identifier(raw)
+    if name in _SNOWFLAKE_RESERVED_WORDS:
+        name = f"{prefix}_{name}"
+    return name
 
 
 def _escape_comment(text: str) -> str:
@@ -32,9 +47,7 @@ def _escape_comment(text: str) -> str:
 
 
 def _safe_table_alias(raw_id: str, used: Set[str]) -> str:
-    base = to_upper_identifier(raw_id)
-    if base in _RESERVED_TABLE_ALIASES:
-        base = f"TBL_{base}"
+    base = _safe_snowflake_ident(raw_id, "TBL")
     candidate = base
     idx = 2
     while candidate in used:
@@ -73,6 +86,40 @@ def _reachable_from(start_table: str, adj: Mapping[str, Set[str]]) -> Set[str]:
                 visited.add(nxt)
                 stack.append(nxt)
     return visited
+
+
+def _build_table_aliases_and_joins(model: SIRModel) -> Tuple[Dict[str, str], Dict[str, Set[str]]]:
+    physical_tables = [t for t in model.tables if t.kind != TableKind.FIELD_PARAMETER]
+    used: Set[str] = set()
+    aliases = {t.table_id: _safe_table_alias(t.table_id, used) for t in physical_tables}
+    adj: Dict[str, Set[str]] = {}
+    for j in model.joins:
+        if j.is_active and j.from_table_id in aliases and j.to_table_id in aliases:
+            adj.setdefault(j.from_table_id, set()).add(j.to_table_id)
+    return aliases, adj
+
+
+def resolve_snowflake_metric_ref(model: SIRModel, metric_id: str, deployed_name: str) -> str:
+    """Return the exact ALIAS.\"METRIC\" identifier deployed inside Snowflake SEMANTIC VIEW."""
+    aliases, adj = _build_table_aliases_and_joins(model)
+    m = model.metric_map().get(metric_id)
+    home = m.home_table_id if m else ""
+    if m is not None:
+        ref_tbls = _collect_transitive_tables(metric_id, model)
+        if ref_tbls and not ref_tbls.issubset(_reachable_from(home, adj)):
+            cand = next((c for c in sorted(ref_tbls) if ref_tbls.issubset(_reachable_from(c, adj))), None)
+            if cand:
+                home = cand
+    alias = aliases.get(home, to_upper_identifier(home or "FACT"))
+    m_name = _safe_snowflake_ident(deployed_name, "METRIC")
+    return f"{alias}.{quote_ident(m_name, SqlDialect.SNOWFLAKE)}"
+
+
+def resolve_snowflake_dim_ref(model: SIRModel, table_id: str, col_source_name: str) -> str:
+    aliases, _ = _build_table_aliases_and_joins(model)
+    alias = aliases.get(table_id, to_upper_identifier(table_id))
+    cname = _safe_snowflake_ident(col_source_name, "COL")
+    return f"{alias}.{quote_ident(cname, SqlDialect.SNOWFLAKE)}"
 
 
 def compile_snowflake_plan(
@@ -172,8 +219,14 @@ def compile_snowflake_plan(
                 model=model,
                 table_aliases={tbl.table_id: raw_tbl_name},
                 column_names=col_names,
+                inline_calc_cols=True,
             )
-            base_cols = [quote_ident(col_names[(tbl.table_id, c.column_id)], SqlDialect.SNOWFLAKE) for c in tbl.columns]
+            calc_upper = {to_upper_identifier(rc.column_id) for rc in tbl.calculated_columns}
+            base_cols = [
+                quote_ident(col_names[(tbl.table_id, c.column_id)], SqlDialect.SNOWFLAKE)
+                for c in tbl.columns
+                if col_names[(tbl.table_id, c.column_id)] not in calc_upper
+            ]
             calc_cols = [
                 f"{raw_renderer.render_scalar(rc.expr)} AS {quote_ident(to_upper_identifier(rc.column_id), SqlDialect.SNOWFLAKE)}"
                 for rc in tbl.calculated_columns
@@ -204,6 +257,7 @@ def compile_snowflake_plan(
     tables_clauses: List[str] = []
     facts_clauses: List[str] = []
     dims_clauses: List[str] = []
+    sem_col_names: Dict[Tuple[str, str], str] = dict(col_names)
 
     for tbl in physical_tables:
         if tbl.table_id not in physical_map:
@@ -222,9 +276,7 @@ def compile_snowflake_plan(
 
         for col in tbl.columns:
             phys_c = col_names[(tbl.table_id, col.column_id)]
-            sem_c = to_upper_identifier(col.source_name)
-            if sem_c in _RESERVED_TABLE_ALIASES:
-                sem_c = f"COL_{sem_c}"
+            sem_c = _safe_snowflake_ident(col.source_name, "COL")
             if sem_c in used_sem_names:
                 continue
             used_sem_names.add(sem_c)
@@ -237,15 +289,19 @@ def compile_snowflake_plan(
                 and col.column_id not in tbl_fks_set
             )
             if is_numeric_fact:
+                fact_sem = _safe_snowflake_ident(phys_c, "FACT")
+                sem_col_names[(tbl.table_id, col.column_id)] = fact_sem
                 facts_clauses.append(
-                    f"  {priv}{alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)} AS {alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)}"
+                    f"  {priv}{alias}.{quote_ident(fact_sem, SqlDialect.SNOWFLAKE)} AS {alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)}"
                 )
             else:
+                dim_sem = _safe_snowflake_ident(phys_c, "COL")
+                sem_col_names[(tbl.table_id, col.column_id)] = dim_sem
                 csyns = col.presentation.synonyms
                 csyn_sql = f" WITH SYNONYMS = ({', '.join(repr(s) for s in csyns)})" if csyns else ""
                 ccomm = f" COMMENT = '{_escape_comment(col.presentation.description)}'" if col.presentation.description else ""
                 dims_clauses.append(
-                    f"  {priv}{alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)} AS "
+                    f"  {priv}{alias}.{quote_ident(dim_sem, SqlDialect.SNOWFLAKE)} AS "
                     f"{alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)}{csyn_sql}{ccomm}"
                 )
 
@@ -258,8 +314,8 @@ def compile_snowflake_plan(
             f"  {to_upper_identifier(j.join_id)} AS {fa} ({fcols}) REFERENCES {ta} ({tcols})"
         )
 
-    # Render metrics using unquoted logical table aliases matching TABLES (...)
-    renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=tbl_aliases, column_names=col_names)
+    # Render metrics using unquoted logical table aliases & semantic column names matching FACTS/DIMENSIONS
+    renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=tbl_aliases, column_names=sem_col_names)
     metric_clauses: List[str] = []
     cortex_measures: List[Dict[str, Any]] = []
 
@@ -276,9 +332,7 @@ def compile_snowflake_plan(
                 continue
             effective_home = candidate_home
 
-        m_deployed = name_plan.active_names[m.metric_id]
-        if m_deployed in _RESERVED_TABLE_ALIASES:
-            m_deployed = f"METRIC_{m_deployed}"
+        m_deployed = _safe_snowflake_ident(name_plan.active_names[m.metric_id], "METRIC")
         home_alias = tbl_aliases.get(effective_home, to_upper_identifier(effective_home))
         msql = renderer.render_metric(m.expr)
         # Unquote logical table alias prefix ("SALESFACT"."UNITS" -> SALESFACT."UNITS") per Snowflake SEMANTIC VIEW syntax
@@ -313,11 +367,12 @@ def compile_snowflake_plan(
         sections.append(f"COMMENT = 'Managed by SemaBridge (project={project_id})'")
         return "\n".join(sections)
 
-    staging_fqn = qualify_table(database, staging_schema, view_name, SqlDialect.SNOWFLAKE)
+    stg_view_name = f"{view_name}_STG" if staging_schema.upper() == schema.upper() else view_name
+    staging_fqn = qualify_table(database, staging_schema, stg_view_name, SqlDialect.SNOWFLAKE)
     prod_fqn = qualify_table(database, schema, view_name, SqlDialect.SNOWFLAKE)
-    statements.append(PlannedStatement(step, "stage", view_name, _assemble_sv(staging_fqn)))
+    statements.append(PlannedStatement(step, "stage", stg_view_name, _assemble_sv(staging_fqn)))
     statements.append(PlannedStatement(step + 1, "promote", view_name, _assemble_sv(prod_fqn)))
-    statements.append(PlannedStatement(step + 2, "cleanup", f"staging.{view_name}", f"DROP SEMANTIC VIEW IF EXISTS {staging_fqn}"))
+    statements.append(PlannedStatement(step + 2, "cleanup", f"staging.{stg_view_name}", f"DROP SEMANTIC VIEW IF EXISTS {staging_fqn}"))
 
     cortex_yaml = yaml.safe_dump(
         {
@@ -342,3 +397,4 @@ def compile_snowflake_plan(
         statements=statements,
         artifacts={"semantic_view.sql": _assemble_sv(prod_fqn), "cortex_model.yaml": cortex_yaml},
     )
+

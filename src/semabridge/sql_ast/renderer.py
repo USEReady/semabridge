@@ -6,48 +6,22 @@ from typing import Dict, Mapping, Optional, Tuple
 
 from semabridge.sir.graph import SIRModel
 from semabridge.sir.metrics import (
-    ContextModifier,
-    ExcludedByDesign,
-    GrainLockedAgg,
-    LetBinding,
-    LocalVarRef,
-    MeasureAgg,
-    MetricCase,
-    MetricConst,
-    MetricExpr,
-    MetricOp,
-    MetricRef,
-    Ratio,
-    RelationshipScope,
-    SemiAdditive,
-    StatAgg,
-    TimeShift,
-    UnresolvedExpr,
-    WindowMetric,
+    ContextModifier, ExcludedByDesign, GrainLockedAgg, LetBinding, LocalVarRef,
+    MeasureAgg, MetricCase, MetricConst, MetricExpr, MetricOp, MetricRef, Ratio,
+    RelationshipScope, SemiAdditive, StatAgg, TimeShift, UnresolvedExpr, WindowMetric,
 )
 from semabridge.sir.scalar import (
-    ColumnRef,
-    Literal,
-    RelatedColumnRef,
-    ScalarCase,
-    ScalarExpr,
-    ScalarFunc,
-    ScalarIn,
-    ScalarNullCheck,
-    ScalarOp,
-    ScalarUnary,
+    ColumnRef, Literal, RelatedColumnRef, ScalarCase, ScalarExpr,
+    ScalarFunc, ScalarIn, ScalarNullCheck, ScalarOp, ScalarUnary,
 )
 from semabridge.sir.types import (
-    AggOp,
-    DivideByZeroPolicy,
-    MetricBinaryOperator,
-    SIRDataType,
-    ScalarFuncName,
-    StatOp,
-    TimeWindowKind,
-    WindowKind,
+    AggOp, DivideByZeroPolicy, MetricBinaryOperator, SIRDataType,
+    ScalarFuncName, StatOp, TimeWindowKind, WindowKind,
 )
-from semabridge.sql_ast.dialect import SqlDialect, quote_ident, render_data_type, render_literal
+from semabridge.sql_ast.dialect import (
+    SqlDialect, is_date_scalar, quote_ident, render_data_type,
+    render_date_binary_op, render_literal, render_scalar_func_sql, safe_date_sql, shift_date_sql,
+)
 
 
 class SIRRenderError(ValueError):
@@ -63,12 +37,20 @@ class SqlAstRenderer:
         model: Optional[SIRModel] = None,
         table_aliases: Optional[Mapping[str, str]] = None,
         column_names: Optional[Mapping[Tuple[str, str], str]] = None,
+        inline_calc_cols: bool = False,
     ) -> None:
         self.dialect = dialect
         self.model = model
         self.table_aliases = dict(table_aliases or {})
         self.column_names = dict(column_names or {})
+        self.inline_calc_cols = inline_calc_cols
         self._metric_lookup = model.metric_map() if model else {}
+        self._calc_lookup: Dict[Tuple[str, str], ScalarExpr] = (
+            {(t.table_id, rc.column_id): rc.expr for t in model.tables for rc in t.calculated_columns}
+            if (model and inline_calc_cols)
+            else {}
+        )
+        self._inlining: set[Tuple[str, str]] = set()
 
     def _col_sql(self, table_id: str, column_id: str) -> str:
         tbl_alias = self.table_aliases.get(table_id, table_id)
@@ -77,6 +59,13 @@ class SqlAstRenderer:
 
     def render_scalar(self, expr: ScalarExpr) -> str:
         if isinstance(expr, ColumnRef):
+            ck = (expr.table_id, expr.column_id)
+            if ck in self._calc_lookup and ck not in self._inlining:
+                self._inlining.add(ck)
+                try:
+                    return f"({self.render_scalar(self._calc_lookup[ck])})"
+                finally:
+                    self._inlining.discard(ck)
             return self._col_sql(expr.table_id, expr.column_id)
         if isinstance(expr, RelatedColumnRef):
             return self._col_sql(expr.target_table_id, expr.target_column_id)
@@ -91,6 +80,12 @@ class SqlAstRenderer:
             left = self.render_scalar(expr.left)
             right = self.render_scalar(expr.right)
             op_sql = expr.op.value.upper()
+            if expr.op.value in {"+", "-"}:
+                dt_sql = render_date_binary_op(
+                    expr.op.value, left, right, is_date_scalar(expr.left, self.model), is_date_scalar(expr.right, self.model), self.dialect
+                )
+                if dt_sql is not None:
+                    return dt_sql
             if expr.op.value == "/":
                 return f"({left} / NULLIF({right}, 0))"
             return f"({left} {op_sql} {right})"
@@ -118,19 +113,7 @@ class SqlAstRenderer:
         if fn.func == ScalarFuncName.CAST:
             target_t = render_data_type(fn.cast_type or fn.args[0].data_type, self.dialect)  # type: ignore[attr-defined]
             return f"CAST({args[0]} AS {target_t})"
-        if fn.func == ScalarFuncName.DATE_DIFF:
-            unit, start, end = args[0].strip("'").upper(), args[1], args[2]
-            if self.dialect == SqlDialect.DATABRICKS:
-                return f"TIMESTAMPDIFF({unit}, {start}, {end})"
-            return f"DATEDIFF('{unit.lower()}', {start}, {end})"
-        if fn.func == ScalarFuncName.DATE_ADD:
-            unit, amount, base = args[0].strip("'").upper(), args[1], args[2]
-            if self.dialect == SqlDialect.DATABRICKS:
-                return f"TIMESTAMPADD({unit}, {amount}, {base})"
-            if self.dialect == SqlDialect.DUCKDB:
-                return f"({base} + ({amount}) * INTERVAL '1 {unit.lower()}')"
-            return f"DATEADD({unit.lower()}, {amount}, {base})"
-        return f"{fn.func.value.upper()}({', '.join(args)})"
+        return render_scalar_func_sql(fn.func.value, args, self.dialect)
 
     def render_metric(
         self,
@@ -274,14 +257,6 @@ class SqlAstRenderer:
             return f"({left} IS NULL)"
         return f"({left} {node.op.value.upper()} {right})"
 
-    def _shift_date_sql(self, unit: str, amount: int, base_sql: str) -> str:
-        u = unit.lower()
-        if self.dialect == SqlDialect.DATABRICKS:
-            return f"TIMESTAMPADD({u.upper()}, {amount}, {base_sql})"
-        if self.dialect == SqlDialect.DUCKDB:
-            return f"CAST(({base_sql} + ({amount}) * INTERVAL '1 {u}') AS DATE)"
-        return f"DATEADD({u}, {amount}, {base_sql})"
-
     def _has_period_to_date(self, expr: MetricExpr) -> bool:
         cur = expr
         seen: set[str] = set()
@@ -305,8 +280,8 @@ class SqlAstRenderer:
                     alt = next((c for c in tbl.columns if c.data_type in {SIRDataType.DATE, SIRDataType.DATETIME}), None)
                     if alt is None:
                         return None
-                    return f"CAST({self._col_sql(tbl.table_id, alt.column_id)} AS DATE)"
-        return f"CAST({self._col_sql(col_ref.table_id, col_ref.column_id)} AS DATE)"
+                    return safe_date_sql(self._col_sql(tbl.table_id, alt.column_id), self.dialect)
+        return safe_date_sql(self._col_sql(col_ref.table_id, col_ref.column_id), self.dialect)
 
     def _render_time_shift(
         self,
@@ -333,7 +308,7 @@ class SqlAstRenderer:
             TimeWindowKind.PARALLEL_PERIOD,
         }:
             unit = "quarter" if node.window == TimeWindowKind.PRIOR_QUARTER else ("month" if node.window == TimeWindowKind.PRIOR_MONTH else "year")
-            shifted = self._shift_date_sql(unit, node.offset or -1, base_anchor)
+            shifted = shift_date_sql(unit, node.offset or -1, base_anchor, self.dialect)
             if self._has_period_to_date(node.metric):
                 return self.render_metric(
                     node.metric, local_vars=env, active_filters=filters, raw_filters=raw_filters, anchor_sql=shifted
@@ -343,7 +318,7 @@ class SqlAstRenderer:
                 node.metric, local_vars=env, active_filters=filters, raw_filters=(*raw_filters, pred), anchor_sql=shifted
             )
         unit = "day" if node.window == TimeWindowKind.ROLLING_DAYS else "month"
-        start_dt = self._shift_date_sql(unit, -abs(node.offset or 1), base_anchor)
+        start_dt = shift_date_sql(unit, -abs(node.offset or 1), base_anchor, self.dialect)
         pred = f"({dcol} > {start_dt} AND {dcol} <= {base_anchor})"
         return self.render_metric(
             node.metric, local_vars=env, active_filters=filters, raw_filters=(*raw_filters, pred), anchor_sql=base_anchor

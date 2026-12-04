@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import threading
+import time
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import httpx
@@ -11,6 +14,23 @@ from semabridge.spi import DiscoveredOption, RunCredentials
 
 _CONN_LOCK = threading.Lock()
 _SF_CONN_CACHE: Dict[Tuple[str, str, str], Any] = {}
+# In-flight logins: key -> (Future, started_at). Logins run in their own thread so a slow or
+# abandoned browser SSO can never hold _CONN_LOCK and freeze every other Snowflake request.
+_SF_PENDING: Dict[Tuple[str, str, str], Tuple[Future, float]] = {}
+
+# How long a request waits for a login before giving up with SnowflakeSignInPending.
+CONNECT_WAIT_SECONDS = 25.0
+# Browser SSO window given to the user; logins older than this (+ slack) are abandoned.
+EXTERNAL_BROWSER_TIMEOUT_SECONDS = 120
+_STALE_LOGIN_SECONDS = EXTERNAL_BROWSER_TIMEOUT_SECONDS + 30
+
+
+class SnowflakeLoginError(RuntimeError):
+    """Raised when a Snowflake login fails; discovery surfaces it instead of returning an empty list."""
+
+
+class SnowflakeSignInPending(SnowflakeLoginError):
+    """Raised when a Snowflake login (typically browser SSO) has not completed in time."""
 
 
 def _dedupe(items: List[DiscoveredOption]) -> List[DiscoveredOption]:
@@ -23,10 +43,62 @@ def _dedupe(items: List[DiscoveredOption]) -> List[DiscoveredOption]:
     return out
 
 
-def _get_or_create_sf_conn(config: Mapping[str, Any], creds: RunCredentials) -> Any:
-    import snowflake.connector  # type: ignore[import-untyped]
+def _build_conn_kwargs(config: Mapping[str, Any], creds: RunCredentials, auth_mode: str) -> Optional[dict[str, Any]]:
     from cryptography.hazmat.primitives import serialization
 
+    conn_kwargs: dict[str, Any] = {
+        "account": str(config.get("account") or "").strip(),
+        "user": str(config.get("user") or "").strip(),
+        "login_timeout": 15,
+        "client_store_temporary_credential": True,
+    }
+    wh = str(config.get("warehouse") or "").strip().strip('"')
+    if wh and wh.upper() != "COMPUTE_WH":
+        conn_kwargs["warehouse"] = wh
+    if config.get("role"):
+        conn_kwargs["role"] = config["role"]
+
+    if creds.private_key_pem:
+        pk = serialization.load_pem_private_key(creds.private_key_pem.encode("utf-8"), password=None)
+        conn_kwargs["private_key"] = pk.private_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    elif creds.password:
+        conn_kwargs["password"] = creds.password
+    elif auth_mode == "externalbrowser":
+        conn_kwargs["authenticator"] = "externalbrowser"
+        conn_kwargs["external_browser_timeout"] = EXTERNAL_BROWSER_TIMEOUT_SECONDS
+    else:
+        return None
+    return conn_kwargs
+
+
+def _login_worker(key: Tuple[str, str, str], conn_kwargs: dict[str, Any], fut: Future) -> None:
+    try:
+        import snowflake.connector  # type: ignore[import-untyped]
+
+        conn = snowflake.connector.connect(**conn_kwargs)
+    except BaseException as exc:  # noqa: BLE001 - surfaced to waiting callers via the future
+        with _CONN_LOCK:
+            if _SF_PENDING.get(key, (None,))[0] is fut:
+                _SF_PENDING.pop(key, None)
+        fut.set_exception(exc)
+        return
+    with _CONN_LOCK:
+        if _SF_PENDING.get(key, (None,))[0] is fut:
+            _SF_PENDING.pop(key, None)
+            _SF_CONN_CACHE[key] = conn
+    fut.set_result(conn)
+
+
+def _get_or_create_sf_conn(
+    config: Mapping[str, Any],
+    creds: RunCredentials,
+    wait_seconds: float = CONNECT_WAIT_SECONDS,
+) -> Any:
+    """Return a cached open connection, joining or starting a login without holding the global lock."""
     account = str(config.get("account") or "").strip()
     user = str(config.get("user") or "").strip()
     auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
@@ -37,34 +109,36 @@ def _get_or_create_sf_conn(config: Mapping[str, Any], creds: RunCredentials) -> 
         if cached is not None and not getattr(cached, "is_closed", lambda: True)():
             return cached
 
-        conn_kwargs: dict[str, Any] = {
-            "account": account,
-            "user": user,
-            "login_timeout": 15,
-            "client_store_temporary_credential": True,
-        }
-        if config.get("warehouse"):
-            conn_kwargs["warehouse"] = config["warehouse"]
-        if config.get("role"):
-            conn_kwargs["role"] = config["role"]
+        pending = _SF_PENDING.get(cache_key)
+        if pending is not None and time.time() - pending[1] > _STALE_LOGIN_SECONDS:
+            _SF_PENDING.pop(cache_key, None)  # abandoned SSO: start over on this request
+            pending = None
 
-        if creds.private_key_pem:
-            pk = serialization.load_pem_private_key(creds.private_key_pem.encode("utf-8"), password=None)
-            conn_kwargs["private_key"] = pk.private_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PrivateFormat.PKCS8,
-                encryption_algorithm=serialization.NoEncryption(),
-            )
-        elif creds.password:
-            conn_kwargs["password"] = creds.password
-        elif auth_mode == "externalbrowser":
-            conn_kwargs["authenticator"] = "externalbrowser"
+        if pending is None:
+            conn_kwargs = _build_conn_kwargs(config, creds, auth_mode)
+            if conn_kwargs is None:
+                return None
+            fut: Future = Future()
+            _SF_PENDING[cache_key] = (fut, time.time())
+            threading.Thread(
+                target=_login_worker, args=(cache_key, conn_kwargs, fut), name="snowflake-login", daemon=True
+            ).start()
         else:
-            return None
+            fut = pending[0]
 
-        conn = snowflake.connector.connect(**conn_kwargs)
-        _SF_CONN_CACHE[cache_key] = conn
-        return conn
+    try:
+        return fut.result(timeout=wait_seconds)
+    except FutureTimeout as exc:
+        if auth_mode == "externalbrowser":
+            msg = (
+                "Snowflake sign-in is waiting in your browser. Complete the SSO login in the browser tab "
+                "that opened, then click refresh."
+            )
+        else:
+            msg = "Snowflake login is taking longer than expected. Click refresh to try again."
+        raise SnowflakeSignInPending(msg) from exc
+    except Exception as exc:
+        raise SnowflakeLoginError(f"Snowflake login failed: {str(exc)[:300]}") from exc
 
 
 def _run_snowflake_show_sql(sql: str, config: Mapping[str, Any], creds: RunCredentials) -> List[str]:
@@ -106,6 +180,8 @@ def _run_snowflake_show_sql(sql: str, config: Mapping[str, Any], creds: RunCrede
             return [str(r[name_idx]) for r in rows if len(r) > name_idx and r[name_idx]]
         finally:
             cur.close()
+    except SnowflakeLoginError:
+        raise
     except Exception:
         return []
 
@@ -235,11 +311,14 @@ def list_snowflake_table_columns(
             return None
         cur = conn.cursor()
         try:
-            cur.execute(sql)
+            cur.execute(f'SHOW COLUMNS IN SCHEMA "{db}"."{sch}"')
+            desc = [str(d[0]).lower() for d in (cur.description or [])]
+            t_idx = desc.index("table_name") if "table_name" in desc else 0
+            c_idx = desc.index("column_name") if "column_name" in desc else 2
             out_map: Dict[str, set[str]] = {}
-            for tname, cname in cur.fetchall():
-                if tname and cname:
-                    out_map.setdefault(str(tname).upper(), set()).add(str(cname).upper())
+            for row in cur.fetchall():
+                if len(row) > max(t_idx, c_idx) and row[t_idx] and row[c_idx]:
+                    out_map.setdefault(str(row[t_idx]).upper(), set()).add(str(row[c_idx]).upper())
             return out_map
         finally:
             cur.close()
@@ -247,22 +326,23 @@ def list_snowflake_table_columns(
         return None
 
 
-def make_live_snowflake_executor(
-    config: Mapping[str, Any],
-    creds: RunCredentials,
-) -> Optional[Any]:
+def _json_safe_cell(val: Any) -> Any:
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if hasattr(val, "__float__"):
+        fval = float(val)
+        return int(fval) if fval.is_integer() else fval
+    return val.isoformat() if hasattr(val, "isoformat") else str(val)
+
+
+def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredentials) -> Optional[Any]:
     """Return a live SqlExecutorFn connected to Snowflake if credentials are present, else None."""
-    account = str(config.get("account") or "").strip()
-    user = str(config.get("user") or "").strip()
+    account, user = str(config.get("account") or "").strip(), str(config.get("user") or "").strip()
     auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
-    has_auth = bool(
-        creds.access_token or (user and (creds.private_key_pem or creds.password or auth_mode == "externalbrowser"))
-    )
+    has_auth = bool(creds.access_token or (user and (creds.private_key_pem or creds.password or auth_mode == "externalbrowser")))
     if not (account and has_auth):
         return None
-
-    warehouse = str(config.get("warehouse") or "").strip().strip('"')
-    database = str(config.get("database") or "").strip().strip('"')
+    warehouse, database = str(config.get("warehouse") or "").strip().strip('"'), str(config.get("database") or "").strip().strip('"')
 
     if creds.access_token:
         host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
@@ -273,19 +353,17 @@ def make_live_snowflake_executor(
                 body["warehouse"] = warehouse
             if database:
                 body["database"] = database
-            resp = httpx.post(
-                f"https://{host}/api/v2/statements",
-                headers={
-                    "Authorization": f"Bearer {creds.access_token}",
-                    "Content-Type": "application/json",
-                    "X-Snowflake-Authorization-Token-Type": "OAUTH",
-                },
-                json=body,
-                timeout=60.0,
-            )
+            headers = {
+                "Authorization": f"Bearer {creds.access_token}",
+                "Content-Type": "application/json",
+                "X-Snowflake-Authorization-Token-Type": "OAUTH",
+            }
+            resp = httpx.post(f"https://{host}/api/v2/statements", headers=headers, json=body, timeout=60.0)
             if resp.status_code >= 400:
                 raise RuntimeError(f"Snowflake SQL REST error ({resp.status_code}): {resp.text[:300]}")
-            return []
+            payload = resp.json() if resp.content else {}
+            cols = [str(cm.get("name") or f"COL_{i}") for i, cm in enumerate(((payload.get("resultSetMetaData") or {}).get("rowType")) or [])]
+            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in (payload.get("data") or [])[:200]] if cols else []
 
         return _rest_exec
 
@@ -297,9 +375,21 @@ def make_live_snowflake_executor(
         cur = conn.cursor()
         try:
             if warehouse:
-                cur.execute(f'USE WAREHOUSE "{warehouse}"')
-            cur.execute(sql)
-            return []
+                try:
+                    cur.execute(f'USE WAREHOUSE "{warehouse}"')
+                except Exception as wh_exc:
+                    if "002043" not in str(wh_exc) or warehouse.upper() != "COMPUTE_WH":
+                        raise RuntimeError(f'Warehouse "{warehouse}" unavailable: {wh_exc}') from wh_exc
+            try:
+                cur.execute(sql)
+            except Exception as sql_exc:
+                snippet = " ".join(sql.split())[:180]
+                raise RuntimeError(f"{sql_exc} | SQL: {snippet}") from sql_exc
+            if not cur.description:
+                return []
+            cols = [str(d[0]) for d in cur.description]
+            rows = cur.fetchmany(200)
+            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in rows]
         finally:
             cur.close()
 

@@ -106,6 +106,7 @@ def compile_databricks_plan(
                 model=model,
                 table_aliases={tbl.table_id: to_snake_identifier(tbl.physical_table or tbl.source_name)},
                 column_names=col_names,
+                inline_calc_cols=True,
             )
             bcols = [quote_ident(to_snake_identifier(c.source_name), SqlDialect.DATABRICKS) for c in tbl.columns]
             ccols = [
@@ -319,3 +320,21 @@ class DatabricksEndpointPlugin:
 
     def list_target_table_columns(self, config: Mapping[str, Any], creds: RunCredentials) -> Optional[Dict[str, set[str]]]:
         return list_databricks_table_columns(config, creds)
+
+    def qualify_metric_ref(self, model: SIRModel, metric_id: str, deployed_name: str) -> str:
+        return deployed_name
+
+    def qualify_dimension_ref(self, model: SIRModel, table_id: str, col_source_name: str) -> str:
+        fact = next((t for t in model.tables if t.is_fact), model.tables[0] if model.tables else None)
+        cname = to_snake_identifier(col_source_name)
+        if fact and table_id == fact.table_id:
+            return cname
+        return f"{to_snake_identifier(table_id)}_{cname}"
+
+    def execute_query(
+        self, sql: str, config: Mapping[str, Any], creds: RunCredentials
+    ) -> Optional[List[Dict[str, Any]]]:
+        executor = make_live_databricks_executor(config, creds)
+        if executor is None:
+            return None
+        return executor(sql)

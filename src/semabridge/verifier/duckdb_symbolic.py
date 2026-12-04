@@ -41,14 +41,14 @@ class SymbolicVerificationReport:
     metric_results: Tuple[MetricVerificationResult, ...] = field(default_factory=tuple)
 
 
-def _synthetic_cell(col: SIRColumn, row_idx: int, is_dim_pk: bool) -> Any:
+def _synthetic_cell(col: SIRColumn, row_idx: int, is_dim_pk: bool, is_join_key: bool = False) -> Any:
     """Deterministic edge-case data generator (no randomness; covers NULLs, 0, negatives)."""
-    if is_dim_pk:
+    if is_dim_pk or is_join_key:
         if col.data_type in {SIRDataType.INTEGER, SIRDataType.DECIMAL, SIRDataType.FLOAT}:
             return row_idx + 1
         if col.data_type in {SIRDataType.DATE, SIRDataType.DATETIME}:
             return date(2025, 1, 1) + timedelta(days=row_idx * 15)
-        return f"key_{row_idx + 1}"
+        return str(row_idx + 1)
 
     # Row 0: normal positive, Row 1: zero, Row 2: NULL (if nullable), Row 3: negative/alt, Row 4+: varied
     if row_idx == 2 and col.is_nullable and not col.is_key:
@@ -65,7 +65,13 @@ def _synthetic_cell(col: SIRColumn, row_idx: int, is_dim_pk: bool) -> Any:
     return ["Won", "Lost", "Won", "Pending", "Won", "Cancelled"][row_idx % 6]
 
 
-def _seed_table(conn: duckdb.DuckDBPyConnection, table: SIRTable, pk_cols: set[str], num_rows: int) -> None:
+def _seed_table(
+    conn: duckdb.DuckDBPyConnection,
+    table: SIRTable,
+    pk_cols: set[str],
+    fk_cols: set[str],
+    num_rows: int,
+) -> None:
     if not table.columns:
         conn.execute(f'CREATE TABLE {quote_ident(table.table_id, SqlDialect.DUCKDB)} ("_row_id" BIGINT)')
         for idx in range(num_rows):
@@ -87,6 +93,7 @@ def _seed_table(conn: duckdb.DuckDBPyConnection, table: SIRTable, pk_cols: set[s
                 col,
                 idx if (col.column_id in pk_cols or col.is_key) else (idx % 4 if table.is_fact else idx),
                 is_dim_pk=(col.column_id in pk_cols or (col.is_key and not table.is_fact)),
+                is_join_key=(col.column_id in pk_cols or col.column_id in fk_cols),
             )
             for col in table.columns
         ]
@@ -111,11 +118,18 @@ def _build_star_from_clause(model: SIRModel, root_table_id: str, needed_tables: 
                         f"Join '{j.join_id}' ({j.from_table_id} -> {j.to_table_id}) has {j.cardinality.value} "
                         "cardinality and may cause metric fan-out multiplication."
                     )
-                on_expr = " AND ".join(
-                    f"{quote_ident(j.from_table_id, SqlDialect.DUCKDB)}.{quote_ident(k.from_column_id, SqlDialect.DUCKDB)} = "
-                    f"{quote_ident(j.to_table_id, SqlDialect.DUCKDB)}.{quote_ident(k.to_column_id, SqlDialect.DUCKDB)}"
-                    for k in j.keys
-                )
+                tmap = model.table_map()
+                on_parts: List[str] = []
+                for k in j.keys:
+                    lhs = f"{quote_ident(j.from_table_id, SqlDialect.DUCKDB)}.{quote_ident(k.from_column_id, SqlDialect.DUCKDB)}"
+                    rhs = f"{quote_ident(j.to_table_id, SqlDialect.DUCKDB)}.{quote_ident(k.to_column_id, SqlDialect.DUCKDB)}"
+                    fc = tmap[j.from_table_id].get_column(k.from_column_id) if j.from_table_id in tmap else None
+                    tc = tmap[j.to_table_id].get_column(k.to_column_id) if j.to_table_id in tmap else None
+                    if fc and tc and fc.data_type != tc.data_type:
+                        on_parts.append(f"CAST({lhs} AS VARCHAR) = CAST({rhs} AS VARCHAR)")
+                    else:
+                        on_parts.append(f"{lhs} = {rhs}")
+                on_expr = " AND ".join(on_parts)
                 clauses.append(f"LEFT JOIN {quote_ident(j.to_table_id, SqlDialect.DUCKDB)} ON {on_expr}")
                 joined.add(j.to_table_id)
                 progress = True
@@ -136,14 +150,16 @@ def verify_model_symbolically(model: SIRModel) -> SymbolicVerificationReport:
     conn = duckdb.connect(":memory:")
     try:
         dim_pk_map: Dict[str, set[str]] = {}
+        fk_col_map: Dict[str, set[str]] = {}
         for j in model.joins:
             for k in j.keys:
                 dim_pk_map.setdefault(j.to_table_id, set()).add(k.to_column_id)
+                fk_col_map.setdefault(j.from_table_id, set()).add(k.from_column_id)
 
         physical_tables = [t for t in model.tables if t.kind != TableKind.FIELD_PARAMETER]
         for tbl in physical_tables:
             row_count = 12 if tbl.is_fact else 6
-            _seed_table(conn, tbl, dim_pk_map.get(tbl.table_id, set()), row_count)
+            _seed_table(conn, tbl, dim_pk_map.get(tbl.table_id, set()), fk_col_map.get(tbl.table_id, set()), row_count)
 
         # Build enriched views for tables with RowCalc calculated columns
         renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=model)
@@ -166,6 +182,7 @@ def verify_model_symbolically(model: SIRModel) -> SymbolicVerificationReport:
                     SqlDialect.DUCKDB,
                     model=model,
                     table_aliases={tbl.table_id: raw_name},
+                    inline_calc_cols=True,
                 )
                 raw_base = [
                     f"{quote_ident(raw_name, SqlDialect.DUCKDB)}.{quote_ident(c.column_id, SqlDialect.DUCKDB)}"

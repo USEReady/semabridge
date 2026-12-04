@@ -265,6 +265,28 @@ class SettingsService:
             rows = sess.scalars(select(AiProviderConfigRow).where(AiProviderConfigRow.tenant_id == tenant_id)).all()
             return [self._ai_provider_dict(r) for r in rows]
 
+    def resolve_default_ai_provider(self, tenant_id: str = "default") -> Optional[Dict[str, Any]]:
+        """Return decrypted default enabled AI provider config from vault, or None."""
+        with self.store.session(tenant_id) as sess:
+            rows = sess.scalars(
+                select(AiProviderConfigRow).where(
+                    AiProviderConfigRow.tenant_id == tenant_id,
+                    AiProviderConfigRow.enabled.is_(True),
+                )
+            ).all()
+            chosen = next((r for r in rows if r.is_default), rows[0] if rows else None)
+            if chosen is None:
+                return None
+            sec = self.vault.decrypt_dict(chosen.encrypted_api_key)
+            return {
+                "provider_id": chosen.provider_id,
+                "provider_kind": chosen.provider_kind,
+                "display_name": chosen.display_name,
+                "model_name": chosen.model_name,
+                "endpoint_url": chosen.endpoint_url,
+                "api_key": str(sec.get("api_key") or ""),
+            }
+
     def _ai_provider_dict(self, row: AiProviderConfigRow) -> Dict[str, Any]:
         sec = self.vault.decrypt_dict(row.encrypted_api_key)
         return {

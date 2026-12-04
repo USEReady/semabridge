@@ -162,6 +162,8 @@ export const api = {
 
   // Governance, Parity, BI-Truth & Blast Radius
   getParity: (projectId) => request(`/api/governance/parity/${projectId}`),
+  getLiveParityValues: (projectId, refresh = false) =>
+    request(`/api/governance/parity/${projectId}/live-values?refresh=${refresh ? "true" : "false"}`, { method: "POST" }),
   crossCompare: (leftProjectId, rightProjectId) =>
     request("/api/governance/cross-compare", {
       method: "POST",
@@ -200,5 +202,21 @@ export const api = {
         question,
         allow_local_fallback: allowLocalFallback,
       }),
+    }),
+  aiResolveMetrics: (projectId, metricIds = null) =>
+    request(`/api/projects/${projectId}/ai-resolve`, {
+      method: "POST",
+      body: JSON.stringify({ metric_ids: metricIds }),
+    }),
+  getMetricDefinition: (projectId, metricId) =>
+    request(`/api/projects/${projectId}/metrics/${encodeURIComponent(metricId)}/definition`),
+  updateAiResolvedMetric: (projectId, metricId, expr) =>
+    request(`/api/projects/${projectId}/ai-resolve/${encodeURIComponent(metricId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ expr }),
+    }),
+  revertAiResolvedMetric: (projectId, metricId) =>
+    request(`/api/projects/${projectId}/ai-resolve/${encodeURIComponent(metricId)}`, {
+      method: "DELETE",
     }),
 };

@@ -10,8 +10,9 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 
-from semabridge.ai_lifter import HostLLMClient, lift_unresolved_metrics
+from semabridge.ai_lifter import HostLLMClient, apply_ai_resolutions_to_sir, lift_unresolved_metrics
 from semabridge.governance.field_mapping import apply_field_overrides_to_sir
+from semabridge.governance.live_results import invalidate_project_results
 from semabridge.governance.preflight_review import apply_ontology_overrides
 from semabridge.sir import DropLedger, SIRModel, compute_merkle_snapshot, diff_sir_models
 from semabridge.spi import EndpointRegistry, RunCredentials, SqlExecutorFn, endpoint_registry
@@ -55,33 +56,15 @@ class SyncEngine:
         self.settings = settings
 
     def enqueue_run(
-        self,
-        *,
-        project_id: str,
-        run_kind: str = "dry_run",
-        actor: str = "local_admin",
-        tenant_id: str = "default",
+        self, *, project_id: str, run_kind: str = "dry_run", actor: str = "local_admin", tenant_id: str = "default"
     ) -> Dict[str, Any]:
         self.store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
         run_id = f"run-{uuid.uuid4().hex[:10]}"
         with self.store.session(tenant_id, actor) as sess:
-            job = RunJobRow(
-                run_id=run_id,
-                tenant_id=tenant_id,
-                project_id=project_id,
-                run_kind=run_kind,
-                status="queued",
-                triggered_by=actor,
-            )
-            sess.add(job)
+            sess.add(RunJobRow(run_id=run_id, tenant_id=tenant_id, project_id=project_id, run_kind=run_kind, status="queued", triggered_by=actor))
             self.store.record_audit(
-                sess,
-                tenant_id=tenant_id,
-                project_id=project_id,
-                actor=actor,
-                action=f"run.{run_kind}.queued",
-                object_type="run_job",
-                object_id=run_id,
+                sess, tenant_id=tenant_id, project_id=project_id, actor=actor,
+                action=f"run.{run_kind}.queued", object_type="run_job", object_id=run_id,
             )
         return {"run_id": run_id, "project_id": project_id, "run_kind": run_kind, "status": "queued"}
 
@@ -183,6 +166,7 @@ class SyncEngine:
             sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
             sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
             sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
+            sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
             self._check_cancelled(run_id, tenant_id)
 
             # Step 2: Optional Neuro-Symbolic AI Lift for UnresolvedExpr
@@ -241,6 +225,7 @@ class SyncEngine:
                         else ("modified" if m.metric_id in merkle_diff.dirty_metrics else "unchanged")
                     ),
                     "dirty": m.metric_id in merkle_diff.dirty_metrics,
+                    "ai_resolved": m.metric_id in (target_cfg.get("ai_resolved_metrics") or {}),
                     "synonyms": list(m.presentation.synonyms),
                 }
                 for m in sir_model.metrics
@@ -266,6 +251,11 @@ class SyncEngine:
                         "passed": symbolic.passed,
                         "elapsed_ms": symbolic.elapsed_ms,
                         "fanout_warnings": list(symbolic.fanout_warnings),
+                        "failed_metrics": [
+                            {"metric_id": r.metric_id, "error": r.error or "Verification failed"}
+                            for r in symbolic.metric_results
+                            if not r.passed
+                        ],
                     },
                     "merkle_diff": {
                         "is_clean": merkle_diff.is_clean,
@@ -283,7 +273,9 @@ class SyncEngine:
 
             # Plan-Once Honest Readiness Gate for Sync!
             if not symbolic.passed:
-                raise SyncReadinessGateError("Sync blocked: Dry-Run symbolic verification failed.")
+                failed = [f"{r.metric_id}: {r.error}" for r in symbolic.metric_results if not r.passed]
+                detail = "; ".join(failed[:3]) or "Circular metric dependency detected"
+                raise SyncReadinessGateError(f"Sync blocked: Dry-Run symbolic verification failed ({detail}).")
             with self.store.session(tenant_id, actor) as sess:
                 prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id))
                 if prow and prow.readiness_status == "dry_run_failed":
@@ -311,6 +303,7 @@ class SyncEngine:
                 err_detail = getattr(receipt, "error", None) or "Target warehouse deployment failed."
                 raise RuntimeError(err_detail)
             executed_steps = getattr(receipt, "executed_steps", 0)
+            invalidate_project_results(project_id)
             snap_info = self.store.save_snapshot(
                 project_id=project_id,
                 model=sir_model,
@@ -372,10 +365,23 @@ class SyncEngine:
             if project_id:
                 stmt = stmt.where(RunJobRow.project_id == project_id)
             rows = sess.scalars(stmt.order_by(RunJobRow.created_at.desc()).limit(50)).all()
+            pids = {r.project_id for r in rows if r.project_id}
+            proj_rows = (
+                sess.scalars(select(ProjectRow).where(ProjectRow.project_id.in_(pids))).all()
+                if pids
+                else []
+            )
+            pmap = {p.project_id: p for p in proj_rows}
             return [
                 {
                     "run_id": r.run_id,
                     "project_id": r.project_id,
+                    "project_name": pmap[r.project_id].name if r.project_id in pmap else r.project_id,
+                    "route_label": (
+                        f"{pmap[r.project_id].source_plugin.upper()} → {pmap[r.project_id].target_plugin.upper()}"
+                        if r.project_id in pmap
+                        else ""
+                    ),
                     "run_kind": r.run_kind,
                     "status": r.status,
                     "attempts": r.attempts,

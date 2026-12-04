@@ -161,6 +161,15 @@ def test_full_api_sync_governance_rbac_and_ai_lifecycle(tmp_path: Path) -> None:
     client.post("/api/governance/canonical-metrics", json={"project_id": sf_id, "metric_id": "total_sales"})
     assert client.get("/api/governance/conformance").json()["canonical_count"] == 1
 
+    # Pre-flight review must read canonical KPIs without crashing and report the governed metric.
+    pre = client.post(f"/api/projects/{dbx_id}/preflight-review")
+    assert pre.status_code == 200, pre.text
+    pre_json = pre.json()
+    governed_ids = {x["metric_id"] for x in pre_json.get("governed_matches", [])} | {
+        x["metric_id"] for x in pre_json.get("conflicts", [])
+    }
+    assert "total_sales" in governed_ids
+
     ask_res = client.post("/api/ai/ask", json={"project_id": dbx_id, "question": "What are Gross Bookings?"}).json()
     assert ask_res["answered"] is True
     assert "MEASURE(`total_sales`)" in ask_res["generated_sql"]

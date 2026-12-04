@@ -196,6 +196,9 @@ def make_live_databricks_executor(
         if st == "FAILED":
             err = ((body.get("status") or {}).get("error") or {}).get("message") or str(body)
             raise RuntimeError(f"Databricks SQL statement failed: {err}")
-        return []
+        col_defs = (((body.get("manifest") or {}).get("schema") or {}).get("columns")) or []
+        cols = [str(c.get("name") or f"col_{i}") for i, c in enumerate(col_defs)]
+        data_rows = ((body.get("result") or {}).get("data_array")) or []
+        return [{c: v for c, v in zip(cols, r)} for r in data_rows[:200]] if cols else []
 
     return _exec

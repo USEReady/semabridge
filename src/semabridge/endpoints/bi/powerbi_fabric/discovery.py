@@ -61,11 +61,35 @@ def fetch_fabric_model_bim(ws_id: str, ds_id: str, token: str) -> Dict[str, Any]
         raise PermissionError(format_entra_http_error(resp))
 
     parts = ((payload.get("definition") or {}).get("parts")) or []
+    bim_dict: Optional[Dict[str, Any]] = None
+    display_name = ""
     for part in parts:
-        if str(part.get("path") or "").endswith("model.bim"):
+        ppath = str(part.get("path") or "")
+        if ppath.endswith("model.bim"):
             raw_json = base64.b64decode(part["payload"]).decode("utf-8")
-            return json.loads(raw_json)
-    raise RuntimeError(f"Fabric semanticModel {ds_id} returned no model.bim payload.")
+            bim_dict = json.loads(raw_json)
+        elif ppath.endswith(".platform"):
+            try:
+                plat = json.loads(base64.b64decode(part["payload"]).decode("utf-8"))
+                display_name = str(((plat.get("metadata") or {}).get("displayName")) or "").strip()
+            except Exception:
+                pass
+    if bim_dict is None:
+        raise RuntimeError(f"Fabric semanticModel {ds_id} returned no model.bim payload.")
+    if not display_name:
+        try:
+            meta_r = httpx.get(
+                f"https://api.fabric.microsoft.com/v1/workspaces/{ws_id}/semanticModels/{ds_id}",
+                headers=headers,
+                timeout=15.0,
+            )
+            if meta_r.status_code == 200:
+                display_name = str(meta_r.json().get("displayName") or "").strip()
+        except Exception:
+            pass
+    if display_name:
+        bim_dict["name"] = display_name
+    return bim_dict
 
 
 def discover_powerbi_files(config: Mapping[str, Any]) -> List[DiscoveredOption]:

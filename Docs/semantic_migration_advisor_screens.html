@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SemaBridge — Enterprise Migration Advisor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #0b1120;
+      --foreground: #f1f5f9;
+      --card: #111827;
+      --sidebar: #0f172a;
+      --muted: #1e293b;
+      --muted-foreground: #94a3b8;
+      --border: #1e293b;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --destructive: #ef4444;
+    }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="flex min-h-screen">
+    <!-- Minimal Sidebar -->
+    <aside class="w-52 shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] p-4 flex flex-col justify-between">
+      <div class="space-y-6">
+        <div class="px-1">
+          <div class="text-sm font-bold tracking-tight text-[var(--foreground)]">SemaBridge</div>
+          <div class="text-xs text-[var(--muted-foreground)]">Semantic Control Plane</div>
+        </div>
+        <nav class="space-y-1 text-xs">
+          <div class="font-semibold uppercase tracking-wider text-[var(--muted-foreground)] px-2 pb-1.5 text-[11px]">Workspace</div>
+          <div class="px-2.5 py-2 rounded-lg font-semibold bg-[var(--primary)]/15 text-[var(--primary)] border border-[var(--primary)]/30">
+            ✦ Migration Advisor
+          </div>
+          <div class="px-2.5 py-2 rounded-lg text-[var(--muted-foreground)]">Projects</div>
+          <div class="px-2.5 py-2 rounded-lg text-[var(--muted-foreground)]">New Sync Wizard</div>
+          <div class="px-2.5 py-2 rounded-lg text-[var(--muted-foreground)]">Runs &amp; Queue</div>
+          <div class="px-2.5 py-2 rounded-lg text-[var(--muted-foreground)]">Ask AI Studio</div>
+          <div class="px-2.5 py-2 rounded-lg text-[var(--muted-foreground)]">Metric Comparator</div>
+        </nav>
+      </div>
+
+      <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs space-y-1">
+        <div class="flex items-center gap-1.5 font-semibold text-[var(--foreground)]">
+          <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+          Metadata-Only Scan
+        </div>
+        <div class="text-[var(--muted-foreground)]">90-day usage · Zero PII</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 p-6 pb-24 space-y-5 overflow-x-hidden max-w-7xl mx-auto">
+      <!-- Clean Header + 2-Step Flow Switcher -->
+      <header class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 class="text-xl font-semibold tracking-tight text-[var(--foreground)]">Enterprise Migration Advisor</h1>
+            <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+              Connect your Fabric workspace and Snowflake target to rank priority models, check missing tables &amp; columns, and batch-sync cleanly.
+            </p>
+          </div>
+          <!-- Clear 2-Step Switcher -->
+          <div class="inline-flex items-center p-1 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs gap-1">
+            <button id="stepBtn1" onclick="setStep(1)" class="px-3.5 py-1.5 rounded-lg font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition-colors">
+              1 · Select Source &amp; Target
+            </button>
+            <span class="text-[var(--muted-foreground)] px-0.5">→</span>
+            <button id="stepBtn2" onclick="setStep(2)" class="px-3.5 py-1.5 rounded-lg font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors">
+              2 · Workspace Plan &amp; Readiness
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- ===================================================================== -->
+      <!-- STEP 1: DEDICATED SOURCE (FABRIC) & TARGET (SNOWFLAKE) SELECTION      -->
+      <!-- ===================================================================== -->
+      <section id="viewSetup" class="space-y-5">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          <!-- CARD 1: SOURCE (FABRIC) -->
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+            <div class="flex items-center justify-between border-b border-[var(--border)] pb-3">
+              <div class="flex items-center gap-2.5">
+                <span class="w-6 h-6 rounded-full bg-[var(--primary)]/15 text-[var(--primary)] font-bold flex items-center justify-center">1</span>
+                <div>
+                  <h2 class="text-sm font-semibold text-[var(--foreground)]">Select Source (BI Workspace)</h2>
+                  <p class="text-[var(--muted-foreground)]">All models in the workspace will be analyzed automatically</p>
+                </div>
+              </div>
+              <span class="px-2.5 py-1 rounded-full bg-[var(--success)]/15 text-[var(--success)] font-medium">● Connected</span>
+            </div>
+
+            <div class="space-y-3.5">
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Source Platform</label>
+                <select id="srcPlatformSelect" onchange="applyConnection()" class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option value="Microsoft Fabric">Microsoft Fabric (Power BI Service)</option>
+                  <option value="Power BI Desktop">Power BI Desktop (.pbix / .pbip folder)</option>
+                </select>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Connection Profile (Vault)</label>
+                <select class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option>Fabric Enterprise Prod · Service Principal (Active)</option>
+                  <option>Fabric Analytics Staging · OAuth SSO</option>
+                </select>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Fabric Workspace</label>
+                <select id="wsSelect" onchange="applyConnection()" class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option value="Retail Finance & Cards">Retail Finance &amp; Cards (8 Semantic Models)</option>
+                  <option value="Enterprise HR & Operations">Enterprise HR &amp; Operations (5 Semantic Models)</option>
+                  <option value="Commercial Treasury">Commercial Treasury (11 Semantic Models)</option>
+                </select>
+                <div class="text-[11px] text-[var(--muted-foreground)]">
+                  No need to manually pick models — SemaBridge scans the entire workspace and ranks by recent usage.
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Recent Usage Ranking Window</label>
+                <select id="windowSelect" onchange="applyConnection()" class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option value="Last 90 Days">Last 90 Days (Recommended)</option>
+                  <option value="Last 30 Days">Last 30 Days</option>
+                  <option value="Last 180 Days">Last 180 Days</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- CARD 2: TARGET (SNOWFLAKE) -->
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+            <div class="flex items-center justify-between border-b border-[var(--border)] pb-3">
+              <div class="flex items-center gap-2.5">
+                <span class="w-6 h-6 rounded-full bg-[var(--primary)]/15 text-[var(--primary)] font-bold flex items-center justify-center">2</span>
+                <div>
+                  <h2 class="text-sm font-semibold text-[var(--foreground)]">Select Target (Data Layer &amp; Semantic Views)</h2>
+                  <p class="text-[var(--muted-foreground)]">Checks existing tables, columns, and deployed views here</p>
+                </div>
+              </div>
+              <span class="px-2.5 py-1 rounded-full bg-[var(--success)]/15 text-[var(--success)] font-medium">● Ready</span>
+            </div>
+
+            <div class="space-y-3.5">
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Target Platform</label>
+                <select id="tgtPlatformSelect" onchange="applyConnection()" class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option value="Snowflake">Snowflake (Cortex Semantic Views)</option>
+                  <option value="Databricks">Databricks Unity Catalog (Metric Views)</option>
+                </select>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Target Connection Profile</label>
+                <select class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option>Snowflake Production · externalbrowser SSO</option>
+                  <option>Snowflake Staging · Key-Pair Auth</option>
+                </select>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="space-y-1.5">
+                  <label class="block font-medium text-[var(--foreground)]">Target Database</label>
+                  <select id="dbSelect" onchange="applyConnection()" class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                    <option value="SEMABRIDGE">SEMABRIDGE</option>
+                    <option value="ANALYTICS_PROD">ANALYTICS_PROD</option>
+                  </select>
+                </div>
+                <div class="space-y-1.5">
+                  <label class="block font-medium text-[var(--foreground)]">Target Schema</label>
+                  <select id="schSelect" onchange="applyConnection()" class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                    <option value="SEMABRIDGE_WORKSPACE">SEMABRIDGE_WORKSPACE</option>
+                    <option value="SILVER_SEMANTIC">SILVER_SEMANTIC</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="block font-medium text-[var(--foreground)]">Role / Warehouse (Optional for Metadata Scan)</label>
+                <select class="w-full rounded-lg bg-[var(--background)] border border-[var(--border)] px-3 py-2.5 font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--primary)]">
+                  <option>ACCOUNTADMIN · Warehouse-Free SHOW COLUMNS</option>
+                  <option>SEMANTIC_ENGINEER · ANALYTICS_WH</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- CLEAN SUMMARY & PRIMARY SCAN CTA -->
+        <div class="bg-[var(--card)] border border-[var(--primary)]/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div class="space-y-1">
+            <div class="font-semibold text-[var(--foreground)] flex flex-wrap items-center gap-2">
+              <span id="setupPreviewSrc">Microsoft Fabric · Retail Finance &amp; Cards</span>
+              <span class="text-[var(--primary)] font-bold">→</span>
+              <span id="setupPreviewTgt" class="font-mono">Snowflake · SEMABRIDGE.SEMABRIDGE_WORKSPACE</span>
+            </div>
+            <div class="text-[var(--muted-foreground)]">
+              Reads metadata &amp; <span id="setupPreviewWin">Last 90 Days</span> usage · Compares against target tables, columns &amp; existing semantic views · Zero data rows copied.
+            </div>
+          </div>
+          <button onclick="startWorkspaceScan()" class="px-5 py-2.5 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-xs shadow-sm hover:opacity-95 transition-opacity">
+            Scan Workspace &amp; Build Plan →
+          </button>
+        </div>
+      </section>
+
+      <!-- ===================================================================== -->
+      <!-- STEP 2: WORKSPACE PLAN, COVERAGE & READINESS INSPECTOR                -->
+      <!-- ===================================================================== -->
+      <div id="viewPlan" class="hidden space-y-5">
+        <!-- Compact Single-Line Active Scope Ribbon + Quick Actions -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span class="text-[var(--muted-foreground)]">Source:</span>
+            <span class="px-2.5 py-1 rounded-md bg-[var(--background)] border border-[var(--border)] font-medium text-[var(--foreground)]">
+              <span id="ribbonSrcPlat">Microsoft Fabric</span> · <strong id="ribbonWs">Retail Finance &amp; Cards</strong>
+            </span>
+            <span class="text-[var(--primary)] font-bold">→</span>
+            <span class="text-[var(--muted-foreground)]">Target:</span>
+            <span class="px-2.5 py-1 rounded-md bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]">
+              <span id="ribbonTgtPlat">Snowflake</span> · <strong id="ribbonTarget">SEMABRIDGE.SEMABRIDGE_WORKSPACE</strong>
+            </span>
+            <button onclick="setStep(1)" class="text-[var(--primary)] hover:underline font-medium ml-1">
+              ✎ Change Source / Target
+            </button>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="selectSuggestedReady()" class="px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] font-medium">
+              Select Ready Priority Models
+            </button>
+            <button onclick="rescanWorkspace()" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">
+              ↻ Rescan
+            </button>
+          </div>
+        </div>
+
+      <!-- EXECUTIVE RING GAUGES & ACTIONABLE COUNTERS -->
+      <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+        <!-- Ring 1: Suggested Priority Models Synced -->
+        <div onclick="setFilter('suggested')" class="cursor-pointer bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)]/60 rounded-xl p-4 flex items-center gap-4 transition-colors">
+          <div id="ringSuggested" class="shrink-0"></div>
+          <div class="min-w-0 space-y-0.5">
+            <div class="text-[var(--muted-foreground)] font-medium">Priority Suggested</div>
+            <div id="kpiSugCount" class="text-base font-bold text-[var(--foreground)]">2 of 5 synced</div>
+            <div id="kpiSugSub" class="text-[var(--muted-foreground)]">3 high-usage pending</div>
+          </div>
+        </div>
+
+        <!-- Ring 2: All Workspace Models Synced -->
+        <div onclick="setFilter('all')" class="cursor-pointer bg-[var(--card)] border border-[var(--border)] hover:border-[var(--success)]/60 rounded-xl p-4 flex items-center gap-4 transition-colors">
+          <div id="ringAll" class="shrink-0"></div>
+          <div class="min-w-0 space-y-0.5">
+            <div class="text-[var(--muted-foreground)] font-medium">All Workspace Models</div>
+            <div id="kpiAllCount" class="text-base font-bold text-[var(--foreground)]">3 of 8 synced</div>
+            <div id="kpiAllSub" class="text-[var(--muted-foreground)]">5 pending · 1 unused</div>
+          </div>
+        </div>
+
+        <!-- Card 3: Missing Tables & Columns -->
+        <div onclick="setFilter('missing')" class="cursor-pointer bg-[var(--card)] border border-[var(--border)] hover:border-[var(--error)]/60 rounded-xl p-4 flex flex-col justify-between transition-colors">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--muted-foreground)] font-medium">Missing Data Layer</span>
+            <span class="px-2 py-0.5 rounded-full bg-[var(--error)]/15 text-[var(--error)] font-mono font-semibold">Click to Filter</span>
+          </div>
+          <div class="mt-2">
+            <div id="kpiDataCount" class="text-lg font-bold text-[var(--foreground)]">2 Models Blocked</div>
+            <div class="text-[var(--muted-foreground)] mt-0.5">2 missing tables · 5 missing columns</div>
+          </div>
+        </div>
+
+        <!-- Card 4: Target Conflicts -->
+        <div onclick="setFilter('conflicts')" class="cursor-pointer bg-[var(--card)] border border-[var(--border)] hover:border-[var(--warning)]/60 rounded-xl p-4 flex flex-col justify-between transition-colors">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--muted-foreground)] font-medium">Target Conflicts</span>
+            <span class="px-2 py-0.5 rounded-full bg-[var(--warning)]/15 text-[var(--warning)] font-mono font-semibold">Review</span>
+          </div>
+          <div class="mt-2">
+            <div id="kpiConfCount" class="text-lg font-bold text-[var(--foreground)]">3 Conflicts</div>
+            <div class="text-[var(--muted-foreground)] mt-0.5">On already-synced &amp; overlapping models</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CLEAN FILTER BAR -->
+      <section class="flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div id="filterPills" class="flex flex-wrap gap-1.5"></div>
+        <input id="searchBox" type="text" oninput="renderAll()" placeholder="Search models..." class="rounded-lg bg-[var(--card)] border border-[var(--border)] px-3 py-1.5 text-xs w-52 focus:outline-none focus:border-[var(--primary)]" />
+      </section>
+
+      <!-- LIVE BATCH SYNC RESULT DRAWER -->
+      <section id="batchDrawer" class="hidden bg-[var(--card)] border border-[var(--success)]/50 rounded-xl p-4 space-y-3 text-xs">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+            <span class="w-2.5 h-2.5 rounded-full bg-[var(--success)]"></span>
+            Multi-Model Batch Sync Started — Durable Queue
+          </div>
+          <button onclick="document.getElementById('batchDrawer').classList.add('hidden')" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Dismiss ✕</button>
+        </div>
+        <div id="batchList" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+      </section>
+
+      <!-- MASTER-DETAIL SPLIT (BREATHABLE & FOCUSED) -->
+      <section class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <!-- LEFT: CLEAN MODEL LIST -->
+        <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+          <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between text-xs">
+            <span class="font-semibold text-[var(--foreground)]">Models by Recent Usage</span>
+            <span id="listCount" class="font-mono text-[var(--muted-foreground)]">5 shown</span>
+          </div>
+          <div id="modelList" class="divide-y divide-[var(--border)] max-h-[540px] overflow-y-auto"></div>
+        </div>
+
+        <!-- RIGHT: FOCUSED 3-TAB MODEL INSPECTOR -->
+        <div id="detailPane" class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4 text-xs"></div>
+      </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- FLOATING MULTI-MODEL BATCH SYNC BAR (APPEARS ON STEP 2 WHEN MODELS ARE SELECTED) -->
+  <div id="floatingBatchBar" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 bg-[var(--card)] border border-[var(--primary)]/50 shadow-xl rounded-full px-5 py-2.5 flex items-center gap-4 text-xs z-50">
+    <span id="floatingCount" class="font-semibold text-[var(--foreground)]">2 models selected</span>
+    <button onclick="clearSelection()" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Clear</button>
+    <button onclick="runBatchSync()" class="px-4 py-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">
+      ▶ Sync Selected Models Now
+    </button>
+  </div>
+
+  <script>
+    let currentStep = 1;
+    let activeFilter = 'suggested';
+    let selectedId = 'm-deposits';
+    let detailTab = 'data'; // 'data' | 'measures' | 'conflicts'
+
+    const models = [
+      {
+        id: 'm-deposits',
+        name: 'Executive Deposits & NIM',
+        suggested: true,
+        rank: 1,
+        views90d: 9800,
+        users90d: 412,
+        syncPct: 82,
+        deployedMeasures: 18,
+        totalMeasures: 22,
+        missedMeasures: ['Net Interest Margin YoY %', 'Core Deposit Ratio', 'Term Deposit Runoff', 'Avg Funding Cost'],
+        targetView: 'SEMABRIDGE.SEMABRIDGE_WORKSPACE.EXECUTIVE_DEPOSITS_SEMANTIC_VIEW',
+        tablesPresent: ['ACCOUNTS', 'CUSTOMER', 'DATE', 'PRODUCT', 'GL_BALANCE', 'BRANCH'],
+        missingTables: [],
+        missingColumns: [],
+        conflicts: [
+          { type: 'Formula Conflict', item: 'Net Interest Margin', detail: 'Target Snowflake view uses Finance formula (71% views); Risk workspace uses a different denominator.', resolved: false },
+          { type: 'Column Type Drift', item: 'ACCOUNTS.MATURITY_DATE', detail: 'Stored as VARCHAR(500) in Snowflake vs. DATE in Fabric (auto-cast safely via TRY_TO_DATE).', resolved: false }
+        ],
+        selected: true,
+      },
+      {
+        id: 'm-cards',
+        name: 'Cards Portfolio Performance',
+        suggested: true,
+        rank: 2,
+        views90d: 6400,
+        users90d: 230,
+        syncPct: 0,
+        deployedMeasures: 0,
+        totalMeasures: 24,
+        missedMeasures: ['Total Card Spend', 'Active Cards', 'Interchange Revenue', 'Revolving Balance', '+20 more measures'],
+        targetView: 'Will create CARDS_PORTFOLIO_SEMANTIC_VIEW',
+        tablesPresent: ['CARD_TXN', 'CARD_ACCOUNT', 'CUSTOMER', 'MERCHANT', 'DATE'],
+        missingTables: [],
+        missingColumns: [],
+        conflicts: [
+          { type: 'Metric Overlap', item: 'Active Customer Count', detail: 'Already exists in Retail CRM view with a narrower account status filter.', resolved: false }
+        ],
+        selected: true,
+      },
+      {
+        id: 'm-marketing',
+        name: 'Competitive Marketing Analysis',
+        suggested: true,
+        rank: 3,
+        views90d: 4900,
+        users90d: 175,
+        syncPct: 100,
+        deployedMeasures: 41,
+        totalMeasures: 41,
+        missedMeasures: [],
+        targetView: 'SEMABRIDGE.SEMABRIDGE_WORKSPACE.COMPETITIVE_MARKETING_SEMANTIC_VIEW',
+        tablesPresent: ['SALESFACT', 'PRODUCT', 'DATE', 'GEO', 'MANUFACTURER', 'SENTIMENT', 'CATEGORY'],
+        missingTables: [],
+        missingColumns: [],
+        conflicts: [],
+        selected: false,
+      },
+      {
+        id: 'm-lending',
+        name: 'Credit & Lending Risk Pack',
+        suggested: true,
+        rank: 4,
+        views90d: 3600,
+        users90d: 118,
+        syncPct: 0,
+        deployedMeasures: 0,
+        totalMeasures: 19,
+        missedMeasures: ['Non-Performing Loan Ratio', 'Total Loan Outstanding', '5Y Delinquency Trend', '+16 more measures'],
+        targetView: 'Blocked until missing Snowflake tables/columns are loaded',
+        tablesPresent: ['LOANS', 'CUSTOMER', 'DATE', 'BRANCH'],
+        missingTables: [
+          { name: 'LOAN_HISTORY', kind: 'Visual & Measure', usedBy: '5Y Delinquency Trend chart & Rolling NPL Ratio' }
+        ],
+        missingColumns: [
+          { table: 'LOANS', col: 'DPD_DAYS', kind: 'Measure', usedBy: 'Non-Performing Loan Ratio' },
+          { table: 'LOANS', col: 'COLLATERAL_TIER', kind: 'Report Slicer', usedBy: 'Collateral Risk Tier filter' },
+          { table: 'CUSTOMER', col: 'CREDIT_BAND', kind: 'Report Visual', usedBy: 'Exposure by Credit Band chart' }
+        ],
+        conflicts: [],
+        selected: false,
+      },
+      {
+        id: 'm-liquidity',
+        name: 'Regulatory Liquidity (LCR / NSFR)',
+        suggested: true,
+        rank: 5,
+        views90d: 62,
+        users90d: 16,
+        syncPct: 0,
+        deployedMeasures: 0,
+        totalMeasures: 14,
+        missedMeasures: ['Liquidity Coverage Ratio', 'Net Stable Funding Ratio', 'HQLA Buffer', '+11 more regulatory measures'],
+        targetView: 'Will create REGULATORY_LIQUIDITY_SEMANTIC_VIEW',
+        tablesPresent: ['TREASURY_POSITIONS', 'HQLA_ASSETS', 'DATE', 'ENTITY'],
+        missingTables: [],
+        missingColumns: [],
+        conflicts: [],
+        selected: false,
+      },
+      {
+        id: 'm-hr',
+        name: 'Workforce & Attrition Analytics',
+        suggested: false,
+        rank: 6,
+        views90d: 890,
+        users90d: 44,
+        syncPct: 100,
+        deployedMeasures: 28,
+        totalMeasures: 28,
+        missedMeasures: [],
+        targetView: 'SEMABRIDGE.SEMABRIDGE_WORKSPACE.WORKFORCE_ATTRITION_SEMANTIC_VIEW',
+        tablesPresent: ['EMPLOYEE', 'BU', 'DATE', 'GENDER', 'AGEGROUP'],
+        missingTables: [],
+        missingColumns: [],
+        conflicts: [],
+        selected: false,
+      },
+      {
+        id: 'm-fees',
+        name: 'Legacy Branch Fee Income',
+        suggested: false,
+        rank: 7,
+        views90d: 140,
+        users90d: 9,
+        syncPct: 0,
+        deployedMeasures: 0,
+        totalMeasures: 11,
+        missedMeasures: ['Waived Fee Total', 'Branch Fee Margin', '+9 more measures'],
+        targetView: 'Blocked — Oracle CoreDB source never loaded to Snowflake',
+        tablesPresent: ['BRANCH', 'DATE'],
+        missingTables: [
+          { name: 'FEE_LEDGER_HIST', kind: 'Legacy Source', usedBy: 'Oracle_CoreDB.FEE_LEDGER_HIST (not in Snowflake)' }
+        ],
+        missingColumns: [
+          { table: 'BRANCH', col: 'COST_CENTER_CODE', kind: 'Report Visual', usedBy: 'Fee Income by Cost Center' },
+          { table: 'FEE_LEDGER_HIST', col: 'WAIVER_REASON', kind: 'Measure', usedBy: 'Waived Fee Total' }
+        ],
+        conflicts: [],
+        selected: false,
+      },
+      {
+        id: 'm-old',
+        name: '2021 Promo Campaign Archive',
+        suggested: false,
+        rank: 8,
+        views90d: 0,
+        users90d: 0,
+        syncPct: 0,
+        deployedMeasures: 0,
+        totalMeasures: 8,
+        missedMeasures: ['0 views in last 180 days — candidate to retire'],
+        targetView: 'Not recommended (Unused 180d)',
+        tablesPresent: ['PROMO_ARCHIVE'],
+        missingTables: [],
+        missingColumns: [],
+        conflicts: [],
+        selected: false,
+      }
+    ];
+
+    function buildRingSvg(pct, strokeVar) {
+      const r = 22, c = 2 * Math.PI * r;
+      const offset = c - (pct / 100) * c;
+      return `
+        <svg width="56" height="56" viewBox="0 0 56 56">
+          <circle cx="28" cy="28" r="${r}" fill="none" stroke="var(--border)" stroke-width="5"></circle>
+          <circle cx="28" cy="28" r="${r}" fill="none" stroke="${strokeVar}" stroke-width="5"
+            stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${offset}"
+            transform="rotate(-90 28 28)"></circle>
+          <text x="28" y="32" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="700" font-family="monospace">${pct}%</text>
+        </svg>`;
+    }
+
+    function setStep(step) {
+      currentStep = step;
+      document.getElementById('viewSetup').classList.toggle('hidden', step !== 1);
+      document.getElementById('viewPlan').classList.toggle('hidden', step !== 2);
+      const b1 = document.getElementById('stepBtn1');
+      const b2 = document.getElementById('stepBtn2');
+      if (step === 1) {
+        b1.className = 'px-3.5 py-1.5 rounded-lg font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition-colors';
+        b2.className = 'px-3.5 py-1.5 rounded-lg font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors';
+      } else {
+        b1.className = 'px-3.5 py-1.5 rounded-lg font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors';
+        b2.className = 'px-3.5 py-1.5 rounded-lg font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] transition-colors';
+      }
+      renderAll();
+    }
+    function applyConnection() {
+      const srcPlat = document.getElementById('srcPlatformSelect').value;
+      const ws = document.getElementById('wsSelect').value;
+      const tgtPlat = document.getElementById('tgtPlatformSelect').value;
+      const tgt = document.getElementById('dbSelect').value + '.' + document.getElementById('schSelect').value;
+      const win = document.getElementById('windowSelect').value;
+      document.getElementById('setupPreviewSrc').textContent = `${srcPlat} · ${ws}`;
+      document.getElementById('setupPreviewTgt').textContent = `${tgtPlat} · ${tgt}`;
+      document.getElementById('setupPreviewWin').textContent = win;
+      document.getElementById('ribbonSrcPlat').textContent = srcPlat;
+      document.getElementById('ribbonWs').textContent = ws;
+      document.getElementById('ribbonTgtPlat').textContent = tgtPlat;
+      document.getElementById('ribbonTarget').textContent = tgt;
+    }
+    function startWorkspaceScan() {
+      applyConnection();
+      setStep(2);
+    }
+    function rescanWorkspace() { renderAll(); }
+    function isBlocked(m) { return m.missingTables.length > 0 || m.missingColumns.length > 0; }
+    function setFilter(f) { activeFilter = f; renderAll(); }
+    function setDetailTab(t) { detailTab = t; renderAll(); }
+    function toggleSelect(id, checked) {
+      const m = models.find(x => x.id === id);
+      if (m) m.selected = checked;
+      renderAll();
+    }
+    function clearSelection() { models.forEach(m => m.selected = false); renderAll(); }
+    function selectSuggestedReady() {
+      models.forEach(m => { m.selected = (m.suggested && !isBlocked(m) && m.syncPct < 100); });
+      renderAll();
+    }
+    function resolveConflict(mid, idx) {
+      const m = models.find(x => x.id === mid);
+      if (m && m.conflicts[idx]) m.conflicts[idx].resolved = !m.conflicts[idx].resolved;
+      renderAll();
+    }
+    function runBatchSync() {
+      const chosen = models.filter(m => m.selected);
+      if (!chosen.length) return;
+      document.getElementById('batchDrawer').classList.remove('hidden');
+      document.getElementById('batchList').innerHTML = chosen.map((m, i) => `
+        <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between gap-2">
+          <div>
+            <div class="font-semibold text-[var(--foreground)]">${m.name}</div>
+            <div class="font-mono text-[var(--muted-foreground)]">${m.totalMeasures} measures · Job #batch-0${i+1}</div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-[var(--success)]/15 text-[var(--success)] font-mono font-semibold">✓ Verified &amp; Staged</span>
+        </div>
+      `).join('');
+    }
+
+    function renderAll() {
+      const suggested = models.filter(m => m.suggested);
+      const sugSynced = suggested.filter(m => m.syncPct > 0);
+      const sugPct = Math.round((sugSynced.length / suggested.length) * 100);
+      const allSynced = models.filter(m => m.syncPct > 0);
+      const allPct = Math.round((allSynced.length / models.length) * 100);
+      const blocked = models.filter(isBlocked);
+      const confTotal = models.reduce((s, m) => s + m.conflicts.filter(c => !c.resolved).length, 0);
+
+      document.getElementById('ringSuggested').innerHTML = buildRingSvg(sugPct, 'var(--primary)');
+      document.getElementById('kpiSugCount').textContent = `${sugSynced.length} of ${suggested.length} synced`;
+      document.getElementById('kpiSugSub').textContent = `${suggested.length - sugSynced.length} high-usage pending`;
+
+      document.getElementById('ringAll').innerHTML = buildRingSvg(allPct, 'var(--success)');
+      document.getElementById('kpiAllCount').textContent = `${allSynced.length} of ${models.length} synced`;
+      document.getElementById('kpiAllSub').textContent = `${models.length - allSynced.length} pending · ${models.filter(m => m.views90d === 0).length} unused`;
+
+      document.getElementById('kpiDataCount').textContent = `${blocked.length} Models Blocked`;
+      document.getElementById('kpiConfCount').textContent = `${confTotal} Open Conflict${confTotal === 1 ? '' : 's'}`;
+
+      const filters = [
+        ['suggested', `Suggested First (${suggested.length})`],
+        ['all', `All Models (${models.length})`],
+        ['synced', `Synced (${allSynced.length})`],
+        ['pending', `Pending (${models.length - allSynced.length})`],
+        ['missing', `Missing Data (${blocked.length})`],
+        ['conflicts', `Conflicts (${models.filter(m => m.conflicts.length).length})`],
+      ];
+      document.getElementById('filterPills').innerHTML = filters.map(([id, lbl]) => `
+        <button onclick="setFilter('${id}')" class="px-3 py-1.5 rounded-lg border transition-colors ${
+          activeFilter === id
+            ? 'bg-[var(--primary)]/15 text-[var(--primary)] border-[var(--primary)]/40 font-semibold'
+            : 'bg-[var(--card)] text-[var(--muted-foreground)] border-[var(--border)] hover:text-[var(--foreground)]'
+        }">${lbl}</button>
+      `).join('');
+
+      const q = (document.getElementById('searchBox')?.value || '').trim().toLowerCase();
+      const visible = models.filter(m => {
+        if (q && !m.name.toLowerCase().includes(q)) return false;
+        if (activeFilter === 'suggested') return m.suggested;
+        if (activeFilter === 'synced') return m.syncPct > 0;
+        if (activeFilter === 'pending') return m.syncPct < 100;
+        if (activeFilter === 'missing') return isBlocked(m);
+        if (activeFilter === 'conflicts') return m.conflicts.length > 0;
+        return true;
+      });
+      document.getElementById('listCount').textContent = `${visible.length} shown`;
+      if (!visible.some(m => m.id === selectedId) && visible.length) selectedId = visible[0].id;
+
+      const selCount = models.filter(m => m.selected).length;
+      const bar = document.getElementById('floatingBatchBar');
+      if (currentStep === 2 && selCount > 0) {
+        bar.classList.remove('hidden');
+        document.getElementById('floatingCount').textContent = `${selCount} model${selCount > 1 ? 's' : ''} selected for sync`;
+      } else {
+        bar.classList.add('hidden');
+      }
+
+      document.getElementById('modelList').innerHTML = visible.map(m => {
+        const blk = isBlocked(m);
+        const active = m.id === selectedId;
+        const openConf = m.conflicts.filter(c => !c.resolved).length;
+        const statusPill = m.syncPct === 100
+          ? `<span class="px-2 py-0.5 rounded-full bg-[var(--success)]/15 text-[var(--success)] font-medium">Synced 100%</span>`
+          : m.syncPct > 0
+          ? `<span class="px-2 py-0.5 rounded-full bg-[var(--warning)]/15 text-[var(--warning)] font-medium">${m.syncPct}% · Drifted</span>`
+          : blk
+          ? `<span class="px-2 py-0.5 rounded-full bg-[var(--error)]/15 text-[var(--error)] font-medium">Blocked</span>`
+          : m.views90d === 0
+          ? `<span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">Unused 180d</span>`
+          : `<span class="px-2 py-0.5 rounded-full bg-[var(--primary)]/15 text-[var(--primary)] font-medium">Ready to Sync</span>`;
+
+        const issueNote = blk
+          ? `<span class="text-[var(--error)] font-mono">${m.missingTables.length} tbl · ${m.missingColumns.length} col missing</span>`
+          : openConf > 0
+          ? `<span class="text-[var(--warning)] font-mono">${openConf} conflict${openConf > 1 ? 's' : ''}</span>`
+          : `<span class="text-[var(--success)]">All data ready</span>`;
+
+        return `
+          <div onclick="selectedId='${m.id}'; renderAll();" class="px-4 py-3.5 cursor-pointer space-y-1.5 transition-colors ${active ? 'bg-[var(--primary)]/10 border-l-2 border-l-[var(--primary)]' : 'hover:bg-[var(--background)]/50'}">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <input type="checkbox" ${m.selected ? 'checked' : ''} ${blk ? 'disabled title="Load missing tables/columns first"' : ''} onclick="event.stopPropagation()" onchange="toggleSelect('${m.id}', this.checked)" class="accent-[var(--primary)]" />
+                <span class="font-semibold text-sm text-[var(--foreground)] truncate">${m.name}</span>
+              </div>
+              <div class="shrink-0 text-[11px]">${statusPill}</div>
+            </div>
+            <div class="pl-6 flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+              <span>${m.suggested ? `#${m.rank} Priority · ` : ''}${m.views90d.toLocaleString()} views · ${m.users90d} users</span>
+              ${issueNote}
+            </div>
+            ${m.syncPct > 0 && m.syncPct < 100 ? `<div class="pl-6 pt-0.5"><div class="w-full h-1 rounded-full bg-[var(--border)] overflow-hidden"><div class="h-full bg-[var(--warning)]" style="width:${m.syncPct}%"></div></div></div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      const cur = models.find(m => m.id === selectedId) || models[0];
+      const curBlocked = isBlocked(cur);
+      const openConf = cur.conflicts.filter(c => !c.resolved).length;
+      const missedCount = cur.totalMeasures - cur.deployedMeasures;
+
+      const verdictBanner = curBlocked
+        ? `<div class="p-3.5 rounded-lg bg-[var(--error)]/10 border border-[var(--error)]/30 flex items-center justify-between gap-3">
+             <div><div class="font-semibold text-[var(--error)]">✕ Blocked — Report Visuals Would Break</div><div class="text-[var(--muted-foreground)] mt-0.5">${cur.missingTables.length} table(s) and ${cur.missingColumns.length} column(s) must exist in Snowflake before syncing.</div></div>
+             <button onclick="alert('Exported missing tables & columns JSON for Data Engineering')" class="px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] font-semibold shrink-0">Export Missing (.json)</button>
+           </div>`
+        : cur.syncPct === 100
+        ? `<div class="p-3.5 rounded-lg bg-[var(--success)]/10 border border-[var(--success)]/30"><div class="font-semibold text-[var(--success)]">✓ 100% Synced &amp; Healthy</div><div class="text-[var(--muted-foreground)] mt-0.5">All ${cur.tablesPresent.length} tables, columns, and ${cur.totalMeasures} measures match Snowflake cleanly.</div></div>`
+        : cur.syncPct > 0
+        ? `<div class="p-3.5 rounded-lg bg-[var(--warning)]/10 border border-[var(--warning)]/30"><div class="font-semibold text-[var(--warning)]">⚠ ${cur.syncPct}% Synced — ${missedCount} Pending Measures &amp; ${openConf} Open Conflict(s)</div><div class="text-[var(--muted-foreground)] mt-0.5">All Snowflake tables &amp; columns are present. Review conflicts and re-sync to bring to 100%.</div></div>`
+        : `<div class="p-3.5 rounded-lg bg-[var(--primary)]/10 border border-[var(--primary)]/30"><div class="font-semibold text-[var(--primary)]">✓ Ready for Flawless Sync</div><div class="text-[var(--muted-foreground)] mt-0.5">All ${cur.tablesPresent.length} required tables and report columns exist in Snowflake.</div></div>`;
+
+      let tabContent = '';
+      if (detailTab === 'data') {
+        tabContent = `
+          <div class="space-y-4">
+            <div class="space-y-2">
+              <div class="font-semibold text-[var(--foreground)]">Tables in Snowflake (${cur.tablesPresent.length} Present · ${cur.missingTables.length} Missing)</div>
+              <div class="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                ${cur.tablesPresent.map(t => `<span class="px-2 py-1 rounded-md bg-[var(--success)]/10 border border-[var(--success)]/30 text-[var(--success)]">✓ ${t}</span>`).join('')}
+                ${cur.missingTables.map(mt => `<span class="px-2 py-1 rounded-md bg-[var(--error)]/15 border border-[var(--error)]/40 text-[var(--error)]">✗ ${mt.name} (Missing)</span>`).join('')}
+              </div>
+              ${cur.missingTables.map(mt => `<div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--error)]/30 flex justify-between"><span><strong class="font-mono text-[var(--error)]">${mt.name}</strong> — ${mt.usedBy}</span><span class="px-2 py-0.5 rounded bg-[var(--error)]/15 text-[var(--error)] font-mono">${mt.kind}</span></div>`).join('')}
+            </div>
+
+            <div class="space-y-2">
+              <div class="font-semibold text-[var(--foreground)]">Missing Columns Required by Report (${cur.missingColumns.length})</div>
+              ${cur.missingColumns.length
+                ? `<div class="rounded-lg border border-[var(--border)] overflow-hidden">
+                     <table class="w-full text-left border-collapse">
+                       <thead class="bg-[var(--background)] text-[var(--muted-foreground)] border-b border-[var(--border)]">
+                         <tr><th class="p-2.5">Table.Column</th><th class="p-2.5">Used By</th><th class="p-2.5">Type</th></tr>
+                       </thead>
+                       <tbody class="divide-y divide-[var(--border)]">
+                         ${cur.missingColumns.map(mc => `<tr><td class="p-2.5 font-mono text-[var(--error)]">${mc.table}.${mc.col}</td><td class="p-2.5 text-[var(--foreground)]">${mc.usedBy}</td><td class="p-2.5"><span class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono">${mc.kind}</span></td></tr>`).join('')}
+                       </tbody>
+                     </table>
+                   </div>`
+                : '<div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--success)]">✓ All columns referenced by measures, filters, and report visuals are present in Snowflake.</div>'}
+            </div>
+          </div>`;
+      } else if (detailTab === 'measures') {
+        tabContent = `
+          <div class="space-y-3">
+            <div class="p-3.5 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2">
+              <div class="flex justify-between font-mono">
+                <span>Sync Progress: <strong>${cur.deployedMeasures} / ${cur.totalMeasures} measures</strong></span>
+                <span class="font-bold text-[var(--primary)]">${cur.syncPct}%</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-[var(--border)] overflow-hidden">
+                <div class="h-full ${cur.syncPct === 100 ? 'bg-[var(--success)]' : 'bg-[var(--primary)]'}" style="width:${cur.syncPct}%"></div>
+              </div>
+            </div>
+            <div class="font-semibold text-[var(--foreground)]">Pending / Missed Measures (${missedCount})</div>
+            ${cur.missedMeasures.length
+              ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${cur.missedMeasures.map(mm => `<div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--foreground)]">• ${mm}</div>`).join('')}</div>`
+              : '<div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--success)]">✓ Zero missed measures — everything in Fabric is synced.</div>'}
+          </div>`;
+      } else {
+        tabContent = cur.conflicts.length
+          ? `<div class="space-y-2.5">${cur.conflicts.map((cf, idx) => `
+              <div class="p-3.5 rounded-lg bg-[var(--background)] border ${cf.resolved ? 'border-[var(--success)]/40' : 'border-[var(--warning)]/40'} flex flex-wrap items-center justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2">
+                    <span class="px-2 py-0.5 rounded bg-[var(--warning)]/15 text-[var(--warning)] font-mono font-semibold">${cf.type}</span>
+                    <strong class="text-[var(--foreground)]">${cf.item}</strong>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">${cf.detail}</div>
+                </div>
+                <button onclick="resolveConflict('${cur.id}', ${idx})" class="px-3 py-1.5 rounded-lg border font-semibold shrink-0 ${cf.resolved ? 'bg-[var(--success)]/15 border-[var(--success)] text-[var(--success)]' : 'bg-[var(--card)] border-[var(--border)] hover:border-[var(--primary)]'}">
+                  ${cf.resolved ? '✓ Approved' : 'Approve Canonical'}
+                </button>
+              </div>`).join('')}</div>`
+          : '<div class="p-3.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--success)]">✓ Zero formula, overlap, or schema conflicts detected on target.</div>';
+      }
+
+      document.getElementById('detailPane').innerHTML = `
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 class="text-base font-semibold text-[var(--foreground)]">${cur.name}</h2>
+            <div class="font-mono text-[11px] text-[var(--muted-foreground)] mt-0.5 break-all">${cur.targetView}</div>
+          </div>
+          <button ${curBlocked ? 'disabled' : ''} onclick="toggleSelect('${cur.id}', true); runBatchSync();" class="px-4 py-2 rounded-lg font-semibold ${curBlocked ? 'bg-[var(--border)] text-[var(--muted-foreground)] cursor-not-allowed' : 'bg-[var(--primary)] text-[var(--primary-foreground)]'}">
+            ${curBlocked ? 'Blocked by Missing Data' : (cur.syncPct > 0 ? 'Re-Sync Model →' : 'Sync Model →')}
+          </button>
+        </div>
+
+        ${verdictBanner}
+
+        <!-- Clean 3-Tab Switcher Inside Inspector -->
+        <div class="flex gap-1.5 border-b border-[var(--border)] pb-2.5">
+          <button onclick="setDetailTab('data')" class="px-3 py-1.5 rounded-lg font-medium ${detailTab === 'data' ? 'bg-[var(--primary)]/15 text-[var(--primary)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">
+            Tables &amp; Columns (${cur.missingTables.length + cur.missingColumns.length} missing)
+          </button>
+          <button onclick="setDetailTab('measures')" class="px-3 py-1.5 rounded-lg font-medium ${detailTab === 'measures' ? 'bg-[var(--primary)]/15 text-[var(--primary)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">
+            Sync Progress (${cur.syncPct}%)
+          </button>
+          <button onclick="setDetailTab('conflicts')" class="px-3 py-1.5 rounded-lg font-medium ${detailTab === 'conflicts' ? 'bg-[var(--warning)]/15 text-[var(--warning)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">
+            Conflicts (${openConf})
+          </button>
+        </div>
+
+        <div>${tabContent}</div>
+      `;
+    }
+
+    applyConnection();
+    setStep(1);
+  </script>
+</body>
+</html>

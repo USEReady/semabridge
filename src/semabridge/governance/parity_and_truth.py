@@ -48,8 +48,8 @@ def build_parity_preview(
             continue
         deployed_metric = active_names.get(m.metric_id, m.metric_id)
         qual_metric = (
-            f"{m.home_table_id.upper()}.{deployed_metric}"
-            if target_kind == "semantic_view"
+            tgt.qualify_metric_ref(model, m.metric_id, deployed_metric)
+            if hasattr(tgt, "qualify_metric_ref")
             else deployed_metric
         )
         checks.append(

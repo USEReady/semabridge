@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
-from semabridge.sir import SIRMetric, SIRModel, SIRPresentation, TableKind
+from semabridge.sir import SIRMetric, SIRModel, SIRPresentation, TableKind, compute_merkle_snapshot
 from semabridge.spi import EndpointRegistry, RunCredentials
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, SettingsService
@@ -108,14 +108,29 @@ def build_preflight_review(
             )
 
     # 2. Check Formula Conflicts & Governed Matches against Canonical KPIs & Peer Projects
+    # Canonical KPIs store a Merkle hash of the metric expression (see promote_canonical_metric),
+    # so they are compared by hash; peer-project metrics are compared by expression JSON.
     governed_catalog: Dict[str, Dict[str, str]] = {}
     with store.session(tenant_id) as sess:
-        for cm in sess.scalars(select(CanonicalMetricRow).where(CanonicalMetricRow.tenant_id == tenant_id)).all():
-            governed_catalog[cm.metric_key] = {
-                "name": cm.display_name,
-                "expr_json": cm.sir_expr_json,
-                "origin": f"Canonical KPI ({cm.owner_project_id})",
-            }
+        canonical_rows = list(
+            sess.scalars(select(CanonicalMetricRow).where(CanonicalMetricRow.tenant_id == tenant_id)).all()
+        )
+    for cm in canonical_rows:
+        formula = ""
+        try:
+            csnap = store.get_latest_snapshot(cm.source_project_id, tenant_id)
+            if csnap:
+                cmodel = SIRModel.model_validate_json(csnap.sir_json)
+                src_metric = next((x for x in cmodel.metrics if x.metric_id == cm.metric_id), None)
+                formula = (src_metric.source_formula or "") if src_metric else ""
+        except Exception:
+            formula = ""
+        governed_catalog[cm.metric_id] = {
+            "name": cm.label,
+            "expr_hash": cm.canonical_expr_hash,
+            "formula": formula,
+            "origin": f"Canonical KPI ({cm.source_project_id})",
+        }
 
     for peer in store.list_projects(user_id=actor, tenant_id=tenant_id):
         if peer["project_id"] == project_id:
@@ -134,11 +149,17 @@ def build_preflight_review(
 
     conflicts: List[Dict[str, Any]] = []
     governed_matches: List[Dict[str, str]] = []
+    incoming_hashes = compute_merkle_snapshot(sir_model).metric_hashes if any(
+        "expr_hash" in v for v in governed_catalog.values()
+    ) else {}
     for m in deployable_metrics:
         if m.metric_id in governed_catalog:
             existing = governed_catalog[m.metric_id]
-            incoming_json = json.dumps(m.expr.model_dump(mode="json"), sort_keys=True)
-            if incoming_json == existing["expr_json"]:
+            if "expr_hash" in existing:
+                same = incoming_hashes.get(m.metric_id) == existing["expr_hash"]
+            else:
+                same = json.dumps(m.expr.model_dump(mode="json"), sort_keys=True) == existing["expr_json"]
+            if same:
                 governed_matches.append({"metric_id": m.metric_id, "name": m.source_name, "origin": existing["origin"]})
             else:
                 conflicts.append(
@@ -146,7 +167,7 @@ def build_preflight_review(
                         "metric_id": m.metric_id,
                         "name": m.source_name,
                         "incoming_formula": m.source_formula,
-                        "governed_formula": existing.get("formula") or existing["expr_json"],
+                        "governed_formula": existing.get("formula") or existing.get("expr_json") or f"canonical hash {existing.get('expr_hash', '')[:12]}",
                         "origin": existing["origin"],
                     }
                 )

@@ -233,5 +233,6 @@ class FabricEndpointPlugin(PowerBIEndpointPlugin):
         if not token:
             raise PermissionError("Fabric live extraction requires a saved Fabric Service Principal or OAuth token.")
         bim_dict = fetch_fabric_model_bim(ws_id, ds_id, token)
-        return tmsl_dict_to_sir(bim_dict, model_id=ds_id)
+        resolved_name = str(bim_dict.get("name") or config.get("model_name") or ds_id).strip()
+        return tmsl_dict_to_sir(bim_dict, model_id=resolved_name)
 

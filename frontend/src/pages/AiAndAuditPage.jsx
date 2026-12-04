@@ -1,10 +1,22 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Send, BookmarkCheck, ShieldCheck, Play } from "lucide-react";
+import { Send, BookmarkCheck, ShieldCheck, Play, Table2, CheckCircle2, AlertTriangle, Loader2 } from "lucide-react";
 import { api } from "../lib/api";
+
+function formatCellValue(val) {
+  if (val === null || val === undefined) return "NULL";
+  if (typeof val === "number") {
+    return Number.isInteger(val)
+      ? val.toLocaleString()
+      : val.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  }
+  return String(val);
+}
 
 export function AiAndAuditPage({ activeProjectId }) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const [verified, setVerified] = useState([]);
   const [parity, setParity] = useState(null);
   const [sampleMetrics, setSampleMetrics] = useState([]);
@@ -27,8 +39,16 @@ export function AiAndAuditPage({ activeProjectId }) {
   const runQuestion = async (qText) => {
     if (!activeProjectId || !qText.trim()) return;
     setSavedMsg("");
-    const res = await api.askAi(activeProjectId, qText.trim(), true);
-    setAnswer({ ...res, askedQuestion: qText.trim() });
+    setError("");
+    setBusy(true);
+    try {
+      const res = await api.askAi(activeProjectId, qText.trim(), true);
+      setAnswer({ ...res, askedQuestion: qText.trim() });
+    } catch (err) {
+      setError(err.message || "Failed to execute Ask AI query.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleAsk = async (e) => {
@@ -47,6 +67,14 @@ export function AiAndAuditPage({ activeProjectId }) {
     await loadContext();
   };
 
+  const resultCols = answer?.columns || [];
+  const resultRows = answer?.rows || [];
+  const showKpiCards =
+    answer?.execution_status === "succeeded" &&
+    resultRows.length === 1 &&
+    resultCols.length >= 1 &&
+    resultCols.length <= 4;
+
   return (
     <div className="space-y-6 max-w-5xl">
       <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
@@ -56,7 +84,7 @@ export function AiAndAuditPage({ activeProjectId }) {
               Ask AI Studio (Snowflake Cortex Analyst &amp; Databricks AI/BI Genie)
             </h1>
             <p className="text-xs text-slate-400">
-              Routes business questions to your native warehouse AI agent first, with clearly labelled SIR compiler fallback when offline.
+              Compiles or routes governed business questions and executes the resulting SQL live against your deployed semantic view.
             </p>
           </div>
           {parity?.deployed_view && (
@@ -72,16 +100,16 @@ export function AiAndAuditPage({ activeProjectId }) {
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a governed business question (e.g. What are Gross Bookings or Total Sales?)..."
+            placeholder="Ask a governed business question (e.g. What is Total Units? or What is Sales $ by Region?)..."
             className="flex-1 rounded-md bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
           />
           <button
             type="submit"
-            disabled={!activeProjectId}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold"
+            disabled={!activeProjectId || busy}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 text-slate-950 text-xs font-semibold"
           >
-            <Send className="w-3.5 h-3.5" />
-            Ask AI
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+            {busy ? "Running..." : "Ask AI"}
           </button>
         </form>
 
@@ -94,16 +122,23 @@ export function AiAndAuditPage({ activeProjectId }) {
                 <button
                   key={m.metric_id}
                   type="button"
+                  disabled={busy}
                   onClick={() => {
                     setQuestion(qLabel);
                     runQuestion(qLabel);
                   }}
-                  className="px-2.5 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300"
+                  className="px-2.5 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 disabled:opacity-50"
                 >
                   {qLabel}
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {error && (
+          <div className="p-2.5 rounded bg-rose-950/50 border border-rose-700/50 text-xs text-rose-200">
+            {error}
           </div>
         )}
 
@@ -114,9 +149,24 @@ export function AiAndAuditPage({ activeProjectId }) {
         )}
 
         {answer && (
-          <div className="p-4 rounded-md bg-slate-950 border border-slate-800 space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-cyan-300">{answer.source}</span>
+          <div className="p-4 rounded-md bg-slate-950 border border-slate-800 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-cyan-300">{answer.source}</span>
+                {answer.execution_status === "succeeded" && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono text-[10px]">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Live Result · {answer.row_count} row{answer.row_count === 1 ? "" : "s"}
+                    {answer.execution_ms != null ? ` · ${answer.execution_ms}ms` : ""}
+                  </span>
+                )}
+                {answer.execution_status === "error" && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono text-[10px]">
+                    <AlertTriangle className="w-3 h-3" />
+                    SQL Execution Error
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[11px] text-slate-400">
                   View: {answer.deployed_view}
@@ -133,11 +183,92 @@ export function AiAndAuditPage({ activeProjectId }) {
                 )}
               </div>
             </div>
+
             <p className="text-slate-300">{answer.explanation}</p>
+
+            {/* Live Warehouse Query Output */}
+            {answer.execution_status === "succeeded" && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                  <Table2 className="w-3.5 h-3.5" />
+                  Query Output
+                </div>
+
+                {showKpiCards && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    {resultCols.map((col) => (
+                      <div key={col} className="rounded-md bg-slate-900/80 border border-slate-800 px-3.5 py-2.5">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                          {col}
+                        </div>
+                        <div className="text-xl font-semibold font-mono text-emerald-300 mt-0.5">
+                          {formatCellValue(resultRows[0][col])}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {resultRows.length === 0 ? (
+                  <div className="p-3 rounded bg-slate-900 border border-slate-800 text-slate-400 font-mono text-[11px]">
+                    Query executed cleanly against {answer.deployed_view} and returned 0 rows.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-64 rounded border border-slate-800">
+                    <table className="w-full text-left border-collapse font-mono text-[11px]">
+                      <thead className="bg-slate-900 text-slate-300">
+                        <tr>
+                          {resultCols.map((col) => (
+                            <th key={col} className="py-2 px-3 border-b border-slate-800">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 bg-slate-950/60">
+                        {resultRows.map((row, idx) => (
+                          <tr key={idx} className="hover:bg-slate-900/50">
+                            {resultCols.map((col) => (
+                              <td key={col} className="py-1.5 px-3 text-slate-200">
+                                {formatCellValue(row[col])}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {answer.empty_backing_table && (
+                  <div className="p-2.5 rounded bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200">
+                    Semantic View executed cleanly on Snowflake — aggregate returned <span className="font-mono">NULL</span> because the underlying physical table currently has 0 rows loaded.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {answer.execution_status === "error" && answer.execution_error && (
+              <div className="p-3 rounded bg-rose-950/40 border border-rose-700/50 font-mono text-[11px] text-rose-200">
+                {answer.execution_error}
+              </div>
+            )}
+
+            {answer.execution_status === "offline" && (
+              <div className="p-2.5 rounded bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400">
+                Link a live warehouse account on this project to execute the generated SQL and view live row results.
+              </div>
+            )}
+
             {answer.generated_sql && (
-              <pre className="p-2.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto">
-                {answer.generated_sql}
-              </pre>
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Generated Governed SQL
+                </div>
+                <pre className="p-2.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto">
+                  {answer.generated_sql}
+                </pre>
+              </div>
             )}
           </div>
         )}
@@ -161,6 +292,7 @@ export function AiAndAuditPage({ activeProjectId }) {
                   <span className="font-semibold text-slate-100">{vq.question}</span>
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => {
                       setQuestion(vq.question);
                       runQuestion(vq.question);
@@ -168,7 +300,7 @@ export function AiAndAuditPage({ activeProjectId }) {
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px]"
                   >
                     <Play className="w-3 h-3" />
-                    Re-Run
+                    Re-Run Live
                   </button>
                 </div>
                 <pre className="p-2 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 overflow-x-auto">

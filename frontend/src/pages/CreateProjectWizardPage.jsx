@@ -351,7 +351,9 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
 
       {step === 5 && dryRunResult && (
         <DryRunSummaryCard
+          projectId={createdProject?.project_id}
           dryRunResult={dryRunResult}
+          onDryRunUpdated={setDryRunResult}
           onBack={() => setStep(4)}
           onProceed={() => advanceTo(6)}
         />

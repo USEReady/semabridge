@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from semabridge.governance.ai_resolve import (
+    get_metric_definition,
+    resolve_unresolved_metrics_with_ai,
+    revert_ai_resolved_metric,
+    update_ai_resolved_metric,
+)
+from semabridge.governance.ask_ai import execute_semantic_ai_question
 from semabridge.governance.blast_radius import BlastRadiusResult, ConsumerImpact, simulate_blast_radius
 from semabridge.governance.drift_and_ontology import (
     check_enterprise_metric_conformance,
@@ -13,6 +20,7 @@ from semabridge.governance.field_mapping import (
     apply_field_overrides_to_sir,
     build_field_mappings_and_target_match,
 )
+from semabridge.governance.live_results import fetch_live_metric_values, invalidate_project_results
 from semabridge.governance.parity_and_truth import (
     approve_evidence_pack,
     build_parity_preview,
@@ -40,11 +48,18 @@ __all__ = [
     "compare_deployed_projects",
     "detect_and_alert_drift",
     "evaluate_bi_truth_suite",
+    "execute_semantic_ai_question",
     "export_evidence_xlsx_bytes",
+    "fetch_live_metric_values",
     "generate_bi_truth_cases",
+    "get_metric_definition",
+    "invalidate_project_results",
     "list_evidence_approvals",
     "promote_canonical_metric",
+    "resolve_unresolved_metrics_with_ai",
+    "revert_ai_resolved_metric",
     "simulate_blast_radius",
     "suggest_merging_views",
+    "update_ai_resolved_metric",
 ]
 

@@ -9,17 +9,12 @@ from pydantic import BaseModel
 
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.governance import (
-    approve_evidence_pack,
-    build_parity_preview,
-    check_enterprise_metric_conformance,
-    compare_deployed_projects,
-    evaluate_bi_truth_suite,
-    export_evidence_xlsx_bytes,
-    generate_bi_truth_cases,
-    list_evidence_approvals,
-    promote_canonical_metric,
-    simulate_blast_radius,
-    suggest_merging_views,
+    approve_evidence_pack, build_parity_preview, check_enterprise_metric_conformance,
+    compare_deployed_projects, evaluate_bi_truth_suite, execute_semantic_ai_question,
+    export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
+    get_metric_definition, list_evidence_approvals, promote_canonical_metric,
+    resolve_unresolved_metrics_with_ai, revert_ai_resolved_metric, simulate_blast_radius,
+    suggest_merging_views, update_ai_resolved_metric,
 )
 from semabridge.sir import SIRModel
 from semabridge.store import AccessDeniedError, ProjectRole
@@ -60,6 +55,14 @@ class AskAIPayload(BaseModel):
     project_id: str
     question: str
     allow_local_fallback: bool = True
+
+
+class AiResolvePayload(BaseModel):
+    metric_ids: Optional[List[str]] = None
+
+
+class AiEditMetricPayload(BaseModel):
+    expr: Dict[str, Any]
 
 
 def _container(request: Request) -> AppContainer:
@@ -128,6 +131,25 @@ def get_parity_queries(
     c = _container(request)
     try:
         return build_parity_preview(c.store, project_id=project_id, tenant_id=actor.tenant_id, registry=c.registry)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/governance/parity/{project_id}/live-values")
+def get_live_parity_values(
+    project_id: str,
+    request: Request,
+    refresh: bool = False,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    """Compute all deployed metric values in one batched warehouse query (cached per snapshot)."""
+    c = _container(request)
+    try:
+        return fetch_live_metric_values(
+            c.store, c.settings, c.registry,
+            project_id=project_id, tenant_id=actor.tenant_id,
+            actor_creds=actor.creds, refresh=refresh,
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -289,82 +311,88 @@ def ask_semantic_ai(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    """Route natural-language questions to Cortex Analyst / Databricks Genie first, with SIR draft fallback."""
+    """Route natural-language questions to Cortex Analyst / Databricks Genie first, with live SQL execution."""
     c = _container(request)
-    row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
-    proj = c.store._project_dict(row)
-    snap = c.store.get_latest_snapshot(payload.project_id, actor.tenant_id)
-    if snap is None:
-        raise HTTPException(status_code=400, detail="Sync the project once before querying Ask AI.")
+    try:
+        return execute_semantic_ai_question(
+            store=c.store,
+            lifecycle=c.lifecycle,
+            settings=c.settings,
+            registry=c.registry,
+            project_id=payload.project_id,
+            question=payload.question,
+            allow_local_fallback=payload.allow_local_fallback,
+            actor_id=actor.user_id,
+            tenant_id=actor.tenant_id,
+            actor_creds=actor.creds,
+        )
+    except AccessDeniedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    model = SIRModel.model_validate_json(snap.sir_json)
-    tgt = c.registry.get(proj["target_plugin"])
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
 
-    # 1. Verified Queries answer first (with 'verified' trust badge!)
-    saved_vqs = c.lifecycle.list_verified_queries(payload.project_id, actor.tenant_id)
-    q_norm = payload.question.strip().lower()
-    for vq in saved_vqs:
-        if vq["question"].strip().lower() == q_norm:
-            return {
-                "answered": True,
-                "source": f"Verified Query (reviewed by {vq['verified_by']})",
-                "trust_badge": "verified",
-                "is_offline_draft": False,
-                "generated_sql": vq["sql_text"],
-                "explanation": f"Matched reviewed & saved query for '{vq['question']}'.",
-                "deployed_view": view_fqn,
-            }
+@router.post("/projects/{project_id}/ai-resolve")
+def ai_resolve_unresolved_metrics(
+    project_id: str,
+    payload: AiResolvePayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    """Resolve one or all unresolved Dry-Run metrics using Claude (default) + DuckDB guardrails."""
+    c = _container(request)
+    try:
+        return resolve_unresolved_metrics_with_ai(
+            store=c.store, settings=c.settings, registry=c.registry, engine=c.engine,
+            project_id=project_id, metric_ids=payload.metric_ids,
+            actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
+        )
+    except AccessDeniedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
-    merged_tcfg = {**acc_cfg, **proj["target_config"]}
-    eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
-    native = tgt.ask_native_ai(payload.question, view_fqn, merged_tcfg, eff_creds)
-    if native.answered:
-        return {
-            "answered": True,
-            "source": native.provider_name,
-            "is_offline_draft": False,
-            "generated_sql": native.generated_sql,
-            "explanation": native.explanation,
-            "deployed_view": view_fqn,
-        }
 
-    if not payload.allow_local_fallback:
-        return {
-            "answered": False,
-            "source": native.provider_name,
-            "is_offline_draft": False,
-            "generated_sql": "",
-            "explanation": native.error or "Warehouse AI endpoint unavailable.",
-            "deployed_view": view_fqn,
-        }
+@router.get("/projects/{project_id}/metrics/{metric_id}/definition")
+def get_metric_definition_route(
+    project_id: str, metric_id: str, request: Request, actor: RequestActor = Depends(get_actor)
+) -> Dict[str, Any]:
+    c = _container(request)
+    try:
+        return get_metric_definition(
+            store=c.store, settings=c.settings, registry=c.registry, project_id=project_id,
+            metric_id=metric_id, actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Deterministic SIR lexical matcher fallback (clearly labelled as local draft)
-    q_lower = payload.question.lower()
-    deployable = [m for m in model.metrics if m.is_deployable]
-    matched = [
-        m
-        for m in deployable
-        if m.source_name.lower() in q_lower
-        or m.metric_id.replace("_", " ") in q_lower
-        or any(s.lower() in q_lower for s in m.presentation.synonyms)
-    ]
-    chosen = matched[0] if matched else (deployable[0] if deployable else None)
-    if chosen is None:
-        return {"answered": False, "source": "local_sir_compiler", "is_offline_draft": True, "generated_sql": "", "explanation": "No deployable metrics in model."}
 
-    active_names = proj["active_names"] or {}
-    dep_name = active_names.get(chosen.metric_id, chosen.metric_id)
-    qual = f"{chosen.home_table_id.upper()}.{dep_name}" if proj["target_plugin"] == "snowflake" else dep_name
-    draft_sql = tgt.build_metric_query(view_fqn, [qual])
-    return {
-        "answered": True,
-        "source": f"SIR Local Draft ({native.provider_name} offline)",
-        "is_offline_draft": True,
-        "matched_metric": chosen.source_name,
-        "generated_sql": draft_sql,
-        "explanation": f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})",
-        "deployed_view": view_fqn,
-    }
+@router.put("/projects/{project_id}/ai-resolve/{metric_id}")
+def edit_ai_resolved_metric_route(
+    project_id: str, metric_id: str, payload: AiEditMetricPayload, request: Request, actor: RequestActor = Depends(get_actor)
+) -> Dict[str, Any]:
+    c = _container(request)
+    try:
+        return update_ai_resolved_metric(
+            store=c.store, settings=c.settings, registry=c.registry, engine=c.engine,
+            project_id=project_id, metric_id=metric_id, expr_json=payload.expr,
+            actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/projects/{project_id}/ai-resolve/{metric_id}")
+def revert_ai_resolved_metric_route(
+    project_id: str, metric_id: str, request: Request, actor: RequestActor = Depends(get_actor)
+) -> Dict[str, Any]:
+    c = _container(request)
+    try:
+        return revert_ai_resolved_metric(
+            store=c.store, settings=c.settings, registry=c.registry, engine=c.engine,
+            project_id=project_id, metric_id=metric_id,
+            actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 

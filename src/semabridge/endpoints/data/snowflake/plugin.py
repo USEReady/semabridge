@@ -14,7 +14,11 @@ from semabridge.endpoints.data.core import (
     default_deploy_coordinator,
     to_snake_identifier,
 )
-from semabridge.endpoints.data.snowflake.compiler import compile_snowflake_plan
+from semabridge.endpoints.data.snowflake.compiler import (
+    compile_snowflake_plan,
+    resolve_snowflake_dim_ref,
+    resolve_snowflake_metric_ref,
+)
 from semabridge.endpoints.data.snowflake.discovery import (
     discover_snowflake_resources,
     list_existing_snowflake_objects,
@@ -127,7 +131,7 @@ class SnowflakeEndpointPlugin:
                 ConfigFieldSpec(name="view_name", label="Semantic View", resource_kind="semantic_views", depends_on=("database", "schema")),
             ),
             target_fields=(
-                ConfigFieldSpec(name="warehouse", label="Compute Warehouse", default="COMPUTE_WH", resource_kind="warehouses"),
+                ConfigFieldSpec(name="warehouse", label="Compute Warehouse", resource_kind="warehouses", placeholder="Select Warehouse..."),
                 ConfigFieldSpec(name="database", label="Target Database", resource_kind="databases", placeholder="Select or enter Database..."),
                 ConfigFieldSpec(name="schema", label="Target Schema", default="PUBLIC", resource_kind="schemas", depends_on=("database",)),
                 ConfigFieldSpec(name="staging_schema", label="Restricted Staging Schema", default="SEMABRIDGE_STAGING", resource_kind="schemas", depends_on=("database",)),
@@ -226,3 +230,17 @@ class SnowflakeEndpointPlugin:
 
     def list_target_table_columns(self, config: Mapping[str, Any], creds: RunCredentials) -> Optional[Dict[str, set[str]]]:
         return list_snowflake_table_columns(config, creds)
+
+    def qualify_metric_ref(self, model: SIRModel, metric_id: str, deployed_name: str) -> str:
+        return resolve_snowflake_metric_ref(model, metric_id, deployed_name)
+
+    def qualify_dimension_ref(self, model: SIRModel, table_id: str, col_source_name: str) -> str:
+        return resolve_snowflake_dim_ref(model, table_id, col_source_name)
+
+    def execute_query(
+        self, sql: str, config: Mapping[str, Any], creds: RunCredentials
+    ) -> Optional[List[Dict[str, Any]]]:
+        executor = make_live_snowflake_executor(config, creds)
+        if executor is None:
+            return None
+        return executor(sql)
