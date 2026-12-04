@@ -340,3 +340,139 @@ def test_ai_17_endpoint_refuses_when_get_project_domains_for_validation_raises()
     assert body["status"] == "refusal"
     assert body["reason_code"] == "UNANSWERABLE_METRIC"
     assert body["generated_sql"] is None
+
+
+def test_cortex_error_codes_and_refusals_propagated():
+    """All 6 _try_cortex failure/refusal modes must propagate distinct reason_codes,
+    never mislabel engine as 'local', never set answered_by_view on refusal, and
+    never fall back to offline draft on governance/unanswerable refusals."""
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from semabridge.api.routers.ai_router import SQLSecurityGuardError, router as ai_router
+
+    app = FastAPI()
+    app.include_router(ai_router)
+    client = TestClient(app)
+
+    def _call(scope_obj, allow_offline_draft=False, patches=()):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch("semabridge.api.routers.ai_router._require_project_access"))
+            stack.enter_context(patch("semabridge.api.routers.ai_router._scope_for", return_value=scope_obj))
+            stack.enter_context(patch("semabridge.api.routers.ai_router.route_scope_to_view"))
+            stack.enter_context(patch("semabridge.api.routers.ai_router._with_answer_source", side_effect=lambda p, _s: p))
+            for p in patches:
+                stack.enter_context(p)
+            return client.post(
+                "/api/ai/nl-query",
+                json={
+                    "prompt": "hii",
+                    "project_id": scope_obj.project_id or "",
+                    "target": "SNOWFLAKE",
+                    "allow_offline_draft": allow_offline_draft,
+                },
+            )
+
+    # 1. No project
+    r1 = _call(SimpleNamespace(project_id="", semantic_view=None, deploy_error=None, allowed_domains=None, candidate_views=[], routing_message=None, domain_views={}, answered_by_domain=None))
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["reason_code"] == "NO_PROJECT"
+    assert b1["status"] == "metadata_unavailable"
+    assert b1["engine"] == "snowflake_cortex"
+    assert b1["answered_by_view"] is None
+    assert "Local Draft" not in (b1.get("explanation") or "")
+
+    # 2. No deployed view
+    r2 = _call(SimpleNamespace(project_id="p1", semantic_view=None, deploy_error="not deployed", allowed_domains=None, candidate_views=[], routing_message=None, domain_views={}, answered_by_domain=None))
+    b2 = r2.json()
+    assert b2["reason_code"] == "NO_DEPLOYED_VIEW"
+    assert b2["status"] == "metadata_unavailable"
+    assert b2["engine"] == "snowflake_cortex"
+    assert b2["answered_by_view"] is None
+    assert "Local Draft" not in (b2.get("explanation") or "")
+
+    sv_scope = SimpleNamespace(project_id="p1", semantic_view="DB.SCH.SV", deploy_error=None, allowed_domains=None, candidate_views=[], routing_message=None, domain_views={}, answered_by_domain="D")
+
+    # 3. No key-pair auth configured
+    r3 = _call(sv_scope, patches=[patch("semabridge.api.routers.ai_router.resolve_project_warehouse_config", return_value=SimpleNamespace(private_key=None))])
+    b3 = r3.json()
+    assert b3["reason_code"] == "CORTEX_AUTH_NOT_CONFIGURED"
+    assert b3["status"] == "metadata_unavailable"
+    assert b3["engine"] == "snowflake_cortex"
+    assert b3["answered_by_view"] is None
+
+    sf_cfg = SimpleNamespace(private_key="FAKE_KEY")
+
+    # 4. Cortex returned no SQL (e.g. "hii") -> refusal even if allow_offline_draft=True
+    r4 = _call(
+        sv_scope,
+        allow_offline_draft=True,
+        patches=[
+            patch("semabridge.api.routers.ai_router.resolve_project_warehouse_config", return_value=sf_cfg),
+            patch("semabridge.ai.cortex_analyst_client.call_cortex_analyst", return_value={"generated_sql": "", "explanation": "Not a data question."}),
+        ],
+    )
+    b4 = r4.json()
+    assert b4["reason_code"] == "UNANSWERABLE_QUESTION"
+    assert b4["status"] == "refusal"
+    assert b4["refused"] is True
+    assert b4["engine"] == "snowflake_cortex"
+    assert b4["answered_by_view"] is None
+
+    # 5a. SQL guard rejects Cortex SQL -> validation_failure even if allow_offline_draft=True
+    r5a = _call(
+        sv_scope,
+        allow_offline_draft=True,
+        patches=[
+            patch("semabridge.api.routers.ai_router.resolve_project_warehouse_config", return_value=sf_cfg),
+            patch("semabridge.ai.cortex_analyst_client.call_cortex_analyst", return_value={"generated_sql": "DROP TABLE X"}),
+            patch("semabridge.api.routers.ai_router.validate_safe_sql", side_effect=SQLSecurityGuardError("DDL forbidden")),
+        ],
+    )
+    b5a = r5a.json()
+    assert b5a["reason_code"] == "VALIDATION_FAILED"
+    assert b5a["status"] == "validation_failure"
+    assert b5a["refused"] is True
+    assert b5a["engine"] == "snowflake_cortex"
+    assert b5a["answered_by_view"] is None
+    assert "DDL forbidden" in (b5a.get("reason_text") or "")
+
+    # 5b. Governance validator rejects Cortex SQL -> validation_failure even if allow_offline_draft=True
+    r5b = _call(
+        sv_scope,
+        allow_offline_draft=True,
+        patches=[
+            patch("semabridge.api.routers.ai_router.resolve_project_warehouse_config", return_value=sf_cfg),
+            patch("semabridge.ai.cortex_analyst_client.call_cortex_analyst", return_value={"generated_sql": "SELECT 1"}),
+            patch("semabridge.api.routers.ai_router.validate_safe_sql"),
+            patch("semabridge.api.routers.ai_router._resolve_project_grain_and_keys", return_value=({}, {})),
+            patch(
+                "semabridge.ai.sql_validator.validate_and_rewrite_generated_sql",
+                return_value=SimpleNamespace(allowed=False, warnings=["GOVERNANCE_BLOCKED"], refusal_reason="Raw table access blocked."),
+            ),
+        ],
+    )
+    b5b = r5b.json()
+    assert b5b["reason_code"] == "GOVERNANCE_BLOCKED"
+    assert b5b["status"] == "validation_failure"
+    assert b5b["refused"] is True
+    assert b5b["engine"] == "snowflake_cortex"
+    assert b5b["answered_by_view"] is None
+    assert "Raw table access blocked." in (b5b.get("reason_text") or "")
+
+    # 6. Unexpected exception -> CORTEX_UNAVAILABLE
+    r6 = _call(
+        sv_scope,
+        patches=[
+            patch("semabridge.api.routers.ai_router.resolve_project_warehouse_config", return_value=sf_cfg),
+            patch("semabridge.ai.cortex_analyst_client.call_cortex_analyst", side_effect=RuntimeError("503 upstream")),
+        ],
+    )
+    b6 = r6.json()
+    assert b6["reason_code"] == "CORTEX_UNAVAILABLE"
+    assert b6["status"] == "metadata_unavailable"
+    assert b6["engine"] == "snowflake_cortex"
+    assert b6["answered_by_view"] is None
+

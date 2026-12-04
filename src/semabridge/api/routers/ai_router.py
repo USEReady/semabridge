@@ -315,6 +315,7 @@ def _empty_plan(
     tables: Optional[List[str]] = None,
     reason_code: str = "INCOMPLETE_ANSWER",
     status: str = "refusal",
+    engine_name: str = "none",
 ) -> QueryResolutionPlan:
     return QueryResolutionPlan(
         status=status,
@@ -331,7 +332,7 @@ def _empty_plan(
         refused=True,
         reason_code=reason_code,
         reason_text=explanation,
-        engine="local",
+        engine=engine_name,
         guard_checks=[],
     )
 
@@ -402,24 +403,53 @@ def _resolve_project_grain_and_keys(project_id: Optional[str]) -> Tuple[Dict[str
     return table_grain, key_uniqueness
 
 
-def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolutionPlan], Optional[str]]:
-    """Ask Cortex Analyst; returns (plan, error)."""
+def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolutionPlan], Optional[Dict[str, Any]]]:
+    """Ask Cortex Analyst; returns (plan, structured error info)."""
     if not scope.semantic_view:
         if not scope.project_id:
-            return None, "select a project in Scope to query its deployed semantic view"
+            return None, {
+                "reason_code": "NO_PROJECT",
+                "status": "metadata_unavailable",
+                "engine": "snowflake_cortex",
+                "message": "Select a project in Scope to query its deployed semantic view, or select 'Local' to generate an offline draft.",
+            }
         reason = scope.deploy_error or "the project has no deployed semantic view"
-        return None, f"semantic view unknown: {reason}"
+        return None, {
+            "reason_code": "NO_DEPLOYED_VIEW",
+            "status": "metadata_unavailable",
+            "engine": "snowflake_cortex",
+            "message": f"No deployed semantic view ({reason}). Select 'Local' to generate an offline draft.",
+        }
     try:
         from semabridge.ai.cortex_analyst_client import call_cortex_analyst
 
         sf = resolve_project_warehouse_config(scope.project_id, "SNOWFLAKE")
         if sf is None or not getattr(sf, "private_key", None):
-            return None, "the project's target connection has no key-pair private key"
+            return None, {
+                "reason_code": "CORTEX_AUTH_NOT_CONFIGURED",
+                "status": "metadata_unavailable",
+                "engine": "snowflake_cortex",
+                "message": "Snowflake key-pair authentication is not configured for this project. Select 'Local' to generate an offline draft.",
+            }
         resp = call_cortex_analyst(prompt=prompt, semantic_view=scope.semantic_view, config=sf)
         sql = (resp.get("generated_sql") or "").strip()
         if not sql:
-            return None, resp.get("explanation") or "Cortex Analyst returned no SQL statement"
-        validate_safe_sql(sql)
+            return None, {
+                "reason_code": "UNANSWERABLE_QUESTION",
+                "status": "refusal",
+                "engine": "snowflake_cortex",
+                "message": resp.get("explanation") or "Cortex Analyst could not interpret this as a data query and returned no SQL.",
+            }
+        try:
+            validate_safe_sql(sql)
+        except SQLSecurityGuardError as sge:
+            return None, {
+                "reason_code": "VALIDATION_FAILED",
+                "status": "validation_failure",
+                "engine": "snowflake_cortex",
+                "message": str(sge),
+                "warnings": [str(sge)],
+            }
 
         from semabridge.ai.sql_validator import validate_and_rewrite_generated_sql
         from semabridge.ai.semantic_sql_governance import (
@@ -439,7 +469,13 @@ def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolut
         )
 
         if not validation.allowed:
-            return None, validation.refusal_reason or "Cortex SQL rejected by governance guard."
+            return None, {
+                "reason_code": validation.warnings[0] if validation.warnings else "VALIDATION_FAILED",
+                "status": "validation_failure",
+                "engine": "snowflake_cortex",
+                "message": validation.refusal_reason or "Cortex SQL rejected by governance guard.",
+                "warnings": list(validation.warnings or []),
+            }
 
         effective_sql = validation.rewritten_sql or sql
         effective_path = validation.query_path
@@ -470,7 +506,12 @@ def _try_cortex(prompt: str, scope: ProjectScope) -> tuple[Optional[QueryResolut
         return plan, None
     except Exception as exc:
         logger.warning("Cortex Analyst unavailable: %s", exc)
-        return None, str(exc)
+        return None, {
+            "reason_code": "CORTEX_UNAVAILABLE",
+            "status": "metadata_unavailable",
+            "engine": "snowflake_cortex",
+            "message": f"Cortex Analyst unavailable ({exc}). Select 'Local' to generate an offline draft.",
+        }
 
 
 def _local_plan(engine, prompt: str, dialect: str, scope: ProjectScope, offline_label: bool) -> QueryResolutionPlan:
@@ -703,6 +744,9 @@ def _enforce_pairing_gate(plan: QueryResolutionPlan, scope: ProjectScope) -> Que
 
 def _with_answer_source(plan: QueryResolutionPlan, scope: ProjectScope) -> QueryResolutionPlan:
     """Stamp which semantic view / domain answered (shown in Ask AI)."""
+    if getattr(plan, "refused", False) or getattr(plan, "status", "success") != "success":
+        plan.answered_by_view = None
+        return plan
     if scope.semantic_view and not plan.answered_by_view:
         plan.answered_by_view = scope.semantic_view
     if scope.semantic_view:
@@ -783,16 +827,20 @@ def _resolve_nl(req: NLQueryRequest, engine: Any, dialect: str, scope: ProjectSc
         cortex_plan, cortex_error = _try_cortex(req.prompt, scope)
         if cortex_plan is not None:
             return cortex_plan
-        if not req.allow_offline_draft:
+        err_info = cortex_error if isinstance(cortex_error, dict) else {
+            "reason_code": "CORTEX_UNAVAILABLE",
+            "status": "metadata_unavailable",
+            "engine": "snowflake_cortex",
+            "message": str(cortex_error or "Cortex unavailable; select 'Local' to generate an offline draft."),
+        }
+        if err_info.get("status") in ("refusal", "validation_failure") or not req.allow_offline_draft:
             return _empty_plan(
                 req.prompt,
-                "Cortex unavailable; select 'Local Draft' to generate an offline draft.",
-                [
-                    "Cortex unavailable (key-pair auth not configured or service unreachable); "
-                    "no automatic fallback without explicit choice."
-                ],
-                reason_code="CORTEX_UNAVAILABLE",
-                status="metadata_unavailable",
+                err_info["message"],
+                err_info.get("warnings") or [err_info["message"]],
+                reason_code=err_info["reason_code"],
+                status=err_info["status"],
+                engine_name=err_info.get("engine", "snowflake_cortex"),
             )
         return _local_plan(engine, req.prompt, dialect, scope, offline_label=True)
 

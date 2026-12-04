@@ -243,12 +243,21 @@ const viewTail = (v) => String(v || '').split('.').pop().replace(/"/g, '');
 
 /** Which deployed semantic view, verified query, or base table path answered. */
 function AnsweredBy({ plan, result }) {
+  if (
+    plan?.refused ||
+    plan?.status === 'refusal' ||
+    plan?.status === 'validation_failure' ||
+    plan?.status === 'metadata_unavailable' ||
+    plan?.query_path === 'none'
+  ) {
+    return null;
+  }
   const view = plan?.answered_by_view || plan?.view || plan?.semantic_view;
   const path = result?.query_path || plan?.query_path || (plan?.is_draft ? 'free-form' : '');
   const isFreeForm = path.includes('free-form') || path.includes('not governed') || plan?.is_draft;
   const isRewritten = path === 'rewritten to governed' || path === 'rewritten';
   const vqrReused = Boolean(plan?.verified_query_reused);
-  if (!view && !isFreeForm && !vqrReused) return null;
+  if ((!plan?.generated_sql && !plan?.sql && !vqrReused) || (!view && !isFreeForm && !vqrReused)) return null;
   return (
     <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }} title={view}>
       {vqrReused ? (
@@ -283,7 +292,7 @@ export default function AnswerCard({ entry, onCertify, onRetry, onOfflineDraft, 
   const isRefused = status === 'refused' || plan?.refused;
   if (isRefused) {
     const reasonText = plan?.reason_text || plan?.explanation || error || "Can't answer this as asked.";
-    const decidingEngine = engineLabel(plan?.engine || 'local');
+    const decidingEngine = plan?.engine && plan.engine !== 'none' ? engineLabel(plan.engine) : '';
     const alternatives = plan?.alternatives || [];
 
     return (
@@ -295,9 +304,11 @@ export default function AnswerCard({ entry, onCertify, onRetry, onOfflineDraft, 
         <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5, wordBreak: 'break-word' }}>
           {reasonText}
         </div>
-        <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-          Decided by {decidingEngine}
-        </div>
+        {decidingEngine && (
+          <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+            Decided by {decidingEngine}
+          </div>
+        )}
         {alternatives.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4, paddingTop: 10, borderTop: '1px solid var(--border-main)' }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Suggested alternatives:</span>
