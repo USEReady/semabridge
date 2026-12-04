@@ -14,6 +14,11 @@ import {
   CATEGORY_DETAILS,
 } from '../src/utils/driftLabels.js';
 import DriftStatusCard from '../src/components/drift/DriftStatusCard.jsx';
+import {
+  formatCheckResultMessage,
+  formatHeaderComparisonSummary,
+  formatComparedObjectsAndMetrics,
+} from '../src/components/drift/driftCountFormatters.js';
 import GroupedProjectList from '../src/components/drift/GroupedProjectList.jsx';
 import DriftFindingsList from '../src/components/drift/DriftFindingsList.jsx';
 import DriftFindingsTable from '../src/components/drift/DriftFindingsTable.jsx';
@@ -1157,6 +1162,87 @@ test('group badges sum to totalCount and match per-group approve/ignore counts u
   assert.strictEqual(approveMatches.length, 6, 'All 6 groups show Approve all (1)');
   assert.deepStrictEqual(approveMatches, badgeMatches, 'Per-group approve counts must equal group badges');
   assert.ok(!html.includes('Approve pending (1)'), 'No Approve pending (1) mismatch when all items in group are pending');
+});
+
+test('DriftMonitoringPage check message IN_SYNC reads objects_compared, never metrics_compared', () => {
+  const msg = formatCheckResultMessage({ status: 'IN_SYNC', objects_compared: 90, metrics_compared: 26 });
+  assert.ok(msg.includes('Checked 90 object(s)'), `Expected 90 object(s), got: ${msg}`);
+  assert.ok(!msg.includes('26 object(s)'), `Must never print metrics_compared under object(s): ${msg}`);
+});
+
+test('DriftMonitoringPage check message DRIFT_DETECTED branches both read objects_compared', () => {
+  const msgPending = formatCheckResultMessage({
+    status: 'DRIFT_DETECTED',
+    objects_compared: 90,
+    metrics_compared: 26,
+    drift_detected: 5,
+    new_events: 2,
+  });
+  assert.ok(msgPending.includes('Checked 90 object(s)'), `Pending branch must use 90 object(s): ${msgPending}`);
+  assert.ok(msgPending.includes('2 pending review'), `Expected pending review clause: ${msgPending}`);
+
+  const msgAll = formatCheckResultMessage({
+    status: 'DRIFT_DETECTED',
+    objects_compared: 90,
+    metrics_compared: 26,
+    drift_detected: 5,
+    new_events: 5,
+  });
+  assert.ok(msgAll.includes('Checked 90 object(s)'), `Standard branch must use 90 object(s): ${msgAll}`);
+  assert.ok(!msgAll.includes('26 object(s)'), `Must never print metrics_compared under object(s): ${msgAll}`);
+});
+
+test('DriftMonitoringPage header summary pairs objects_compared with object(s) and metrics_compared with metric(s)', () => {
+  const full = formatHeaderComparisonSummary({ objects_compared: 90, metrics_compared: 26 });
+  assert.strictEqual(full, '90 object(s) (26 metric(s)) compared');
+
+  const metricsOnly = formatHeaderComparisonSummary({ metrics_compared: 26 });
+  assert.strictEqual(metricsOnly, '26 metric(s) compared');
+  assert.ok(!metricsOnly.includes('object(s)'), 'Must not render object(s) when objects_compared is absent');
+});
+
+test('DriftStatusCard IN_SYNC banner renders objectsCompared and metricsCompared separately with totalUnfilteredCount', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(DriftStatusCard, {
+      status: 'IN_SYNC',
+      baselineSource: 'deploy',
+      baselineAt: '2026-12-04T07:08:25Z',
+      checkedAt: '2026-12-04T07:35:00Z',
+      objectsCompared: 90,
+      metricsCompared: 26,
+      totalUnfilteredCount: 5,
+      pendingCount: 0,
+    })
+  );
+  assert.ok(html.includes('0 Pending Drift (5 total)'), 'Banner must reflect 5 total unfiltered findings');
+  assert.ok(html.includes('90 object(s)'), 'Banner must show 90 object(s)');
+  assert.ok(html.includes('26 metric(s)'), 'Banner must show 26 metric(s)');
+});
+
+test('DriftStatusCard DRIFT_DETECTED footer never falls back to metricsCompared under object(s)', () => {
+  const htmlWithObj = renderToStaticMarkup(
+    React.createElement(DriftStatusCard, {
+      status: 'DRIFT_DETECTED',
+      objectsCompared: 90,
+      metricsCompared: 26,
+      pendingCount: 2,
+      driftDetected: 2,
+    })
+  );
+  assert.ok(htmlWithObj.includes('90 object(s) (26 metric(s)) compared'), `Unexpected footer: ${htmlWithObj}`);
+
+  const htmlNoObj = renderToStaticMarkup(
+    React.createElement(DriftStatusCard, {
+      status: 'DRIFT_DETECTED',
+      objectsCompared: null,
+      metricsCompared: 26,
+      pendingCount: 2,
+      driftDetected: 2,
+    })
+  );
+  assert.ok(htmlNoObj.includes('26 metric(s) compared'), `Expected 26 metric(s) compared: ${htmlNoObj}`);
+  assert.ok(!htmlNoObj.includes('26 object(s)'), 'Footer must never label metricsCompared as object(s)');
+  assert.strictEqual(formatComparedObjectsAndMetrics(null, 26), '26 metric(s) compared');
 });
 
 

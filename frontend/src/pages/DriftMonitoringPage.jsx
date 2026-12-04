@@ -13,6 +13,7 @@ import { ImpactReport } from '../components/ontology/GovernancePanels';
 import DeployedViewSelector from '../components/common/DeployedViewSelector';
 import WarehouseFilter from '../components/common/WarehouseFilter';
 import DriftStatusCard from '../components/drift/DriftStatusCard';
+import { formatCheckResultMessage, formatHeaderComparisonSummary } from '../components/drift/driftCountFormatters';
 import GroupedProjectList from '../components/drift/GroupedProjectList';
 import DriftFindingsList from '../components/drift/DriftFindingsList';
 import DriftModeToggle from '../components/drift/DriftModeToggle';
@@ -521,6 +522,7 @@ export default function DriftMonitoringPage() {
             reason_code: pData.reason_code,
             baseline_source: pData.baseline_source,
             baseline_at: pData.baseline_at,
+            objects_compared: pData.objects_compared,
             metrics_compared: pData.metrics_compared,
           };
           setPagedEvents(pData.events || []);
@@ -689,22 +691,7 @@ export default function DriftMonitoringPage() {
       });
       const data = await res.json();
       setLastCheckResult(data);
-      if (data.status === 'BASELINE_CAPTURED') {
-        setCheckMsg(`Baseline captured (${data.baseline_metrics || data.metrics_compared || data.checked_metrics || 0} metrics) — next check compares.`);
-      } else if (data.status === 'NOT_CHECKED') {
-        setCheckMsg(`Check not run: ${data.not_checked_reason || 'Not checked'}`);
-      } else if (data.status === 'IN_SYNC') {
-        setCheckMsg(`In sync: Checked ${data.metrics_compared ?? data.checked_metrics} object(s) · 0 drift detected.`);
-      } else {
-        const objCount = data.metrics_compared ?? data.checked_metrics ?? 0;
-        const detCount = data.drift_detected ?? 0;
-        const newCount = data.new_events !== undefined ? data.new_events : detCount;
-        setCheckMsg(
-          newCount > 0 && detCount > newCount
-            ? `Drift detected: Checked ${objCount} object(s) · ${detCount} drift event(s) detected (${newCount} pending review).`
-            : `Drift detected: Checked ${objCount} object(s) · ${detCount} drift event(s) detected.`
-        );
-      }
+      setCheckMsg(formatCheckResultMessage(data));
       if (selectedProjectId) {
         const normPid = cleanPid(selectedProjectId);
         setTargetInfo((prev) => ({
@@ -719,7 +706,8 @@ export default function DriftMonitoringPage() {
             reason_code: data.reason_code,
             baseline_source: data.baseline_source,
             baseline_at: data.baseline_at,
-            metrics_compared: data.metrics_compared ?? data.checked_metrics,
+            objects_compared: data.objects_compared,
+            metrics_compared: data.metrics_compared,
           },
         }));
       }
@@ -1018,12 +1006,9 @@ export default function DriftMonitoringPage() {
                           const atText = curTarget.baseline_at ? ` (${formatOccurred(curTarget.baseline_at)})` : '';
                           parts.push(`Baseline: ${srcLabel}${atText}`);
                         }
-                        const objCount = curTarget.objects_compared ?? curTarget.metrics_compared;
-                        if (objCount !== undefined && objCount !== null && objCount > 0) {
-                          const metricPart = curTarget.metrics_compared !== undefined && curTarget.metrics_compared !== null && curTarget.objects_compared !== undefined
-                            ? ` (${curTarget.metrics_compared} metric(s))`
-                            : '';
-                          parts.push(`${objCount} object(s)${metricPart} compared`);
+                        const comparedSummary = formatHeaderComparisonSummary(curTarget);
+                        if (comparedSummary) {
+                          parts.push(comparedSummary);
                         }
                         if (curTarget.checked_at) {
                           parts.push(`Checked: ${formatOccurred(curTarget.checked_at)}`);
@@ -1106,7 +1091,7 @@ export default function DriftMonitoringPage() {
                 checkedAt={curDriftState.checkedAt}
                 baselineAt={curDriftState.baselineAt}
                 baselineSource={curDriftState.baselineSource}
-                objectsCompared={curTarget.objects_compared ?? curTarget.metrics_compared ?? curTarget.baseline_metrics ?? 0}
+                objectsCompared={curTarget.objects_compared ?? null}
                 metricsCompared={curTarget.metrics_compared || curTarget.baseline_metrics || 0}
                 driftDetected={countsByStatus.pending !== undefined ? countsByStatus.pending : curDriftState.pendingCount}
                 totalCount={findingsTotalCount}

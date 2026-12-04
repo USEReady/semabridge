@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatComparedObjectsAndMetrics } from './driftCountFormatters';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -301,7 +302,7 @@ export default function DriftStatusCard({
                 </span>
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Checked {checkedAt ? formatTime(checkedAt) : 'just now'} · {(objectsCompared ?? metricsCompared)} object(s) ({metricsCompared} metric(s)) compared
+                Checked {checkedAt ? formatTime(checkedAt) : 'just now'} · {formatComparedObjectsAndMetrics(objectsCompared, metricsCompared)}
               </div>
             </div>
           </div>
