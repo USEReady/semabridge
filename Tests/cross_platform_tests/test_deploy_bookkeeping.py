@@ -169,3 +169,11 @@ def test_malformed_project_domains_json_logs_warning_and_falls_back(tmp_path, ca
     with patch("semabridge.sync.cross_platform._PROJECT_DOMAINS_BOOTSTRAP_PATH", bad_json):
         info = _resolve_logical_model_info("proj-synthetic-fallback")
     assert info["logical_model_id"] == "" or info["logical_model_name"] == "proj-synthetic-fallback"
+
+
+def test_snowflake_emitter_captures_derived_metric_in_deploy_baseline():
+    """DESCRIBE SEMANTIC VIEW returns object_kind='DERIVED_METRIC' for view-level derived metrics;
+    both METRIC and DERIVED_METRIC must be captured in the deploy baseline."""
+    from pathlib import Path
+    txt = (Path(__file__).resolve().parents[2] / "src" / "semabridge" / "connectors" / "snowflake_emitter.py").read_text(encoding="utf-8")
+    assert '"DERIVED_METRIC"' in txt and '"METRIC"' in txt

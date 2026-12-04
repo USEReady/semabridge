@@ -993,7 +993,7 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                             _n = str(_rec.get("object_name") or _rec.get("name") or "").strip()
                             _p = str(_rec.get("property") or "").upper()
                             _v = str(_rec.get("property_value") or "").strip()
-                            if _k in ("METRIC", "METRICS", "") and _n:
+                            if _k in ("METRIC", "METRICS", "DERIVED_METRIC", "DERIVED METRIC", "") and _n:
                                 _expr = str(_rec.get("expression") or (_v if _p == "EXPRESSION" else "") or "").strip()
                                 if _expr:
                                     _base_metrics[_n.upper()] = _expr

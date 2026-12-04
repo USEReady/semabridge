@@ -350,29 +350,6 @@ def _db_save_state_metadata(data: Dict[str, Any]) -> None:
         _ensure_drift_table()
         now = datetime.now(timezone.utc)
         with _drift_session() as session:
-            baselines = data.get("baselines") or {}
-            for p_clean, views in baselines.items():
-                if isinstance(views, dict):
-                    for v_name, b_entry in views.items():
-                        if isinstance(b_entry, dict):
-                            full_v = _full_view_key(b_entry.get("view_name") or v_name)
-                            row_id = f"{p_clean}:{full_v}"
-                            row = session.get(DriftBaselineRow, row_id)
-                            if row is None:
-                                row = DriftBaselineRow(
-                                    id=row_id,
-                                    project_id=str(p_clean),
-                                    view_name=str(b_entry.get("view_name") or v_name),
-                                    version=1,
-                                    payload_json=json.dumps(b_entry, default=str),
-                                    updated_at=now,
-                                )
-                                session.add(row)
-                            else:
-                                row.version = (row.version or 1) + 1
-                                row.payload_json = json.dumps(b_entry, default=str)
-                                row.updated_at = now
-
             last_checks = data.get("last_checks") or {}
             for p_clean, lc_entry in last_checks.items():
                 if isinstance(lc_entry, dict):

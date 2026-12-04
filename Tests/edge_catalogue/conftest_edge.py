@@ -606,6 +606,26 @@ def comparator(live_warehouse_available: bool):
             raise ValueError(f"Concept '{c_part}' not found")
 
         def compare(self, *, project_id: str, metric: str, null_policy: str = "STRICT_NULL"):
+            from types import SimpleNamespace
+            from semabridge.ontology.store import ontology_store
+            from semabridge.ai.metric_execution.service import is_comparable_against_source
+            from semabridge.sync.parity_engines.base import resolve_stored_placeholder_reason
+            from semabridge.utils.null_sentinel import is_null_cast_sql
+
+            doms = ontology_store.get_project_domains(project_id) or []
+            for d in doms:
+                for m in getattr(d, "metrics", []) or []:
+                    if str(getattr(m, "name", "")).upper() == str(metric).upper():
+                        comparable, excl_reason = is_comparable_against_source(m)
+                        if not comparable or getattr(m, "origin", None) == "synthesized":
+                            return SimpleNamespace(verdict="EXCLUDED", reason=excl_reason or "synthesized metric excluded before execution")
+                        ph_reason = resolve_stored_placeholder_reason(project_id, metric) or ""
+                        sql = str(getattr(m, "sql_expression", "") or "")
+                        if ph_reason or is_null_cast_sql(sql):
+                            return SimpleNamespace(
+                                verdict="NOT_COMPARABLE",
+                                target=SimpleNamespace(reason=ph_reason or "placeholder metric", value=None),
+                            )
             if not live_warehouse_available:
                 raise SubjectUnavailable("SEMABRIDGE_LIVE_TESTS not enabled")
             raise SubjectUnavailable("live comparator round-trip skipped")

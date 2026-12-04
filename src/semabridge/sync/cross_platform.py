@@ -8,10 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from semabridge.core.config_paths import ConfigPathResolver
+
 logger = logging.getLogger(__name__)
 
 _PROJECT_DOMAINS_BOOTSTRAP_PATH = (
-    Path(__file__).resolve().parents[3] / "Config" / "ontologies" / "_project_domains.json"
+    ConfigPathResolver().config_root() / "ontologies" / "_project_domains.json"
 )
 _BOOTSTRAPPED_PATHS: set[str] = set()
 

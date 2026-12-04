@@ -355,11 +355,11 @@ def _compat_store_path() -> Path:
     if os.environ.get("SEMABRIDGE_COMPAT_STORE_PATH") or "PYTEST_CURRENT_TEST" in os.environ:
         return stable_path
 
-    for legacy_candidate in (
-        Path("config/.semabridge_compat_store.json"),
-        Path("Config/.semabridge_compat_store.json"),
-        Path(".semabridge_compat_store.json"),
-    ):
+    from semabridge.core.config_paths import ConfigPathResolver
+    _resolver = ConfigPathResolver()
+    legacy_candidates = [cfg_root / ".semabridge_compat_store.json" for cfg_root in _resolver.config_roots()]
+    legacy_candidates.append(_resolver.repo_root() / ".semabridge_compat_store.json")
+    for legacy_candidate in legacy_candidates:
         if legacy_candidate.exists():
             return legacy_candidate
 
@@ -367,7 +367,8 @@ def _compat_store_path() -> Path:
 
 
 def _compat_repo_root() -> Path:
-    return _Path(__file__).resolve().parents[4]
+    from semabridge.core.config_paths import ConfigPathResolver
+    return ConfigPathResolver().repo_root()
 
 
 def _compat_config_roots() -> List[Path]:

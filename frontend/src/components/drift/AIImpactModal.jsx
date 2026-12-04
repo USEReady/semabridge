@@ -269,7 +269,29 @@ export default function AIImpactModal({
                   No certified queries, BI-truth cases, or query history cover <code style={{ color: 'var(--accent-blue)', fontWeight: 600 }}>{objectName}</code>; no synthetic questions were generated.
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 8 }}>
-                  To evaluate AI impact for this object, add a verified query in Ask AI or define a BI-truth test case covering it.
+                  No coverage for <strong style={{ color: 'var(--text-primary)' }}>{objectName}</strong>. Certify a query or add a BI-truth case to enable this check.
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                  <a
+                    href={`/ask-ai${projectId ? `?project=${encodeURIComponent(projectId)}` : ''}`}
+                    style={{
+                      fontSize: 11.5, fontWeight: 600, padding: '4px 10px', borderRadius: 6,
+                      background: 'var(--bg-surface)', border: '1px solid var(--border-main)',
+                      color: 'var(--accent-blue)', textDecoration: 'none',
+                    }}
+                  >
+                    Certify a Query in Ask AI →
+                  </a>
+                  <a
+                    href={`/bi-truth${projectId ? `?project=${encodeURIComponent(projectId)}` : ''}`}
+                    style={{
+                      fontSize: 11.5, fontWeight: 600, padding: '4px 10px', borderRadius: 6,
+                      background: 'var(--bg-surface)', border: '1px solid var(--border-main)',
+                      color: 'var(--accent-blue)', textDecoration: 'none',
+                    }}
+                  >
+                    Add BI-Truth Case →
+                  </a>
                 </div>
               </div>
             ) : (
