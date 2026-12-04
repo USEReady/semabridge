@@ -58,3 +58,27 @@ def test_execute_query_endpoint_refuses_adversarial_payloads():
         with pytest.raises(HTTPException) as exc_info:
             execute_semantic_query(req, user_id="test-user")
         assert exc_info.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "payload,expected_fragment",
+    [
+        ("COPY INTO tbl FROM @stage", "COPY"),
+        ("CREATE TASK my_task AS SELECT 1", "CREATE"),
+        ("ALTER WAREHOUSE wh RESUME", "ALTER"),
+        ("COMMENT ON TABLE foo IS 'bar'", "COMMENT"),
+        ("WITH cte AS (UPDATE tbl AS t SET a = 1) SELECT * FROM cte", "UPDATE"),
+        (
+            "WITH cte AS (ALTER WAREHOUSE wh RESUME) SELECT * FROM cte",
+            "ALTER|unparseable",
+        ),
+    ],
+)
+def test_ast_guard_refuses_all_regex_gap_bypass_payloads(payload: str, expected_fragment: str):
+    """Pin AST + parse-failure refusal for COPY INTO, CREATE TASK, ALTER WAREHOUSE,
+    COMMENT ON, aliased nested UPDATE, and nested Command inside CTE."""
+    import re
+
+    with pytest.raises(SQLSecurityGuardError) as exc_info:
+        validate_read_only_sql(payload, warn_only=False)
+    assert re.search(expected_fragment, str(exc_info.value), re.IGNORECASE)

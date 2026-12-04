@@ -2198,6 +2198,96 @@ def delete_schedule(schedule_id: str) -> bool:
     return len(state["schedules"]) < before
 
 
+def adopt_live_baseline(
+    project_id: str,
+    view: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Explicitly adopt the current live warehouse definition as a drift baseline.
+
+    Persists with ``baseline_source='adopted_live'`` so callers and the UI can
+    distinguish it from a deploy-time capture and warn that history prior to
+    adoption is not comparable.
+    """
+    from semabridge.ai.project_connection import resolve_project_warehouse_config
+    from semabridge.governance.drift.adapters import get_adapter
+    from semabridge.governance.drift.baseline_store import save_deploy_baseline
+    from semabridge.repository.model_repository import ModelRepository
+
+    p_clean = str(project_id or "").strip()
+    if not p_clean:
+        raise ValueError("project_id is required")
+
+    repo = ModelRepository()
+    deps = repo.list_project_deployments(p_clean)
+    if view:
+        target_views = [(platform or (deps[0].get("platform") if deps else "SNOWFLAKE"), view)]
+    else:
+        target_views = [
+            (d.get("platform") or platform or "SNOWFLAKE", d.get("semantic_view"))
+            for d in deps
+            if d.get("semantic_view")
+        ]
+    if not target_views:
+        return {"status": "NO_DEPLOYMENTS", "project_id": p_clean, "adopted": [], "errors": []}
+
+    wh_cfg = resolve_project_warehouse_config(p_clean)
+    if not wh_cfg:
+        return {
+            "status": "WAREHOUSE_UNCONFIGURED",
+            "project_id": p_clean,
+            "adopted": [],
+            "errors": [{"view": v, "error": "No warehouse connection configured"} for _, v in target_views],
+        }
+    wh_dict = wh_cfg.dict() if hasattr(wh_cfg, "dict") else (wh_cfg.model_dump() if hasattr(wh_cfg, "model_dump") else (wh_cfg if isinstance(wh_cfg, dict) else getattr(wh_cfg, "__dict__", {})))
+
+    adopted: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    for plat, sv in target_views:
+        plat_norm = str(plat or "SNOWFLAKE").upper().strip()
+        try:
+            adapter = get_adapter(plat_norm)
+            raw_live = adapter.fetch_definition_text(sv, connection_config=wh_dict)
+            if not raw_live or not str(raw_live).strip():
+                raise ValueError(f"Empty live definition returned for {sv}")
+            parsed = adapter.parse_definition(raw_live, view_name=sv, source="live")
+            metrics_dict = {
+                str(m_name): str(getattr(m_obj, "expression", "") or "")
+                for m_name, m_obj in (getattr(parsed, "metrics", None) or {}).items()
+            }
+            desc_dict = {
+                str(k): str(v)
+                for k, v in (getattr(parsed, "descriptions", None) or {}).items()
+                if v
+            }
+            saved = save_deploy_baseline(
+                project_id=p_clean,
+                platform=plat_norm,
+                view_name=sv,
+                definition_text=raw_live,
+                metrics=metrics_dict,
+                descriptions=desc_dict,
+                baseline_source="adopted_live",
+            )
+            adopted.append({
+                "platform": plat_norm,
+                "view": sv,
+                "version": saved.get("version"),
+                "len_ddl": len(raw_live),
+                "metrics": len(metrics_dict),
+                "baseline_source": "adopted_live",
+            })
+        except Exception as exc:
+            errors.append({"platform": plat_norm, "view": sv, "error": str(exc)})
+
+    return {
+        "status": "ADOPTED" if adopted and not errors else ("PARTIAL" if adopted else "FAILED"),
+        "project_id": p_clean,
+        "adopted": adopted,
+        "errors": errors,
+    }
+
+
 def __getattr__(name: str) -> Any:
     """Backward compatibility forwarder for test helpers moved to semabridge.demo.drift_fixtures."""
     if name in (

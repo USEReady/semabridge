@@ -100,6 +100,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
     )
     skip_pbixray = pytest.mark.skip(reason=PBIXRAY_SKIP_REASON) if (not PBIXRAY_AVAILABLE and not is_ci) else None
 
+    if LIVE_DB_ENABLED:
+        live_items = []
+        non_live_items = []
+        for item in items:
+            norm_id = item.nodeid.replace("\\", "/")
+            if "live" in item.keywords or "/edge_catalogue/" in norm_id:
+                live_items.append(item)
+            else:
+                non_live_items.append(item)
+        if non_live_items:
+            if not live_items:
+                raise pytest.UsageError(
+                    "SEMABRIDGE_LIVE_DB=1 refuses to collect non-live-gated tests "
+                    "(DB isolation is disabled under SEMABRIDGE_LIVE_DB=1)."
+                )
+            items[:] = live_items
+            config.hook.pytest_deselected(items=non_live_items)
+
     for item in items:
         if not LIVE_TESTS_ENABLED and "live" in item.keywords:
             item.add_marker(skip_live)

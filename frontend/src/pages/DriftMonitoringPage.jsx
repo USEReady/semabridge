@@ -1000,9 +1000,11 @@ export default function DriftMonitoringPage() {
                         if (curTarget.baseline_source) {
                           const srcLabel = curTarget.baseline_source === 'deploy'
                             ? 'Deploy'
-                            : curTarget.baseline_source === 'snapshot'
-                              ? 'Snapshot'
-                              : 'Live capture';
+                            : curTarget.baseline_source === 'adopted_live'
+                              ? 'Adopted from live warehouse'
+                              : curTarget.baseline_source === 'snapshot'
+                                ? 'Snapshot'
+                                : 'Live capture';
                           const atText = curTarget.baseline_at ? ` (${formatOccurred(curTarget.baseline_at)})` : '';
                           parts.push(`Baseline: ${srcLabel}${atText}`);
                         }

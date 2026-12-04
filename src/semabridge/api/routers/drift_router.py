@@ -643,3 +643,26 @@ def perform_ai_impact_check(req: AIImpactCheckRequest) -> Dict[str, Any]:
         logger.error("AI impact check failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=str(exc))
 
+
+class AdoptBaselineRequest(BaseModel):
+    project_id: str
+    view_name: Optional[str] = None
+    platform: Optional[str] = None
+
+
+@router.post("/adopt-baseline", response_model=Dict[str, Any])
+def adopt_live_baseline_endpoint(req: AdoptBaselineRequest) -> Dict[str, Any]:
+    """Explicitly adopt the live warehouse definition as the project's drift baseline."""
+    from semabridge.governance.drift_service import adopt_live_baseline
+    try:
+        return adopt_live_baseline(
+            project_id=req.project_id,
+            view=req.view_name,
+            platform=req.platform,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error("Adopt live baseline failed for %s: %s", req.project_id, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
