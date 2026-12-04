@@ -362,13 +362,19 @@ def run_ai_impact_check(
     if not effective_dialect and project_id:
         try:
             from semabridge.repository.model_repository import ModelRepository
-            dep_info = ModelRepository().get_project_deployment_info(project_id)
+            repo = ModelRepository()
+            dep_info = repo.get_project_deployment_info(project_id)
             if isinstance(dep_info, dict) and dep_info.get("platform"):
                 effective_dialect = str(dep_info["platform"]).strip().upper()
+            if not effective_dialect:
+                deps = repo.list_project_deployments(project_id, include_unmanaged=True) or []
+                latest_dep = next((d for d in deps if d.get("is_latest")), deps[0] if deps else None)
+                if isinstance(latest_dep, dict) and latest_dep.get("platform"):
+                    effective_dialect = str(latest_dep["platform"]).strip().upper()
         except Exception as exc:
             failure_msg = f"Cannot resolve target SQL dialect for project '{project_id}': {exc}"
             logger.warning(failure_msg)
-            return AIImpactReport(
+            return _persist_ai_impact_run(AIImpactReport(
                 project_id=project_id,
                 object_name=obj_clean,
                 kind=knd_upper,
@@ -389,10 +395,10 @@ def run_ai_impact_check(
                 risk_summary=failure_msg,
                 sampling_disclaimer="",
                 partial_failure_reason=failure_msg,
-            )
+            ))
         if not effective_dialect:
             failure_msg = f"Cannot resolve target SQL dialect for project '{project_id}': no deployment platform recorded."
-            return AIImpactReport(
+            return _persist_ai_impact_run(AIImpactReport(
                 project_id=project_id,
                 object_name=obj_clean,
                 kind=knd_upper,
@@ -413,7 +419,7 @@ def run_ai_impact_check(
                 risk_summary=failure_msg,
                 sampling_disclaimer="",
                 partial_failure_reason=failure_msg,
-            )
+            ))
     if not effective_dialect and not project_id and custom_questions is None:
         failure_msg = "Cannot resolve target SQL dialect: neither dialect nor project_id was provided."
         return AIImpactReport(
@@ -510,7 +516,7 @@ def run_ai_impact_check(
         if failed_sources:
             failure_reason = f"Question source query failure: {', '.join(failed_sources)}"
             risk_summary = f"Cannot run AI impact check: question source(s) failed ({', '.join(failed_sources)})."
-            return AIImpactReport(
+            return _persist_ai_impact_run(AIImpactReport(
                 project_id=project_id,
                 object_name=obj_clean,
                 kind=knd_upper,
@@ -531,7 +537,7 @@ def run_ai_impact_check(
                 risk_summary=risk_summary,
                 sampling_disclaimer="",
                 partial_failure_reason=failure_reason,
-            )
+            ))
 
         risk_summary = f"No certified queries, BI-truth cases, or query history cover '{obj_clean}'. No synthetic questions were generated."
         disclaimer = f"No questions available from certified queries, BI-truth cases, or question history for '{obj_clean}'. Zero warehouse writes performed."
@@ -556,6 +562,7 @@ def run_ai_impact_check(
             risk_summary=risk_summary,
             sampling_disclaimer=disclaimer,
         )
+        report = _persist_ai_impact_run(report)
         if cache_eligible:
             _AI_IMPACT_CACHE[cache_key] = report
         return report
@@ -866,6 +873,11 @@ def run_ai_impact_check(
     if run_status == AIImpactRunStatus.COMPLETED.value and cache_eligible:
         _AI_IMPACT_CACHE[cache_key] = report
 
+    return _persist_ai_impact_run(report)
+
+
+def _persist_ai_impact_run(report: AIImpactReport) -> AIImpactReport:
+    """Persist an AI Impact Check run to ai_impact_runs and populate report.run_id."""
     try:
         import json
         from semabridge.repository.orm.session_factory import db_manager
@@ -895,6 +907,6 @@ def run_ai_impact_check(
             sess.refresh(row)
             report.run_id = row.id
     except Exception as persist_exc:
-        logger.warning("Failed to persist AI impact run for %s: %s", obj_clean, persist_exc)
+        logger.warning("Failed to persist AI impact run for %s: %s", report.object_name, persist_exc)
 
     return report

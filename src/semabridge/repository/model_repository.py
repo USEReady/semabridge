@@ -916,6 +916,13 @@ class ModelRepository:
             if view_name:
                 row.view_name = str(view_name).strip()
 
+            proj_obj = session.get(Project, row.project_id)
+            if proj_obj is not None:
+                if not getattr(proj_obj, "database", None) and t_db:
+                    proj_obj.database = t_db
+                if not getattr(proj_obj, "schema", None) and t_sch:
+                    proj_obj.schema = t_sch
+
             session.commit()
             return True
 
@@ -1052,6 +1059,7 @@ class ModelRepository:
             "view_name": None,
             "database": None,
             "schema": None,
+            "platform": None,
             "deploy_error": None,
             "ddl": None,
             "model_name": None,
@@ -1075,8 +1083,9 @@ class ModelRepository:
         try:
             with self._session() as session:
                 rows = session.execute(
-                    select(SnapshotRow, Project.database, Project.schema, Project.name)
+                    select(SnapshotRow, Project.database, Project.schema, Project.name, Project.adapter, Run.target_type)
                     .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
+                    .outerjoin(Run, Run.run_id == SnapshotRow.run_id)
                     .where(
                         and_(
                             SnapshotRow.project_id.in_(pids),
@@ -1087,7 +1096,7 @@ class ModelRepository:
                     .limit(25)
                 ).all()
 
-                for row, proj_db, proj_schema, proj_name in rows:
+                for row, proj_db, proj_schema, proj_name, proj_adapter, run_target in rows:
                     if not info["model_name"]:
                         if row.sml_blob:
                             blob = _deserialize_sml_blob(row.sml_blob)
@@ -1136,6 +1145,9 @@ class ModelRepository:
                         info["database"] = db
                         info["schema"] = schema
                         info["view_name"] = view
+                        plat_val = str(run_target or "").strip().lower()
+                        if plat_val:
+                            info["platform"] = plat_val
                         parts = [_q_part(p) for p in (db, schema, view) if p]
                         info["semantic_view"] = ".".join(parts) if parts else None
                         break
