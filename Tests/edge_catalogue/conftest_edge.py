@@ -83,14 +83,21 @@ def estate() -> List[ProjectSubject]:
         if not pid:
             continue
         deps = repo.list_project_deployments(pid, include_unmanaged=True) or []
-        latest = next((d for d in deps if d.get("is_latest")), deps[0] if deps else None)
-        view = str((latest or {}).get("semantic_view") or "").strip()
         info = repo.get_project_deployment_info(pid) or {}
-        plat = str((latest or {}).get("target_platform") or info.get("target_platform") or "").strip().upper()
-        if not plat and view:
-            plat = "DATABRICKS" if "`" in view or (view.count(".") == 2 and view.islower()) else "SNOWFLAKE"
-        model_id = str((latest or {}).get("logical_model_id") or "").strip()
-        subjects.append(ProjectSubject(project_id=pid, platform=plat, view=view, model_id=model_id))
+        if not deps:
+            subjects.append(ProjectSubject(project_id=pid, platform="", view="", model_id=""))
+            continue
+        seen_plats: set[str] = set()
+        for dep in deps:
+            view = str(dep.get("semantic_view") or "").strip()
+            plat = str(dep.get("platform") or dep.get("target_platform") or info.get("platform") or info.get("target_platform") or "").strip().upper()
+            if not plat and view:
+                plat = "DATABRICKS" if "`" in view or (view.count(".") == 2 and view.islower()) else "SNOWFLAKE"
+            if plat in seen_plats:
+                continue
+            seen_plats.add(plat)
+            model_id = str(dep.get("logical_model_id") or "").strip()
+            subjects.append(ProjectSubject(project_id=pid, platform=plat, view=view, model_id=model_id))
     return subjects
 
 
@@ -117,10 +124,11 @@ def undeployed_project(estate: List[ProjectSubject]) -> ProjectSubject:
 
 @pytest.fixture(scope="session")
 def multi_platform_model(estate: List[ProjectSubject]) -> List[ProjectSubject]:
+    from semabridge.sync.cross_platform import _canonical_model_stem
     by_model: Dict[str, List[ProjectSubject]] = {}
     for p in estate:
         if p.view and p.model_id and p.platform:
-            by_model.setdefault(p.model_id, []).append(p)
+            by_model.setdefault(_canonical_model_stem(p.model_id), []).append(p)
     for group in by_model.values():
         if len({g.platform for g in group}) >= 2:
             return group

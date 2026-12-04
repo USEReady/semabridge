@@ -228,15 +228,49 @@ def _list_platform_deployments(project_id: Optional[str], platform: str) -> List
     return found
 
 
+def _canonical_model_stem(logical_model_id: str) -> str:
+    """Strip trailing numeric disambiguator (_1, _2, ...) for candidate matching."""
+    import re
+    return re.sub(r"_\d+$", "", str(logical_model_id or "").strip().lower())
+
+
+def _models_match_by_content(pid_a: Optional[str], pid_b: Optional[str]) -> bool:
+    """Return True when two projects share >= 90% of their concept.attribute dimensions."""
+    if not pid_a or not pid_b:
+        return False
+    try:
+        from semabridge.ontology.store import ontology_store
+        doms_a = ontology_store.get_project_domains(pid_a) or ontology_store.domains_for(pid_a) or []
+        doms_b = ontology_store.get_project_domains(pid_b) or ontology_store.domains_for(pid_b) or []
+        dims_a = {
+            f"{c.name}.{a.name}".upper()
+            for d in doms_a for c in (getattr(d, "concepts", []) or [])
+            for a in (getattr(c, "attributes", []) or [])
+        }
+        dims_b = {
+            f"{c.name}.{a.name}".upper()
+            for d in doms_b for c in (getattr(d, "concepts", []) or [])
+            for a in (getattr(c, "attributes", []) or [])
+        }
+        if not dims_a or not dims_b:
+            return False
+        overlap = len(dims_a & dims_b) / max(len(dims_a), len(dims_b))
+        return overlap >= 0.90
+    except Exception:
+        return False
+
+
 def _find_projects_for_logical_model_and_platform(
     logical_model_id: str,
     platform: str,
     owner_id: Optional[str] = None,
+    base_project_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Find all accessible projects sharing logical_model_id that have a deployment on platform."""
+    """Find all accessible projects sharing logical_model_id (or stem+content) with a deployment on platform."""
     if not logical_model_id:
         return []
     matches: List[Dict[str, Any]] = []
+    base_stem = _canonical_model_stem(logical_model_id)
     try:
         from semabridge.api.services.project_shared import _compat_ensure_loaded, _compat_projects
 
@@ -250,8 +284,12 @@ def _find_projects_for_logical_model_and_platform(
                 except Exception:
                     pass
             m_info = _resolve_logical_model_info(pid)
-            if m_info["logical_model_id"] != logical_model_id:
-                continue
+            cand_id = m_info["logical_model_id"]
+            if cand_id != logical_model_id:
+                if _canonical_model_stem(cand_id) != base_stem:
+                    continue
+                if base_project_id and not _models_match_by_content(base_project_id, pid):
+                    continue
             deps = _list_platform_deployments(pid, platform)
             if deps:
                 matches.append({

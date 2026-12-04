@@ -237,3 +237,30 @@ def test_mc_27_right_attribute_wrong_concept_hermetic():
         validate_metric_dimension_pairing("proj-mc27", "M1", ["CalA.Year"])
         with pytest.raises(ValueError, match="CalB"):
             validate_metric_dimension_pairing("proj-mc27", "M1", ["CalB.Year"])
+
+
+def test_ai_17_pairing_gate_fails_closed_when_sql_extractor_raises():
+    """If _extract_dimension_names_from_sv_sql raises on SEMANTIC_VIEW SQL, the gate must
+    fail closed with a refusal (VALIDATION_FAILED, generated_sql=None), never pass open."""
+    from semabridge.api.routers.ai_router import ProjectScope, _enforce_pairing_gate
+
+    cortex_plan = QueryResolutionPlan(
+        status="success",
+        original_prompt="Show me metric a by period",
+        detected_metrics=["MetricA"],
+        detected_dimensions=[],
+        generated_sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS UnjoinedCal.Period)",
+        sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS UnjoinedCal.Period)",
+        answerable=True,
+        refused=False,
+    )
+    scope = ProjectScope(project_id="proj-synth", semantic_view="DB.SCH.SV")
+    with patch(
+        "semabridge.ai.semantic_sql_governance._extract_dimension_names_from_sv_sql",
+        side_effect=RuntimeError("simulated parser crash"),
+    ):
+        gated = _enforce_pairing_gate(cortex_plan, scope)
+    assert gated.status == "refusal"
+    assert gated.reason_code == "VALIDATION_FAILED"
+    assert gated.generated_sql is None
+    assert "simulated parser crash" in (gated.reason_text or "")

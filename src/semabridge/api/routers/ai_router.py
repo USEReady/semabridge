@@ -629,6 +629,36 @@ def resolve_natural_language_query(req: NLQueryRequest, request: Request) -> Que
     return _with_answer_source(_enforce_pairing_gate(_resolve_nl(req, engine, dialect, scope), scope), scope)
 
 
+def _pairing_refusal(
+    plan: QueryResolutionPlan,
+    scope: ProjectScope,
+    metrics: List[str],
+    dims: List[str],
+    reason_code: str,
+    msg: str,
+) -> QueryResolutionPlan:
+    return QueryResolutionPlan(
+        status="refusal",
+        original_prompt=plan.original_prompt,
+        detected_metrics=metrics,
+        detected_dimensions=dims,
+        generated_sql=None,
+        sql=None,
+        confidence_score=0.0,
+        explanation=msg,
+        warnings=list(getattr(plan, "warnings", None) or []) + [msg],
+        answerable=False,
+        refused=True,
+        reason_code=reason_code,
+        reason_text=msg,
+        engine=plan.engine,
+        view=scope.semantic_view,
+        semantic_view=scope.semantic_view,
+        query_path="none",
+        is_certified=False,
+    )
+
+
 def _enforce_pairing_gate(plan: QueryResolutionPlan, scope: ProjectScope) -> QueryResolutionPlan:
     """Enforce validate_metric_dimension_pairing on every governed/local Ask AI plan (including Cortex)."""
     if getattr(plan, "status", "success") != "success" or not scope.project_id:
@@ -646,8 +676,17 @@ def _enforce_pairing_gate(plan: QueryResolutionPlan, scope: ProjectScope) -> Que
             if sv_metrics:
                 metrics = sv_metrics
             dims = _extract_dimension_names_from_sv_sql(sql_text)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Pairing gate SQL extraction failed for %s: %s", scope.project_id, exc)
+            return _pairing_refusal(
+                plan, scope, metrics, dims, "VALIDATION_FAILED",
+                f"Cannot verify metric-dimension pairing from generated SQL: {exc}",
+            )
+        if not dims and re.search(r"\bDIMENSIONS\b", sql_text, re.I):
+            return _pairing_refusal(
+                plan, scope, metrics, dims, "VALIDATION_FAILED",
+                "Generated SEMANTIC_VIEW SQL declares DIMENSIONS that could not be parsed for pairing validation.",
+            )
     if not dims:
         dims = [d for d in (getattr(plan, "detected_dimensions", None) or []) if "." in str(d)]
     if not metrics or not dims:
@@ -658,27 +697,7 @@ def _enforce_pairing_gate(plan: QueryResolutionPlan, scope: ProjectScope) -> Que
         for m in metrics:
             validate_metric_dimension_pairing(scope.project_id, m, dims)
     except ValueError as exc:
-        msg = str(exc)
-        return QueryResolutionPlan(
-            status="refusal",
-            original_prompt=plan.original_prompt,
-            detected_metrics=metrics,
-            detected_dimensions=dims,
-            generated_sql=None,
-            sql=None,
-            confidence_score=0.0,
-            explanation=msg,
-            warnings=list(getattr(plan, "warnings", None) or []) + [msg],
-            answerable=False,
-            refused=True,
-            reason_code="UNANSWERABLE_METRIC",
-            reason_text=msg,
-            engine=plan.engine,
-            view=scope.semantic_view,
-            semantic_view=scope.semantic_view,
-            query_path="none",
-            is_certified=False,
-        )
+        return _pairing_refusal(plan, scope, metrics, dims, "UNANSWERABLE_METRIC", str(exc))
     return plan
 
 
