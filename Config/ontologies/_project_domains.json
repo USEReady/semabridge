@@ -1,4 +1,12 @@
 {
+  "proj-adfs": {
+    "models": {
+      "competitive_marketing_analysis": [
+        "adfs__competitive_marketing_analysis"
+      ]
+    },
+    "shared": []
+  },
   "proj-ai_databricks": {
     "models": {
       "artificial_intelligence_sample": [
@@ -14,6 +22,14 @@
     "models": {
       "artificial_intelligence_sample": [
         "ai_sample_test__artificial_intelligence_sample"
+      ]
+    },
+    "shared": []
+  },
+  "proj-aia": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "aia__artificial_intelligence_sample"
       ]
     },
     "shared": []
@@ -126,6 +142,14 @@
     "models": {
       "revenue_opportunities": [
         "reveune_opportunities__revenue_opportunities"
+      ]
+    },
+    "shared": []
+  },
+  "proj-zero-tables": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "zero_tables__artificial_intelligence_sample"
       ]
     },
     "shared": []
