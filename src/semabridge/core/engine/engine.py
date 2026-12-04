@@ -454,19 +454,24 @@ class ExecutionEngine:
                             )
 
                         try:
-                            self.db_manager.mark_snapshot_deployed(
+                            marked = self.db_manager.mark_snapshot_deployed(
                                 context.sml_snapshot_id,
                                 target_database=t_db,
                                 target_schema=t_schema,
                                 view_name=t_vn,
                             )
                         except TypeError:
-                            self.db_manager.mark_snapshot_deployed(context.sml_snapshot_id)
+                            marked = self.db_manager.mark_snapshot_deployed(context.sml_snapshot_id)
+                        if marked is False:
+                            raise RuntimeError(
+                                f"Deployment record could not be committed for snapshot {context.sml_snapshot_id}"
+                            )
                     except Exception as mark_exc:
-                        logger.warning(
+                        logger.error(
                             "Could not mark snapshot %s as deployed: %s",
                             context.sml_snapshot_id, mark_exc,
                         )
+                        raise
             else:
                 self._record_step(9, StepStatus.SKIPPED, "Deployment skipped")
             

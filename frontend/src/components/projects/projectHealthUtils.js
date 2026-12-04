@@ -6,6 +6,7 @@ export const CONVERSION_PARTS = [
   { key: 'ai_assisted', label: 'Converted with AI help', color: 'var(--accent-purple)' },
   { key: 'needs_review', label: 'Needs review', color: 'var(--color-warning)' },
   { key: 'dropped', label: 'Dropped', color: 'var(--color-error)' },
+  { key: 'excluded_by_design', label: 'Excluded by design', color: 'var(--text-quaternary)' },
 ];
 
 export function scoreColor(score) {
