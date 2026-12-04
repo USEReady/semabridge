@@ -90,12 +90,6 @@ def estate() -> List[ProjectSubject]:
         if not plat and view:
             plat = "DATABRICKS" if "`" in view or (view.count(".") == 2 and view.islower()) else "SNOWFLAKE"
         model_id = str((latest or {}).get("logical_model_id") or "").strip()
-        if not model_id and view:
-            try:
-                from semabridge.sync.cross_platform import _resolve_logical_model_info
-                model_id = str(_resolve_logical_model_info(pid).get("logical_model_id") or "").strip()
-            except Exception:
-                pass
         subjects.append(ProjectSubject(project_id=pid, platform=plat, view=view, model_id=model_id))
     return subjects
 
@@ -227,10 +221,14 @@ def ratio_metric(estate: List[ProjectSubject]) -> MetricSubject:
         for dom in ontology_store.get_project_domains(p.project_id) or []:
             for dm in getattr(dom, "metrics", []) or []:
                 dax_by_name[str(getattr(dm, "name", "")).upper()] = str(getattr(dm, "dax_expression", "") or "")
-        for m in _project_metrics(p):
+        proj_metrics = _project_metrics(p)
+        by_target_name = {pm.target_name.upper(): pm for pm in proj_metrics}
+        for m in proj_metrics:
             dax_u = dax_by_name.get(m.source_name.upper(), "").upper()
             if not m.is_placeholder and len(m.component_metric_names) >= 2 and ("DIVIDE(" in dax_u or "/" in dax_u):
-                return m
+                comp_objs = [by_target_name.get(cn.upper()) for cn in m.component_metric_names]
+                if all(c is not None and not c.is_placeholder for c in comp_objs):
+                    return m
     _unavailable("the model has no governed ratio with separately governed components")
 
 

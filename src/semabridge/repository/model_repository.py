@@ -1330,8 +1330,14 @@ class ModelRepository:
                 dep_source_model_id = None
                 if dep_model_name:
                     try:
-                        from semabridge.ontology.project_models import model_key
+                        from semabridge.ontology.models import model_key
                         dep_source_model_id = model_key(dep_model_name) or None
+                    except Exception:
+                        dep_source_model_id = None
+                if not dep_source_model_id:
+                    try:
+                        from semabridge.sync.cross_platform import _resolve_logical_model_info
+                        dep_source_model_id = _resolve_logical_model_info(row.project_id or project_id).get("logical_model_id") or None
                     except Exception:
                         dep_source_model_id = None
 
@@ -1342,6 +1348,7 @@ class ModelRepository:
                     "semantic_view": semantic_view,
                     "model_name": dep_model_name,
                     "source_model_id": dep_source_model_id,
+                    "logical_model_id": dep_source_model_id,
                     "platform": platform,
                     "deployed_at": dep_at_str,
                     "run_id": row.run_id,
@@ -1387,11 +1394,19 @@ class ModelRepository:
                             continue
                         seen_views.add(norm_key)
                         dep_at_str = r_created.isoformat() if hasattr(r_created, "isoformat") else str(r_created) if r_created else None
+                        rmr_logical_id = None
+                        try:
+                            from semabridge.sync.cross_platform import _resolve_logical_model_info
+                            rmr_logical_id = _resolve_logical_model_info(candidate_pid).get("logical_model_id") or None
+                        except Exception:
+                            rmr_logical_id = None
                         deployments.append({
                             "database": db,
                             "schema": schema,
                             "view": view_name,
                             "semantic_view": semantic_view,
+                            "logical_model_id": rmr_logical_id,
+                            "source_model_id": rmr_logical_id,
                             "platform": proj_platform_default,
                             "deployed_at": dep_at_str,
                             "run_id": r_run_id,

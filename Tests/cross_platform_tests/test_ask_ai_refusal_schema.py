@@ -120,3 +120,120 @@ def test_ai_17_cortex_path_enforces_metric_dimension_pairing_gate():
     assert gated.generated_sql is None
     assert "FactA" in (gated.reason_text or "")
     assert "CalB" in (gated.reason_text or "")
+
+
+def test_ai_17_vague_prompt_cortex_picks_disconnected_pairing():
+    """Even when the user prompt is vague (detected_dimensions=[]), _enforce_pairing_gate
+    parses metric and dimension names from Cortex's generated SEMANTIC_VIEW SQL and refuses."""
+    from semabridge.api.routers.ai_router import ProjectScope, _enforce_pairing_gate
+
+    cortex_plan = QueryResolutionPlan(
+        status="success",
+        original_prompt="Show me metric a by period",
+        detected_metrics=[],
+        detected_dimensions=[],
+        generated_sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS UnjoinedCal.Period)",
+        sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS UnjoinedCal.Period)",
+        answerable=True,
+        refused=False,
+    )
+    scope = ProjectScope(project_id="proj-synth", semantic_view="DB.SCH.SV")
+    with patch(
+        "semabridge.api.routers.reconciliation_router.validate_metric_dimension_pairing",
+        side_effect=ValueError("Metric 'MetricA' (concept 'FactA') does not join to dimension 'UnjoinedCal.Period' (concept 'UnjoinedCal')."),
+    ) as mock_val:
+        gated = _enforce_pairing_gate(cortex_plan, scope)
+    mock_val.assert_called_once_with("proj-synth", "MetricA", ["UnjoinedCal.Period"])
+    assert gated.status == "refusal"
+    assert gated.reason_code == "UNANSWERABLE_METRIC"
+    assert gated.generated_sql is None
+
+
+def test_ai_08_governed_ratio_not_composed_hermetic():
+    """Hermetic AI-08: governed ratio metric must be queried directly in SEMANTIC_VIEW,
+    never composed from its component metrics."""
+    from semabridge.ai.nl_query_engine import NLQueryEngine
+    from semabridge.ai.semantic_search import SemanticSearchIndex
+    from semabridge.ontology.models import (
+        DomainAttribute,
+        DomainConcept,
+        DomainMetric,
+        DomainOntology,
+        FederatedEnterpriseOntology,
+    )
+
+    dom = DomainOntology(
+        domain="HR Domain",
+        source_project_id="proj-ai08",
+        semantic_view_name="DB.SCH.HR_SV",
+        concepts=[
+            DomainConcept(name="FACT_HR", attributes=[DomainAttribute(name="DEPT", data_type="STRING")])
+        ],
+        metrics=[
+            DomainMetric(
+                name="COMP_NUM",
+                label="Comp Num",
+                concept="FACT_HR",
+                domain="HR Domain",
+                sql_expression="SUM(FACT_HR.NUM)",
+                semantic_view_name="DB.SCH.HR_SV",
+            ),
+            DomainMetric(
+                name="COMP_DEN",
+                label="Comp Den",
+                concept="FACT_HR",
+                domain="HR Domain",
+                sql_expression="SUM(FACT_HR.DEN)",
+                semantic_view_name="DB.SCH.HR_SV",
+            ),
+            DomainMetric(
+                name="ATTRITION_SHARE",
+                label="Attrition Share",
+                concept="FACT_HR",
+                domain="HR Domain",
+                dax_expression="DIVIDE([COMP_NUM], [COMP_DEN])",
+                sql_expression="SUM(FACT_HR.NUM) / NULLIF(SUM(FACT_HR.DEN), 0)",
+                semantic_view_name="DB.SCH.HR_SV",
+            ),
+        ],
+    )
+    eng = NLQueryEngine(SemanticSearchIndex(), FederatedEnterpriseOntology(domains={"HR Domain": dom}))
+    plan = eng.resolve_query("What is the Attrition Share by dept?", dialect="SNOWFLAKE")
+    assert plan.answerable is True
+    sql_u = (plan.generated_sql or "").upper()
+    assert "ATTRITION_SHARE" in sql_u
+    assert "COMP_NUM" not in sql_u
+    assert "COMP_DEN" not in sql_u
+
+
+def test_mc_27_right_attribute_wrong_concept_hermetic():
+    """Hermetic MC-27: duplicated attribute name on an unjoined concept must be refused."""
+    import pytest
+    from semabridge.api.routers.reconciliation_router import validate_metric_dimension_pairing
+    from semabridge.ontology.models import (
+        DomainAttribute,
+        DomainConcept,
+        DomainMetric,
+        DomainOntology,
+        DomainRelationship,
+    )
+
+    dom = DomainOntology(
+        domain="Test Domain",
+        source_project_id="proj-mc27",
+        concepts=[
+            DomainConcept(name="FactA", attributes=[DomainAttribute(name="Key", data_type="STRING")]),
+            DomainConcept(name="CalA", attributes=[DomainAttribute(name="Year", data_type="INTEGER")]),
+            DomainConcept(name="CalB", attributes=[DomainAttribute(name="Year", data_type="INTEGER")]),
+        ],
+        relationships=[
+            DomainRelationship(from_concept="FactA", to_concept="CalA", cardinality="N:1")
+        ],
+        metrics=[
+            DomainMetric(name="M1", label="M1", concept="FactA", domain="Test Domain", sql_expression="SUM(FactA.Amt)")
+        ],
+    )
+    with patch("semabridge.api.routers.reconciliation_router._get_project_domains_for_validation", return_value=[dom]):
+        validate_metric_dimension_pairing("proj-mc27", "M1", ["CalA.Year"])
+        with pytest.raises(ValueError, match="CalB"):
+            validate_metric_dimension_pairing("proj-mc27", "M1", ["CalB.Year"])
