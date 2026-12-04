@@ -30,6 +30,7 @@ export default function DriftStatusCard({
   checkedAt,
   baselineAt,
   baselineSource,
+  objectsCompared = null,
   metricsCompared = 0,
   driftDetected = 0,
   totalCount,
@@ -215,7 +216,7 @@ export default function DriftStatusCard({
                 0 Drift
               </span>
               <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                No changes across {metricsCompared} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
+                No changes across {objectsCompared !== null && objectsCompared !== undefined ? `${objectsCompared} object(s) · ` : ''}{metricsCompared} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
               </span>
             </div>
           </div>
@@ -300,7 +301,7 @@ export default function DriftStatusCard({
                 </span>
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Checked {checkedAt ? formatTime(checkedAt) : 'just now'} · {metricsCompared} object(s) compared
+                Checked {checkedAt ? formatTime(checkedAt) : 'just now'} · {(objectsCompared ?? metricsCompared)} object(s) ({metricsCompared} metric(s)) compared
               </div>
             </div>
           </div>

@@ -114,7 +114,9 @@ def get_project_drift_target_info(project_id: Optional[str], view: Optional[str]
     proposed_action = last_check.get("proposed_action")
     baseline_source = last_check.get("baseline_source")
     baseline_at = last_check.get("baseline_at")
+    objects_compared = last_check.get("objects_compared", last_check.get("metrics_compared", 0))
     metrics_compared = last_check.get("metrics_compared", 0)
+    object_breakdown = last_check.get("object_breakdown") or {}
     if last_check.get("platform"):
         platform = last_check.get("platform")
 
@@ -183,9 +185,16 @@ def get_project_drift_target_info(project_id: Optional[str], view: Optional[str]
         else:
             reason_code = str(reason)
 
+    # Deduplicate views_checked canonically (quoted vs unquoted forms of same object)
+    _dedup_views: Dict[str, str] = {}
+    for _v in views_checked:
+        _k = ".".join(p.strip().strip('"').strip('`').upper() for p in str(_v).split(".") if p.strip())
+        if _k and _k not in _dedup_views:
+            _dedup_views[_k] = str(_v).strip().strip('"').strip('`')
+
     return {
         "project_id": project_id,
-        "views_checked": sorted(set(views_checked)),
+        "views_checked": sorted(_dedup_views.values()),
         "checked_at": checked_at,
         "status": status,
         "reason": reason,
@@ -195,7 +204,9 @@ def get_project_drift_target_info(project_id: Optional[str], view: Optional[str]
         "platform": platform,
         "baseline_source": baseline_source,
         "baseline_at": baseline_at,
+        "objects_compared": objects_compared,
         "metrics_compared": metrics_compared,
+        "object_breakdown": object_breakdown,
         "view": resolved_view,
         "semantic_view": resolved_view,
     }
@@ -1301,7 +1312,9 @@ def _run_drift_check_impl(
 
     # 4. Adapter execution and View comparison
     all_findings = []
+    checked_objects_count = 0
     checked_metrics_count = 0
+    object_breakdown: Dict[str, int] = {"tables": 0, "relationships": 0, "facts": 0, "dimensions": 0, "metrics": 0}
     skipped_placeholders = []
     inspected_views = []
     views_source_paths: Dict[str, str] = {}
@@ -1430,8 +1443,23 @@ def _run_drift_check_impl(
             all_findings.extend([(sv, f) for f in findings])
             inspected_views.append(sv)
             from semabridge.governance.drift.comparison import _obj_key
-            evaluated_keys = set(_obj_key(o) for o in base_def.objects) | set(_obj_key(o) for o in live_def.objects)
-            checked_metrics_count += len(evaluated_keys)
+            evaluated_map = {_obj_key(o): o for o in base_def.objects}
+            for o in live_def.objects:
+                evaluated_map.setdefault(_obj_key(o), o)
+            checked_objects_count += len(evaluated_map)
+            for _k, _o in evaluated_map.items():
+                _kind = str(getattr(getattr(_o, "kind", None), "value", getattr(_o, "kind", "")) or "").upper()
+                if _kind == "METRIC":
+                    object_breakdown["metrics"] += 1
+                    checked_metrics_count += 1
+                elif _kind == "DIMENSION":
+                    object_breakdown["dimensions"] += 1
+                elif _kind == "RELATIONSHIP":
+                    object_breakdown["relationships"] += 1
+                elif _kind == "FACT":
+                    object_breakdown["facts"] += 1
+                else:
+                    object_breakdown["tables"] += 1
         except SourcePathMismatchError as sp_err:
             logger.warning("Source path mismatch for %s: %s", sv, sp_err)
             not_checked_list.append({
@@ -1830,7 +1858,9 @@ def _run_drift_check_impl(
             "platform": platform,
             "baseline_source": run_baseline_source,
             "baseline_at": run_baseline_at or now,
+            "objects_compared": checked_objects_count,
             "metrics_compared": checked_metrics_count,
+            "object_breakdown": object_breakdown,
             "view": target_view_name,
             "semantic_view": target_view_name,
             "definition_source": primary_def_source,
@@ -1869,6 +1899,8 @@ def _run_drift_check_impl(
         live_warnings = live.warnings
         result_events = live.events
         checked_metrics_count = sum(len(getattr(d, "metrics", []) or []) for d in target_domains)
+        checked_objects_count = checked_metrics_count
+        object_breakdown = {"tables": 0, "relationships": 0, "facts": 0, "dimensions": 0, "metrics": checked_metrics_count}
 
     all_warnings = list(live_warnings) if live_mode else []
     if run_baseline_source == "snapshot":
@@ -1879,7 +1911,10 @@ def _run_drift_check_impl(
 
     return {
         "status": "DRIFT_DETECTED" if (live_mode and result_events) else status_val,
+        "objects_compared": checked_objects_count,
+        "metrics_compared": checked_metrics_count,
         "checked_metrics": checked_metrics_count,
+        "object_breakdown": object_breakdown,
         "not_checked": not_checked_list,
         "skipped_placeholders": skipped_placeholders,
         "snowflake_connected": True,

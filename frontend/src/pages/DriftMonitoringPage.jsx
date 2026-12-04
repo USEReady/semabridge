@@ -994,7 +994,17 @@ export default function DriftMonitoringPage() {
                     <Database size={13} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} />
                     <span>
                       {(() => {
-                        const views = curTarget.views_checked || [];
+                        const rawViews = curTarget.views_checked || [];
+                        const seenViewKeys = new Set();
+                        const views = [];
+                        for (const v of rawViews) {
+                          const clean = String(v || '').replace(/["`]/g, '').trim();
+                          const key = clean.toUpperCase();
+                          if (key && !seenViewKeys.has(key)) {
+                            seenViewKeys.add(key);
+                            views.push(clean);
+                          }
+                        }
                         const targetText = views.length > 0
                           ? `Target View${views.length > 1 ? 's' : ''}: ${views.join(', ')}`
                           : 'Target: Semantic views (not checked yet)';
@@ -1008,8 +1018,12 @@ export default function DriftMonitoringPage() {
                           const atText = curTarget.baseline_at ? ` (${formatOccurred(curTarget.baseline_at)})` : '';
                           parts.push(`Baseline: ${srcLabel}${atText}`);
                         }
-                        if (curTarget.metrics_compared !== undefined && curTarget.metrics_compared !== null && curTarget.metrics_compared > 0) {
-                          parts.push(`${curTarget.metrics_compared} object(s) compared`);
+                        const objCount = curTarget.objects_compared ?? curTarget.metrics_compared;
+                        if (objCount !== undefined && objCount !== null && objCount > 0) {
+                          const metricPart = curTarget.metrics_compared !== undefined && curTarget.metrics_compared !== null && curTarget.objects_compared !== undefined
+                            ? ` (${curTarget.metrics_compared} metric(s))`
+                            : '';
+                          parts.push(`${objCount} object(s)${metricPart} compared`);
                         }
                         if (curTarget.checked_at) {
                           parts.push(`Checked: ${formatOccurred(curTarget.checked_at)}`);
@@ -1092,6 +1106,7 @@ export default function DriftMonitoringPage() {
                 checkedAt={curDriftState.checkedAt}
                 baselineAt={curDriftState.baselineAt}
                 baselineSource={curDriftState.baselineSource}
+                objectsCompared={curTarget.objects_compared ?? curTarget.metrics_compared ?? curTarget.baseline_metrics ?? 0}
                 metricsCompared={curTarget.metrics_compared || curTarget.baseline_metrics || 0}
                 driftDetected={countsByStatus.pending !== undefined ? countsByStatus.pending : curDriftState.pendingCount}
                 totalCount={findingsTotalCount}
