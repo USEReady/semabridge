@@ -217,11 +217,16 @@ export default function DriftStatusCard({
                 {totalUnfilteredCount > 0 ? `0 Pending Drift (${totalUnfilteredCount} total)` : '0 Drift'}
               </span>
               <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                No pending changes across {objectsCompared !== null && objectsCompared !== undefined ? `${objectsCompared} object(s) · ` : ''}{metricsCompared} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : baselineSource === 'adopted_live' ? 'adopted live' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
+                No pending changes across {objectsCompared !== null && objectsCompared !== undefined ? `${objectsCompared} object(s) · ` : ''}{metricsCompared !== null && metricsCompared !== undefined ? metricsCompared : '—'} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : baselineSource === 'adopted_live' ? 'adopted live' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
               </span>
               {baselineSource === 'adopted_live' && (
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
                   Baseline adopted from live warehouse state — history prior to adoption is not comparable.
+                </div>
+              )}
+              {baselineSource === 'snapshot' && (
+                <div style={{ fontSize: 11.5, color: 'var(--color-warning, #eab308)', marginTop: 4 }}>
+                  This baseline can detect: metric expressions. Cannot detect: descriptions, dimensions, tables, relationships — snapshot baseline has no DDL.
                 </div>
               )}
             </div>

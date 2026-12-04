@@ -973,7 +973,8 @@ def _find_projects_with_platform_deployment(
                 if len(found) >= limit:
                     break
         return found
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed discovering other platform deployments for %s: %s", platform, exc)
         return []
 
 

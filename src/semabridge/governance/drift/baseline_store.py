@@ -97,6 +97,7 @@ def save_deploy_baseline(
     source_definitions: Optional[Dict[str, str]] = None,
     baseline_source: str = "deploy",
     baseline_render_method: Optional[str] = None,
+    adoption_snapshot_diff: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Persist the canonical baseline after a successful deployment.
 
@@ -202,6 +203,7 @@ def save_deploy_baseline(
                 "source_definitions": clean_sources,
                 "history": history,
                 "updated_at": now_iso,
+                **({"adoption_snapshot_diff": adoption_snapshot_diff} if adoption_snapshot_diff is not None else {}),
             }
 
             now_dt = datetime.now(timezone.utc)
@@ -325,7 +327,7 @@ def get_active_baseline(
                         return None
                 return data
     except Exception as exc:
-        logger.warning("Could not read baseline %s from database: %s", plat_row_id or legacy_row_id, exc)
+        logger.warning("Could not read baseline %s from database: %s", plat_row_id, exc)
 
     if is_test_memory_backend_enabled():
         return _get_fallback_cache(p_clean, full_v, platform=platform_norm)

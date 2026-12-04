@@ -841,10 +841,12 @@ export default function DriftFindingsList({
         >
           <ShieldCheck size={32} style={{ color: 'var(--color-success, #22c55e)' }} />
           <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>
-            No findings match your criteria
+            {hasActiveFilters && totalUnfilteredCount > 0
+              ? `${totalUnfilteredCount} finding${totalUnfilteredCount === 1 ? '' : 's'} hidden by active filters`
+              : 'No findings match your criteria'}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            {hasActiveFilters ? 'Try adjusting or clearing your filters to see more results.' : 'All compared objects are in sync with the warehouse.'}
+            {hasActiveFilters ? 'Clear or adjust your filters to inspect hidden findings.' : 'All compared objects are in sync with the warehouse.'}
           </div>
           {hasActiveFilters && (
             <button

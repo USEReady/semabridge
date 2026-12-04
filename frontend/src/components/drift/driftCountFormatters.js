@@ -13,7 +13,7 @@ export function formatCheckResultMessage(data = {}) {
   const hasObjects = data.objects_compared !== undefined && data.objects_compared !== null;
   const subjectText = hasObjects
     ? `${data.objects_compared} object(s)`
-    : `${data.metrics_compared ?? 0} metric(s)`;
+    : `${data.metrics_compared !== undefined && data.metrics_compared !== null ? data.metrics_compared : '—'} metric(s)`;
   if (data.status === 'IN_SYNC') {
     return `In sync: Checked ${subjectText} · 0 drift detected.`;
   }

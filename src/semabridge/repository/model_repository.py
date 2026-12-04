@@ -1307,7 +1307,7 @@ class ModelRepository:
                         if m_label:
                             dep_model_name = str(m_label).strip()
                             if not view_name:
-                                from semabridge.converter.model_to_snowflake_semantic_view import get_target_deployment_name
+                                from semabridge.utils.name_translator import get_target_deployment_name
                                 view_name = get_target_deployment_name(m_label, "snowflake").strip().strip('"').strip('`')
                 if not view_name:
                     continue

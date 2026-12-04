@@ -431,8 +431,10 @@ def resolve_deployed_placeholder_reason(
                     return f"Target metric '{metric_name}' is a deployed NULL placeholder ({cmt})."
                 return f"Target metric '{metric_name}' is a deployed NULL placeholder and is not a measurement."
             return None
-    except Exception:
-        return None
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed resolving deployed placeholder reason for '{view_name}.{metric_name}': {exc}"
+        ) from exc
     return None
 
 

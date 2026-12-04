@@ -2210,7 +2210,7 @@ def adopt_live_baseline(
     adoption is not comparable.
     """
     from semabridge.ai.project_connection import resolve_project_warehouse_config
-    from semabridge.governance.drift.adapters import get_adapter
+    from semabridge.governance.drift.adapters import get_adapter, resolve_project_platform
     from semabridge.governance.drift.baseline_store import save_deploy_baseline
     from semabridge.repository.model_repository import ModelRepository
 
@@ -2220,11 +2220,12 @@ def adopt_live_baseline(
 
     repo = ModelRepository()
     deps = repo.list_project_deployments(p_clean)
+    default_plat = platform or resolve_project_platform(p_clean)
     if view:
-        target_views = [(platform or (deps[0].get("platform") if deps else "SNOWFLAKE"), view)]
+        target_views = [(deps[0].get("platform") or default_plat if deps else default_plat, view)]
     else:
         target_views = [
-            (d.get("platform") or platform or "SNOWFLAKE", d.get("semantic_view"))
+            (d.get("platform") or default_plat, d.get("semantic_view"))
             for d in deps
             if d.get("semantic_view")
         ]
@@ -2244,22 +2245,26 @@ def adopt_live_baseline(
     adopted: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
     for plat, sv in target_views:
-        plat_norm = str(plat or "SNOWFLAKE").upper().strip()
+        plat_norm = str(plat or default_plat or "").upper().strip()
         try:
             adapter = get_adapter(plat_norm)
             raw_live = adapter.fetch_definition_text(sv, connection_config=wh_dict)
             if not raw_live or not str(raw_live).strip():
                 raise ValueError(f"Empty live definition returned for {sv}")
             parsed = adapter.parse_definition(raw_live, view_name=sv, source="live")
-            metrics_dict = {
-                str(m_name): str(getattr(m_obj, "expression", "") or "")
-                for m_name, m_obj in (getattr(parsed, "metrics", None) or {}).items()
-            }
-            desc_dict = {
-                str(k): str(v)
-                for k, v in (getattr(parsed, "descriptions", None) or {}).items()
-                if v
-            }
+            metrics_dict = {}
+            desc_dict = {}
+            for obj in getattr(parsed, "objects", None) or []:
+                okind_raw = getattr(obj, "kind", "")
+                okind = str(getattr(okind_raw, "value", okind_raw) or "").upper().strip()
+                oname = str(getattr(obj, "name", "") or "").strip()
+                if not oname:
+                    continue
+                if okind in ("METRIC", "DERIVED_METRIC"):
+                    metrics_dict[oname] = str(getattr(obj, "expression", "") or "")
+                ocomment = str(getattr(obj, "comment", "") or getattr(obj, "description", "") or "").strip()
+                if ocomment:
+                    desc_dict[oname] = ocomment
             saved = save_deploy_baseline(
                 project_id=p_clean,
                 platform=plat_norm,

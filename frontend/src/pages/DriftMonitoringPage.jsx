@@ -1094,7 +1094,7 @@ export default function DriftMonitoringPage() {
                 baselineAt={curDriftState.baselineAt}
                 baselineSource={curDriftState.baselineSource}
                 objectsCompared={curTarget.objects_compared ?? null}
-                metricsCompared={curTarget.metrics_compared || curTarget.baseline_metrics || 0}
+                metricsCompared={curTarget.metrics_compared ?? curTarget.baseline_metrics ?? null}
                 driftDetected={countsByStatus.pending !== undefined ? countsByStatus.pending : curDriftState.pendingCount}
                 totalCount={findingsTotalCount}
                 totalUnfilteredCount={findingsTotalUnfilteredCount}
