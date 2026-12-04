@@ -250,12 +250,13 @@ def test_policy_recorded_prefix_wins_over_a_changed_namespace(history):
     assert naming_policy("p", "NORTH2")["prefix"] == "north"
 
 
-def test_policy_failed_runs_do_not_bind_and_unreadable_history_uses_the_cache(history):
+def test_policy_failed_runs_do_not_bind_and_unreadable_history_never_guesses(history):
     history["runs"] = [{"status": "failed", "naming": None}]
     assert naming_policy("p", "NORTH")["policy"] == "prefixed"
     history["error"] = RuntimeError("db down")
+    # review fix G2: an unreadable history is never decided -- not even from the cache
     pol = naming_policy("p", "NORTH", cached={"policy": "prefixed", "prefix": "north"})
-    assert pol["prefix"] == "north" and pol["decided_by"] == "plan_cache_history_unreadable"
+    assert pol == {"policy": "unknown", "prefix": None, "decided_by": "history_unreadable"}
 
 
 def test_deploy_records_the_naming_it_used():
@@ -373,7 +374,10 @@ def test_unknown_identity_is_never_guessed_from_the_name():
 
 def test_stale_records_deleted_spaces_and_deleted_projects():
     assert guard([rec()], Genie(set())) is None                                 # confirmed gone (404)
-    assert guard([rec(deleted=True)], Genie({"s1"})) is None                    # deleted project
+    # review fix G1: a deleted project's space that still EXISTS in Genie still counts
+    code, msg = guard([rec(deleted=True)], Genie({"s1"}))
+    assert code == SAME_MODEL_EXISTS and "deleted project" in msg and "Delete it in Genie" in msg
+    assert guard([rec(deleted=True)], Genie(set())) is None                     # deleted project, space gone
     code, msg = guard([rec()], Genie(error=GenieApiError("forbidden", http_status=403)))
     assert code == SAME_MODEL_UNVERIFIED and "Try again" in msg               # cannot verify: never guessed
     code, _ = guard([rec()], Genie(error=TimeoutError()))

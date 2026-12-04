@@ -83,21 +83,98 @@ def _order(graph: ModelGraph, reader: SemanticsReader) -> List[str]:
     return out
 
 
-def _cycles(graph: ModelGraph, reader: SemanticsReader) -> Dict[str, str]:
-    """{measure: loop description} for every measure on a reference loop."""
-    refs = {n: [r for r in reader.read(n).measure_refs if r in graph.measures] for n in graph.measures}
-    on_loop: Dict[str, str] = {}
-    for start in graph.measures:
-        stack = [(start, (start,))]
-        while stack:
-            cur, path = stack.pop()
-            for r in refs.get(cur, []):
+def _strongly_connected(nodes: List[str], refs: Dict[str, List[str]]) -> List[List[str]]:
+    """Tarjan's strongly connected components, iterative (no recursion limit);
+    linear in measures + references, however large the model."""
+    index: Dict[str, int] = {}
+    low: Dict[str, int] = {}
+    on_stack: Set[str] = set()
+    stack: List[str] = []
+    out: List[List[str]] = []
+    counter = 0
+    for root in nodes:
+        if root in index:
+            continue
+        work = [(root, iter(refs.get(root, ())))]
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, children = work[-1]
+            advanced = False
+            for child in children:
+                if child not in index:
+                    index[child] = low[child] = counter
+                    counter += 1
+                    stack.append(child)
+                    on_stack.add(child)
+                    work.append((child, iter(refs.get(child, ()))))
+                    advanced = True
+                    break
+                if child in on_stack:
+                    low[node] = min(low[node], index[child])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                component: List[str] = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    component.append(member)
+                    if member == node:
+                        break
+                out.append(component)
+    return out
+
+
+def _shortest_loop(start: str, refs: Dict[str, List[str]], members: Set[str]) -> Optional[Tuple[str, ...]]:
+    """The shortest reference path start -> ... -> start inside one component (BFS)."""
+    parents: Dict[str, Optional[str]] = {start: None}
+    frontier = [start]
+    while frontier:
+        nxt: List[str] = []
+        for cur in frontier:
+            for r in refs.get(cur, ()):
                 if r == start:
-                    loop = " -> ".join(path + (start,))
-                    for n in path:
-                        on_loop.setdefault(n, loop)
-                elif r not in path and len(path) < 50:
-                    stack.append((r, path + (r,)))
+                    path = [cur]
+                    while parents[path[-1]] is not None:
+                        path.append(parents[path[-1]])
+                    return tuple(reversed(path))
+                if r in members and r not in parents:
+                    parents[r] = cur
+                    nxt.append(r)
+        frontier = nxt
+    return None
+
+
+def _cycles(graph: ModelGraph, reader: SemanticsReader) -> Dict[str, str]:
+    """{measure: loop description} for every measure on a reference loop.
+
+    Only measures inside a strongly connected component with a loop can be on
+    one (Tarjan), so the loop paths are searched there only; each start's
+    shortest loop names the measures on it (first loop found, model order)."""
+    names = list(graph.measures)
+    refs = {n: [r for r in reader.read(n).measure_refs if r in graph.measures] for n in names}
+    order = {n: i for i, n in enumerate(names)}
+    on_loop: Dict[str, str] = {}
+    for component in _strongly_connected(names, refs):
+        members = set(component)
+        if len(component) == 1 and component[0] not in refs.get(component[0], ()):
+            continue                                      # a single measure without a self-reference
+        for start in sorted(component, key=order.__getitem__):
+            if start in on_loop:
+                continue
+            path = _shortest_loop(start, refs, members)
+            if path is None:
+                continue
+            loop = " -> ".join(path + (start,))
+            for n in path:
+                on_loop.setdefault(n, loop)
     return on_loop
 
 
@@ -189,6 +266,10 @@ def _decide(name: str, graph: ModelGraph, reader: SemanticsReader, bindings: Bin
         home = graph.table(getattr(metric, "dataset", ""))
         if home is None:
             return _out(name, "unrecognised_pattern", "constant with no home table", sem=sem)
+        if bindings.action(home) == SKIP:
+            # e.g. Target = 1000000 on an empty "Measures" table: that table gets no
+            # location, so the constant has no view to live in.
+            return _out(name, "table_skipped", f"constant on a skipped table ({home})", sem=sem)
         if not settings.has(Capability.CONSTANT_COALESCE):
             if settings.calculate_mode == "strict":
                 return _out(name, "constant_zero_row",

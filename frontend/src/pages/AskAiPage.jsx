@@ -107,7 +107,9 @@ export default function AskAiPage() {
   );
   // Registered Ask AI platform of the selected project (Databricks: Genie); null = today's behaviour.
   const [capsState, setCapsState] = useState({ project: null, caps: null });
-  const askCaps = capsState.project === projectId ? capsState.caps : null;
+  const capsReady = capsState.project === projectId;      // this project's settings are known
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const askCaps = capsReady ? capsState.caps : null;
   const genie = Boolean(askCaps?.registered);
   // Multi-pbix projects: every model is independent, so the user picks which one to ask
   // (each has its own Genie space); a single-model project shows no choice.
@@ -136,6 +138,7 @@ export default function AskAiPage() {
       .then((list) => {
         if (!alive) return;
         setProjects(list);
+        setProjectsLoaded(true);
         if (!projectParam && list.length > 0) {
           const preferred =
             list.find((p) => String(p.status || '').toLowerCase() === 'active') || list[0];
@@ -145,7 +148,7 @@ export default function AskAiPage() {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => alive && setProjectsLoaded(true));
     return () => {
       alive = false;
     };
@@ -235,8 +238,9 @@ export default function AskAiPage() {
   const askGenie = useCallback(
     (question, project, chosenModel = null, existingId = null, confirmModel = false) => {
       const id = existingId || `q${nextId++}`;
-      if (existingId) patch(id, { status: 'loading', answer: null, error: null, token: null, modelKey: chosenModel });
-      else setThread((t) => [...t, { id, kind: 'genie', question, projectId: project, status: 'loading', modelKey: chosenModel }]);
+      // the model confirmation is kept with the entry, so Retry never asks "which model?" again
+      if (existingId) patch(id, { status: 'loading', answer: null, error: null, token: null, modelKey: chosenModel, confirmModel });
+      else setThread((t) => [...t, { id, kind: 'genie', question, projectId: project, status: 'loading', modelKey: chosenModel, confirmModel }]);
       runGenie(id, project, () => askPlatform({ projectId: project, question, modelKey: chosenModel, confirmModel }));
     },
     [runGenie],
@@ -279,15 +283,20 @@ export default function AskAiPage() {
     if (mark && thread.length > 0) setThread((t) => [...t, { id: `m${nextId++}`, kind: 'marker', text: `Now asking: ${name}` }]);
   };
 
-  // /ask?q=… → prefill and ask once, then drop q so a reload does not re-ask.
+  // /ask?q=… → ask once, then drop q so a reload does not re-ask. Only once the page knows
+  // the project and its Ask AI settings (Genie or not, which model): asking earlier could
+  // send the question down the wrong path.
   useEffect(() => {
     if (!urlQuestion || autoAskedRef.current === urlQuestion) return;
+    if (!capsReady || (!projectId && !projectsLoaded)) return;
     autoAskedRef.current = urlQuestion;
+    // a one-time action triggered by the URL (guarded by autoAskedRef), not derived state
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     ask(urlQuestion);
     const next = new URLSearchParams(searchParams);
     next.delete('q');
     setSearchParams(next, { replace: true });
-  }, [urlQuestion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [urlQuestion, capsReady, projectId, projectsLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const retry = (entry, allowOfflineDraft = false, semanticView = entry.semanticView || null) => {
     patch(entry.id, { projectId, target, status: 'loading', error: null, plan: null, result: null, cortexUnavailable: false, candidateViews: [] });
@@ -484,7 +493,8 @@ export default function AskAiPage() {
                           if (multiModel && picked && picked !== modelKey) chooseModel(picked);
                           askGenie(entry.question, entry.projectId, picked, entry.id, true);
                         }}
-                        onRetry={entry.isFollowUp ? null : () => askGenie(entry.question, entry.projectId, entry.modelKey || null, entry.id)}
+                        onRetry={entry.isFollowUp ? null : () => askGenie(entry.question, entry.projectId, entry.modelKey || null, entry.id,
+                          Boolean(entry.confirmModel))}
                       />
                     ) : (
                       <AnswerCard

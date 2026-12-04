@@ -51,6 +51,7 @@ class SpaceSpec:
     left_out: Tuple[Dict[str, str], ...]           # {"fqn", "reason"}
     approximate: Tuple[str, ...]                   # "view.measure"
     labels_unknown: Tuple[str, ...] = ()           # views whose approximate measures cannot be labelled
+    label: str = ""                                # the model's name part of the title (kept once created)
 
     @property
     def checksum(self) -> str:
@@ -150,4 +151,4 @@ def build_space(model: DeployedModel, opts: BuildOptions) -> SpaceSpec:
         description=(f"Metric views of the Power BI model '{label}' (project {model.project_id}), kept in sync by "
                      "SemaBridge. Edits made here are detected and not overwritten.")[:1000],
         serialized_space=space, included=tuple(v.fqn for v in chosen), left_out=tuple(left_out),
-        approximate=tuple(sorted(approximate)), labels_unknown=tuple(unknown))
+        approximate=tuple(sorted(approximate)), labels_unknown=tuple(unknown), label=label)

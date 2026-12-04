@@ -119,17 +119,30 @@ def _convert_to_databricks_target(self, context: RunContext) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _databricks_connection_for_run(context: RunContext):
-    """Connection details for this run, or None when none is configured.
+def _databricks_connection_for_run(context: RunContext, *, user_id: Optional[str] = None,
+                                   project_id: Optional[str] = None):
+    """Connection details for this run, or None when no Databricks connection is
+    configured at all.
 
     Same credential order as the deploy step: the account linked at Step 3
-    (account_id), else the target's identity_id account, else the global
-    DATABRICKS_* settings. Catalog/schema come from the project's target."""
-    from semabridge.target_backends.databricks.auth import DatabricksConnectionInfo
+    (account_id), else the target's identity_id account, else the server's
+    shared DATABRICKS_* login. Catalog/schema come from the project's target.
+
+    Never falls back silently:
+    * a linked account that can't be loaded (missing, incomplete, unreadable)
+      raises DatabricksAuthError -- the server login is NOT used instead;
+    * the shared server login is used only when authorised
+      (``auth.shared_identity``: auth off, or the acting user / the project's
+      owner is an admin or allow-listed), else SharedIdentityNotAllowed."""
+    from semabridge.target_backends.databricks.auth import DatabricksAuthError, DatabricksConnectionInfo
 
     target = getattr(context.config, "target", None)
     catalog = str(getattr(target, "catalog", "") or "").strip() or None
     schema = str(getattr(target, "schema", "") or getattr(target, "schema_name", "") or "").strip() or None
+
+    account_error = getattr(context, "databricks_account_error", None)
+    if account_error:
+        raise DatabricksAuthError(str(account_error))
 
     cfg = getattr(context.config, "_databricks", None)
     identity_id = str(getattr(target, "identity_id", "") or "").strip()
@@ -144,20 +157,30 @@ def _databricks_connection_for_run(context: RunContext):
                 account = session.execute(
                     select(Account).where(Account.connector_type == "DATABRICKS", Account.id == identity_id)
                 ).scalars().first()
-                if account is not None:
-                    cfg = build_databricks_config(account, session, context.config.databricks)
-        except Exception as exc:  # fall back to the global settings below
-            logger.info("Databricks account %s not usable for table matching (%s)", identity_id, type(exc).__name__)
-            cfg = None
-    if cfg is None:
-        try:
-            cfg = context.config.databricks
-        except Exception:
-            return None
-    try:
+                if account is None:
+                    raise DatabricksAuthError("the account no longer exists")
+                cfg = build_databricks_config(account, session, context.config.databricks)
+        except Exception as exc:
+            logger.warning("Databricks account %s can't be loaded (%s)", identity_id, type(exc).__name__)
+            raise DatabricksAuthError(f"This project's Databricks account can't be loaded: {exc}") from None
         return DatabricksConnectionInfo.from_config(cfg, catalog=catalog, schema=schema)
+    if cfg is not None:
+        return DatabricksConnectionInfo.from_config(cfg, catalog=catalog, schema=schema)
+
+    # No account: the server's shared login, if one is configured at all.
+    try:
+        info = DatabricksConnectionInfo.from_config(context.config.databricks, catalog=catalog, schema=schema)
     except Exception:
         return None
+    from semabridge.auth.shared_identity import require_shared_identity
+
+    pids = [project_id] if project_id else []
+    try:
+        pids.append(owning_project_id(context))
+    except Exception as exc:                 # no owning project: only the acting user can authorise
+        logger.debug("owning project of the run unavailable for the shared-login check: %s", type(exc).__name__)
+    require_shared_identity(user_id=user_id or getattr(context, "user_id", None), project_ids=pids)
+    return info
 
 
 def _semabridge_tables(client: Any, catalog_meta: Mapping[Any, Mapping[str, Any]], project_id: str) -> Dict[str, str]:
@@ -484,7 +507,10 @@ def _run_databricks_planner(self, context: RunContext, table_plan) -> None:
                     "reserved_table_names": dict(settings.reserved_table_names or {}),
                     "stub_form": stub_form_for_run(context),
                     "names_history": getattr(context, "databricks_names_history", "none"),
-                    **({"naming": dict(settings.naming)} if settings.naming else {})},
+                    # an undecided naming (history unreadable) is never cached: the next
+                    # dry run or re-plan decides it from the real history
+                    **({"naming": dict(settings.naming)}
+                       if settings.naming and settings.naming.get("policy") in ("prefixed", "plain") else {})},
         )
     except Exception as exc:  # the plan is still valid; it just cannot be re-planned without a dry run
         logger.warning("Could not store the Databricks planner input for re-planning: %s", exc)

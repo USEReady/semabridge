@@ -16,15 +16,19 @@ logger = logging.getLogger(__name__)
 
 
 def stored_target_type(project_id: Optional[str]) -> Optional[str]:
-    """The project's stored target type (lowercase) or None when unknown."""
+    """The project's target platform (lowercase, aliases resolved). A project whose
+    config names no target is Snowflake -- the behaviour before other targets
+    existed (older Snowflake projects never stored a type). None only when the
+    project id is empty or its config cannot be read."""
     pid = str(project_id or "").strip()
     if not pid:
         return None
     try:
         from semabridge.api.services.project_shared import _compat_stored_target_type
+        from semabridge.target_rules.registry import canonical_target
 
-        value = str(_compat_stored_target_type(pid) or "").strip().lower()
-        return value or None
+        value = str(_compat_stored_target_type(pid, strict=True) or "").strip().lower()
+        return canonical_target(value) if value else "snowflake"
     except Exception as exc:
         logger.debug("Target type of project %s unavailable: %s", pid, exc)
         return None

@@ -434,9 +434,9 @@ def test_api_preview_confirm_status_and_idempotency(tmp_path, proof, monkeypatch
     h = Harness(tmp_path, proof)
     cfgs[h.pid] = {"target": {"type": "databricks", "catalog": CAT, "schema": SCH,
                               "staging_schema": f"{CAT}.{STG}", "deploy_principals": [ADMINS]}}
-    monkeypatch.setattr(c, "_connection", lambda target: SimpleNamespace(host=proof))
+    monkeypatch.setattr(c, "_connection", lambda target, **kw: SimpleNamespace(host=proof))
     monkeypatch.setattr(c, "_clients", lambda info, run_id=None: (h.live, h.writer, "wh1"))
-    monkeypatch.setattr(c, "_plan", lambda pid, sub, cache=None: (h.tmp, h.plan, 1))
+    monkeypatch.setattr(c, "_plan", lambda pid, sub, cache=None, user_id=None: (h.tmp, h.plan, 1))
     monkeypatch.setattr(c, "_allow_list", lambda: [])
 
     class InlineThread:   # run the background deploy to completion (SQLite test DB: no concurrent writers)
@@ -495,9 +495,9 @@ def test_api_expired_intent_is_409_not_running(tmp_path, proof, monkeypatch, api
     h = Harness(tmp_path, proof)
     cfgs[h.pid] = {"target": {"type": "databricks", "catalog": CAT, "schema": SCH,
                               "staging_schema": f"{CAT}.{STG}", "deploy_principals": [ADMINS]}}
-    monkeypatch.setattr(c, "_connection", lambda target: SimpleNamespace(host=proof))
+    monkeypatch.setattr(c, "_connection", lambda target, **kw: SimpleNamespace(host=proof))
     monkeypatch.setattr(c, "_clients", lambda info, run_id=None: (h.live, h.writer, "wh1"))
-    monkeypatch.setattr(c, "_plan", lambda pid, sub, cache=None: (h.tmp, h.plan, 1))
+    monkeypatch.setattr(c, "_plan", lambda pid, sub, cache=None, user_id=None: (h.tmp, h.plan, 1))
     monkeypatch.setattr(c, "_allow_list", lambda: [])
     iid = client.post(f"/api/projects/{h.pid}/databricks/deploy/preview", json={}).json()["intent"]["intent_id"]
     with db_manager.get_session() as s:

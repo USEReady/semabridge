@@ -8,6 +8,8 @@ from typing import Dict, Tuple
 from semabridge.target_rules.base import TargetRules
 
 _REGISTRY: Dict[str, TargetRules] = {}
+#: other spellings of a registered target, e.g. "snowflake_semantic_view" -> "snowflake"
+_ALIASES: Dict[str, str] = {}
 
 
 class UnsupportedTargetError(ValueError):
@@ -31,10 +33,29 @@ def register_target_rules(rules: TargetRules) -> TargetRules:
     return rules
 
 
+def register_target_alias(alias: str, target: str) -> None:
+    """Make ``alias`` another name of the registered target ``target``."""
+    a, t = _key(alias), _key(target)
+    if not a or not t:
+        raise ValueError("an alias and its target must be non-empty")
+    existing = _ALIASES.get(a)
+    if existing is not None and existing != t:
+        raise ValueError(f"alias {alias!r} already names {existing!r}")
+    _ALIASES[a] = t
+
+
+def canonical_target(target: str) -> str:
+    """The registered platform name for ``target`` or one of its registered aliases
+    ("" when empty; unknown names are returned lowercased, unchanged)."""
+    key = _key(target)
+    return _ALIASES.get(key, key)
+
+
 def get_target_rules(target: str) -> TargetRules:
-    """Rules for a target platform name such as "snowflake" (case-insensitive)."""
+    """Rules for a target platform name such as "snowflake" (case-insensitive), or one
+    of its registered aliases."""
     try:
-        return _REGISTRY[_key(target)]
+        return _REGISTRY[canonical_target(target)]
     except KeyError:
         supported = ", ".join(sorted(_REGISTRY)) or "none"
         raise UnsupportedTargetError(

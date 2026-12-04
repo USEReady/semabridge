@@ -80,6 +80,31 @@ def _calculated_columns_used(sql: str, graph: ModelGraph, bindings: Bindings) ->
     return sorted(set(out))
 
 
+#: a constant measure as converted: MAX(<number>) (inlined wherever it is referenced)
+_CONST_MAX = re.compile(r"\bMAX\(\s*(-?[0-9]+(?:\.[0-9]+)?)\s*\)", re.IGNORECASE)
+_COALESCED = re.compile(r"\bCOALESCE\(MAX\((-?[0-9]+(?:\.[0-9]+)?)\), \1\)", re.IGNORECASE)
+_AGGREGATE = re.compile(r"\b(SUM|COUNT|AVG|MIN|MAX|ANY_VALUE|MEDIAN|STDDEV|VARIANCE|PERCENTILE\w*|APPROX_\w+)\s*\(",
+                        re.IGNORECASE)
+
+
+def _constant_sql(sql: str) -> Tuple[str, bool]:
+    """(sql, exact) for a table-independent constant measure. Every inlined constant
+    becomes ``COALESCE(MAX(n), n)``: a DAX literal is never BLANK, so this matches
+    Power BI on empty data too. Exact only when nothing but such constants is
+    aggregated; anything else stays as it was and is reported approximate."""
+    out = sqltext.sub_in_code(_CONST_MAX, lambda m: f"COALESCE(MAX({m.group(1)}), {m.group(1)})", sql)
+    rest = sqltext.sub_in_code(_COALESCED, lambda m: "0", out)
+    exact = out != sql and not any(_AGGREGATE.search(t) for lit, t in sqltext.segments(rest) if not lit)
+    return (out, True) if exact else (sql, False)
+
+
+def _mixes_constant(sql: str) -> bool:
+    """A measure that aggregates table data AND uses an inlined constant measure
+    (e.g. SUM(x) + [Target]): on empty data SQL gives NULL where Power BI may show
+    the constant, so it can't be called exact."""
+    return any(_CONST_MAX.search(t) for lit, t in sqltext.segments(sql or "") if not lit)
+
+
 def build_measures(source: str, decisions: List[Decision], where: Dict[str, str], graph: ModelGraph,
                    bindings: Bindings, settings: PlannerSettings, placed: Dict[str, MeasurePlan]
                    ) -> List[MeasurePlan]:
@@ -89,10 +114,19 @@ def build_measures(source: str, decisions: List[Decision], where: Dict[str, str]
     for d in decisions:
         metric = graph.measures[d.measure]
         sql = str(metric.sql_expression).strip()
+        constant_note: Optional[str] = None
         if d.constant and settings.has(Capability.CONSTANT_COALESCE):
             m = re.fullmatch(r"MAX\((-?[0-9.]+)\)", sql)
             if m:
                 sql = f"COALESCE(MAX({m.group(1)}), {m.group(1)})"
+            else:
+                sql, exact = _constant_sql(sql)
+                if not exact:
+                    constant_note = ("approximate: built on a constant; on empty data it can return no value "
+                                     "where Power BI shows one")
+        elif not d.constant and _mixes_constant(sql):
+            constant_note = ("approximate: combines a constant with table data; on empty data it can return no "
+                             "value where Power BI shows one")
         if d.placement == "B":
             sql = _rewrite_child_counts(sql, d, where, bindings)
         expr = _rewrite(sql, alias_to_path)
@@ -105,10 +139,12 @@ def build_measures(source: str, decisions: List[Decision], where: Dict[str, str]
         calc_cols = _calculated_columns_used(metric.sql_expression, graph, bindings)
         verification = "unverified" if calc_cols else "verified"
         warnings = list(d.warnings)
+        if constant_note:
+            warnings.append(constant_note)
         if calc_cols:
             warnings.append(f"unverified: reads calculated column(s) matched by name only: {', '.join(calc_cols)}")
         depends = [r for r in (sem.measure_refs if sem else ()) if r in graph.measures]
-        status = "approximate" if d.approximate else "converted"
+        status = "approximate" if d.approximate or constant_note else "converted"
         for r in depends:  # carry the worst state of every dependency
             dep = placed.get(r)
             if dep is None:

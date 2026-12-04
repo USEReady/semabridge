@@ -54,6 +54,8 @@ class ConversationClaims:
     binding: Mapping[str, str]
     issued_at: int
     expires_at: int
+    #: the model's display name when the conversation started (signed; "" in older tokens)
+    model_name: str = ""
 
 
 class ConversationScope:
@@ -70,10 +72,11 @@ class ConversationScope:
         return hmac.new(secret.encode("utf-8"), _PURPOSE.encode("utf-8"), hashlib.sha256).digest()
 
     def issue(self, *, user_id: Optional[str], project_id: str, model_key: str, handle: ConversationHandle,
-              binding: Mapping[str, str]) -> str:
+              binding: Mapping[str, str], model_name: str = "") -> str:
         now = int(self._clock())
         payload: Dict[str, Any] = {
             "p": _PURPOSE, "u": str(user_id or ""), "pid": str(project_id), "mk": str(model_key or ""),
+            **({"mn": str(model_name)} if model_name else {}),
             "b": handle.backend, "ids": {k: str(v) for k, v in sorted(handle.ids.items())},
             "bind": {k: str(v) for k, v in sorted(binding.items())}, "iat": now, "exp": now + self._ttl,
         }
@@ -108,4 +111,4 @@ class ConversationScope:
             user_id=str(payload.get("u") or ""), project_id=str(payload["pid"]), model_key=str(payload.get("mk") or ""),
             handle=ConversationHandle(backend=str(payload.get("b") or ""), ids=dict(payload.get("ids") or {})),
             binding=dict(payload.get("bind") or {}), issued_at=int(payload.get("iat") or 0),
-            expires_at=int(payload.get("exp") or 0))
+            expires_at=int(payload.get("exp") or 0), model_name=str(payload.get("mn") or ""))

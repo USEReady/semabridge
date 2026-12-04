@@ -72,6 +72,15 @@ export function runFinished(run) {
 }
 
 /** Results needing attention after a run. */
+/** "3 verified · 1 not verified · 1 failed · 1 unknown outcome" for a run summary's counts. */
+export function countsLine(counts) {
+  if (!counts) return '';
+  return [
+    [counts.verified, 'verified'], [counts.unverified, 'not verified'], [counts.failed, 'failed'],
+    [counts.uncertain, 'unknown outcome'], [counts.skipped, 'skipped'],
+  ].filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`).join(' · ');
+}
+
 export function attention(run) {
   const results = run?.summary?.results || [];
   return {

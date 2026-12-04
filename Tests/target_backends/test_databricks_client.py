@@ -441,8 +441,8 @@ def test_service_connection_test_uses_the_non_waking_check(monkeypatch) -> None:
     from semabridge.repository.credential_manager import CredentialManager
     from semabridge.target_backends.databricks import connection
 
-    monkeypatch.setattr(CredentialManager, "inject_credentials_to_env", lambda self, s, user_id=0: 1)
-    monkeypatch.setattr(service, "_databricks_connection_info", lambda: INFO)
+    monkeypatch.setattr(CredentialManager, "credential_values", lambda self, s, user_id=0, **kw: {"host": "h"})
+    monkeypatch.setattr(service, "_databricks_connection_info", lambda user_id=0: INFO)
     seen = []
     monkeypatch.setattr(connection, "check_databricks_connection",
                         lambda info: seen.append(info) or {"status": "success", "message": "ok"})
@@ -455,8 +455,8 @@ def test_service_permission_audit(monkeypatch) -> None:
     from semabridge.repository.credential_manager import CredentialManager
     from semabridge.target_backends.databricks import connection
 
-    monkeypatch.setattr(CredentialManager, "inject_credentials_to_env", lambda self, s, user_id=0: 1)
-    monkeypatch.setattr(service, "_databricks_connection_info", lambda: INFO)
+    monkeypatch.setattr(CredentialManager, "credential_values", lambda self, s, user_id=0, **kw: {"host": "h"})
+    monkeypatch.setattr(service, "_databricks_connection_info", lambda user_id=0: INFO)
     monkeypatch.setattr(connection, "audit_databricks_permissions",
                         lambda info, catalog, schema: {"status": "ok", "catalog": catalog, "schema": schema})
     result = asyncio.run(service.audit_databricks_permissions(catalog="workspace", schema="semabridge_dev"))

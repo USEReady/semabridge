@@ -33,8 +33,13 @@ from semabridge.target_backends.databricks.deploy import statements as S
 from semabridge.target_backends.databricks.deploy.live import Live
 
 RUNNING_STATES = {"PENDING", "RUNNING", "QUEUED", "STARTED"}
-SUCCESS_STATES = {"SUCCEEDED", "FINISHED"}
-FAILURE_STATES = {"FAILED", "CANCELED", "CANCELLED", "CLOSED"}
+# CLOSED: the statement finished successfully and its result was released (Statement
+# Execution API) -- a success, never a failure. Success still needs the object checks.
+SUCCESS_STATES = {"SUCCEEDED", "FINISHED", "CLOSED"}
+FAILURE_STATES = {"FAILED", "CANCELED", "CANCELLED"}
+#: an object created more than this long BEFORE its deploy run started cannot be
+#: the result of that run's CREATE (clock skew between Databricks and SemaBridge allowed)
+CREATED_BEFORE_RUN_TOLERANCE_MS = 10 * 60 * 1000
 
 
 def _live_hash(live: Live, info: Optional[Dict[str, Any]], fqn: str) -> Optional[str]:
@@ -56,6 +61,19 @@ def _evidence(live: Live, op: Dict[str, Any], run: Dict[str, Any]) -> Tuple[Opti
         if status:
             return status, "query history"
     return None, "no statement evidence"
+
+
+def _created_before_run(info: Optional[Dict[str, Any]], run: Dict[str, Any]) -> bool:
+    """True when Unity Catalog says the object existed well before this run started
+    (so it is not what this run's CREATE made). Unknown times prove nothing."""
+    created, started = (info or {}).get("created_at"), run.get("started_at")
+    if created in (None, "") or started is None:
+        return False
+    try:
+        started_ms = int(started.timestamp() * 1000) if hasattr(started, "timestamp") else int(started)
+        return int(created) < started_ms - CREATED_BEFORE_RUN_TOLERANCE_MS
+    except (TypeError, ValueError):
+        return False
 
 
 def _owner_ok(info: Optional[Dict[str, Any]], run: Dict[str, Any]) -> bool:
@@ -86,6 +104,8 @@ def _decide(live: Live, op: Dict[str, Any], run: Dict[str, Any]) -> Tuple[str, s
             return "uncertain", "the statement succeeded but the object or its id cannot be read", info
         if not _owner_ok(info, run):
             return "uncertain", f"the statement succeeded but the object is owned by {info.get('owner')}", info
+        if kind in (S.CREATE_VIEW, S.CREATE_STAGING, S.STUB_TABLE) and _created_before_run(info, run):
+            return "uncertain", "the object existed before this run started: it is not what this CREATE made", info
         if kind in (S.CREATE_VIEW, S.CREATE_STAGING, S.ALTER_VIEW):
             if _live_hash(live, info, fqn) != op.get("definition_hash"):
                 return "uncertain", "the statement succeeded but the definition differs from the approved one", info

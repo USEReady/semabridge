@@ -46,7 +46,8 @@ def _views_dir(out_dir: Path, probe: bool) -> Path:
 
 
 def build_manifest(plan: Dict[str, Any], rendered: List[RenderedView], *, plan_revision: int,
-                   catalog: str, schema: str, probe: bool, run_id: Optional[str]) -> Dict[str, Any]:
+                   catalog: str, schema: str, probe: bool, run_id: Optional[str],
+                   not_written: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     tables = {t["dataset"]: t for t in plan.get("tables") or []}
     readiness = {v["name"]: v.get("readiness") for v in plan.get("views") or []}
     return {
@@ -67,11 +68,14 @@ def build_manifest(plan: Dict[str, Any], rendered: List[RenderedView], *, plan_r
         "tables": [dict(t) for t in tables.values()],
         "proposed_tables_not_created": sorted(ds for ds, t in tables.items() if t.get("status") != "bound"),
         "blockers": [dict(b) for b in plan.get("blockers") or []],
+        # planned views whose definition could not be written (never deployed or used)
+        "not_written": [dict(n) for n in not_written or []],
     }
 
 
 def write_bundle(out_dir: Path, plan: Dict[str, Any], rendered: List[RenderedView], *, plan_revision: int,
-                 catalog: str, schema: str, probe: bool = False, run_id: Optional[str] = None) -> Dict[str, Any]:
+                 catalog: str, schema: str, probe: bool = False, run_id: Optional[str] = None,
+                 not_written: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Write the bundle for ``plan_revision`` atomically; returns its manifest.
     Does NOT make it current (see ``set_current``)."""
     base = _views_dir(out_dir, probe)
@@ -79,7 +83,7 @@ def write_bundle(out_dir: Path, plan: Dict[str, Any], rendered: List[RenderedVie
     final = base / str(int(plan_revision))
     tmp = base / f".tmp-{int(plan_revision)}-{uuid.uuid4().hex}"
     manifest = build_manifest(plan, rendered, plan_revision=plan_revision, catalog=catalog, schema=schema,
-                              probe=probe, run_id=run_id)
+                              probe=probe, run_id=run_id, not_written=not_written)
     try:
         tmp.mkdir()
         # Exact bytes (no newline translation): the manifest hashes must match the files.
@@ -153,23 +157,29 @@ def deployable_bundle(out_dir: Path, plan_revision: int) -> Dict[str, Any]:
 def render_and_write(out_dir: Path, plan: Dict[str, Any], *, catalog: Optional[str], schema: Optional[str],
                      model_label: str, plan_revision: int, run_id: Optional[str] = None) -> Dict[str, Any]:
     """Render every view and write the bundle. Returns the summary stored in the
-    plan's meta: {status: written | unavailable, error, revision, views:[...]}
-    plus the rendered definitions for the screen. Never raises for a writer
-    problem: the plan then says the definitions are unavailable, and why."""
-    from semabridge.target_backends.databricks.writer import WriterError, render_plan
+    plan's meta: {status: written | unavailable, error, revision, views:[...],
+    not_written:[...]} plus the rendered definitions for the screen. Never raises
+    for a writer problem: a view that can't be written is listed in
+    ``not_written`` (the others are still written); when nothing can be written the
+    definitions are unavailable, and the plan says why."""
+    from semabridge.target_backends.databricks.writer import WriterError, render_plan_views
 
     try:
-        rendered = render_plan(plan, catalog=catalog, schema=schema, model_label=model_label)
+        rendered, not_written = render_plan_views(plan, catalog=catalog, schema=schema, model_label=model_label)
+        if not rendered and not_written:
+            first = not_written[0]
+            raise WriterError(first["code"], f"no view could be written; {first['message']}")
         write_bundle(out_dir, plan, rendered, plan_revision=plan_revision, catalog=str(catalog), schema=str(schema),
-                     run_id=run_id)
+                     run_id=run_id, not_written=not_written)
     except (WriterError, BundleError) as exc:
         code = getattr(exc, "code", "bundle_error")
         return {"status": "unavailable", "error": str(exc), "error_code": code, "revision": int(plan_revision),
-                "views": [], "definitions": []}
+                "views": [], "definitions": [], "not_written": []}
     return {
         "status": "written", "error": None, "error_code": None, "revision": int(plan_revision),
         "writer_revision": WRITER_REVISION,
         "views": [{"view": r.view, "body_sha256": r.body_sha256, "warnings": list(r.warnings)} for r in rendered],
+        "not_written": [dict(n) for n in not_written],
         "definitions": [r.as_dict() for r in rendered],
     }
 
@@ -186,6 +196,15 @@ def attach_definitions(plan: Dict[str, Any], out_dir: Path, *, catalog: Optional
                                plan_revision=revision, run_id=run_id)
     plan["definitions"] = summary.pop("definitions")
     plan.setdefault("meta", {})["definitions"] = summary
+    for nw in summary.get("not_written") or []:
+        # One view could not be written: only that view is blocked (shown in step 5 and
+        # the deploy preview; never deployed, never offered to Genie or Ask AI).
+        plan.setdefault("blockers", []).append({
+            "code": "view_not_written",
+            "message": f"the definition of this view could not be written: {nw['message']}",
+            "view": nw["view"], "source_path": None, "details": {"error_code": nw["code"]},
+            "scope": "view", "table": None, "views": [nw["view"]],
+        })
     if summary["status"] != "written":
         plan.setdefault("blockers", []).append({
             "code": "view_definitions_unavailable",

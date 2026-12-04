@@ -54,13 +54,34 @@ class DatabricksSqlError(RuntimeError):
     """A request or statement failed. Never contains credentials."""
 
     def __init__(self, message: str, *, statement_id: Optional[str] = None, error_code: Optional[str] = None,
-                 sql_state: Optional[str] = None, http_status: Optional[int] = None, retryable: bool = False) -> None:
+                 sql_state: Optional[str] = None, http_status: Optional[int] = None, retryable: bool = False,
+                 not_sent: bool = False) -> None:
         super().__init__(message)
         self.statement_id = statement_id
         self.error_code = error_code
         self.sql_state = sql_state
         self.http_status = http_status
         self.retryable = retryable
+        #: the request certainly never reached Databricks (e.g. connection refused)
+        self.not_sent = not_sent
+        #: set by ``execute`` when the SUBMISSION itself was refused or never sent:
+        #: the statement certainly did not run (definite "not executed", not uncertain)
+        self.not_executed = False
+
+
+def _submission_refused(exc: "DatabricksSqlError", is_write: bool) -> bool:
+    """Did a failed statement SUBMISSION certainly not run the statement?
+    * the request never left (connection refused, DNS): not run;
+    * an HTTP 4xx answer (other than 408) is a refused request: not run;
+    * for a write, the client retries only when nothing ran (429 or not sent), so
+      giving up on those retries means nothing ran either.
+    Anything else (5xx, a read timeout after sending) may have run: uncertain."""
+    if exc.not_sent:
+        return True
+    status = exc.http_status
+    if status is not None and 400 <= status < 500 and status != 408:
+        return True
+    return bool(is_write and isinstance(exc, DatabricksTimeoutError) and exc.statement_id is None)
 
 
 class DatabricksStatementError(DatabricksSqlError):
@@ -169,7 +190,11 @@ class DatabricksSqlClient:
             body["row_limit"] = int(row_limit)
 
         is_write = decision.kind not in _READ_KINDS
-        response = self._call("POST", STATEMENTS_PATH, json=body, deadline=deadline, resubmit_safe=not is_write)
+        try:
+            response = self._call("POST", STATEMENTS_PATH, json=body, deadline=deadline, resubmit_safe=not is_write)
+        except DatabricksSqlError as exc:
+            exc.not_executed = _submission_refused(exc, is_write)
+            raise
         payload = response.body or {}
         statement_id = payload.get("statement_id")
         logger.info("Databricks statement %s submitted (%s%s)", statement_id, decision.kind,
@@ -193,6 +218,7 @@ class DatabricksSqlClient:
               deadline: float, resubmit_safe: bool) -> HttpResponse:
         url = f"{self.info.base_url}{path}"
         attempt = 0
+        auth_retried = False
         while True:
             attempt += 1
             try:
@@ -201,11 +227,20 @@ class DatabricksSqlClient:
             except TransportError as exc:
                 retry = attempt < self.max_attempts and (resubmit_safe or not exc.sent)
                 if not retry:
-                    raise DatabricksSqlError(f"{method} {path} failed: {exc}", retryable=True) from None
+                    raise DatabricksSqlError(f"{method} {path} failed: {exc}", retryable=True,
+                                             not_sent=not exc.sent) from None
                 self._backoff(attempt, None, deadline, f"{method} {path}: {exc}")
                 continue
             if response.status == 200:
                 return response
+            if response.status in (401, 403):
+                # The server rejected the token: drop a cached OAuth token. A 401 is an
+                # authentication refusal (nothing ran), so one fresh login is retried.
+                invalidate = getattr(self.tokens, "invalidate", None)
+                dropped = bool(invalidate()) if callable(invalidate) else False
+                if response.status == 401 and dropped and not auth_retried:
+                    auth_retried = True
+                    continue
             message = _error_message(response)
             # A write is resubmitted only on 429 (the request was rejected, not run). After
             # 502/503/504 it may already have executed: the caller gets an error and decides
@@ -244,6 +279,10 @@ class DatabricksSqlClient:
             payload = self._call("GET", f"{STATEMENTS_PATH}/{statement_id}", deadline=deadline,
                                  resubmit_safe=True).body or {}
         return payload
+
+    def cancel(self, statement_id: Optional[str]) -> None:
+        """Best-effort cancel of a submitted statement (a REST call, never SQL)."""
+        self._cancel(statement_id)
 
     def _cancel(self, statement_id: Optional[str]) -> None:
         if not statement_id:

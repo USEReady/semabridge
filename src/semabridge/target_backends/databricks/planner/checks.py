@@ -41,6 +41,18 @@ def view_checks(view: ViewPlan) -> List[Dict[str, Any]]:
     return checks
 
 
+def naming_blockers(settings: PlannerSettings) -> List[Blocker]:
+    """Multi-pbix naming that could not be decided (the deploy history was unreadable):
+    the plan is shown but cannot be deployed -- a guessed prefix would be permanent."""
+    naming = dict(settings.naming or {})
+    if naming.get("policy") == "unknown":
+        return [Blocker("naming_history_unreadable",
+                        "Whether this model's objects carry a name prefix could not be decided: SemaBridge's "
+                        "deploy history could not be read. Try the dry run again.",
+                        details={"decided_by": naming.get("decided_by")})]
+    return []
+
+
 def security_blockers(settings: PlannerSettings) -> List[Blocker]:
     """Power BI security roles: found or unknown both block publication (3.8
     enforces it). Missing information is never read as "no roles"."""

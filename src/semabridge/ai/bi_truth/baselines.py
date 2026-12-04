@@ -21,7 +21,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-LOCK = threading.RLock()
+class _BaselineLock:
+    """The baselines file's one lock (ai.bi_truth.storage): threads and processes. Reentrant."""
+
+    def __init__(self) -> None:
+        self._held = threading.local()
+
+    def __enter__(self) -> "_BaselineLock":
+        from semabridge.ai.bi_truth.storage import lock_for
+
+        lock = lock_for(_path())
+        lock.acquire()
+        stack = getattr(self._held, "stack", None)
+        if stack is None:
+            stack = self._held.stack = []
+        stack.append(lock)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._held.stack.pop().release()
+
+
+LOCK = _BaselineLock()
 SOURCE_LABEL = {"power_bi": "Power BI Desktop", "manual": "entered Power BI values",
                 "target_snapshot": "target snapshot, not Power BI"}
 
@@ -33,17 +54,16 @@ def _path() -> Path:
 
 
 def _load() -> Dict[str, Any]:
-    p = _path()
-    if not p.exists():
-        return {"baselines": []}
-    try:
-        return {"baselines": list(json.loads(p.read_text(encoding="utf-8")).get("baselines") or [])}
-    except Exception:
-        return {"baselines": []}
+    """A damaged file raises StoreDamaged (never read as "no baselines")."""
+    from semabridge.ai.bi_truth.storage import read_json
+
+    return {"baselines": list(read_json(_path(), lambda: {"baselines": []}).get("baselines") or [])}
 
 
 def _save(data: Dict[str, Any]) -> None:
-    _path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+    from semabridge.ai.bi_truth.storage import write_json
+
+    write_json(_path(), data)
 
 
 def _mine(b: Dict[str, Any], platform: str, project_id: str, model_key: str) -> bool:

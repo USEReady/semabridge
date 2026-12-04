@@ -355,7 +355,7 @@ class DeployedViewsCaseSource(TruthCaseSource):
         filter_arg = f"{dax_filter}, " if period else ""
         return dict(head, kind=kind, period=period, notes=notes,
                     dimension={"field": dim["field"], "dataset": dim["dataset"], "column": dim["label"],
-                               "label": dim["label"]},
+                               "label": dim["label"], "type": dim.get("type") or ""},
                     question=f"What is {label} by {dim['label']}{words}?",
                     expected_sql=(f"SELECT {_ident(dim['field'])} AS `dim`, MEASURE({_ident(name)}) AS `value` "
                                   f"FROM {sql_name(v['fqn'])}{sql_where} GROUP BY ALL"),

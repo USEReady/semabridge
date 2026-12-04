@@ -11,7 +11,7 @@ and the golden tests check them against the live code and real output.
 from __future__ import annotations
 
 from semabridge.target_rules.base import TargetRules
-from semabridge.target_rules.registry import register_target_rules
+from semabridge.target_rules.registry import register_target_rules, register_target_alias
 from semabridge.target_rules.snowflake.capabilities import SNOWFLAKE_CAPABILITIES
 from semabridge.target_rules.snowflake.dialect import SnowflakeDialect
 from semabridge.target_rules.snowflake.features import SNOWFLAKE_FEATURES
@@ -32,6 +32,8 @@ SNOWFLAKE_RULES = TargetRules(
 )
 
 register_target_rules(SNOWFLAKE_RULES)
+# other spellings stored in older project configs
+register_target_alias("snowflake_semantic_view", "snowflake")
 
 __all__ = [
     "BY_DESIGN_PREFIX",

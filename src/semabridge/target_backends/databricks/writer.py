@@ -357,10 +357,22 @@ class _ViewWriter:
             doc["measures"] = measures_out
         if not fields_out and not measures_out:
             self.fail("empty_view", "the view has no fields and no measures")
-        for text in _all_strings(doc):
+        # The comment limit applies to comments only: measure formulas (expr) have no
+        # limit of ours (Databricks enforces its own); labels and synonyms have theirs.
+        for where, text in _comments(doc):
             if len(text) > MAX_COMMENT:
-                self.fail("text_too_long", f"a text value is longer than {MAX_COMMENT} characters")
+                self.fail("comment_too_long", f"the comment of {where} is longer than {MAX_COMMENT} characters")
         return doc, tables
+
+
+def _comments(doc: Dict[str, Any]):
+    """(where, text) for every comment in a view document."""
+    if isinstance(doc.get("comment"), str):
+        yield "the view", doc["comment"]
+    for key, what in ((FIELDS_KEY, "field"), ("measures", "measure")):
+        for entry in doc.get(key) or []:
+            if isinstance(entry, dict) and isinstance(entry.get("comment"), str):
+                yield f"{what} {entry.get('name')}", entry["comment"]
 
 
 def _all_strings(obj: Any):
@@ -404,7 +416,21 @@ def table_locations(plan: Dict[str, Any]) -> Dict[str, Tuple[str, str, str]]:
 
 def render_plan(plan: Dict[str, Any], *, catalog: Optional[str], schema: Optional[str], model_label: str,
                 probe: Optional[ProbeSources] = None) -> List[RenderedView]:
-    """Every planned view's definition, in plan order. Raises WriterError (fail closed)."""
+    """Every planned view's definition, in plan order. Raises WriterError (fail closed):
+    any view that can't be written stops everything (the probes rely on this)."""
+    rendered, _ = render_plan_views(plan, catalog=catalog, schema=schema, model_label=model_label,
+                                    probe=probe, keep_going=False)
+    return rendered
+
+
+def render_plan_views(plan: Dict[str, Any], *, catalog: Optional[str], schema: Optional[str], model_label: str,
+                      probe: Optional[ProbeSources] = None,
+                      keep_going: bool = True) -> Tuple[List[RenderedView], List[Dict[str, Any]]]:
+    """(rendered views, not written). With ``keep_going``, a WriterError that belongs to
+    ONE view (it names the view) leaves only that view out -- recorded as
+    ``{view, code, message}`` -- and the others are still written. Errors about the
+    whole plan (stale, not Databricks, no output location) and any unexpected
+    exception still stop everything."""
     from semabridge.target_backends.databricks.planner.names import NAMING
 
     meta = plan.get("meta") or {}
@@ -420,17 +446,25 @@ def render_plan(plan: Dict[str, Any], *, catalog: Optional[str], schema: Optiona
     table_columns = {str(t.get("dataset")): [str(c.get("name")) for c in (t.get("columns") or []) if c.get("name")]
                      for t in plan.get("tables") or []}
     out: List[RenderedView] = []
+    not_written: List[Dict[str, Any]] = []
     names = set()
     for v in plan.get("views") or []:
         w = _ViewWriter(v, locations, probe, NAMING, table_columns)
-        doc, tables = w.render(model_label)
-        if w.name.lower() in names:
-            raise WriterError("duplicate_view", "two views have the same name", w.name)
+        try:
+            doc, tables = w.render(model_label)
+            if w.name.lower() in names:
+                raise WriterError("duplicate_view", "two views have the same name", w.name)
+            text = dump_yaml(doc)
+            if "$$" in text:
+                raise WriterError("dollar_quote_in_body", "a value contains '$$', which would end the definition",
+                                  w.name)
+            _round_trip(text, doc, w.name)
+        except WriterError as exc:
+            if not keep_going or not getattr(exc, "view", None):
+                raise
+            not_written.append({"view": exc.view, "code": exc.code, "message": str(exc)})
+            continue
         names.add(w.name.lower())
-        text = dump_yaml(doc)
-        if "$$" in text:
-            raise WriterError("dollar_quote_in_body", "a value contains '$$', which would end the definition", w.name)
-        _round_trip(text, doc, w.name)
         fqn = quote_three_part(catalog, schema, w.name)
         out.append(RenderedView(
             view=w.name, fqn=fqn, yaml=text,
@@ -438,4 +472,4 @@ def render_plan(plan: Dict[str, Any], *, catalog: Optional[str], schema: Optiona
             body_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
             tables=tables, warnings=w.warnings,
         ))
-    return out
+    return out, not_written

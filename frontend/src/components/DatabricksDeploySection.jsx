@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, Info, Rocket, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
 import {
-  ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, previewCounts, runFinished,
+  ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, countsLine, previewCounts,
+  runFinished,
 } from '../utils/databricksDeploy';
 
 const ROW = { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '6px 14px', borderTop: '1px solid var(--border-subtle)' };
@@ -31,6 +32,7 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  const [steps, setSteps] = useState(null);         // {steps, can_override}: steps whose outcome is unknown
   const poll = useRef(null);
 
   useEffect(() => () => clearTimeout(poll.current), []);
@@ -85,15 +87,51 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
     }
   };
 
+  const loadSteps = async () => {
+    try {
+      setSteps(await api.getDatabricksOpenSteps(projectId, modelSubdir));
+    } catch {
+      setSteps(null);
+    }
+  };
+
   const doReconcile = async () => {
     setBusy('reconcile'); setError('');
     try {
       const res = await api.reconcileDatabricksDeploy(projectId, scope);
+      const other = (res?.other_workspace || []).map((o) => o.why).join('; ');
       setNote(res?.status === 'reconciled'
         ? `Reconciled. Staging copies removed: ${(res.dropped || []).length}.`
-        : `Reconcile needs attention: ${res?.status}. ${(res?.drop_errors || []).join('; ')}`);
+        : `Reconcile needs attention: ${res?.status}. ${(res?.drop_errors || []).join('; ')}`
+          + (other ? ` Some steps ran in another workspace: ${other}` : ''));
+      if (res?.status !== 'reconciled') await loadSteps(); else setSteps(null);
     } catch (err) {
       setError(err?.message || 'Reconcile failed.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  // Verify settles a step from Databricks evidence only. Override (admins) accepts the
+  // risk: the step stops blocking the schema, but nothing is certified.
+  const doResolve = async (step, action) => {
+    let reason = '';
+    if (action === 'override') {
+      reason = window.prompt(
+        `Override ${step.kind} ${step.target_fqn}?\n\nThe step will stop blocking this schema, but NOTHING is certified: `
+        + "an object it may have created will not be treated as SemaBridge's and will never be overwritten.\n\n"
+        + 'Why (kept with the step, at least 10 characters):', '');
+      if (reason === null) return;
+    }
+    setBusy(`resolve-${step.run_id}-${step.seq}`); setError('');
+    try {
+      const res = await api.resolveDatabricksDeployStep(projectId, { run_id: step.run_id, seq: step.seq, action, reason });
+      setNote(action === 'verify'
+        ? (res?.settled ? `Verified from Databricks evidence: ${res.state}.` : 'No Databricks evidence yet: the step is still unknown.')
+        : res?.message || 'Overridden.');
+      await loadSteps();
+    } catch (err) {
+      setError(err?.message || 'Could not resolve the step.');
     } finally {
       setBusy('');
     }
@@ -154,6 +192,29 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
       </div>
 
       {error && <div style={{ ...ROW, color: RED }}><AlertTriangle size={13} /> <span>{error}</span></div>}
+      {(steps?.steps || []).length > 0 && (
+        <>
+          <div style={{ ...ROW, color: AMBER }}>
+            <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+            <span>These steps have an unknown outcome and block deploys to their schema. Verify checks Databricks for
+              evidence; an admin can override (nothing is certified).</span>
+          </div>
+          {steps.steps.map((s) => (
+            <div key={`${s.run_id}-${s.seq}`} style={{ ...ROW, alignItems: 'center' }}>
+              <code style={{ flex: '0 0 45%', overflowWrap: 'anywhere' }}>{s.kind} {s.target_fqn}</code>
+              <span style={{ flex: 1, color: 'var(--text-tertiary)' }}>
+                {s.state}{s.started_at ? ` · run started ${new Date(s.started_at).toLocaleString()}` : ''}
+              </span>
+              <button type="button" style={BTN} disabled={!!busy} onClick={() => doResolve(s, 'verify')}>Verify</button>
+              {steps.can_override && (
+                <button type="button" style={{ ...BTN, color: RED }} disabled={!!busy} onClick={() => doResolve(s, 'override')}>
+                  Override…
+                </button>
+              )}
+            </div>
+          ))}
+        </>
+      )}
       {note && <div style={{ ...ROW }}><pre style={{ ...PRE, margin: 0, flex: 1 }}>{note}</pre></div>}
 
       {preview && (
@@ -260,7 +321,11 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
             {runFinished(run) && run.status === 'succeeded' ? <CheckCircle size={13} color="#34d399" /> : <Info size={13} />}
             <strong>{RUN_STATUS_LABEL[run.status] || run.status}</strong>
             <span style={{ color: 'var(--text-tertiary)' }}>run {run.run_id}</span>
+            {countsLine(run.summary?.counts) && <span>· {countsLine(run.summary?.counts)}</span>}
           </div>
+          {run.summary?.next_action === 'reconcile' && (
+            <div style={{ ...ROW, color: AMBER }}><span>A staging copy was left behind: run Reconcile to clean it up.</span></div>
+          )}
           {(run.summary?.results || []).map((r) => (
             <div key={`${r.kind}-${r.fqn}`} style={ROW}>
               <code style={{ flex: '0 0 40%', overflowWrap: 'anywhere' }}>{r.fqn}</code>

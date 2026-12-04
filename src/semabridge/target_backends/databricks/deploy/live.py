@@ -105,7 +105,7 @@ class DatabricksLive(Live):
         return {
             "id": data.get("table_id"), "owner": data.get("owner"), "table_type": data.get("table_type"),
             "properties": dict(data.get("properties") or {}), "comment": data.get("comment"),
-            "view_definition": data.get("view_definition"),
+            "view_definition": data.get("view_definition"), "created_at": data.get("created_at"),
             "columns": [{"name": c.get("name"), "type": c.get("type_text") or c.get("type_name")}
                         for c in data.get("columns") or []],
         }
@@ -213,6 +213,16 @@ class DatabricksLive(Live):
             return None
         state = ((data or {}).get("status") or {}).get("state") if isinstance(data, dict) else None
         return str(state).upper() if state else None
+
+    @property
+    def workspace_host(self) -> Optional[str]:
+        return getattr(getattr(self.client, "info", None), "host", None)
+
+    def cancel_statement(self, statement_id: str) -> None:
+        """Best effort: ask Databricks to cancel a statement (it may already be done)."""
+        cancel = getattr(self.client, "cancel", None)
+        if callable(cancel):
+            cancel(statement_id)
 
     def history_status(self, statement_sha256: str, *, since: Any, warehouse_id: Optional[str],
                        user: Optional[str]) -> Optional[str]:

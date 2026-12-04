@@ -73,9 +73,24 @@ def choose_target(question: str, candidates: List[RoutingCandidate]) -> Union[As
         options=tuple(c.target for c in candidates))
 
 
-def _without(cand: RoutingCandidate, terms: frozenset) -> RoutingCandidate:
-    return RoutingCandidate(target=cand.target, strong_terms=cand.strong_terms - terms,
-                            weak_terms=cand.weak_terms - terms)
+def _claims(text: str, candidates: List[RoutingCandidate]) -> List[Tuple[str, Dict[int, int]]]:
+    """The terms the question names, LONGEST FIRST, each word used by one term only:
+    [(term, {candidate index: rank})]. "sales amount" is claimed before "sales", so a
+    shorter term of another model is never found inside a longer one."""
+    owners: Dict[str, Dict[int, int]] = {}
+    for i, cand in enumerate(candidates):
+        for rank, terms in ((2, cand.strong_terms), (1, cand.weak_terms)):
+            for term in terms:
+                owners.setdefault(term, {})
+                owners[term][i] = max(owners[term].get(i, 0), rank)
+    out: List[Tuple[str, Dict[int, int]]] = []
+    masked = text
+    for term in sorted(owners, key=lambda t: (-len(t.split()), t)):
+        needle = f" {term} "
+        while needle in masked:
+            out.append((term, owners[term]))
+            masked = masked.replace(needle, " | ", 1)        # "|" is never part of a normalised word
+    return out
 
 
 def model_mismatch(question: str, candidates: List[RoutingCandidate], model_key: str) -> Optional[NeedsChoice]:
@@ -89,16 +104,24 @@ def model_mismatch(question: str, candidates: List[RoutingCandidate], model_key:
     if chosen is None:
         return None
     text = norm_text(question)
-    own = chosen.strong_terms | chosen.weak_terms      # a name the chosen model also has is no reason to ask
-    others = [(c, hit) for c in candidates if c is not chosen
-              for hit in [_best_match(text, _without(c, own))] if hit is not None and hit[0] == 2]
-    if not others:
+    ci = candidates.index(chosen)
+    claimed = _claims(text, candidates)
+    # a name the chosen model also has (as a measure or a field) is no reason to ask
+    mine = next((t for t, owners in claimed if owners.get(ci) == 2), None)
+    found: Dict[int, str] = {}
+    for term, owners in claimed:
+        if ci in owners:
+            continue
+        for j, rank in sorted(owners.items()):
+            if rank == 2 and j not in found:
+                found[j] = term
+    if not found:
         return None
-    mine = _best_match(text, chosen)
-    names = "; ".join(f"'{hit[2]}' in {c.target.display_name}" for c, hit in others)
-    if mine is not None and mine[0] == 2:
+    others = [(candidates[j], term) for j, term in sorted(found.items())]
+    names = "; ".join(f"'{term}' in {c.target.display_name}" for c, term in others)
+    if mine is not None:
         return NeedsChoice(
-            message=(f"This question names measures of separate models ('{mine[2]}' in "
+            message=(f"This question names measures of separate models ('{mine}' in "
                      f"{chosen.target.display_name}; {names}). The models are independent and can't be combined: "
                      "ask each one on its own. Which model should answer?"),
             options=(chosen.target, *(c.target for c, _ in others)))

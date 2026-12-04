@@ -41,6 +41,10 @@ from semabridge.target_backends.databricks.deploy import statements as S
 from semabridge.target_backends.databricks.deploy.intent import fingerprint, rebuild_request
 from semabridge.target_backends.databricks.deploy.live import Live
 
+#: writes that create or change an object SemaBridge then owns: their journal step
+#: stays open until the object's read-back is recorded
+_OWNED_KINDS = frozenset({S.CREATE_VIEW, S.ALTER_VIEW, S.STUB_TABLE})
+
 logger = logging.getLogger(__name__)
 
 
@@ -109,6 +113,7 @@ class DeployExecution:
         self.identity: Optional[str] = None
         self.dest_key = self.stg_key = ""
         self.overrides = dict(overrides or {})
+        self.staging_open: set = set()                    # staging copies created and not yet dropped
 
     # --- the run ------------------------------------------------------------------------------------
 
@@ -151,7 +156,15 @@ class DeployExecution:
             logger.exception("Databricks deploy %s failed", self.run_id)
             if self.stopped is None or not self.stopped.uncertain:     # never downgrade an uncertain stop
                 self.stopped = DeployStop(f"{type(exc).__name__}: {exc}", uncertain=False)
-            return self._finish("uncertain" if self.stopped.uncertain else "failed", {"reason": str(exc)})
+            extra: Dict[str, Any] = {"reason": str(exc)}
+            if self.staging_open:
+                # A staging copy exists and was not dropped: stop here; Reconcile cleans it up.
+                for fqn in sorted(self.staging_open):
+                    self.results.append(ObjectResult("staging_view", "", fqn, "failed",
+                                                     "staging copy left in place: run Reconcile"))
+                extra["next_action"] = "reconcile"
+            # what already landed decides the status (partial when something was created)
+            return self._finish(self._status(None), extra)
         finally:
             for key in reversed(self.keys):
                 try:
@@ -195,11 +208,32 @@ class DeployExecution:
             self.store.journal_update(self.run_id, seq, "uncertain", statement_id=exc.statement_id, error=str(exc))
             raise DeployStop(f"{st.kind} {st.target} ended without a definite outcome: {exc}", uncertain=True) from None
         except Exception as exc:                                 # timeout, connection, auth mid-statement
+            if getattr(exc, "not_executed", False):
+                # The submission was refused or never left (connection refused, HTTP 4xx):
+                # the statement certainly did not run. Definite, not uncertain.
+                self.store.journal_update(self.run_id, seq, "not_executed", error=f"{type(exc).__name__}: {exc}")
+                raise LocalFailure(f"{st.kind} {st.target} was not executed: {exc}") from None
             self.store.journal_update(self.run_id, seq, "uncertain", statement_id=getattr(exc, "statement_id", None),
                                       error=f"{type(exc).__name__}: {exc}")
             raise DeployStop(f"{st.kind} {st.target}: outcome unknown ({type(exc).__name__})", uncertain=True) from None
-        self.store.journal_update(self.run_id, seq, "succeeded", statement_id=getattr(res, "statement_id", None))
+        statement_id = getattr(res, "statement_id", None)
+        if st.kind in _OWNED_KINDS:
+            # Ran, but the object is not ours until its read-back is recorded: the step
+            # stays open (with its statement id as execution evidence) until then, so a
+            # crash in between leaves it for Reconcile -- never an unrecorded object.
+            self.store.journal_update(self.run_id, seq, "submitted", statement_id=statement_id)
+        else:
+            self.store.journal_update(self.run_id, seq, "succeeded", statement_id=statement_id)
+        if st.kind == S.CREATE_STAGING:
+            self.staging_open.add(st.target)
+        elif st.kind == S.DROP_STAGING:
+            self.staging_open.discard(st.target)
         return res
+
+    def _journal_done(self, seq: int) -> None:
+        """The object of an owned write is recorded (verified or applied_unverified):
+        its journal step is finished."""
+        self.store.journal_update(self.run_id, seq, "succeeded")
 
     # --- execution --------------------------------------------------------------------------------------
 
@@ -265,8 +299,9 @@ class DeployExecution:
         that is impossible too, its journal entry becomes uncertain -- and the run
         stops, so Reconcile picks the object up. Never an unrecorded object."""
         try:
-            return fn()
+            result = fn()
         except LocalFailure:
+            self._journal_done(seq)                      # the read-back recorded it (applied_unverified)
             raise
         except Exception as exc:
             why = f"read-back failed after {st.kind}: {type(exc).__name__}: {exc}"
@@ -275,12 +310,15 @@ class DeployExecution:
                                          kind="stub_table" if st.kind == S.STUB_TABLE else "view", fqn=st.target,
                                          source=st.view, outcome="applied_unverified",
                                          details={"problems": [why], "expected": {}})
+                self._journal_done(seq)
             except Exception:
                 try:
                     self.store.journal_update(self.run_id, seq, "uncertain", error=why)
                 except Exception:
                     logger.error("deploy %s: %s; could not record it either", self.run_id, why)
             raise DeployStop(why, uncertain=True) from None
+        self._journal_done(seq)
+        return result
 
     def _drop_staging(self, drop: S.Statement, seqs: Dict[int, int]) -> None:
         try:
@@ -478,7 +516,8 @@ class DeployExecution:
 
     def _finish(self, status: str, extra: Dict[str, Any]) -> Dict[str, Any]:
         summary = {"run_id": self.run_id, "status": status, "results": [r.as_dict() for r in self.results],
-                   "stopped": str(self.stopped) if self.stopped else None, **extra}
+                   "stopped": str(self.stopped) if self.stopped else None,
+                   "counts": object_counts(self.results, self.store, self.run_id), **extra}
         naming = ((self.plan or {}).get("settings") or {}).get("naming") if isinstance(self.plan, dict) else None
         if isinstance(naming, dict) and naming.get("policy"):
             # multi-pbix models: the naming this deploy used is binding from now on (deploy/names.py)
@@ -494,6 +533,32 @@ class DeployExecution:
         except Exception:
             summary["journal"] = []
         return summary
+
+
+def object_counts(results: List["ObjectResult"], store: Any = None, run_id: Optional[str] = None) -> Dict[str, int]:
+    """Per-object outcome counts of a run (views and placeholder tables): verified
+    (created / updated / unchanged, read back), unverified (written but its read-back
+    did not confirm it), failed, uncertain (the journal could not tell), skipped."""
+    counts = {"verified": 0, "unverified": 0, "failed": 0, "uncertain": 0, "skipped": 0}
+    for r in results:
+        if r.kind not in ("view", "stub_table"):
+            continue
+        if r.outcome in ("created", "updated", "unchanged"):
+            counts["verified"] += 1
+        elif r.outcome == "applied_unverified":
+            counts["unverified"] += 1
+        elif r.outcome == "skipped":
+            counts["skipped"] += 1
+        else:
+            counts["failed"] += 1
+    if store is not None and run_id:
+        try:
+            counts["uncertain"] = sum(1 for j in store.journal(run_id)
+                                      if j.get("state") in ("uncertain", "submitted", "intended")
+                                      and j.get("kind") in _OWNED_KINDS)
+        except Exception:
+            pass
+    return counts
 
 
 # --- confirmation, re-verify, reconcile ------------------------------------------------------------
@@ -567,6 +632,7 @@ def reverify(project_id: str, model_key: str, live: Live, *, store: Any = None, 
         store = store_mod
     run_id = run_id or f"reverify-{uuid.uuid4().hex[:16]}"
     results = []
+    rv_runs: Dict[Optional[str], str] = {}
     for fqn, rec in sorted(store.owned_objects(project_id, model_key).items()):
         if rec.get("outcome") != "applied_unverified":
             continue
@@ -619,21 +685,30 @@ def reverify(project_id: str, model_key: str, live: Live, *, store: Any = None, 
         if problems:
             results.append({"fqn": fqn, "outcome": "still_unverified", "problems": problems})
             continue
-        if not store.run_info(run_id):
-            store.start_run(run_id=run_id, project_id=project_id, model_key=model_key, plan_revision=0,
-                            writer_revision="", catalog=fqn.split(".")[0], schema=fqn.split(".")[1],
-                            stub_form="empty_table")
-        store.record_object(run_id=run_id, project_id=project_id, model_key=model_key, kind=rec["kind"], fqn=fqn,
+        original = store.run_info(rec.get("run_id")) or {}
+        # one re-verify run per original deploy run: it carries that run's plan and writer
+        # revision, so the view's deploy bundle (and Genie / Ask AI) still find it
+        rv_run = rv_runs.get(rec.get("run_id"))
+        if rv_run is None:
+            rv_run = run_id if not rv_runs else f"{run_id}-{len(rv_runs) + 1}"
+            rv_runs[rec.get("run_id")] = rv_run
+            store.start_run(run_id=rv_run, project_id=project_id, model_key=model_key,
+                            plan_revision=int(original.get("plan_revision") or 0),
+                            writer_revision=str(original.get("writer_revision") or ""),
+                            catalog=original.get("catalog") or fqn.split(".")[0],
+                            schema=original.get("schema") or fqn.split(".")[1],
+                            stub_form=str((original.get("summary") or {}).get("stub_form") or "empty_table"))
+        store.record_object(run_id=rv_run, project_id=project_id, model_key=model_key, kind=rec["kind"], fqn=fqn,
                             source=rec.get("source"), outcome="verified", uc_object_id=info.get("id"),
                             definition_hash=exp.get("definition_hash"), readiness=rec.get("readiness"),
                             details={"comment": info.get("comment"), "reverified_from": rec.get("run_id")}
                             if rec["kind"] == "view" else {"properties": dict(info.get("properties") or {})})
         names = det.get("names") or names_for(store, rec.get("run_id"), fqn, rec["kind"], rec.get("source"))
         if names:
-            store.record_names(run_id=run_id, project_id=project_id, model_key=model_key, names=names)
+            store.record_names(run_id=rv_run, project_id=project_id, model_key=model_key, names=names)
         results.append({"fqn": fqn, "outcome": "verified"})
-    if store.run_info(run_id):
-        store.finish_run(run_id, "succeeded", {"reverified": results})
+    for rv_run in rv_runs.values():
+        store.finish_run(rv_run, "succeeded", {"reverified": results})
     return {"results": results}
 
 
@@ -695,6 +770,10 @@ def reconcile_and_clean(lease_keys: List[str], live: Live, write_client: Callabl
                     store.journal_update(holder, n, "failed", statement_id=exc.statement_id, error=str(exc))
                     out["drop_errors"].append(f"{st.target}: {exc}")
                 except Exception as exc:
+                    if getattr(exc, "not_executed", False):     # refused / never sent: definite
+                        store.journal_update(holder, n, "not_executed", error=str(exc))
+                        out["drop_errors"].append(f"{st.target}: not executed ({exc})")
+                        continue
                     store.journal_update(holder, n, "uncertain", statement_id=getattr(exc, "statement_id", None),
                                          error=str(exc))
                     out["drop_errors"].append(f"{st.target}: outcome unknown")

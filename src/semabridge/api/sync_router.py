@@ -145,8 +145,10 @@ def _refuse_non_snowflake_target(config_yaml: str) -> None:
     target = parsed.get("target") if isinstance(parsed.get("target"), dict) else {}
     if not target and isinstance(parsed.get("targets"), list) and parsed["targets"]:
         target = parsed["targets"][0] if isinstance(parsed["targets"][0], dict) else {}
+    from semabridge.target_rules.registry import canonical_target
+
     target_type = str((target or {}).get("type") or "snowflake").strip().lower()
-    if target_type != "snowflake":
+    if canonical_target(target_type) != "snowflake":       # registered aliases (snowflake_semantic_view)
         raise HTTPException(
             status_code=400,
             detail=f"Adding a column to a physical table is a Snowflake-only action; this project targets {target_type}.",

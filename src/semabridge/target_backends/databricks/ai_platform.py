@@ -181,4 +181,6 @@ class DatabricksAiPlatform(AiPlatform):
                                        GenieConversation(client))
         source = DeployedViewsCaseSource(self.store, space_locator=locator.locate,
                                          fingerprint_for=self.fingerprint_for, model_label_for=self.model_label_for)
-        return TruthKit(runner=runner, source=source)
+        from semabridge.ai.bi_truth.values import ValueNormalizer
+
+        return TruthKit(runner=runner, source=source, normalizer=ValueNormalizer())

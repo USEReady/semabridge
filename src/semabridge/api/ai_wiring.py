@@ -108,7 +108,7 @@ def databricks_connection(project_id: str):
     from semabridge.api.controllers.databricks_deploy_controller import _connection
 
     try:
-        return _connection(project_target(project_id))
+        return _connection(project_target(project_id), project_id=project_id)
     except HTTPException as exc:
         raise TargetNotReady(str(exc.detail)) from None
     except Exception as exc:
@@ -208,15 +208,39 @@ def genie_model_label(project_id: str, model_key: str) -> str:
     return (clean_pbix_model_name(path) if path else "") or str(model_key or "") or "Model"
 
 
+_fingerprints: Dict[Tuple[str, int, int], str] = {}
+_fingerprint_lock = threading.Lock()
+
+
+def _file_fingerprint(path: str) -> Optional[str]:
+    """SHA-256 of a pbix, cached by (path, size, modified time): a large file is hashed
+    once, and a changed file (new size or time) is hashed again."""
+    import os
+
+    from semabridge.sources.fabric.fingerprint import get_pbix_fingerprint
+
+    st = os.stat(path)
+    key = (os.path.normcase(os.path.abspath(path)), int(st.st_size), int(st.st_mtime_ns))
+    with _fingerprint_lock:
+        hit = _fingerprints.get(key)
+    if hit:
+        return hit
+    value = get_pbix_fingerprint(path)
+    if value:
+        with _fingerprint_lock:
+            if len(_fingerprints) > 512:
+                _fingerprints.clear()
+            _fingerprints[key] = value
+    return value
+
+
 def model_fingerprint(project_id: str, model_key: str) -> Optional[str]:
     """The pbix content fingerprint of one model (the same-model check of Genie spaces)."""
     try:
         path = model_pbix(project_id, model_key)
         if not path:
             return None
-        from semabridge.sources.fabric.fingerprint import get_pbix_fingerprint
-
-        return get_pbix_fingerprint(path)
+        return _file_fingerprint(path)
     except Exception as exc:
         logger.debug("pbix fingerprint of %s/%s unavailable: %s", project_id, model_key, exc)
         return None

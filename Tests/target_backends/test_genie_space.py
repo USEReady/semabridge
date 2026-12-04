@@ -81,6 +81,19 @@ class FakeStore:
     def finish_run(self, run_id, status, summary):
         self.runs[-1]["status"] = status
 
+    # leases (the Genie create / retitle lock)
+    leases: Dict[str, str] = {}
+
+    def acquire_lease(self, key, holder):
+        if key in self.leases and self.leases[key] != holder:
+            return False
+        self.leases[key] = holder
+        return True
+
+    def release_lease(self, key, holder):
+        if self.leases.get(key) == holder:
+            del self.leases[key]
+
 
 def _bundle(tmp_path: Path, store: FakeStore, *, revision=7, yaml_text=YAML_A, readiness="real",
             plan_measures=None) -> str:

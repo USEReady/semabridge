@@ -18,7 +18,7 @@ from semabridge.target_rules.databricks.policies import (
     PLACEHOLDER_SQL,
     DATABRICKS_POLICIES,
 )
-from semabridge.target_rules.registry import register_target_rules
+from semabridge.target_rules.registry import register_target_rules, register_target_alias
 
 DATABRICKS_RULES = TargetRules(
     target="databricks",
@@ -35,6 +35,9 @@ DATABRICKS_RULES = TargetRules(
 )
 
 register_target_rules(DATABRICKS_RULES)
+# other spellings stored in older project configs
+register_target_alias("databricks_sql", "databricks")
+register_target_alias("dbx", "databricks")
 
 __all__ = [
     "BY_DESIGN_PREFIX",

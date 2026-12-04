@@ -249,7 +249,7 @@ def test_deploy_states_keeps_the_last_verified_behind_a_newer_unverified_write()
 def _target(monkeypatch, target):
     from semabridge.api.services import project_shared
 
-    monkeypatch.setattr(project_shared, "_compat_stored_target_type", lambda pid: target or "")
+    monkeypatch.setattr(project_shared, "_compat_stored_target_type", lambda pid, **kw: target or "")
 
 
 @pytest.mark.parametrize("target,refused", [("databricks", True), ("snowflake", False), (None, False)])
@@ -278,8 +278,12 @@ def test_target_features_for(monkeypatch) -> None:
     assert out["features"]["parity_check"] is False
     _target(monkeypatch, "fabric")
     assert target_features_for("p")["features"]["live_query"] is False
+    # review fix SF1: a project config without a target type is Snowflake (legacy behaviour)
     _target(monkeypatch, None)
-    assert target_features_for("p") == {"target": None, "features": asdict(TargetFeatures())}
+    from semabridge.target_rules import get_target_rules
+
+    assert target_features_for("p") == {"target": "snowflake",
+                                        "features": asdict(get_target_rules("snowflake").features)}
 
 
 def test_reconciliation_refuses_snowflake_actions_on_databricks_projects(monkeypatch) -> None:

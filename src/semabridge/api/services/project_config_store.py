@@ -435,6 +435,25 @@ def latest_config_row(project_id: str) -> Optional[Any]:
     return row
 
 
+def latest_config_texts(project_ids: List[str]) -> Dict[str, str]:
+    """{project id: latest config YAML} for many projects in ONE query."""
+    from sqlalchemy import func, select
+    from semabridge.repository.orm.project_models import ProjectConfigVersion as V
+
+    ids = sorted({str(p) for p in project_ids if str(p or "").strip()})
+    if not ids:
+        return {}
+    _ensure_tables()
+    with _session_manager().get_session() as session:
+        latest = (select(V.project_id, func.max(V.version).label("version"))
+                  .where(V.project_id.in_(ids)).group_by(V.project_id).subquery())
+        rows = session.execute(
+            select(V.project_id, V.config_yaml)
+            .join(latest, (V.project_id == latest.c.project_id) & (V.version == latest.c.version))
+        ).all()
+    return {str(pid): str(text or "") for pid, text in rows}
+
+
 def list_config_versions(project_id: str, limit: int = 100) -> List[Dict[str, Any]]:
     from sqlalchemy import select
     from semabridge.repository.orm.project_models import ProjectConfigVersion

@@ -92,6 +92,8 @@ def reserved_for(project_id: Optional[str], model_key: Optional[str]) -> Tuple[D
 # --- per-model name prefix (multi-pbix projects) -------------------------------------------------
 
 PREFIXED, PLAIN = "prefixed", "plain"
+#: the deploy history could not be read: no naming decision (the plan is blocked)
+UNKNOWN = "unknown"
 
 
 def name_prefix_for(model_key: Optional[str]) -> Optional[str]:
@@ -131,7 +133,6 @@ def naming_policy(project_id: Optional[str], model_key: Optional[str],
     if not key:
         return {"policy": PLAIN, "prefix": None, "decided_by": "single_model"}
     rows: List[Dict[str, Any]] = []
-    unreadable = False
     if project_id:
         try:
             from semabridge.target_backends.databricks.deploy import store
@@ -139,7 +140,10 @@ def naming_policy(project_id: Optional[str], model_key: Optional[str],
             rows = store.naming_history(str(project_id), key)
         except Exception as exc:
             logger.warning("Databricks naming history could not be read: %s", type(exc).__name__)
-            unreadable = True
+            # Never guess: a wrong guess (prefixed for a plain model, or the reverse) would be
+            # recorded by the next deploy and stay forever. The planner turns this into a
+            # model-wide blocker, and the decision is not cached.
+            return {"policy": UNKNOWN, "prefix": None, "decided_by": "history_unreadable"}
     recorded = [r["naming"] for r in rows if r.get("naming") and r["naming"].get("policy") == PREFIXED
                 and r["naming"].get("prefix")]
     if recorded:
@@ -162,6 +166,5 @@ def naming_policy(project_id: Optional[str], model_key: Optional[str],
         return {"policy": PLAIN, "prefix": None, "decided_by": "deployed_before_prefixes"}
     if cached and cached.get("policy") in (PREFIXED, PLAIN):
         return {"policy": cached["policy"], "prefix": cached.get("prefix") if cached["policy"] == PREFIXED else None,
-                "decided_by": "plan_cache" if not unreadable else "plan_cache_history_unreadable"}
-    return {"policy": PREFIXED, "prefix": name_prefix_for(key),
-            "decided_by": "new_model" if not unreadable else "new_model_history_unreadable"}
+                "decided_by": "plan_cache"}
+    return {"policy": PREFIXED, "prefix": name_prefix_for(key), "decided_by": "new_model"}

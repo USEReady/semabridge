@@ -96,7 +96,8 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
             result.left_out.append(d.left_out)
     result.name_requests, name_blockers = requests.outcomes(name_requests, unresolved, events)
     result.tables, table_blockers = locations.plan_locations(result, bindings, settings)
-    result.blockers = name_blockers + checks.security_blockers(settings) + table_blockers + alias_blockers
+    result.blockers = (name_blockers + checks.naming_blockers(settings) + checks.security_blockers(settings)
+                       + table_blockers + alias_blockers)
     result.notes = checks.result_notes(result, settings, graph.two_way_notes, graph.skipped_relationships)
     checks.self_check(result, decisions)
     return result

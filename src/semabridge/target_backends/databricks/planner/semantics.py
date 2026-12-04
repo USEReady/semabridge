@@ -125,10 +125,16 @@ class SemanticsReader:
             sem.issue = (UNRECOGNISED, "the measure has no aggregate")
         return sem
 
-    def _constant_only(self, sem: MeasureSemantics) -> bool:
-        """No aggregate of its own, built only from constant measures."""
-        return bool(sem.measure_refs) and all(self.read(r).constant is not None or self._constant_only(self.read(r))
-                                              for r in sem.measure_refs if r in self.graph.measures)
+    def _constant_only(self, sem: MeasureSemantics, _seen: Optional[Set[str]] = None) -> bool:
+        """No aggregate of its own, built only from constant measures. Each measure is
+        visited once: a reference loop (A -> B -> A) is never followed forever."""
+        seen = set() if _seen is None else _seen
+        if sem.name in seen:
+            return False
+        seen.add(sem.name)
+        return bool(sem.measure_refs) and all(
+            self.read(r).constant is not None or self._constant_only(self.read(r), seen)
+            for r in sem.measure_refs if r in self.graph.measures)
 
     def _merge(self, ref: str, acc: _Acc) -> None:
         acc.refs.append(ref)

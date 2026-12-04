@@ -120,3 +120,6 @@ class TruthKit:
 
     runner: PlatformRunner
     source: TruthCaseSource
+    #: makes every side comparable and storable before comparison (None: as before);
+    #: Databricks uses ai.bi_truth.values.ValueNormalizer
+    normalizer: Optional[Any] = None

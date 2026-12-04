@@ -230,6 +230,21 @@ def _require_databricks(project_id: str, cfg: Dict[str, Any]) -> None:
         raise HTTPException(status_code=400, detail=f"Project '{project_id}' targets {target_type}, not Databricks.")
 
 
+def _assert_preview_owner(preview_id: str, user_id: Optional[str]) -> None:
+    """A wizard preview (its dry-run plan cache) is readable and changeable only by
+    the user who created it, or an admin. Preview ids are guessable, so this is
+    the only thing protecting a draft plan. No-op with auth disabled."""
+    if not auth_is_enabled():
+        return
+    from semabridge.api.controllers.projects_controller import _preview_project_owned_by
+    from semabridge.api.services.project_ownership_service import _is_admin_user
+
+    if _is_admin_user(user_id) or _preview_project_owned_by(preview_id, user_id):
+        return
+    logger.warning("[ProjectMappingAuth] deny preview=%s user_id=%s reason=not_preview_owner", preview_id, user_id)
+    raise HTTPException(status_code=403, detail="Forbidden: this dry-run preview belongs to another user")
+
+
 def _plan_cache_project(project_id: str, cache_project_id: Optional[str], request: Request) -> str:
     """Which dry run's plan cache a plan request may read. A real project:
     access-checked, its own cache or a preview's (the wizard dry run that
@@ -240,10 +255,13 @@ def _plan_cache_project(project_id: str, cache_project_id: Optional[str], reques
     if project_id in ("preview", ""):
         if not _is_preview_project_id(cache_pid) or cache_pid == "preview":
             raise HTTPException(status_code=400, detail="a wizard plan request needs its preview cache id")
+        _assert_preview_owner(cache_pid, user_id)
         return cache_pid
     _assert_project_access(project_id, user_id)
     if cache_pid != project_id and not _is_preview_project_id(cache_pid):
         raise HTTPException(status_code=400, detail="cache_project_id must be this project or its preview")
+    if cache_pid != project_id or _is_preview_project_id(cache_pid):
+        _assert_preview_owner(cache_pid, user_id)
     return cache_pid
 
 
@@ -356,7 +374,16 @@ def _probe_project_connection(project_id: str, request: Request, *, catalog: Opt
         global_cfg = None   # no global settings: the project's linked account (identity_id) must supply it
     ctx = SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target), _databricks=None,
                                                  databricks=global_cfg))
-    return _databricks_connection_for_run(ctx), target, user_id
+    from semabridge.auth.shared_identity import SharedIdentityNotAllowed
+    from semabridge.target_backends.databricks.auth import DatabricksAuthError
+
+    try:
+        info = _databricks_connection_for_run(ctx, user_id=user_id, project_id=project_id)
+    except SharedIdentityNotAllowed as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except DatabricksAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return info, target, user_id
 
 
 @router.get('/api/projects/{project_id}/databricks/probes')

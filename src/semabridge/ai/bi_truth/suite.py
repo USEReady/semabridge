@@ -38,9 +38,31 @@ from semabridge.ai.bi_truth.checks import ai_table
 from semabridge.ai.bi_truth.scoring import compare, summarise
 
 PLATFORM_FIELD = "platform"
-# One writer at a time for this module's read-change-write of the shared store (background runs
-# write while the page approves or edits). The Snowflake path writes without it, as before.
-STORE_LOCK = threading.RLock()
+class _SuiteLock:
+    """The suite file's ONE lock (bi_truth_service.suite_lock: shared with the Snowflake
+    path and other processes), usable as ``with STORE_LOCK:``. Reentrant."""
+
+    def __init__(self) -> None:
+        self._held = threading.local()
+
+    def __enter__(self) -> "_SuiteLock":
+        from semabridge.ai import bi_truth_service as svc
+
+        lock = svc.suite_lock()
+        lock.acquire()
+        stack = getattr(self._held, "stack", None)
+        if stack is None:
+            stack = self._held.stack = []
+        stack.append(lock)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._held.stack.pop().release()
+
+
+# One writer at a time for every read-change-write of the shared store (background runs
+# write while the page approves or edits; the Snowflake path takes the same lock).
+STORE_LOCK = _SuiteLock()
 
 
 def _now() -> str:
@@ -349,11 +371,15 @@ def run(kit: TruthKit, engine: ReferenceEngine, project_id: str, model_key: str,
 
 
 def save_run(record: Dict[str, Any]) -> None:
-    """Put a run record first in the store (replacing one with the same id); last 50 kept."""
+    """Put a run record first in the store (replacing one with the same id); the last 50
+    of EACH project and model are kept (one project never pushes out another's history)."""
+    from semabridge.ai.bi_truth.storage import trim_runs
+
     with STORE_LOCK:
         load, save = _store()
         state = load()
-        state["runs"] = ([record] + [r for r in (state.get("runs") or []) if r.get("id") != record["id"]])[:50]
+        state["runs"] = trim_runs([record] + [r for r in (state.get("runs") or []) if r.get("id") != record["id"]],
+                                  50)
         save(state)
 
 
@@ -413,9 +439,15 @@ def _run_case(kit: TruthKit, engine: ReferenceEngine, ctx: TruthContext, case: D
     sliced = case.get("kind") != "total"
     reference = engine.for_case(case)
     missing = f"no expected answer for this question ({engine.name.lower()})" if reference is None else ""
+    semantic_side = kit.runner.run_sql(str(case.get("expected_sql") or ""))
+    norm = getattr(kit, "normalizer", None)
+    kind = norm.kind_for(case, semantic_side) if norm is not None else None
+    if norm is not None:
+        # every side through the same rules, before comparing and before storing
+        reference = norm(reference, sliced=sliced, kind=kind, label=engine.name)
+        semantic_side = norm(semantic_side, sliced=sliced, kind=kind, label="the metric view")
     out["reference_label"] = "" if missing else engine.label_for(case)
     out["reference_rows"] = None if missing else _kept_rows(reference, sliced)
-    semantic_side = kit.runner.run_sql(str(case.get("expected_sql") or ""))
     out["target_rows"] = _kept_rows(semantic_side, sliced)
 
     if missing:
@@ -424,6 +456,8 @@ def _run_case(kit: TruthKit, engine: ReferenceEngine, ctx: TruthContext, case: D
         out["semantic"] = compare(reference, semantic_side, sliced=sliced, candidate_label="the metric view")
 
     gate, ai_side = _ask_ai(kit, ctx, case, sliced, ai_permission, out)
+    if norm is not None and ai_side is not None:
+        ai_side = norm(ai_side, sliced=sliced, kind=kind, label="the AI")
     if gate is not None:
         out["ai"] = gate
         out["consistency"] = dict(gate)
@@ -438,7 +472,10 @@ def _run_case(kit: TruthKit, engine: ReferenceEngine, ctx: TruthContext, case: D
     if baseline is None:
         out["regression"] = {"outcome": "no_baseline", "reason": "no approved baseline for this question", "rows": []}
     else:
-        reg = compare(_baseline_table(baseline), semantic_side, sliced=sliced, candidate_label="the metric view",
+        base_table = _baseline_table(baseline)
+        if norm is not None:
+            base_table = norm(base_table, sliced=sliced, kind=kind, label="the baseline")
+        reg = compare(base_table, semantic_side, sliced=sliced, candidate_label="the metric view",
                       reference_label="the baseline")
         if reg["outcome"] == "fail":
             reg["reason"] = (f"changed since baseline v{baseline.get('version')} ({reg['reason']}); a data refresh "

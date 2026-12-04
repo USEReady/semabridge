@@ -107,9 +107,15 @@ def _staging(target: Dict[str, Any]) -> Optional[tuple]:
     raise HTTPException(status_code=400, detail="staging_schema must be 'catalog.schema'")
 
 
-def _connection(target: Dict[str, Any]):
+def _connection(target: Dict[str, Any], *, project_id: Optional[str] = None, user_id: Optional[str] = None):
+    """The project's Databricks connection: its linked account, else the server's
+    shared login when the acting user or the project's owner may use it.
+    403 when the shared login is not authorised, 400 when the linked account
+    can't be loaded or nothing is configured."""
+    from semabridge.auth.shared_identity import SharedIdentityNotAllowed
     from semabridge.core.engine.targets.databricks import _databricks_connection_for_run
     from semabridge.core.settings import get_settings
+    from semabridge.target_backends.databricks.auth import DatabricksAuthError
 
     try:
         global_cfg = get_settings().databricks
@@ -117,7 +123,12 @@ def _connection(target: Dict[str, Any]):
         global_cfg = None
     ctx = SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target), _databricks=None,
                                                  databricks=global_cfg))
-    info = _databricks_connection_for_run(ctx)
+    try:
+        info = _databricks_connection_for_run(ctx, user_id=user_id, project_id=project_id)
+    except SharedIdentityNotAllowed as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except DatabricksAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if info is None:
         raise HTTPException(status_code=400, detail="no Databricks connection is configured for this project")
     return info
@@ -156,7 +167,8 @@ def _allow_list() -> list:
     return capability_allow_list(db)
 
 
-def _plan(project_id: str, model_subdir: Optional[str], cache_project_id: Optional[str] = None):
+def _plan(project_id: str, model_subdir: Optional[str], cache_project_id: Optional[str] = None,
+          user_id: Optional[str] = None):
     """The plan to deploy. Dry runs run as a preview project and store their plan
     under that preview id; such a plan is accepted only when it records THIS
     project as its owner (cache_ref.binding_project_id)."""
@@ -166,6 +178,10 @@ def _plan(project_id: str, model_subdir: Optional[str], cache_project_id: Option
     cache = str(cache_project_id or project_id).strip()
     if cache != project_id and (not _is_preview_project_id(cache) or cache == "preview"):
         raise HTTPException(status_code=400, detail="cache_project_id must be this project or its dry-run preview")
+    if cache != project_id:
+        from semabridge.api.controllers.mappings_controller import _assert_preview_owner
+
+        _assert_preview_owner(cache, user_id)
     out_dir = replan.output_dir(cache, model_subdir)
     plan, state = replan.recorded_plan(out_dir)
     if plan is None:
@@ -197,8 +213,8 @@ async def preview_deploy(project_id: str, request: Request, body: PreviewRequest
 
     ctx = _project(project_id, request)
     target = ctx["target"]
-    out_dir, plan, _ = _plan(project_id, body.model_subdir, body.cache_project_id)
-    info = _connection(target)
+    out_dir, plan, _ = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
+    info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
 
     def work():
         from semabridge.target_backends.databricks.deploy import store
@@ -231,14 +247,14 @@ async def confirm_deploy(project_id: str, request: Request, body: ConfirmRequest
     from semabridge.target_backends.databricks.deploy.execute import IntentError, confirm_intent
 
     ctx = _project(project_id, request)
-    out_dir, plan, current = _plan(project_id, body.model_subdir, body.cache_project_id)
+    out_dir, plan, current = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
     intent = await asyncio.to_thread(store.get_intent, body.intent_id)
     if intent is None or intent["project_id"] != project_id:
         raise HTTPException(status_code=404, detail="no such deployment intent for this project")
     if intent["status"] == "used":
         return {"run_id": intent["run_id"], "status": "existing"}
     target = ctx["target"]
-    info = _connection(target)
+    info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
     live, write_client, _ = await asyncio.to_thread(lambda: _clients(info, run_id=intent["run_id"]))
     await asyncio.to_thread(store.sweep_stale_runs, project_id, str(body.model_subdir or ""))
     from semabridge.core.engine.targets.databricks import stub_form_for_run
@@ -306,26 +322,103 @@ class ScopeRequest(BaseModel):
 
 @router.post('/api/projects/{project_id}/databricks/deploy/reconcile')
 async def reconcile_deploy(project_id: str, request: Request, body: ScopeRequest):
+    """Reconcile where this project's deploys actually wrote: the schemas recorded on
+    its runs (open steps, staging copies left behind) -- not only where the settings
+    point now -- and only in the workspace those runs used."""
     from semabridge.target_backends.databricks.deploy import store
     from semabridge.target_backends.databricks.deploy.execute import reconcile_and_clean
+    from semabridge.target_backends.databricks.deploy.resolve import same_workspace
 
     ctx = _project(project_id, request)
     target = ctx["target"]
-    info = _connection(target)
+    info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
 
     def work():
         live, write_client, _ = _clients(info)
         ms = live.metastore()
         keys = []
+        skipped = []
+        for d in store.project_destinations(project_id, None):
+            problem = same_workspace(live, {"workspace_host": d.get("workspace_host")}, d["destination"])
+            if problem:
+                skipped.append({"destination": d["destination"], "why": problem})
+            else:
+                keys.append(d["destination"])
         cat, sch = str(target.get("catalog") or ""), str(target.get("schema") or target.get("schema_name") or "")
         if cat and sch:
             keys.append(store.lease_key(ms, cat, sch))
         stg = _staging(target)
         if stg:
             keys.append(store.lease_key(ms, *stg))
-        return reconcile_and_clean(keys, live, write_client)
+        out = reconcile_and_clean(sorted(set(keys)), live, write_client)
+        if skipped:
+            out["status"] = "needs_attention"
+            out["other_workspace"] = skipped
+        return out
 
     return await asyncio.to_thread(work)
+
+
+@router.get('/api/projects/{project_id}/databricks/deploy/open-steps')
+async def open_deploy_steps(project_id: str, request: Request, model_subdir: Optional[str] = None):
+    """Deploy steps of this project whose outcome is still unknown (they block their
+    schema), for the Verify / Override actions."""
+    from semabridge.api.services.project_ownership_service import _is_admin_user
+    from semabridge.target_backends.databricks.deploy import store
+
+    ctx = _project(project_id, request)
+
+    def work():
+        steps = []
+        for d in store.project_destinations(project_id, model_subdir):
+            for op in store.open_operations(d["destination"]):
+                run = store.run_info(op["run_id"]) or {}
+                if str(run.get("project_id") or "") != project_id:
+                    continue
+                steps.append({**op, "destination": d["destination"], "model_key": run.get("model_key"),
+                              "run_status": run.get("status"),
+                              "started_at": run["started_at"].isoformat() if run.get("started_at") else None})
+        return {"steps": steps,
+                "can_override": (not auth_is_enabled()) or _is_admin_user(ctx["user_id"])}
+
+    return await asyncio.to_thread(work)
+
+
+class ResolveRequest(BaseModel):
+    run_id: str
+    seq: int
+    action: str                                    # verify | override
+    reason: Optional[str] = None                   # override: required (kept with the step)
+
+
+@router.post('/api/projects/{project_id}/databricks/deploy/resolve')
+async def resolve_deploy_step(project_id: str, request: Request, body: ResolveRequest):
+    """Verify: settle the step from Databricks evidence only (deploy rights).
+    Override: an admin accepts the risk; the step stops blocking the schema but
+    nothing is certified (see deploy/resolve.py)."""
+    from semabridge.api.services.project_ownership_service import _is_admin_user
+    from semabridge.target_backends.databricks.deploy.resolve import ResolveError, override_step, verify_step
+
+    ctx = _project(project_id, request)
+    action = str(body.action or "").strip().lower()
+    if action not in ("verify", "override"):
+        raise HTTPException(status_code=400, detail="action must be verify or override")
+    if action == "override" and auth_is_enabled() and not _is_admin_user(ctx["user_id"]):
+        raise HTTPException(status_code=403, detail="Only an admin can override a deploy step")
+    info = _connection(ctx["target"], project_id=project_id, user_id=ctx["user_id"])
+
+    def work():
+        live, write_client, _ = _clients(info)
+        if action == "verify":
+            return verify_step(project_id, body.run_id, body.seq, live, write_client)
+        return override_step(project_id, body.run_id, body.seq, live, user_id=ctx["user_id"],
+                             reason=body.reason or "")
+
+    try:
+        return await asyncio.to_thread(work)
+    except ResolveError as exc:
+        status = {"not_found": 404, "busy": 409, "still_running": 409, "not_open": 409}.get(exc.code, 400)
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from None
 
 
 @router.post('/api/projects/{project_id}/databricks/deploy/reverify')
@@ -333,7 +426,7 @@ async def reverify_deploy(project_id: str, request: Request, body: ScopeRequest)
     from semabridge.target_backends.databricks.deploy.execute import reverify
 
     ctx = _project(project_id, request)
-    info = _connection(ctx["target"])
+    info = _connection(ctx["target"], project_id=project_id, user_id=ctx["user_id"])
 
     def work():
         live, _, _ = _clients(info)

@@ -125,6 +125,7 @@ class GenieClient:
         url = f"{self.info.base_url}{path}"
         deadline = self._clock() + max(self.timeout * 2, 60.0)
         attempt = 0
+        auth_retried = False
         while True:
             attempt += 1
             headers = {"Authorization": f"Bearer {self.tokens.token()}", "Content-Type": "application/json"}
@@ -138,6 +139,14 @@ class GenieClient:
                 raise GenieApiError(f"Genie {method} failed: {exc}", uncertain=not is_read and exc.sent) from None
             if 200 <= response.status < 300:
                 return response.body
+            if response.status in (401, 403):
+                # Rejected token: drop a cached OAuth token; a 401 (nothing ran) is retried
+                # once with a fresh login.
+                invalidate = getattr(self.tokens, "invalidate", None)
+                dropped = bool(invalidate()) if callable(invalidate) else False
+                if response.status == 401 and dropped and not auth_retried:
+                    auth_retried = True
+                    continue
             message = _error_message(response)
             if response.status in _RETRY_HTTP and attempt < self.max_attempts and (is_read or response.status == 429):
                 self._backoff(attempt, response.retry_after, deadline, f"{method} {path}: HTTP {response.status}")

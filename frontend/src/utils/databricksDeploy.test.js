@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attention, blockingReasons, canConfirm, previewCounts, runFinished } from './databricksDeploy.js';
+import { attention, blockingReasons, canConfirm, countsLine, previewCounts, runFinished } from './databricksDeploy.js';
 
 const preview = {
   model_blockers: [],
@@ -45,4 +45,11 @@ test('run state and attention', () => {
   assert.equal(a.unverified.length, 1);
   assert.equal(a.failed.length, 1);
   assert.equal(a.needsReconcile, true);
+});
+
+test('run counts line names only what happened', () => {
+  assert.equal(countsLine(null), '');
+  assert.equal(countsLine({ verified: 2, unverified: 0, failed: 1, uncertain: 0, skipped: 0 }), '2 verified · 1 failed');
+  assert.equal(countsLine({ verified: 0, unverified: 1, failed: 0, uncertain: 1, skipped: 1 }),
+    '1 not verified · 1 unknown outcome · 1 skipped');
 });

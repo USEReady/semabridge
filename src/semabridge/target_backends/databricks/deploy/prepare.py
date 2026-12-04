@@ -392,6 +392,14 @@ def prepare(req: DeployRequest, live: Live, *, store: Any = None, now: Optional[
             view_statements += seq
             pv.checks.append(_staging_checks(name, seq[0].target, measures))
         pv.views.append(item)
+    for nw in manifest.get("not_written") or []:
+        # A planned view whose definition could not be written: shown blocked, never deployed.
+        name = str(nw.get("view") or "")
+        if not name:
+            continue
+        item = Item("view", name, fqn=normalize_name(f"`{catalog}`.`{schema}`.`{name}`"))
+        item.block("view_not_written", f"the definition of this view could not be written: {nw.get('message')}")
+        pv.views.append(item)
 
     # 13. destination access when incomplete definitions are published -------------------------------------
     if any(v.action in ("create", "update") and v.readiness == INCOMPLETE for v in pv.views):

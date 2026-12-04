@@ -285,6 +285,7 @@ class ExecutionEngine:
             # raced on that shared state, letting one job's source/target
             # config bleed into another job's context mid-run.
             if account_id:
+                connector = None
                 try:
                     from semabridge.repository.account_repository import AccountRepository
                     from semabridge.repository.orm.session_factory import db_manager
@@ -343,6 +344,12 @@ class ExecutionEngine:
                         account_id,
                         acct_exc,
                     )
+                    if connector == "DATABRICKS":
+                        # The linked Databricks account can't be used: never fall back to
+                        # the server's shared login (the Databricks steps report this).
+                        context.databricks_account_error = (
+                            f"The Databricks account linked to this project can't be loaded: {acct_exc}"
+                        )
 
             self._step3_resolve_auth(context)
             

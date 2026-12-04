@@ -122,8 +122,10 @@ class AskAiService:
         claims = self._scope.verify(token, user_id=user_id, project_id=project_id)
         if claims.handle.backend != backend.name:
             raise ScopeMismatch("This conversation is not available to you. Ask the question again.")
+        # the name travels in the signed token (looked up once, when the question was
+        # asked); older tokens without it fall back to a lookup
         target = AskTarget(project_id=project_id, model_key=claims.model_key,
-                           display_name=self._model_name(platform, project_id, claims.model_key))
+                           display_name=claims.model_name or self._model_name(platform, project_id, claims.model_key))
         if dict(backend.binding(target)) != dict(claims.binding):
             raise ScopeMismatch("The project's Ask AI settings or connection changed since this conversation "
                                 "started. Ask the question again.")
@@ -146,7 +148,8 @@ class AskAiService:
         token = None
         if handle is not None:
             token = self._scope.issue(user_id=user_id, project_id=target.project_id, model_key=target.model_key,
-                                      handle=handle, binding=backend.binding(target))
+                                      handle=handle, binding=backend.binding(target),
+                                      model_name=target.display_name or "")
         return AskResponse(answer=answer, capabilities=backend.capabilities, platform=platform.name, target=target,
                            token=token)
 

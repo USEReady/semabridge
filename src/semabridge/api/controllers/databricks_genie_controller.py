@@ -53,17 +53,47 @@ def _spec(project_id: str, model_key: str, include_incomplete: bool):
 
 
 def _label(project_id: str, model_key: str, model) -> str:
-    """The model's real name (pbix name; unique within a multi-pbix project), not its internal key."""
+    """The model's name in its Genie space title. Once a space exists, the name it was
+    created with is kept (so removing or reordering pbix files never renames another
+    model's space); a new space gets the model's real name (pbix name, unique within a
+    multi-pbix project), never its internal key."""
     from semabridge.api.ai_wiring import genie_model_label
 
+    recorded = _recorded_label(project_id, model_key)
+    if recorded:
+        return recorded
     try:
         return genie_model_label(project_id, model_key)
     except Exception:
         return model.display_name
 
 
+def _recorded_label(project_id: str, model_key: str) -> str:
+    """The name part of this model's existing space title (stored label, or parsed from
+    the recorded title for spaces made before the label was stored)."""
+    import re
+
+    from semabridge.target_backends.databricks.deploy import store
+    from semabridge.target_backends.databricks.genie.space_builder import TITLE_PREFIX
+    from semabridge.target_backends.databricks.genie.space_sync import latest_record
+
+    try:
+        rec = latest_record(store, project_id, model_key)
+    except Exception:
+        return ""
+    if rec is None:
+        return ""
+    if str(rec.details.get("label") or "").strip():
+        return str(rec.details["label"]).strip()
+    title = str(rec.details.get("title") or "")
+    m = re.match(rf"^{re.escape(TITLE_PREFIX)}: (.*?)(?: \([^()]*\))?$", title)
+    return m.group(1).strip() if m else ""
+
+
 def _location(model) -> str:
-    """<catalog>.<schema> of the model's deployed views (part of the space title)."""
+    """<catalog>.<schema> of the model's deployed views (part of the space title). Only
+    VERIFIED deployed views are in ``model.views`` (deployed_views leaves anything else
+    out), so an edited setting alone never changes the title -- only a verified deploy."""
     for v in model.views:
         parts = str(v.fqn or "").split(".")
         if len(parts) == 3:
@@ -110,7 +140,7 @@ def _sync_for(project_id: str, model_key: str, target: Dict[str, Any], *, need_w
     from semabridge.target_backends.databricks.genie.space_sync import GenieSpaceSync
 
     try:
-        info = _connection(target)
+        info = _connection(target, project_id=project_id, user_id=user_id)
     except HTTPException as exc:
         return None, str(exc.detail)
     warehouse_id = info.warehouse_id
@@ -207,7 +237,7 @@ def sync_genie_space(project_id: str, body: SyncRequest, request: Request) -> Di
     try:
         result = sync.sync(spec, plan_revision=revision, user_id=ctx["user_id"])
     except SpaceSyncError as exc:
-        status = 409 if exc.code in ("genie_space_title_exists", "nothing_to_sync", "genie_uncertain",
+        status = 409 if exc.code in ("genie_space_title_exists", "nothing_to_sync", "genie_uncertain", "genie_busy",
                                      "genie_same_model_exists", "genie_same_model_unverified") else 502
         raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc),
                                                         "uncertain": exc.uncertain}) from None

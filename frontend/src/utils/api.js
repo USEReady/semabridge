@@ -1960,6 +1960,21 @@ export const api = {
         return handleResponse(res);
     },
 
+    async getDatabricksOpenSteps(projectId, modelSubdir) {
+        const q = modelSubdir ? `?model_subdir=${encodeURIComponent(modelSubdir)}` : '';
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/open-steps${q}`);
+        return handleResponse(res);
+    },
+
+    async resolveDatabricksDeployStep(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
     async reverifyDatabricksDeploy(projectId, body) {
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/reverify`, {
             method: 'POST',

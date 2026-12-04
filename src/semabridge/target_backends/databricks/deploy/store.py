@@ -176,6 +176,7 @@ def deploy_states(project_id: str, model_key: str, kind: str = "view") -> Dict[s
             .join(D, D.run_id == O.run_id, isouter=True)
             .where(O.project_id == str(project_id), O.model_key == str(model_key or ""), O.kind == kind)
             .order_by(O.recorded_at.desc(), O.id.desc())).all()
+        older: Dict[str, List[Dict[str, Any]]] = {}
         for fqn, run_id, outcome, body, def_hash, uc_id, readiness, recorded_at, revision in rows:
             state = {"run_id": run_id, "outcome": outcome, "verified": outcome in VERIFIED_OUTCOMES,
                      "body_sha256": body, "definition_hash": def_hash, "uc_object_id": uc_id, "readiness": readiness,
@@ -184,7 +185,28 @@ def deploy_states(project_id: str, model_key: str, kind: str = "view") -> Dict[s
             entry = out.setdefault(fqn, {"latest": state, "verified": None})
             if entry["verified"] is None and state["verified"]:
                 entry["verified"] = state
+            older.setdefault(fqn, []).append(state)
+    for fqn, entry in out.items():
+        _reverify_revision(entry.get("verified"), older.get(fqn) or [])
+        if entry.get("latest") is not entry.get("verified"):
+            _reverify_revision(entry.get("latest"), older.get(fqn) or [])
     return out
+
+
+def _reverify_revision(state: Optional[Dict[str, Any]], history: List[Dict[str, Any]]) -> None:
+    """Re-verify runs recorded before this fix carry plan revision 0 (no bundle has
+    it): such a state takes the revision of the deploy run that wrote the object --
+    the newest older record of the same object from a real deploy run."""
+    if not state or not str(state.get("run_id") or "").startswith("reverify-") or state.get("plan_revision"):
+        return
+    seen = False
+    for older in history:                       # newest first
+        if older is state:
+            seen = True
+            continue
+        if seen and not str(older.get("run_id") or "").startswith("reverify-") and older.get("plan_revision"):
+            state["plan_revision"] = older["plan_revision"]
+            return
 
 
 def recorded_stub_tables(fqns: Iterable[str]) -> Dict[str, Dict[str, Any]]:
@@ -299,6 +321,46 @@ def open_operations(destination: str) -> List[Dict[str, Any]]:
                 for r in rows]
 
 
+def operation(run_id: str, seq: int) -> Optional[Dict[str, Any]]:
+    """One journal entry (with its destination lease key), or None."""
+    from sqlalchemy import select
+
+    m = _models()
+    J = m.DatabricksDeployJournal
+    _ensure_tables()
+    with _db().get_session() as s:
+        r = s.execute(select(J).where(J.run_id == run_id, J.seq == int(seq))).scalars().first()
+        if r is None:
+            return None
+        return {"run_id": r.run_id, "seq": r.seq, "kind": r.kind, "target_fqn": r.target_fqn,
+                "destination": r.destination, "statement_sha256": r.statement_sha256,
+                "definition_hash": r.definition_hash, "previous_hash": r.previous_hash, "state": r.state,
+                "statement_id": r.statement_id, "error": r.error}
+
+
+def project_destinations(project_id: str, model_key: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The schemas (lease keys) this project's runs actually wrote to and that still
+    need Reconcile (open operations or staging copies left behind), with the
+    workspace each run used -- so Reconcile works where the deploy happened, not
+    where the settings point now."""
+    from sqlalchemy import select
+
+    m = _models()
+    J, D = m.DatabricksDeployJournal, m.DatabricksDeployment
+    _ensure_tables()
+    out: Dict[str, Dict[str, Any]] = {}
+    with _db().get_session() as s:
+        q = (select(J.destination, J.kind, J.state, D.workspace_host, D.metastore_id)
+             .join(D, D.run_id == J.run_id)
+             .where(D.project_id == str(project_id)))
+        if model_key is not None:
+            q = q.where(D.model_key == str(model_key or ""))
+        for dest, kind, state, host, metastore in s.execute(q).all():
+            if state in OPEN_STATES or (kind == "create_staging_view" and state == "succeeded"):
+                out.setdefault(dest, {"destination": dest, "workspace_host": host, "metastore_id": metastore})
+    return list(out.values())
+
+
 def leftover_staging(destination: str) -> List[Dict[str, Any]]:
     """Staging copies whose CREATE definitely succeeded (statement evidence in the
     journal) but whose DROP never succeeded -- left behind by a stopped run."""
@@ -370,6 +432,9 @@ def run_info(run_id: str) -> Optional[Dict[str, Any]]:
             return None
         return {"run_id": r.run_id, "project_id": r.project_id, "model_key": r.model_key, "status": r.status,
                 "catalog": r.catalog, "schema": r.schema_name, "plan_revision": r.plan_revision,
+                "writer_revision": getattr(r, "writer_revision", None),
+                "workspace_host": getattr(r, "workspace_host", None),
+                "metastore_id": getattr(r, "metastore_id", None),
                 "identity": r.identity, "warehouse_id": r.warehouse_id,
                 "started_at": _aware(r.started_at), "finished_at": _aware(r.finished_at),
                 "summary": json.loads(r.summary_json) if r.summary_json else None}
@@ -631,8 +696,9 @@ def genie_space_records(workspace_host: Optional[str]) -> List[Dict[str, Any]]:
                          .join(D, D.run_id == O.run_id)
                          .where(O.kind == "genie_space")
                          .order_by(O.recorded_at, O.id)).all()
+        # deleted = explicitly deleted (deleted_at set). A project without a row in the
+        # projects table may still be live (saved config only): never assume it is gone.
         deleted = {r[0] for r in s.execute(select(P.project_id).where(P.deleted_at.isnot(None))).all()}
-        live = {r[0] for r in s.execute(select(P.project_id).where(P.deleted_at.is_(None))).all()}
     latest: Dict[tuple, Dict[str, Any]] = {}
     for project_id, model_key, body, run_host in rows:
         if host and str(run_host or "").strip().lower() != host:
@@ -646,5 +712,5 @@ def genie_space_records(workspace_host: Optional[str]) -> List[Dict[str, Any]]:
         latest[(str(project_id), mk)] = {
             "project_id": str(project_id), "model_key": mk, "space_id": str(details.get("space_id") or ""),
             "title": str(details.get("title") or ""), "fingerprint": details.get("fingerprint") or None,
-            "project_deleted": str(project_id) in deleted or str(project_id) not in live}
+            "project_deleted": str(project_id) in deleted}
     return list(latest.values())
