@@ -58,6 +58,22 @@
     },
     "shared": []
   },
+  "proj-edge-sf": {
+    "models": {
+      "edge_synth_model": [
+        "edge_sf__edge_synth_model"
+      ]
+    },
+    "shared": []
+  },
+  "proj-employee-hiring": {
+    "models": {
+      "employee_hiring_and_history": [
+        "employee_hiring__employee_hiring_and_history"
+      ]
+    },
+    "shared": []
+  },
   "proj-employee_hiring": {
     "models": {
       "employee_hiring_and_history": [

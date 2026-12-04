@@ -264,3 +264,41 @@ def test_ai_17_pairing_gate_fails_closed_when_sql_extractor_raises():
     assert gated.reason_code == "VALIDATION_FAILED"
     assert gated.generated_sql is None
     assert "simulated parser crash" in (gated.reason_text or "")
+
+
+def test_ai_17_endpoint_enforces_pairing_gate_on_cortex_plan():
+    """End-to-end /api/ai/nl-query test: proves _enforce_pairing_gate is wired into the
+    endpoint and refuses a Cortex plan with a disconnected pairing."""
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from semabridge.api.routers.ai_router import router as ai_router
+
+    app = FastAPI()
+    app.include_router(ai_router)
+    client = TestClient(app)
+
+    cortex_plan = QueryResolutionPlan(
+        status="success",
+        original_prompt="Show MetricA by period",
+        detected_metrics=[],
+        detected_dimensions=[],
+        generated_sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS UnjoinedCal.Period)",
+        sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS UnjoinedCal.Period)",
+        answerable=True,
+        refused=False,
+        engine="cortex_analyst",
+    )
+    with (
+        patch("semabridge.api.routers.ai_router._require_project_access"),
+        patch("semabridge.api.routers.ai_router._scope_for", return_value=SimpleNamespace(project_id="p1", semantic_view="DB.SCH.SV", deploy_error=None, allowed_domains=None, candidate_views=[], routing_message=None, domain_views={}, answered_by_domain="D")),
+        patch("semabridge.api.routers.ai_router.route_scope_to_view"),
+        patch("semabridge.api.routers.ai_router._resolve_nl", return_value=cortex_plan),
+        patch("semabridge.api.routers.reconciliation_router.validate_metric_dimension_pairing", side_effect=ValueError("Metric 'MetricA' (concept 'FactA') does not join to dimension 'UnjoinedCal.Period' (concept 'UnjoinedCal').")),
+    ):
+        resp = client.post("/api/ai/nl-query", json={"prompt": "Show MetricA by period", "project_id": "p1", "target": "CORTEX"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "refusal"
+    assert body["reason_code"] == "UNANSWERABLE_METRIC"
+    assert body["generated_sql"] is None

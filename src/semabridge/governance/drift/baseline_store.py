@@ -223,21 +223,10 @@ def save_deploy_baseline(
                 plat_row.payload_json = serialized
                 plat_row.updated_at = now_dt
 
-            # 2. Maintain legacy row key for backward compatibility
+            # 2. Collapse any legacy unqualified row so only platform-qualified rows exist
             legacy_row = session.get(DriftBaselineRow, legacy_row_id)
-            if legacy_row is None:
-                session.add(DriftBaselineRow(
-                    id=legacy_row_id,
-                    project_id=str(p_clean),
-                    view_name=str(view_name).strip(),
-                    version=version,
-                    payload_json=serialized,
-                    updated_at=now_dt,
-                ))
-            else:
-                legacy_row.version = version
-                legacy_row.payload_json = serialized
-                legacy_row.updated_at = now_dt
+            if legacy_row is not None and legacy_row_id != plat_row_id:
+                session.delete(legacy_row)
 
             session.commit()
             logger.info(

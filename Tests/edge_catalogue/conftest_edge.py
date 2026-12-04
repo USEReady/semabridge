@@ -68,12 +68,157 @@ class DimensionSubject:
     span_years: int = 5
 
 
+def _seed_hermetic_estate(repo) -> None:
+    """Seed a synthetic multi-platform estate into the test DB and ontology_store for CI."""
+    import json
+    from datetime import datetime, timezone
+    from semabridge.repository.orm.project_models import Project
+    from semabridge.repository.orm.run_models import Run
+    from semabridge.repository.orm.snapshot_models import SnapshotRow
+    from semabridge.ontology.store import ontology_store
+    from semabridge.ontology.models import (
+        DomainAttribute,
+        DomainConcept,
+        DomainMetric,
+        DomainOntology,
+        DomainRelationship,
+    )
+
+    now = datetime.now(timezone.utc)
+    with repo._session() as db:
+        if not db.get(Project, "proj-edge-sf"):
+            db.add(Project(project_id="proj-edge-sf", name="Edge Synth Model", adapter="snowflake", database="DB", schema="SCH"))
+        if not db.get(Project, "proj-edge-db"):
+            db.add(Project(project_id="proj-edge-db", name="Edge Synth Model", adapter="databricks", database="cat", schema="sch"))
+        if not db.get(Project, "proj-edge-undep"):
+            db.add(Project(project_id="proj-edge-undep", name="Edge Undeployed", adapter="pbix"))
+        if not db.get(Run, "edge-run-sf"):
+            db.add(Run(run_id="edge-run-sf", project_id="proj-edge-sf", run_type="SYNC", status="success", target_type="snowflake", started_at=now))
+        if not db.get(Run, "edge-run-db"):
+            db.add(Run(run_id="edge-run-db", project_id="proj-edge-db", run_type="SYNC", status="success", target_type="databricks", started_at=now))
+        if not db.get(SnapshotRow, "edge-snap-sf"):
+            db.add(SnapshotRow(
+                snapshot_id="edge-snap-sf", project_id="proj-edge-sf", run_id="edge-run-sf",
+                timestamp=now, deployed_at=now, status="success",
+                target_database="DB", target_schema="SCH", view_name="EDGE_SV",
+                sml_blob=json.dumps({"unique_name": "edge_synth_model"}),
+            ))
+        if not db.get(SnapshotRow, "edge-snap-db"):
+            db.add(SnapshotRow(
+                snapshot_id="edge-snap-db", project_id="proj-edge-db", run_id="edge-run-db",
+                timestamp=now, deployed_at=now, status="success",
+                target_database="cat", target_schema="sch", view_name="edge_mv",
+                sml_blob=json.dumps({"unique_name": "edge_synth_model"}),
+            ))
+        db.commit()
+
+    def _make_dom(dom_id: str, dom_name: str, pid: str, sv: str) -> DomainOntology:
+        return DomainOntology(
+            id=dom_id,
+            domain=dom_name,
+            source_project_id=pid,
+            source_model_id="edge_synth_model",
+            semantic_view_name=sv,
+            concepts=[
+                DomainConcept(
+                    name="FactSales",
+                    attributes=[
+                        DomainAttribute(name="Order", data_type="STRING"),
+                        DomainAttribute(name="Region", data_type="STRING"),
+                    ],
+                ),
+                DomainConcept(
+                    name="JoinedCal",
+                    attributes=[
+                        DomainAttribute(name="Year", data_type="INTEGER"),
+                        DomainAttribute(name="Month", data_type="STRING"),
+                    ],
+                ),
+                DomainConcept(
+                    name="UnjoinedCal",
+                    attributes=[
+                        DomainAttribute(name="FiscalPeriod", data_type="STRING"),
+                    ],
+                ),
+                DomainConcept(
+                    name="ExtraDim",
+                    attributes=[
+                        DomainAttribute(name="Year", data_type="INTEGER"),
+                        DomainAttribute(name="ExtraAttr", data_type="STRING"),
+                    ],
+                ),
+            ],
+            relationships=[
+                DomainRelationship(from_concept="FactSales", to_concept="JoinedCal", cardinality="N:1"),
+            ],
+            metrics=[
+                DomainMetric(
+                    name="TOTAL_SALES", label="Total Sales", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.Amount)", dax_expression="SUM(FactSales[Amount])",
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+                DomainMetric(
+                    name="PLACEHOLDER_M", label="Placeholder Metric", concept="FactSales", domain=dom_name,
+                    sql_expression="CAST(NULL AS DOUBLE)", dax_expression="SUM(FactSales[X])",
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+                DomainMetric(
+                    name="ADVISORY_M", label="Advisory Metric", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.Headcount)", dax_expression="CLOSINGBALANCEMONTH(SUM(FactSales[Headcount]), JoinedCal[Date])",
+                    advisory_categories=["closing_balance_non_additive_semantics"],
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+                DomainMetric(
+                    name="COMP_A", label="Comp A", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.A)", dax_expression="SUM(FactSales[A])",
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+                DomainMetric(
+                    name="COMP_B", label="Comp B", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.B)", dax_expression="SUM(FactSales[B])",
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+                DomainMetric(
+                    name="RATIO_PCT", label="Separation Rate", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.A) / NULLIF(SUM(FactSales.B), 0)",
+                    dax_expression="DIVIDE([COMP_A], [COMP_B])",
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+                DomainMetric(
+                    name="SYNTH_M", label="Synth Metric", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.Qty)", dax_expression="SUM(FactSales[Qty])",
+                    semantic_view_name=sv, is_synthesized=True, origin="bi",
+                ),
+                DomainMetric(
+                    name="SHARED_METRIC", label="Shared Metric", concept="FactSales", domain=dom_name,
+                    sql_expression="SUM(FactSales.Shared)", dax_expression="SUM(FactSales[Shared])",
+                    semantic_view_name=sv, is_synthesized=False,
+                ),
+            ],
+        )
+
+    dom_sf = _make_dom("edge_sf__edge_synth_model", "Edge Domain SF", "proj-edge-sf", "DB.SCH.EDGE_SV")
+    dom_db = _make_dom("edge_db__edge_synth_model", "Edge Domain DB", "proj-edge-db", "cat.sch.edge_mv")
+    ontology_store.domains["Edge Domain SF"] = dom_sf
+    ontology_store.domains["Edge Domain DB"] = dom_db
+    ontology_store._refresh_index()
+    seeded_map = {"proj-edge-sf": [dom_sf], "proj-edge-db": [dom_db]}
+    orig_get_pd = ontology_store.get_project_domains
+    if not getattr(orig_get_pd, "_is_edge_seeded", False):
+        def _seeded_get_pd(pid: str):
+            return seeded_map.get(pid) or orig_get_pd(pid)
+        _seeded_get_pd._is_edge_seeded = True
+        ontology_store.get_project_domains = _seeded_get_pd
+
+
 @pytest.fixture(scope="session")
-def estate() -> List[ProjectSubject]:
+def estate(live_warehouse_available: bool) -> List[ProjectSubject]:
     from semabridge.repository.model_repository import ModelRepository
     from semabridge.repository.orm.project_models import Project
 
     repo = ModelRepository()
+    if not live_warehouse_available:
+        _seed_hermetic_estate(repo)
     subjects: List[ProjectSubject] = []
     with repo._session() as db:
         projs = db.query(Project).all()
@@ -108,9 +253,12 @@ def live_warehouse_available() -> bool:
 
 @pytest.fixture(scope="session")
 def deployed_project(estate: List[ProjectSubject]) -> ProjectSubject:
-    for p in estate:
-        if p.view:
+    with_view = [p for p in estate if p.view]
+    for p in with_view:
+        if _project_metrics(p):
             return p
+    if with_view:
+        return with_view[0]
     _unavailable("no project in the estate has a current deployment")
 
 
@@ -124,11 +272,10 @@ def undeployed_project(estate: List[ProjectSubject]) -> ProjectSubject:
 
 @pytest.fixture(scope="session")
 def multi_platform_model(estate: List[ProjectSubject]) -> List[ProjectSubject]:
-    from semabridge.sync.cross_platform import _canonical_model_stem
     by_model: Dict[str, List[ProjectSubject]] = {}
     for p in estate:
         if p.view and p.model_id and p.platform:
-            by_model.setdefault(_canonical_model_stem(p.model_id), []).append(p)
+            by_model.setdefault(p.model_id, []).append(p)
     for group in by_model.values():
         if len({g.platform for g in group}) >= 2:
             return group
