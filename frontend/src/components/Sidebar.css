@@ -298,3 +298,60 @@
 .sidebar.unpinned .sidebar-status {
   padding: 6px 10px;
 }
+
+
+/* ----------------------------------------------------------------
+   LIGHT THEME — Brand Deep Navy Sidebar (#103C62) + Coral (#E84424)
+   ---------------------------------------------------------------- */
+[data-theme="light"] .sidebar {
+  background-color: #103C62;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+}
+
+[data-theme="light"] .sidebar .logo-area .nav-label {
+  color: #FFFFFF !important;
+}
+
+[data-theme="light"] .sidebar .nav-group-label {
+  color: #E84424 !important;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+[data-theme="light"] .sidebar .nav-item {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+[data-theme="light"] .sidebar .nav-item .sidebar-icon-container {
+  color: rgba(255, 255, 255, 0.78) !important;
+}
+
+[data-theme="light"] .sidebar .nav-item:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #FFFFFF;
+}
+
+[data-theme="light"] .sidebar .nav-item.active {
+  background-color: #E84424;
+  color: #FFFFFF;
+  box-shadow: 0 2px 10px rgba(232, 68, 36, 0.35);
+}
+
+[data-theme="light"] .sidebar .nav-item.active .sidebar-icon-container {
+  color: #FFFFFF !important;
+}
+
+[data-theme="light"] .sidebar .sidebar-footer {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="light"] .sidebar .toggle-button {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+[data-theme="light"] .sidebar .toggle-button:hover {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+}

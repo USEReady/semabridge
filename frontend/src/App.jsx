@@ -34,6 +34,7 @@ const UnauthorizedPage   = lazy(() => import('./pages/UnauthorizedPage'));
 const AskAiPage          = lazy(() => import('./pages/AskAiPage'));
 const GovernanceSuitePage = lazy(() => import('./pages/GovernanceSuitePage'));
 const DriftMonitoringPage = lazy(() => import('./pages/DriftMonitoringPage'));
+const MigrationAdvisorPage = lazy(() => import('./pages/MigrationAdvisorPage'));
 
 // Old route names redirect to the new ones, keeping any ?query (bookmarks, links in run reports).
 function RedirectKeepQuery({ to }) {
@@ -110,6 +111,7 @@ export default function App() {
             </ConfigurationProvider>
           }>
             <Route index element={<Navigate to="/projects" replace />} />
+            <Route path="/advisor"       element={<ErrorBoundary><Suspense fallback={<PageFallback />}><MigrationAdvisorPage /></Suspense></ErrorBoundary>} />
             <Route path="/map"           element={<ErrorBoundary><Suspense fallback={<PageFallback />}><ExplorePage /></Suspense></ErrorBoundary>} />
             <Route path="/explore"       element={<RedirectKeepQuery to="/map" />} />
             <Route path="/ask"           element={<ErrorBoundary><Suspense fallback={<PageFallback />}><AskAiPage /></Suspense></ErrorBoundary>} />

@@ -16,7 +16,7 @@ import LeftNavigation from '../components/LeftNavigation';
 
 // Top-bar breadcrumb labels for each first path segment (matches the sidebar).
 const SECTION_LABELS = {
-  projects: 'Projects', runs: 'Runs', ask: 'Ask AI', ontology: 'Explorer',
+  advisor: 'Migration Advisor', projects: 'Projects', runs: 'Runs', ask: 'Ask AI', ontology: 'Explorer',
   'metric-comparator': 'Metric Comparator', 'blast-radius': 'Blast Radius',
   drift: 'Drift Monitoring', 'drift-monitoring': 'Drift Monitoring', 'data-monitoring': 'Drift Monitoring', 'reverse-sync': 'Reverse Sync',
   'bi-truth': 'BI-Truth Suite', 'cross-platform': 'Cross-Platform',
