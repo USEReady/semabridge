@@ -27,7 +27,7 @@ export default function EvidenceActionBar({
   // Certification Gate: Only genuine passing LIVE runs executed on BOTH sides on Metric Parity are eligible
   const isGoldenUploadTab = activeTab === 'golden_dataset';
   const isNonParityTab = activeTab !== 'metric_parity';
-  const isMock = Boolean(currentResult?.mock_mode || String(currentResult?.execution_mode || '').toLowerCase() === 'mock');
+  const isMock = Boolean(currentResult?.mock_mode || currentResult?.execution_mode === 'MOCK');
   const isUpload = Boolean(
     isGoldenUploadTab
     || currentResult?.is_upload

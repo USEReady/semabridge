@@ -33,12 +33,22 @@ FRONT_RULES = [
 ]
 
 
+# EvidenceActionBar.jsx is a certification gate that must check execution_mode === 'MOCK'
+# to block mock fixture runs from being certified or registered to production.
+FRONT_ALLOW = {
+    "mock badge visible to clients": {"frontend/src/components/comparator/EvidenceActionBar.jsx"},
+}
+
+
 @pytest.mark.parametrize("pattern,why", FRONT_RULES, ids=[w for _, w in FRONT_RULES])
 def test_frontend_has_no_mock_knowledge(pattern, why):
     if not FRONT.exists():
         pytest.skip("frontend not present")
-    hits = [str(p.relative_to(ROOT)) for p in FRONT.rglob("*.js*")
-            if ".test." not in p.name and re.search(pattern, p.read_text(encoding="utf-8", errors="ignore"))]
+    allowed = FRONT_ALLOW.get(why, set())
+    hits = [str(p.relative_to(ROOT)).replace("\\", "/") for p in FRONT.rglob("*.js*")
+            if ".test." not in p.name
+            and str(p.relative_to(ROOT)).replace("\\", "/") not in allowed
+            and re.search(pattern, p.read_text(encoding="utf-8", errors="ignore"))]
     assert not hits, f"{why}: {hits}"
 
 
