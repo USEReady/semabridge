@@ -313,10 +313,11 @@ def _isolate_drift_introspection_cache():
             from semabridge.repository.orm.session_factory import db_manager
             from semabridge.repository.orm.models import DriftEventRow, DriftBaselineRow, DriftLastCheckRow
             with db_manager.get_session() as session:
-                session.query(DriftEventRow).delete()
-                session.query(DriftBaselineRow).delete()
-                session.query(DriftLastCheckRow).delete()
-                session.commit()
+                if "sqlite" in str(getattr(session.bind, "url", "")).lower():
+                    session.query(DriftEventRow).delete()
+                    session.query(DriftBaselineRow).delete()
+                    session.query(DriftLastCheckRow).delete()
+                    session.commit()
         except Exception:
             pass
 

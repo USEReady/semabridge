@@ -238,17 +238,13 @@ _FORBIDDEN_SQL_STMT_RE = re.compile(
 
 
 def _get_project_domains_for_validation(project_id: Optional[str]) -> List[Any]:
-    """The project's domains (``ontology_store.domains_for``); ``[]`` when none -- never all domains."""
+    """The project's domains (``ontology_store.domains_for``); ``[]`` when none -- raises on load error."""
     pid = (project_id or "").strip()
     if not pid:
         return []
-    try:
-        from semabridge.ontology.store import ontology_store
+    from semabridge.ontology.store import ontology_store
 
-        return list(ontology_store.domains_for(pid))
-    except Exception as exc:
-        logger.warning("Could not resolve domains of project %s: %s", pid, exc)
-        return []
+    return list(ontology_store.domains_for(pid))
 
 
 def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kind: Optional[str]) -> None:
@@ -494,7 +490,12 @@ def resolve_pbi_measure_and_dimensions(
     dax_measure_name = clean_target_metric
     dax_expression: Optional[str] = None
 
-    project_domains = _get_project_domains_for_validation(project_id) if project_id else []
+    try:
+        project_domains = _get_project_domains_for_validation(project_id)
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot validate metric-dimension pairing for project '{project_id}': {exc}"
+        ) from exc if project_id else []
 
     # 1. Search in project domain metrics
     for dom in project_domains:
@@ -741,7 +742,12 @@ def validate_metric_dimension_pairing(
     """
     if not project_id or not metric_name or not dimensions:
         return
-    project_domains = _get_project_domains_for_validation(project_id)
+    try:
+        project_domains = _get_project_domains_for_validation(project_id)
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot validate metric-dimension pairing for project '{project_id}': {exc}"
+        ) from exc
     if not project_domains:
         return
 
