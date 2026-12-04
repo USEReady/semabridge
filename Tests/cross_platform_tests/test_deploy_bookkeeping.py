@@ -171,9 +171,27 @@ def test_malformed_project_domains_json_logs_warning_and_falls_back(tmp_path, ca
     assert info["logical_model_id"] == "" or info["logical_model_name"] == "proj-synthetic-fallback"
 
 
-def test_snowflake_emitter_captures_derived_metric_in_deploy_baseline():
-    """DESCRIBE SEMANTIC VIEW returns object_kind='DERIVED_METRIC' for view-level derived metrics;
-    both METRIC and DERIVED_METRIC must be captured in the deploy baseline."""
-    from pathlib import Path
-    txt = (Path(__file__).resolve().parents[2] / "src" / "semabridge" / "connectors" / "snowflake_emitter.py").read_text(encoding="utf-8")
-    assert '"DERIVED_METRIC"' in txt and '"METRIC"' in txt
+def test_snowflake_emitter_captures_derived_metric_in_deploy_baseline(caplog):
+    """DESCRIBE SEMANTIC VIEW rows must partition cleanly into non_metric, metric, and
+    unrecognized buckets summing to len(rows), capturing DERIVED_METRIC and warning on unknown kinds."""
+    import logging
+    from semabridge.connectors.snowflake_emitter import _partition_describe_rows
+
+    rows = [
+        {"object_kind": "", "object_name": "SV", "property": "NAME", "property_value": "SV"},
+        {"object_kind": "TABLE", "object_name": "EMPLOYEE", "property": "BASE_TABLE", "property_value": "E"},
+        {"object_kind": "DIMENSION", "object_name": "REGION", "property": "EXPRESSION", "property_value": "BU.REGION"},
+        {"object_kind": "RELATIONSHIP", "object_name": "REL1", "property": "REF", "property_value": "R"},
+        {"object_kind": "FACT", "object_name": "EMPLID", "property": "EXPRESSION", "property_value": "E.EMPLID"},
+        {"object_kind": "METRIC", "object_name": "EMPLOYEES", "property": "EXPRESSION", "property_value": "COUNT(E.EMPLID)"},
+        {"object_kind": "DERIVED_METRIC", "object_name": "SEP_PCT_OF_ACTIVE", "property": "EXPRESSION", "property_value": "SEPS / ACTIVES"},
+        {"object_kind": "FUTURE_NEW_KIND", "object_name": "MYSTERY_M", "property": "EXPRESSION", "property_value": "SUM(X)"},
+    ]
+    with caplog.at_level(logging.WARNING, logger="semabridge.connectors.snowflake_emitter"):
+        metrics, unrec, counts = _partition_describe_rows(rows)
+
+    assert sum(counts.values()) == len(rows)
+    assert counts == {"non_metric": 4, "metric": 3, "unrecognized": 1}
+    assert metrics == {"EMPLOYEES": "COUNT(E.EMPLID)", "SEP_PCT_OF_ACTIVE": "SEPS / ACTIVES"}
+    assert unrec == ["MYSTERY_M"]
+    assert any("FUTURE_NEW_KIND" in r.message for r in caplog.records)

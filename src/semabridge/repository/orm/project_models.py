@@ -267,3 +267,20 @@ class LogicalModelOverride(Base):
 
     def __repr__(self) -> str:
         return f"<LogicalModelOverride(project_key={self.project_key!r}, logical_model_id={self.logical_model_id!r})>"
+
+
+class CanonicalPlatformDeployment(Base):
+    """Explicit canonical project_id per (logical_model_id, platform) for cross-platform parity."""
+
+    __tablename__ = "canonical_platform_deployments"
+
+    logical_model_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(64), primary_key=True)
+    canonical_project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=_utc_now)
+
+    def __repr__(self) -> str:
+        return (
+            f"<CanonicalPlatformDeployment(logical_model_id={self.logical_model_id!r}, "
+            f"platform={self.platform!r}, canonical_project_id={self.canonical_project_id!r})>"
+        )

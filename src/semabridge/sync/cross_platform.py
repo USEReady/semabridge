@@ -447,6 +447,19 @@ def _resolve_engine_targets(
             lm_matches = _find_projects_for_logical_model_and_platform(
                 base_logical_id, eng, owner_id=owner_id
             )
+            if len(lm_matches) > 1:
+                try:
+                    from semabridge.repository.model_repository import ModelRepository
+                    from semabridge.repository.orm.project_models import CanonicalPlatformDeployment
+
+                    with ModelRepository()._session() as _csess:
+                        c_row = _csess.get(CanonicalPlatformDeployment, (base_logical_id, eng.lower()))
+                        if c_row and c_row.canonical_project_id:
+                            c_match = [m for m in lm_matches if m["project_id"] == c_row.canonical_project_id]
+                            if c_match:
+                                lm_matches = c_match
+                except Exception as exc:
+                    logger.debug("CanonicalPlatformDeployment lookup failed for (%s, %s): %s", base_logical_id, eng, exc)
             if len(lm_matches) == 1:
                 m = lm_matches[0]
                 m_deps = m["deployments"]

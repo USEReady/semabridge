@@ -12,9 +12,12 @@ Usage:
     profiles = resolver.profiles_dir()      # e.g. /repo/config/profiles
 """
 from __future__ import annotations
+import logging
 import os
 from pathlib import Path
 from typing import List, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def _discover_repo_root(start: Optional[Path] = None) -> Path:
@@ -26,7 +29,12 @@ def _discover_repo_root(start: Optional[Path] = None) -> Path:
     for parent in (cur, *cur.parents):
         if (parent / "Config").is_dir() or (parent / "config").is_dir() or (parent / "pyproject.toml").is_file():
             return parent
-    return Path.cwd().resolve()
+    cwd = Path.cwd().resolve()
+    logger.warning(
+        "Could not locate repository/config root via SEMABRIDGE_PROJECT_ROOT or filesystem markers; falling back to CWD %s",
+        cwd,
+    )
+    return cwd
 
 
 class ConfigPathResolver:

@@ -27,6 +27,58 @@ from semabridge.core.exceptions import ConnectorError
 from semabridge.utils.project_models import SNOWFLAKE_MAX_IDENTIFIER_LENGTH
 from semabridge.repository.duplicate_name_mapping_repository import DuplicateNameMappingRepository
 
+_DESCRIBE_NON_METRIC_KINDS = frozenset({
+    "TABLE",
+    "DIMENSION",
+    "RELATIONSHIP",
+    "FACT",
+    "TIME_DIMENSION",
+    "FILTER",
+    "NAMED_FILTER",
+    "VARIABLE",
+})
+_DESCRIBE_METRIC_KINDS = frozenset({
+    "METRIC",
+    "METRICS",
+    "DERIVED_METRIC",
+    "DERIVED METRIC",
+    "",
+})
+
+
+def _partition_describe_rows(rows: List[Dict[str, Any]]) -> Tuple[Dict[str, str], List[str], Dict[str, int]]:
+    """Partition DESCRIBE SEMANTIC VIEW rows into non-metric, metric, and unrecognized buckets.
+
+    Every row lands in exactly one bucket so the bucket counts sum to len(rows).
+    Unrecognized object kinds log a warning and are returned for not_deployed_objects.
+    """
+    metrics: Dict[str, str] = {}
+    unrecognized_names: List[str] = []
+    counts = {"non_metric": 0, "metric": 0, "unrecognized": 0}
+    for _rec in rows:
+        _k = str(_rec.get("object_kind") or _rec.get("kind") or "").upper().strip()
+        _n = str(_rec.get("object_name") or _rec.get("name") or "").strip()
+        _p = str(_rec.get("property") or "").upper()
+        _v = str(_rec.get("property_value") or "").strip()
+        if _k in _DESCRIBE_NON_METRIC_KINDS:
+            counts["non_metric"] += 1
+            continue
+        if _k in _DESCRIBE_METRIC_KINDS:
+            counts["metric"] += 1
+            if _n:
+                _expr = str(_rec.get("expression") or (_v if _p == "EXPRESSION" else "") or "").strip()
+                if _expr:
+                    metrics[_n.upper()] = _expr
+            continue
+        counts["unrecognized"] += 1
+        logger.warning(
+            "Unrecognized DESCRIBE SEMANTIC VIEW object_kind %r for object %r; recording in not_deployed_objects.",
+            _k, _n,
+        )
+        if _n and _n.upper() not in unrecognized_names:
+            unrecognized_names.append(_n.upper())
+    return metrics, unrecognized_names, counts
+
 # Import domain managers
 from semabridge.connectors.connection_manager import SnowflakeConnectionManager
 from semabridge.connectors.schema_manager import SnowflakeSchemaManager
@@ -986,17 +1038,8 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                     try:
                         cur.execute(f"DESCRIBE SEMANTIC VIEW {_last_qualified_view_name}")
                         _cols = [c[0].lower() for c in cur.description] if cur.description else []
-                        _base_metrics = {}
-                        for _row in cur.fetchall():
-                            _rec = dict(zip(_cols, _row))
-                            _k = str(_rec.get("object_kind") or _rec.get("kind") or "").upper()
-                            _n = str(_rec.get("object_name") or _rec.get("name") or "").strip()
-                            _p = str(_rec.get("property") or "").upper()
-                            _v = str(_rec.get("property_value") or "").strip()
-                            if _k in ("METRIC", "METRICS", "DERIVED_METRIC", "DERIVED METRIC", "") and _n:
-                                _expr = str(_rec.get("expression") or (_v if _p == "EXPRESSION" else "") or "").strip()
-                                if _expr:
-                                    _base_metrics[_n.upper()] = _expr
+                        _desc_rows = [dict(zip(_cols, _row)) for _row in cur.fetchall()]
+                        _base_metrics, _unrec_names, _ = _partition_describe_rows(_desc_rows)
                         if _base_metrics:
                             _src_defs = {}
                             if hasattr(model, "metrics"):
@@ -1030,7 +1073,7 @@ class SnowflakeEmitter(DeployIsolationMixin, BaseEmitter):
                                 dm.get("metric")
                                 for dm in (getattr(self, "_dropped_metrics", []) or [])
                                 if isinstance(dm, dict) and dm.get("metric")
-                            ]
+                            ] + _unrec_names
                             from semabridge.governance.drift.baseline_store import save_deploy_baseline
                             save_deploy_baseline(
                                 project_id=resolved_pid,

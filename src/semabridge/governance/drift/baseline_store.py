@@ -287,7 +287,6 @@ def get_active_baseline(
     full_v = _full_view_key(view_name)
     platform_norm = str(platform).upper().strip() if platform else None
     plat_row_id = f"{p_clean}:{platform_norm}:{full_v}" if platform_norm else None
-    legacy_row_id = f"{p_clean}:{full_v}"
 
     try:
         from semabridge.repository.orm.models import DriftBaselineRow
@@ -296,9 +295,7 @@ def get_active_baseline(
             row = None
             if plat_row_id:
                 row = session.get(DriftBaselineRow, plat_row_id)
-            if row is None:
-                row = session.get(DriftBaselineRow, legacy_row_id)
-            if row is None:
+            if row is None and not platform_norm:
                 candidates = (
                     session.query(DriftBaselineRow)
                     .filter(DriftBaselineRow.project_id == p_clean)
