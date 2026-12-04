@@ -161,3 +161,18 @@ class BatchSyncResult(BaseModel):
     items: List[BatchSyncItemResult] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
+
+class AdvisorScanJobStatus(BaseModel):
+    """Progress and final result for an asynchronous workspace scan job."""
+
+    job_id: str
+    status: Literal["running", "completed", "failed"] = "running"
+    stage: str = "starting"
+    message: str = "Starting workspace scan…"
+    completed: int = 0
+    total: int = 0
+    progress_pct: int = 0
+    assessment: Optional[WorkspaceAssessment] = None
+    error: Optional[str] = None
+
+

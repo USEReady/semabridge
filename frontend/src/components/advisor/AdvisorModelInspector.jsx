@@ -1,13 +1,24 @@
 import { useState } from 'react';
 import { CheckCircle2, AlertTriangle, XCircle, ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { PLATFORM_LABELS } from './AdvisorSetupStep';
+
+function extractPeerLabel(detail) {
+  const match = String(detail || '').match(/Also defined with different DAX logic in:\s*(.+?)\.?$/i);
+  const peer = match?.[1]?.trim();
+  return peer ? `Peer (${peer})` : 'Peer';
+}
 
 export default function AdvisorModelInspector({
   model,
+  sourcePlatform = '',
+  targetPlatform = '',
   usageWindowDays = 90,
   onSyncSingle,
   onToggleConflict,
   syncing,
 }) {
+  const sourceLabel = PLATFORM_LABELS[sourcePlatform] || sourcePlatform || 'Source';
+  const targetLabel = PLATFORM_LABELS[targetPlatform] || targetPlatform || 'Target';
   const [tab, setTab] = useState('data');
   const [measureFilter, setMeasureFilter] = useState('all'); // 'all' | 'pending' | 'synced'
   const [measureQuery, setMeasureQuery] = useState('');
@@ -20,7 +31,7 @@ export default function AdvisorModelInspector({
         className="rounded-xl p-8 text-center text-xs"
         style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-main)', color: 'var(--text-secondary)' }}
       >
-        Select a model on the left to inspect its Snowflake tables, columns, measures, and conflicts.
+        Select a model on the left to inspect its {targetLabel} tables, columns, measures, and conflicts.
       </div>
     );
   }
@@ -129,17 +140,17 @@ export default function AdvisorModelInspector({
           ) : blocked ? (
             <>
               <strong style={{ color: verdictStyle.color }}>Action Needed Before Sync: </strong>
-              {missingTables.length} missing table{missingTables.length === 1 ? '' : 's'} and {missingCols.length} missing column{missingCols.length === 1 ? '' : 's'} in Snowflake.
+              {missingTables.length} missing table{missingTables.length === 1 ? '' : 's'} and {missingCols.length} missing column{missingCols.length === 1 ? '' : 's'} in {targetLabel}.
             </>
           ) : openConflicts > 0 ? (
             <>
               <strong style={{ color: verdictStyle.color }}>Data Layer Ready · {openConflicts} Conflict{openConflicts === 1 ? '' : 's'} to Review: </strong>
-              All Snowflake tables and columns exist. Review and approve target conflicts below.
+              All {targetLabel} tables and columns exist. Review and approve target conflicts below.
             </>
           ) : (
             <>
               <strong style={{ color: verdictStyle.color }}>Ready for Clean Sync: </strong>
-              All {tables.length} required tables and columns are present in Snowflake with zero open conflicts.
+              All {tables.length} required tables and columns are present in {targetLabel} with zero open conflicts.
             </>
           )}
         </div>
@@ -477,11 +488,15 @@ export default function AdvisorModelInspector({
                 {(cf.source_expression || cf.target_expression) && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[11px]">
                     <div className="p-2 rounded" style={{ background: 'var(--bg-surface)' }}>
-                      <div className="text-[10px] mb-1" style={{ color: 'var(--text-tertiary)' }}>Source (Fabric)</div>
+                      <div className="text-[10px] mb-1" style={{ color: 'var(--text-tertiary)' }}>
+                        Source ({sourceLabel})
+                      </div>
                       <div className="break-all" style={{ color: 'var(--text-primary)' }}>{cf.source_expression || '—'}</div>
                     </div>
                     <div className="p-2 rounded" style={{ background: 'var(--bg-surface)' }}>
-                      <div className="text-[10px] mb-1" style={{ color: 'var(--text-tertiary)' }}>Target / Peer</div>
+                      <div className="text-[10px] mb-1" style={{ color: 'var(--text-tertiary)' }}>
+                        {cf.type === 'Cross-Model Overlap' ? extractPeerLabel(cf.detail) : `Target (${targetLabel})`}
+                      </div>
                       <div className="break-all" style={{ color: 'var(--text-primary)' }}>{cf.target_expression || '—'}</div>
                     </div>
                   </div>

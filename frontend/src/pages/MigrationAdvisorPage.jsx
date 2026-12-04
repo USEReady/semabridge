@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, X, CheckCircle2, AlertCircle } from 'lucide-react';
 import { advisorApi } from '../utils/advisorApi';
@@ -31,7 +31,18 @@ export default function MigrationAdvisorPage() {
   const [assessment, setAssessment] = useState(null);
   const [recentAssessments, setRecentAssessments] = useState([]);
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState(null);
   const [scanError, setScanError] = useState('');
+  const scanRunIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scanRunIdRef.current += 1;
+    };
+  }, []);
 
   const [activeFilter, setActiveFilter] = useState('suggested');
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,44 +122,108 @@ export default function MigrationAdvisorPage() {
     };
   }, [form.source_platform, form.source_database, options?.snowflake?.connected]);
 
+  const applyScanResult = useCallback((result) => {
+    setAssessment(result);
+    setSelectedModelId(result.models?.[0]?.id || null);
+    setCheckedIds([]);
+    setActiveFilter(result.models?.some((m) => m.suggested) ? 'suggested' : 'all');
+    setStep(2);
+    setRecentAssessments((prev) => [result, ...prev.filter((x) => x.assessment_id !== result.assessment_id)].slice(0, 8));
+  }, []);
+
   const handleScan = async () => {
+    if (!form.source_platform || !form.target_platform) {
+      setScanError('Please select both a Source Platform and a Target Platform before scanning.');
+      return;
+    }
+
+    const runToken = ++scanRunIdRef.current;
     setScanning(true);
     setScanError('');
     setBatchResult(null);
+    setScanProgress({
+      stage: 'connecting',
+      message: 'Starting workspace scan…',
+      completed: 0,
+      total: 0,
+      progress_pct: 5,
+    });
+
+    const payload = {
+      source_platform: form.source_platform,
+      workspace_id: form.workspace_id.trim(),
+      workspace_name: form.workspace_name || form.workspace_id.trim(),
+      source_database: form.source_database?.trim() || null,
+      source_schema: form.source_schema?.trim() || null,
+      target_platform: form.target_platform,
+      target_database: form.target_database.trim(),
+      target_schema: form.target_schema.trim(),
+      target_warehouse: form.target_warehouse?.trim() || null,
+      usage_window_days: form.usage_window_days,
+    };
+
     try {
-      const result = await advisorApi.scanWorkspace({
-        source_platform: form.source_platform,
-        workspace_id: form.workspace_id.trim(),
-        workspace_name: form.workspace_name || form.workspace_id.trim(),
-        source_database: form.source_database?.trim() || null,
-        source_schema: form.source_schema?.trim() || null,
-        target_platform: form.target_platform,
-        target_database: form.target_database.trim(),
-        target_schema: form.target_schema.trim(),
-        target_warehouse: form.target_warehouse?.trim() || null,
-        usage_window_days: form.usage_window_days,
-      });
-      setAssessment(result);
-      setSelectedModelId(result.models?.[0]?.id || null);
-      setCheckedIds([]);
-      setActiveFilter(result.models?.some((m) => m.suggested) ? 'suggested' : 'all');
-      setStep(2);
-      setRecentAssessments((prev) => [result, ...prev.filter((x) => x.assessment_id !== result.assessment_id)].slice(0, 8));
+      let result = null;
+      try {
+        let job = await advisorApi.startScan(payload);
+        while (job && job.status === 'running') {
+          if (!mountedRef.current || scanRunIdRef.current !== runToken) return;
+          setScanProgress({
+            stage: job.stage || 'running',
+            message: job.message || 'Scanning workspace…',
+            completed: job.completed || 0,
+            total: job.total || 0,
+            progress_pct: job.progress_pct ?? 10,
+          });
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          if (!mountedRef.current || scanRunIdRef.current !== runToken) return;
+          job = await advisorApi.getScanJob(job.job_id);
+        }
+        if (job?.status === 'failed') {
+          throw new Error(job.error || job.message || 'Workspace scan failed.');
+        }
+        result = job?.assessment || null;
+      } catch (startErr) {
+        if (/HTTP 404|not found/i.test(String(startErr?.message || ''))) {
+          result = await advisorApi.scanWorkspace(payload);
+        } else {
+          throw startErr;
+        }
+      }
+
+      if (!mountedRef.current || scanRunIdRef.current !== runToken) return;
+      if (!result) {
+        throw new Error('Scan completed without returning an assessment.');
+      }
+      applyScanResult(result);
     } catch (err) {
+      if (!mountedRef.current || scanRunIdRef.current !== runToken) return;
       setScanError(err.message || 'Workspace scan failed.');
     } finally {
-      setScanning(false);
+      if (mountedRef.current && scanRunIdRef.current === runToken) {
+        setScanning(false);
+        setScanProgress(null);
+      }
     }
   };
 
   const openSavedAssessment = (item) => {
+    setScanError('');
     setAssessment(item);
     setForm((prev) => ({
       ...prev,
-      workspace_id: item.workspace_id,
-      workspace_name: item.workspace_name,
-      target_database: item.target_database,
-      target_schema: item.target_schema,
+      source_platform: item.source_platform || prev.source_platform || '',
+      workspace_id: item.workspace_id || '',
+      workspace_name: item.workspace_name || '',
+      source_database: item.source_platform === 'snowflake' || item.source_platform === 'databricks'
+        ? (item.workspace_id?.split('.')[0] || prev.source_database || '')
+        : '',
+      source_schema: item.source_platform === 'snowflake' || item.source_platform === 'databricks'
+        ? (item.workspace_id?.split('.')[1] || prev.source_schema || '')
+        : '',
+      target_platform: item.target_platform || prev.target_platform || '',
+      target_database: item.target_database || '',
+      target_schema: item.target_schema || '',
       target_warehouse: item.target_warehouse || '',
       usage_window_days: item.usage_window_days || 90,
     }));
@@ -265,6 +340,21 @@ export default function MigrationAdvisorPage() {
         </div>
       </header>
 
+      {scanError && (
+        <div
+          className="rounded-xl p-3.5 text-xs flex items-start justify-between gap-2.5"
+          style={{ background: 'var(--color-error-bg)', border: '1px solid var(--color-error)', color: 'var(--color-error)' }}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle size={15} className="shrink-0 mt-0.5" />
+            <div>{scanError}</div>
+          </div>
+          <button type="button" onClick={() => setScanError('')} style={{ color: 'var(--color-error)' }}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* STEP 1 */}
       {step === 1 && (
         <AdvisorSetupStep
@@ -279,7 +369,7 @@ export default function MigrationAdvisorPage() {
           onRefreshOptions={loadOptions}
           onScan={handleScan}
           scanning={scanning}
-          scanError={scanError}
+          scanProgress={scanProgress}
           recentAssessments={recentAssessments}
           onOpenAssessment={openSavedAssessment}
         />
@@ -488,6 +578,8 @@ export default function MigrationAdvisorPage() {
             <div className="lg:col-span-7">
               <AdvisorModelInspector
                 model={activeModel}
+                sourcePlatform={assessment.source_platform}
+                targetPlatform={assessment.target_platform}
                 usageWindowDays={assessment.usage_window_days || 90}
                 onSyncSingle={(id) => runBatchSync([id])}
                 onToggleConflict={handleToggleConflict}

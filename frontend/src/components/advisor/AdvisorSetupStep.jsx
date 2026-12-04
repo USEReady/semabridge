@@ -20,7 +20,7 @@ export default function AdvisorSetupStep({
   onRefreshOptions,
   onScan,
   scanning,
-  scanError,
+  scanProgress,
   recentAssessments,
   onOpenAssessment,
 }) {
@@ -519,45 +519,62 @@ export default function AdvisorSetupStep({
 
       {/* SUMMARY & SCAN CTA BAR */}
       <div
-        className="rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs"
+        className="rounded-2xl p-4 space-y-3 text-xs"
         style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-focus)' }}
       >
-        <div className="space-y-1">
-          <div className="font-semibold flex flex-wrap items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-            <span>{srcSummary}</span>
-            <ArrowRight size={14} style={{ color: 'var(--accent-blue)' }} />
-            <span className="font-mono">{tgtSummary}</span>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="font-semibold flex flex-wrap items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <span>{srcSummary}</span>
+              <ArrowRight size={14} style={{ color: 'var(--accent-blue)' }} />
+              <span className="font-mono">{tgtSummary}</span>
+            </div>
+            <div style={{ color: 'var(--text-secondary)' }}>
+              Metadata-only scan · Ranks models by priority, checks target tables &amp; columns, lists every measure, and flags target conflicts.
+            </div>
           </div>
-          <div style={{ color: 'var(--text-secondary)' }}>
-            Metadata-only scan · Ranks models by priority, checks target tables &amp; columns, lists every measure, and flags target conflicts.
-          </div>
+
+          <button
+            type="button"
+            disabled={!canScan || scanning}
+            onClick={onScan}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-xs transition-opacity"
+            style={{
+              background: canScan && !scanning ? 'var(--accent-blue)' : 'var(--bg-button)',
+              color: canScan && !scanning ? '#ffffff' : 'var(--text-tertiary)',
+              cursor: canScan && !scanning ? 'pointer' : 'not-allowed',
+            }}
+          >
+            {scanning ? <RefreshCw size={14} className="animate-spin" /> : null}
+            {scanning ? 'Scanning Workspace…' : 'Scan & Build Plan →'}
+          </button>
         </div>
 
-        <button
-          type="button"
-          disabled={!canScan || scanning}
-          onClick={onScan}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-xs transition-opacity"
-          style={{
-            background: canScan && !scanning ? 'var(--accent-blue)' : 'var(--bg-button)',
-            color: canScan && !scanning ? '#ffffff' : 'var(--text-tertiary)',
-            cursor: canScan && !scanning ? 'pointer' : 'not-allowed',
-          }}
-        >
-          {scanning ? <RefreshCw size={14} className="animate-spin" /> : null}
-          {scanning ? 'Scanning Workspace…' : 'Scan & Build Plan →'}
-        </button>
+        {scanning && scanProgress && (
+          <div
+            className="rounded-xl p-3 space-y-2"
+            style={{ background: 'var(--bg-app)', border: '1px solid var(--border-main)' }}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                {scanProgress.message || 'Scanning workspace…'}
+              </span>
+              <span className="font-mono font-semibold" style={{ color: 'var(--accent-blue)' }}>
+                {scanProgress.progress_pct ?? 0}%
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border-main)' }}>
+              <div
+                className="h-full transition-all duration-300"
+                style={{
+                  width: `${Math.max(5, Math.min(100, scanProgress.progress_pct ?? 5))}%`,
+                  background: 'var(--accent-blue)',
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
-
-      {scanError && (
-        <div
-          className="rounded-xl p-3.5 text-xs flex items-start gap-2.5"
-          style={{ background: 'var(--color-error-bg)', border: '1px solid var(--color-error)', color: 'var(--color-error)' }}
-        >
-          <AlertCircle size={15} className="shrink-0 mt-0.5" />
-          <div>{scanError}</div>
-        </div>
-      )}
 
       {/* RECENT SAVED SCANS */}
       {recentAssessments?.length > 0 && (

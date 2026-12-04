@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+import threading
+import uuid
 from typing import Any, Dict, List, Optional
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from semabridge.advisor.models import (
+    AdvisorScanJobStatus,
     AdvisorScanRequest,
     BatchSyncRequest,
     BatchSyncResult,
@@ -22,6 +25,16 @@ from semabridge.api.services.core_shared import _extract_bearer_token
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/advisor", tags=["migration_advisor"])
+
+_SCAN_JOBS_LOCK = threading.Lock()
+_SCAN_JOBS: Dict[str, AdvisorScanJobStatus] = {}
+_MAX_SCAN_JOBS = 25
+
+
+def _prune_scan_jobs_locked() -> None:
+    while len(_SCAN_JOBS) > _MAX_SCAN_JOBS:
+        oldest_key = next(iter(_SCAN_JOBS))
+        _SCAN_JOBS.pop(oldest_key, None)
 
 
 def _list_saved_accounts(connector_type: str) -> List[Dict[str, str]]:
@@ -210,6 +223,91 @@ async def scan_workspace(
     except Exception as exc:
         logger.exception("Advisor workspace scan failed: %s", exc)
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/scan/start", response_model=AdvisorScanJobStatus)
+async def start_workspace_scan(
+    req: AdvisorScanRequest,
+    bearer_token: Optional[str] = Depends(_extract_bearer_token),
+) -> AdvisorScanJobStatus:
+    """Start a workspace scan in the background and return a pollable job handle."""
+    job_id = f"scan-{uuid.uuid4().hex[:10]}"
+    initial = AdvisorScanJobStatus(
+        job_id=job_id,
+        status="running",
+        stage="connecting",
+        message="Starting workspace scan…",
+        completed=0,
+        total=0,
+        progress_pct=5,
+    )
+    with _SCAN_JOBS_LOCK:
+        _SCAN_JOBS[job_id] = initial
+        _prune_scan_jobs_locked()
+
+    def _on_progress(stage: str, message: str, completed: int, total: int) -> None:
+        pct = 10
+        if total > 0:
+            pct = min(95, max(10, round(10 + (completed / total) * 80)))
+        elif stage == "analyzing":
+            pct = 95
+        with _SCAN_JOBS_LOCK:
+            job = _SCAN_JOBS.get(job_id)
+            if job and job.status == "running":
+                _SCAN_JOBS[job_id] = job.model_copy(
+                    update={
+                        "stage": stage,
+                        "message": message,
+                        "completed": completed,
+                        "total": total,
+                        "progress_pct": pct,
+                    }
+                )
+
+    def _runner() -> None:
+        try:
+            assessment = scan_workspace_sync(req, bearer_token, progress_cb=_on_progress)
+            with _SCAN_JOBS_LOCK:
+                job = _SCAN_JOBS.get(job_id)
+                if job:
+                    _SCAN_JOBS[job_id] = job.model_copy(
+                        update={
+                            "status": "completed",
+                            "stage": "completed",
+                            "message": f"Scan complete — {len(assessment.models)} models analyzed.",
+                            "completed": len(assessment.models),
+                            "total": len(assessment.models),
+                            "progress_pct": 100,
+                            "assessment": assessment,
+                        }
+                    )
+        except Exception as exc:
+            logger.exception("Advisor async workspace scan %s failed: %s", job_id, exc)
+            with _SCAN_JOBS_LOCK:
+                job = _SCAN_JOBS.get(job_id)
+                if job:
+                    _SCAN_JOBS[job_id] = job.model_copy(
+                        update={
+                            "status": "failed",
+                            "stage": "failed",
+                            "message": str(exc) or "Workspace scan failed.",
+                            "error": str(exc) or "Workspace scan failed.",
+                        }
+                    )
+
+    thread = threading.Thread(target=_runner, name=f"advisor-{job_id}", daemon=True)
+    thread.start()
+    return initial
+
+
+@router.get("/scan/jobs/{job_id}", response_model=AdvisorScanJobStatus)
+async def get_workspace_scan_job(job_id: str) -> AdvisorScanJobStatus:
+    """Poll the status and result of a background workspace scan job."""
+    with _SCAN_JOBS_LOCK:
+        job = _SCAN_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Scan job '{job_id}' not found.")
+    return job
 
 
 @router.get("/assessments", response_model=List[WorkspaceAssessment])

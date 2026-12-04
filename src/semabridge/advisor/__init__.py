@@ -7,6 +7,7 @@ orchestrating multi-model batch syncs.
 """
 
 from semabridge.advisor.models import (
+    AdvisorScanJobStatus,
     AdvisorScanRequest,
     BatchSyncRequest,
     BatchSyncResult,
@@ -20,6 +21,7 @@ from semabridge.advisor.models import (
 )
 
 __all__ = [
+    "AdvisorScanJobStatus",
     "AdvisorScanRequest",
     "BatchSyncRequest",
     "BatchSyncResult",

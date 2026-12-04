@@ -1,11 +1,18 @@
-import { authFetch } from './api';
+import { authFetch, tryRefreshToken } from './api';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
 async function parseJsonOrThrow(res, fallbackMsg) {
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = data?.detail || data?.error || data?.message || `${fallbackMsg} (HTTP ${res.status})`;
+  let activeRes = res;
+  if (activeRes.status === 401 && activeRes._retryFn) {
+    const newToken = await tryRefreshToken();
+    if (newToken) {
+      activeRes = await activeRes._retryFn(newToken);
+    }
+  }
+  const data = await activeRes.json().catch(() => null);
+  if (!activeRes.ok) {
+    const detail = data?.detail || data?.error || data?.message || `${fallbackMsg} (HTTP ${activeRes.status})`;
     throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
   }
   return data;
@@ -30,9 +37,26 @@ export const advisorApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      timeoutMs: 180000,
+      timeoutMs: 300000,
     });
     return parseJsonOrThrow(res, 'Workspace scan failed');
+  },
+
+  async startScan(payload) {
+    const res = await authFetch(`${API_BASE}/advisor/scan/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      timeoutMs: 30000,
+    });
+    return parseJsonOrThrow(res, 'Failed to start workspace scan');
+  },
+
+  async getScanJob(jobId) {
+    const res = await authFetch(`${API_BASE}/advisor/scan/jobs/${encodeURIComponent(jobId)}`, {
+      timeoutMs: 30000,
+    });
+    return parseJsonOrThrow(res, 'Failed to check scan status');
   },
 
   async listAssessments(limit = 10) {

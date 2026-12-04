@@ -308,9 +308,14 @@ def analyze_workspace(
                 tgt_norm = normalize_expression(target_expr)
                 # Flag drift when target expression is non-empty and not a direct match
                 if tgt_norm and src_norm != tgt_norm and len(tgt_norm) > 3:
-                    # Only flag if key aggregation / column tokens diverge
-                    src_tokens = set(re.findall(r"[A-Z0-9_]+", src_norm))
-                    tgt_tokens = set(re.findall(r"[A-Z0-9_]+", tgt_norm))
+                    # Only flag if key aggregation / column tokens diverge (normalize common DAX<->SQL idioms)
+                    src_canon = (
+                        src_norm
+                        .replace("DISTINCTCOUNT", "COUNT DISTINCT")
+                        .replace("AVERAGE", "AVG")
+                    )
+                    src_tokens = set(re.findall(r"[A-Z0-9_]+", src_canon)) - {"DIVIDE", "CALCULATE"}
+                    tgt_tokens = set(re.findall(r"[A-Z0-9_]+", tgt_norm)) - {"NULLIF", "0", "CASE", "WHEN", "THEN", "ELSE", "END"}
                     overlap = len(src_tokens & tgt_tokens) / max(len(src_tokens | tgt_tokens), 1)
                     if overlap < 0.45:
                         has_conflict = True
