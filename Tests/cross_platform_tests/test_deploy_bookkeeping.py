@@ -191,7 +191,7 @@ def test_snowflake_emitter_captures_derived_metric_in_deploy_baseline(caplog):
         metrics, unrec, counts = _partition_describe_rows(rows)
 
     assert sum(counts.values()) == len(rows)
-    assert counts == {"non_metric": 4, "metric": 3, "unrecognized": 1}
+    assert counts == {"non_metric": 5, "metric": 2, "unrecognized": 1}
     assert metrics == {"EMPLOYEES": "COUNT(E.EMPLID)", "SEP_PCT_OF_ACTIVE": "SEPS / ACTIVES"}
     assert unrec == ["MYSTERY_M"]
     assert any("FUTURE_NEW_KIND" in r.message for r in caplog.records)

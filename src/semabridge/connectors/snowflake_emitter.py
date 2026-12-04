@@ -36,13 +36,13 @@ _DESCRIBE_NON_METRIC_KINDS = frozenset({
     "FILTER",
     "NAMED_FILTER",
     "VARIABLE",
+    "",
 })
 _DESCRIBE_METRIC_KINDS = frozenset({
     "METRIC",
     "METRICS",
     "DERIVED_METRIC",
     "DERIVED METRIC",
-    "",
 })
 
 

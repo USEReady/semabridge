@@ -1877,6 +1877,7 @@ class NLQueryEngine:
             )
             guard_assumptions = val_res.assumptions
             guard_checks = val_res.checks
+            effective_val = val_res
             if val_res.rewritten_sql:
                 generated_sql = val_res.rewritten_sql
                 # Re-validate rewritten SQL
@@ -1885,19 +1886,24 @@ class NLQueryEngine:
                     model=val_model,
                     question=clean_prompt,
                 )
+                if reval_res.rewritten_sql:
+                    generated_sql = reval_res.rewritten_sql
                 guard_checks = reval_res.checks
+                if reval_res.assumptions:
+                    guard_assumptions = reval_res.assumptions
                 for gw in reval_res.warnings:
                     if gw not in warnings:
                         warnings.append(gw)
+                effective_val = reval_res
             else:
                 for gw in val_res.warnings:
                     if gw not in warnings:
                         warnings.append(gw)
 
-            if not val_res.allowed:
-                ref_reason = val_res.refusal_reason or "Refused by SQL governance guard."
+            if not effective_val.allowed:
+                ref_reason = effective_val.refusal_reason or "Refused by SQL governance guard."
                 ref_code = "INCOMPLETE_ANSWER"
-                if "CURRENT_DATE_ANCHOR" in val_res.warnings:
+                if "CURRENT_DATE_ANCHOR" in effective_val.warnings:
                     ref_code = "CURRENT_DATE_ANCHOR"
                 elif "FAN_OUT" in val_res.warnings or "NON_UNIQUE_JOIN" in val_res.warnings:
                     ref_code = "FAN_OUT"

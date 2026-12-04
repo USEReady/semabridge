@@ -310,8 +310,10 @@ def resolve_missing_required_dimensions(
             ):
                 missing.append(f"{d} (date context)")
         return missing
-    except Exception:
-        return []
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed resolving required dimensions for '{project_id}/{metric_name}': {exc}"
+        ) from exc
 
 
 def resolve_stored_placeholder_reason(

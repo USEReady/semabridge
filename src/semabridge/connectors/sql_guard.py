@@ -364,17 +364,22 @@ def validate_read_only_sql(sql: str, *, warn_only: Optional[bool] = None) -> boo
 
     # Check statement AST types instead of substring keyword matching
     # to avoid blocking valid column names (comment, list, set, use) and functions (GET())
-    parsed_statements = None
     try:
         parsed_statements = sqlglot.parse(clean, read="snowflake")
-    except Exception:
-        pass
+    except Exception as exc:
+        preview = clean[:120].replace("\n", " ")
+        return _reject(
+            f"Read-only SQL guard refused unparseable SQL ({type(exc).__name__}): {preview!r}."
+        )
 
     if parsed_statements:
-        forbidden_types = (
-            exp.Insert, exp.Delete, exp.Update, exp.Drop, exp.Alter, exp.Create,
-            exp.Merge, exp.TruncateTable, exp.Comment, exp.Use, exp.Set,
-            exp.Commit, exp.Rollback, exp.ListStage, exp.Put,
+        forbidden_types = tuple(
+            t for t in (
+                exp.Insert, exp.Delete, exp.Update, exp.Drop, exp.Alter, exp.Create,
+                exp.Merge, exp.TruncateTable, exp.Comment, exp.Use, exp.Set,
+                exp.Commit, exp.Rollback, exp.ListStage, exp.Put,
+                getattr(exp, "Copy", None),
+            ) if t is not None
         )
         for stmt in parsed_statements:
             if not stmt:
@@ -386,10 +391,10 @@ def validate_read_only_sql(sql: str, *, warn_only: Optional[bool] = None) -> boo
                 preview = clean[:120].replace("\n", " ")
                 return _reject(f"Read-only SQL guard blocked forbidden operation '{kw}': {preview!r}.")
 
-            if isinstance(stmt, exp.Command):
-                cmd_text = (stmt.this or "").strip().upper()
+            for cmd_node in stmt.find_all(exp.Command):
+                cmd_text = (cmd_node.this or "").strip().upper()
                 cmd_kw = cmd_text.split()[0] if cmd_text else "COMMAND"
-                if cmd_kw in {"USE", "SET", "UNSET", "COMMENT", "CALL", "EXECUTE", "COPY", "PUT", "GET", "REMOVE", "LIST", "GRANT", "REVOKE", "BEGIN", "COMMIT", "ROLLBACK", "UNDROP"}:
+                if cmd_kw in {"CREATE", "ALTER", "DROP", "TRUNCATE", "USE", "SET", "UNSET", "COMMENT", "CALL", "EXECUTE", "COPY", "PUT", "GET", "REMOVE", "LIST", "GRANT", "REVOKE", "BEGIN", "COMMIT", "ROLLBACK", "UNDROP"}:
                     preview = clean[:120].replace("\n", " ")
                     return _reject(f"Read-only SQL guard blocked forbidden command '{cmd_kw}': {preview!r}.")
 

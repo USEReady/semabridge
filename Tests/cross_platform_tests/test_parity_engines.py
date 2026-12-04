@@ -512,6 +512,11 @@ def test_bi_truth_marks_stored_placeholder_as_not_comparable(monkeypatch):
 
     fake_metric = SimpleNamespace(
         name="ACTIVES_YOY_VAR",
+        logical_name="ACTIVES_YOY_VAR",
+        label="ACTIVES_YOY_VAR",
+        concept=None,
+        dax_expression="",
+        sql_expression="",
         advisory_categories=["translation_declined"],
         advisory_notes=["not applicable: depends on non-additive metric"],
         is_placeholder=True,
@@ -520,7 +525,7 @@ def test_bi_truth_marks_stored_placeholder_as_not_comparable(monkeypatch):
     monkeypatch.setattr(
         ontology_store,
         "domains_for",
-        lambda pid: [SimpleNamespace(domain="hr", semantic_view_name="DB.SCH.V", metrics=[fake_metric])] if pid == "proj-hr_t" else [],
+        lambda pid: [SimpleNamespace(id="dom-hr", domain="hr", semantic_view_name="DB.SCH.V", concepts=[], metrics=[fake_metric])] if pid == "proj-hr_t" else [],
     )
     monkeypatch.setattr(
         "semabridge.ai.project_connection.resolve_project_warehouse_config",

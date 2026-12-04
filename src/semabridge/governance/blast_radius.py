@@ -673,8 +673,10 @@ class BlastRadiusSimulator:
                 from semabridge.governance.drift.project_scope import matches_project
                 cases = [c for c in cases if matches_project(project_id, c.get("project_id"))]
             return cases
-        except Exception:
-            return []
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to load BI-truth cases for blast radius ({project_id}): {exc}"
+            ) from exc
 
     def simulate(
         self,

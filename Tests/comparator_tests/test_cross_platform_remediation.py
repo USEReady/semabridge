@@ -106,6 +106,9 @@ def test_parity_check_persists_and_history_returns_run(monkeypatch):
             self.platform = platform
             self._val = val
 
+        def is_configured(self, project_id, owner_id=None, view=None):
+            return (True, "")
+
         def run(self, **kwargs):
             return EngineResult(
                 platform=self.platform,

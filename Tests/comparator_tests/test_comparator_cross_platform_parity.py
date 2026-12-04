@@ -75,7 +75,8 @@ def test_one_engine_failing_two_agreeing_passes_over_two(monkeypatch):
         engines=["snowflake", "databricks", "fabric"],
         tolerance_pct=0.01,
     )
-    assert res["verdict"] == "PASS"
+    assert res["verdict"] == "PARTIAL_PASS"
+    assert res["parity_passed"] is False
     assert res["compared_count"] == 2
     assert any(r["status"] == "EXECUTION_FAILED" for r in res["results"])
 

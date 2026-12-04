@@ -96,7 +96,8 @@ def test_two_name_forms_produce_one_checked_view_and_one_object_count():
         assert len(res["views_checked"]) == 1
         assert res["views_checked"][0] == qualified_name
         # Exactly 2 objects verified (1 table + 1 metric), NOT double-counted to 4
-        assert res["checked_metrics"] == 2
+        assert res["objects_compared"] == 2
+        assert res["checked_metrics"] == 1
         assert res["drift_detected"] == 0
 
 
