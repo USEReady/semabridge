@@ -459,6 +459,7 @@ class ExecutionEngine:
                                 target_database=t_db,
                                 target_schema=t_schema,
                                 view_name=t_vn,
+                                allow_view_takeover=bool(getattr(context, "allow_view_takeover", False)),
                             )
                         except TypeError:
                             marked = self.db_manager.mark_snapshot_deployed(context.sml_snapshot_id)

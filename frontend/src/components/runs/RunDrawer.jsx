@@ -375,7 +375,11 @@ export default function RunDrawer({
                 ) : diff.error ? (
                   <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Could not compare with the previous version.</div>
                 ) : !diff.added && !diff.removed && !diff.kept && !diff.after ? (
-                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>No model-level changes were recorded for this run.</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                    {(run.changes_count || run.summary?.changes_count)
+                      ? `${run.changes_count || run.summary?.changes_count} snapshot-level change(s) recorded (model-version diff unavailable for this run).`
+                      : 'No model-level changes were recorded in model version history for this run.'}
+                  </div>
                 ) : (
                   <>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

@@ -213,10 +213,10 @@ export default function DriftStatusCard({
                   fontWeight: 600,
                 }}
               >
-                0 Drift
+                {totalUnfilteredCount > 0 ? `0 Pending Drift (${totalUnfilteredCount} total)` : '0 Drift'}
               </span>
               <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                No changes across {objectsCompared !== null && objectsCompared !== undefined ? `${objectsCompared} object(s) · ` : ''}{metricsCompared} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
+                No pending changes across {objectsCompared !== null && objectsCompared !== undefined ? `${objectsCompared} object(s) · ` : ''}{metricsCompared} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
               </span>
             </div>
           </div>

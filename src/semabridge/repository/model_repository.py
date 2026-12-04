@@ -797,6 +797,7 @@ class ModelRepository:
         target_database: Optional[str] = None,
         target_schema: Optional[str] = None,
         view_name: Optional[str] = None,
+        allow_view_takeover: bool = True,
     ) -> bool:
         """Record that `snapshot_id`'s model was successfully deployed to the target.
 
@@ -872,6 +873,12 @@ class ModelRepository:
                         (o_row.target_schema or o_psch or "").strip().strip('"').strip('`').upper(),
                     )
                     if (o_db, o_sch, o_view) == (t_db, t_sch, t_view):
+                        if o_row.project_id != row.project_id and not allow_view_takeover:
+                            full_label = ".".join(p for p in (t_db, t_sch, t_view) if p)
+                            raise ValueError(
+                                f"View '{full_label}' is already actively deployed by project '{o_row.project_id}'. "
+                                f"Retire the duplicate project or pass allow_view_takeover=True."
+                            )
                         o_row.deployed_at = None
                         o_row.status = "superseded"
                         if o_row.project_id != row.project_id:

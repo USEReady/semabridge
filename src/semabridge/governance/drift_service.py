@@ -679,6 +679,9 @@ def record_deploy_baseline(
     if not view_name:
         return None
 
+    if baseline_render_method == "live_capture" and baseline_source == "deploy":
+        baseline_source = "live_capture"
+
     now_iso = deployed_at or datetime.now(timezone.utc).isoformat()
     p_clean = _pkey(project_id)
     full_v_key = _full_view_key(view_name)
@@ -1808,6 +1811,7 @@ def _run_drift_check_impl(
                 "updated_at": now,
                 "mode": mode,
                 "baseline_compared": True,
+                "baseline_version": base.get("version"),
                 "affected_objects": [sv, f.name],
                 "details": f.details,
             }
@@ -1818,11 +1822,21 @@ def _run_drift_check_impl(
             _update_event_row(new_ev)
 
     # Auto-resolve older pending events for inspected views that are no longer drifting
+    # ONLY when checked against the same baseline version that detected them (re-baselining
+    # must never silently close open findings).
+    cur_bv_by_view = {
+        _full_view_key(sv): (get_deploy_baseline(project_id, sv, platform=platform) or {}).get("version")
+        for sv in inspected_views
+    } if project_id else {}
     for ev in existing_events:
         ev_pid = _pkey(ev.get("project_id"))
         ev_raw_view = ev.get("semantic_view") or ev.get("view")
         ev_view = _full_view_key(ev_raw_view) if ev_raw_view else ""
         if ev_pid == _pkey(project_id) and (not ev_view or any(ev_view == _full_view_key(iv) for iv in inspected_views)):
+            ev_bv = ev.get("baseline_version")
+            cur_bv = cur_bv_by_view.get(ev_view) if ev_view else None
+            if ev_bv is not None and cur_bv is not None and ev_bv != cur_bv:
+                continue
             if ev.get("status") == "pending" and drift_event_key(ev) not in current_finding_keys:
                 is_legacy = bool(str(ev.get("id", "")).startswith("ev-old") or not ev.get("category"))
                 if is_legacy:
