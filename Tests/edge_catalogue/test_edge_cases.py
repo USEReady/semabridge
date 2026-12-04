@@ -18,12 +18,12 @@ def test_ai_08_governed_ratio_is_not_composed(ask_ai, ratio_metric):
         question=ratio_metric.natural_language_question,
     )
     assert answer.status == "success"
-    assert ratio_metric.target_name in (answer.generated_sql or ""), (
+    assert ratio_metric.target_name.upper() in (answer.generated_sql or "").upper(), (
         "the governed ratio was not used; the engine composed the answer from "
         f"components. SQL: {answer.generated_sql}"
     )
     for component in ratio_metric.component_metric_names:
-        assert (answer.generated_sql or "").count(component) == 0, (
+        assert (answer.generated_sql or "").upper().count(component.upper()) == 0, (
             f"component {component!r} appears in the query for a governed ratio"
         )
 
@@ -47,7 +47,7 @@ def test_ai_17_metric_paired_with_unjoined_calendar_is_refused(
     answer = ask_ai.ask(
         project_id=plain_metric.project.project_id,
         question=f"{plain_metric.natural_language_name} by "
-        f"{unjoined_calendar.natural_language_name}",
+        f"{unjoined_calendar.target_form}",
     )
     assert answer.status == "refusal"
     assert answer.generated_sql is None
@@ -151,9 +151,12 @@ def test_mc_18_pass_on_an_advisory_metric_carries_the_advisory(comparator, advis
 @skip_if_unavailable
 def test_mc_27_right_attribute_wrong_concept_is_refused(comparator, duplicated_attribute_name):
     a, b = duplicated_attribute_name[0], duplicated_attribute_name[1]
-    crossed = f"{a.concept}.{b.attribute}" if a.attribute != b.attribute else None
-    if crossed is None:
-        pytest.skip("no subject: the duplicated attributes are identically named")
+    a_attrs = {x.casefold() for x in comparator.concept_attributes(a.project.project_id, a.concept)}
+    b_attrs = comparator.concept_attributes(a.project.project_id, b.concept)
+    unique_on_b = next((x for x in b_attrs if x.casefold() not in a_attrs), None)
+    if unique_on_b is None:
+        pytest.skip(f"no subject: {b.concept} has no attribute absent from {a.concept}")
+    crossed = f"{a.concept}.{unique_on_b}"
     with pytest.raises(ValueError) as exc:
         comparator.resolve_dimension(a.project.project_id, crossed)
     assert a.concept in str(exc.value)

@@ -94,3 +94,29 @@ def test_ask_ai_endpoint_all_four_modes():
     assert d_meta["status"] == "metadata_unavailable"
     assert d_meta["reason_code"] == "ENGINE_NOT_INITIALIZED"
     assert d_meta["generated_sql"] is None
+
+
+def test_ai_17_cortex_path_enforces_metric_dimension_pairing_gate():
+    from semabridge.api.routers.ai_router import ProjectScope, _enforce_pairing_gate
+
+    cortex_plan = QueryResolutionPlan(
+        status="success",
+        original_prompt="MetricA by CalB.Month",
+        detected_metrics=["MetricA"],
+        detected_dimensions=["Month"],
+        generated_sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS CalB.Month)",
+        sql="SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV METRICS MetricA DIMENSIONS CalB.Month)",
+        answerable=True,
+        refused=False,
+    )
+    scope = ProjectScope(project_id="proj-synth", semantic_view="DB.SCH.SV")
+    with patch(
+        "semabridge.api.routers.reconciliation_router.validate_metric_dimension_pairing",
+        side_effect=ValueError("Metric 'MetricA' (concept 'FactA') does not join to dimension 'CalB.Month' (concept 'CalB')."),
+    ):
+        gated = _enforce_pairing_gate(cortex_plan, scope)
+    assert gated.status == "refusal"
+    assert gated.reason_code == "UNANSWERABLE_METRIC"
+    assert gated.generated_sql is None
+    assert "FactA" in (gated.reason_text or "")
+    assert "CalB" in (gated.reason_text or "")

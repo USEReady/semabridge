@@ -90,6 +90,12 @@ def estate() -> List[ProjectSubject]:
         if not plat and view:
             plat = "DATABRICKS" if "`" in view or (view.count(".") == 2 and view.islower()) else "SNOWFLAKE"
         model_id = str((latest or {}).get("logical_model_id") or "").strip()
+        if not model_id and view:
+            try:
+                from semabridge.sync.cross_platform import _resolve_logical_model_info
+                model_id = str(_resolve_logical_model_info(pid).get("logical_model_id") or "").strip()
+            except Exception:
+                pass
         subjects.append(ProjectSubject(project_id=pid, platform=plat, view=view, model_id=model_id))
     return subjects
 
@@ -419,6 +425,16 @@ def comparator(live_warehouse_available: bool):
     from semabridge.api.routers.reconciliation_router import validate_metric_dimension_pairing
 
     class _Cmp:
+        def concept_attributes(self, project_id: str, concept: str) -> List[str]:
+            from semabridge.ontology.store import ontology_store
+
+            doms = ontology_store.get_project_domains(project_id) or []
+            for d in doms:
+                for c in getattr(d, "concepts", []) or []:
+                    if concept.casefold() in (str(getattr(c, "name", "")).casefold(), str(getattr(c, "logical_name", "") or "").casefold()):
+                        return [str(getattr(a, "logical_name", None) or getattr(a, "name", "")) for a in (getattr(c, "attributes", []) or []) if getattr(a, "name", None)]
+            return []
+
         def resolve_dimension(self, project_id: str, dim: str):
             # Delegate to dimension pairing / concept check
             from semabridge.ontology.store import ontology_store

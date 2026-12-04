@@ -626,7 +626,60 @@ def resolve_natural_language_query(req: NLQueryRequest, request: Request) -> Que
         plan.answerable = False
         plan.candidate_views = list(scope.candidate_views)
         return plan
-    return _with_answer_source(_resolve_nl(req, engine, dialect, scope), scope)
+    return _with_answer_source(_enforce_pairing_gate(_resolve_nl(req, engine, dialect, scope), scope), scope)
+
+
+def _enforce_pairing_gate(plan: QueryResolutionPlan, scope: ProjectScope) -> QueryResolutionPlan:
+    """Enforce validate_metric_dimension_pairing on every governed/local Ask AI plan (including Cortex)."""
+    if getattr(plan, "status", "success") != "success" or not scope.project_id:
+        return plan
+    sql_text = str(getattr(plan, "generated_sql", None) or "")
+    metrics = list(getattr(plan, "detected_metrics", None) or [])
+    dims: List[str] = []
+    if sql_text and "SEMANTIC_VIEW" in sql_text.upper():
+        try:
+            from semabridge.ai.semantic_sql_governance import (
+                _extract_dimension_names_from_sv_sql,
+                _extract_metric_names_from_sv_sql,
+            )
+            sv_metrics = _extract_metric_names_from_sv_sql(sql_text)
+            if sv_metrics:
+                metrics = sv_metrics
+            dims = _extract_dimension_names_from_sv_sql(sql_text)
+        except Exception:
+            pass
+    if not dims:
+        dims = [d for d in (getattr(plan, "detected_dimensions", None) or []) if "." in str(d)]
+    if not metrics or not dims:
+        return plan
+    try:
+        from semabridge.api.routers.reconciliation_router import validate_metric_dimension_pairing
+
+        for m in metrics:
+            validate_metric_dimension_pairing(scope.project_id, m, dims)
+    except ValueError as exc:
+        msg = str(exc)
+        return QueryResolutionPlan(
+            status="refusal",
+            original_prompt=plan.original_prompt,
+            detected_metrics=metrics,
+            detected_dimensions=dims,
+            generated_sql=None,
+            sql=None,
+            confidence_score=0.0,
+            explanation=msg,
+            warnings=list(getattr(plan, "warnings", None) or []) + [msg],
+            answerable=False,
+            refused=True,
+            reason_code="UNANSWERABLE_METRIC",
+            reason_text=msg,
+            engine=plan.engine,
+            view=scope.semantic_view,
+            semantic_view=scope.semantic_view,
+            query_path="none",
+            is_certified=False,
+        )
+    return plan
 
 
 def _with_answer_source(plan: QueryResolutionPlan, scope: ProjectScope) -> QueryResolutionPlan:
