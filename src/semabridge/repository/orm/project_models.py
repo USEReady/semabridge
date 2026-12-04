@@ -254,3 +254,16 @@ class MappingOverride(Base):
             f"<MappingOverride(project_id={self.project_id!r}, model_key={self.model_key!r}, "
             f"source_path={self.source_path!r}, target_name={self.target_name!r})>"
         )
+
+
+class LogicalModelOverride(Base):
+    """Explicit database-backed logical_model_id override per canonical project key."""
+
+    __tablename__ = "logical_model_overrides"
+
+    project_key: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), primary_key=True)
+    logical_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=_utc_now)
+
+    def __repr__(self) -> str:
+        return f"<LogicalModelOverride(project_key={self.project_key!r}, logical_model_id={self.logical_model_id!r})>"

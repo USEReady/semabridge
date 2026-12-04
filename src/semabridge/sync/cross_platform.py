@@ -2,8 +2,66 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+_PROJECT_DOMAINS_BOOTSTRAP_PATH = (
+    Path(__file__).resolve().parents[3] / "Config" / "ontologies" / "_project_domains.json"
+)
+_BOOTSTRAPPED_PATHS: set[str] = set()
+
+
+def _pkey(project_id: Optional[str]) -> str:
+    """Normalize project identifier identically to baseline_store._pkey()."""
+    return str(project_id or "").strip().lower().removeprefix("proj-")
+
+
+def bootstrap_logical_model_overrides_from_file(path: Optional[Path] = None) -> int:
+    """Import explicit logical_model_id overrides from _project_domains.json into the DB."""
+    target = Path(path) if path is not None else _PROJECT_DOMAINS_BOOTSTRAP_PATH
+    if not target.exists():
+        logger.info("Logical model override bootstrap file not found at %s; skipping.", target)
+        return 0
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Failed to parse logical model override file %s: %s", target, exc)
+        return 0
+    if not isinstance(raw, dict):
+        logger.warning("Logical model override file %s must contain a JSON object.", target)
+        return 0
+    written = 0
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+        from semabridge.repository.orm.project_models import LogicalModelOverride
+
+        repo = ModelRepository()
+        now_dt = datetime.now(timezone.utc)
+        with repo._session() as session:
+            for raw_pid, entry in raw.items():
+                if not isinstance(entry, dict) or not entry.get("logical_model_id"):
+                    continue
+                pk = _pkey(raw_pid)
+                if not pk:
+                    continue
+                lmid = str(entry["logical_model_id"]).strip()
+                row = session.get(LogicalModelOverride, pk)
+                if row is None:
+                    session.add(LogicalModelOverride(project_key=pk, logical_model_id=lmid, updated_at=now_dt))
+                    written += 1
+                elif row.logical_model_id != lmid:
+                    row.logical_model_id = lmid
+                    row.updated_at = now_dt
+                    written += 1
+            session.commit()
+    except Exception as exc:
+        logger.warning("Failed to persist logical model overrides from %s: %s", target, exc)
+    return written
 
 
 def preview_cross_platform_definitions(
@@ -120,18 +178,35 @@ def _resolve_logical_model_info(project_id: Optional[str]) -> Dict[str, str]:
     short_pid = pid[5:] if pid.startswith("proj-") else pid
     logical_id = ""
     logical_name = ""
+    pk_norm = _pkey(pid)
     try:
-        import json as _json
-        from pathlib import Path as _Path
-        pd_path = _Path("Config/ontologies/_project_domains.json")
-        if pd_path.exists():
-            pd_data = _json.loads(pd_path.read_text(encoding="utf-8"))
-            if isinstance(pd_data, dict):
-                entry = pd_data.get(pid) or pd_data.get(f"proj-{short_pid}")
-                if isinstance(entry, dict) and entry.get("logical_model_id"):
-                    logical_id = str(entry["logical_model_id"]).strip()
+        from semabridge.repository.model_repository import ModelRepository
+        from semabridge.repository.orm.project_models import LogicalModelOverride
+
+        repo = ModelRepository()
+        with repo._session() as session:
+            ov = session.get(LogicalModelOverride, pk_norm)
+            if ov is not None and ov.logical_model_id:
+                logical_id = str(ov.logical_model_id).strip()
     except Exception as exc:
-        logger.debug("Could not read explicit logical_model_id from _project_domains.json for %s: %s", pid, exc)
+        logger.debug("Could not query LogicalModelOverride for %s: %s", pid, exc)
+
+    if not logical_id:
+        bp_key = str(_PROJECT_DOMAINS_BOOTSTRAP_PATH)
+        if bp_key not in _BOOTSTRAPPED_PATHS:
+            _BOOTSTRAPPED_PATHS.add(bp_key)
+            if bootstrap_logical_model_overrides_from_file(_PROJECT_DOMAINS_BOOTSTRAP_PATH) > 0:
+                try:
+                    from semabridge.repository.model_repository import ModelRepository
+                    from semabridge.repository.orm.project_models import LogicalModelOverride
+
+                    repo = ModelRepository()
+                    with repo._session() as session:
+                        ov = session.get(LogicalModelOverride, pk_norm)
+                        if ov is not None and ov.logical_model_id:
+                            logical_id = str(ov.logical_model_id).strip()
+                except Exception as exc:
+                    logger.debug("Post-bootstrap LogicalModelOverride lookup failed for %s: %s", pid, exc)
     try:
         from semabridge.ontology.store import ontology_store, project_key
 

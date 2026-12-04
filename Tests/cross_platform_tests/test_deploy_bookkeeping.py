@@ -142,3 +142,30 @@ def test_cross_project_view_takeover_blocked_unless_explicit():
         sb = db.get(SnapshotRow, "twin-snap-b")
         assert sa.deployed_at is None and sa.status == "superseded"
         assert sb.deployed_at is not None and sb.status == "success"
+
+
+def test_malformed_project_domains_json_logs_warning_and_falls_back(tmp_path, caplog):
+    import logging
+    from semabridge.sync.cross_platform import (
+        _BOOTSTRAPPED_PATHS,
+        _resolve_logical_model_info,
+        bootstrap_logical_model_overrides_from_file,
+    )
+
+    bad_json = tmp_path / "_project_domains.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="semabridge.sync.cross_platform"):
+        count = bootstrap_logical_model_overrides_from_file(bad_json)
+    assert count == 0
+    assert any("Failed to parse logical model override file" in r.message for r in caplog.records)
+
+    missing = tmp_path / "does_not_exist.json"
+    with caplog.at_level(logging.INFO, logger="semabridge.sync.cross_platform"):
+        assert bootstrap_logical_model_overrides_from_file(missing) == 0
+    assert any("not found" in r.message for r in caplog.records)
+
+    _BOOTSTRAPPED_PATHS.clear()
+    with patch("semabridge.sync.cross_platform._PROJECT_DOMAINS_BOOTSTRAP_PATH", bad_json):
+        info = _resolve_logical_model_info("proj-synthetic-fallback")
+    assert info["logical_model_id"] == "" or info["logical_model_name"] == "proj-synthetic-fallback"
