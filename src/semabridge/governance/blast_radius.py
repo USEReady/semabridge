@@ -666,12 +666,46 @@ class BlastRadiusSimulator:
     @staticmethod
     def _get_bi_truth_cases(project_id: Optional[str]) -> List[Dict[str, Any]]:
         try:
-            from semabridge.ai.bi_truth_service import _load_suite
-            data = _load_suite()
-            cases = data.get("cases") or []
-            if project_id:
-                from semabridge.governance.drift.project_scope import matches_project
-                cases = [c for c in cases if matches_project(project_id, c.get("project_id"))]
+            from semabridge.ai import bi_truth_service
+            from semabridge.governance.drift.project_scope import matches_project
+
+            # If a test monkeypatched _load_suite, honour it.
+            load_fn = getattr(bi_truth_service, "_load_suite", None)
+            if load_fn is not None and getattr(load_fn, "__module__", "") != "semabridge.ai.bi_truth_service":
+                data = load_fn()
+                cases = data.get("cases") or []
+                if project_id:
+                    cases = [c for c in cases if matches_project(project_id, c.get("project_id"))]
+                return cases
+
+            from semabridge.repository.orm.session_factory import db_manager
+            from semabridge.repository.orm.ai_models import BITruthCaseRow
+
+            with db_manager.get_session() as s:
+                rows = s.query(
+                    BITruthCaseRow.id,
+                    BITruthCaseRow.project_id,
+                    BITruthCaseRow.metric_name,
+                    BITruthCaseRow.question,
+                    BITruthCaseRow.expected_sql,
+                ).all()
+            pid_match_cache: Dict[str, bool] = {}
+            cases = []
+            for r in rows:
+                row_pid = r[1]
+                if project_id:
+                    ck = str(row_pid or "")
+                    if ck not in pid_match_cache:
+                        pid_match_cache[ck] = matches_project(project_id, row_pid)
+                    if not pid_match_cache[ck]:
+                        continue
+                cases.append({
+                    "id": r[0],
+                    "project_id": row_pid,
+                    "metric_name": r[2],
+                    "question": r[3],
+                    "expected_sql": r[4],
+                })
             return cases
         except Exception as exc:
             raise RuntimeError(

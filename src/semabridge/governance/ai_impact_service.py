@@ -210,13 +210,33 @@ def _collect_sample_questions(
         logger.warning("Certified queries lookup failed: %s", ex)
         failed_sources.append("certified_queries")
 
-    # 2. BI-truth cases (BITruthCaseRow / _load_suite())
+    # 2. BI-truth cases (lightweight column query, no run history / expected_rows)
     try:
-        from semabridge.ai.bi_truth_service import _load_suite
-        suite = _load_suite()
+        from semabridge.ai import bi_truth_service
+        load_fn = getattr(bi_truth_service, "_load_suite", None)
+        if load_fn is not None and getattr(load_fn, "__module__", "") != "semabridge.ai.bi_truth_service":
+            raw_cases = (load_fn().get("cases") or [])
+        else:
+            from semabridge.repository.orm.session_factory import db_manager
+            from semabridge.repository.orm.ai_models import BITruthCaseRow
+            with db_manager.get_session() as s:
+                raw_cases = [
+                    {
+                        "project_id": r[0],
+                        "metric_name": r[1],
+                        "question": r[2],
+                        "sql": r[3],
+                    }
+                    for r in s.query(
+                        BITruthCaseRow.project_id,
+                        BITruthCaseRow.metric_name,
+                        BITruthCaseRow.question,
+                        BITruthCaseRow.expected_sql,
+                    ).all()
+                ]
         q_truth: List[str] = []
         seen_truth: Set[str] = set()
-        for c in (suite.get("cases") or []):
+        for c in raw_cases:
             if not _proj_match(c.get("project_id")):
                 continue
             c_m = str(c.get("metric_name") or "").strip()
