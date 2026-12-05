@@ -55,6 +55,9 @@ def matches_project(pid_a: Optional[str], pid_b: Optional[str]) -> bool:
         return False
     if clean_a == clean_b:
         return True
+    # Two distinct canonical project IDs ('proj-hr' vs 'proj-hr_t') are never aliases of each other.
+    if str(pid_a or "").strip().lower().startswith("proj-") and str(pid_b or "").strip().lower().startswith("proj-"):
+        return False
     aliases_a = get_project_aliases(pid_a)
     if clean_b in aliases_a or str(pid_b).strip().casefold() in aliases_a:
         return True
