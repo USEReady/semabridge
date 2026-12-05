@@ -9,11 +9,14 @@ validation error naming the key, never a silently dropped value.
 
 from __future__ import annotations
 
+import logging
 import re
 from enum import Enum
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+
+logger = logging.getLogger("semabridge.ontology.models")
 
 
 class ConceptType(str, Enum):
@@ -189,6 +192,7 @@ class DomainAttribute(_StrictModel):
     # Explicit binding to model column names ("Column" or "Table.Column").
     maps_to: CleanList = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
     bi_description: Optional[str] = None
 
@@ -206,6 +210,7 @@ class DomainHierarchy(_StrictModel):
     is_hidden: bool = False
     levels: List[DomainHierarchyLevel] = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
 
 
@@ -229,6 +234,7 @@ class DomainConcept(_StrictModel):
     # Explicit binding to model table names (dataset unique_name / label / source table).
     maps_to: CleanList = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
     bi_description: Optional[str] = None
 
@@ -237,6 +243,71 @@ class DomainConcept(_StrictModel):
     def _unique_attributes(self) -> "DomainConcept":
         _dedupe_names(self.attributes, "attribute", f"concept '{self.name}'")
         return self
+
+
+def strip_ddl_clauses(expr: Any) -> Any:
+    """Strip top-level WITH SYNONYMS and COMMENT clauses tracking quote and bracket state."""
+    if not isinstance(expr, str):
+        return expr
+    s = expr
+    n = len(s)
+    in_single = False
+    in_double = False
+    depth = 0
+    i = 0
+    cut_idx = None
+
+    while i < n:
+        c = s[i]
+        if in_single:
+            if c == "'":
+                if i + 1 < n and s[i + 1] == "'":
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        elif in_double:
+            if c == '"':
+                if i + 1 < n and s[i + 1] == '"':
+                    i += 2
+                    continue
+                in_double = False
+            i += 1
+            continue
+
+        if c == "'":
+            in_single = True
+            i += 1
+            continue
+        elif c == '"':
+            in_double = True
+            i += 1
+            continue
+        elif c in "([{":
+            depth += 1
+            i += 1
+            continue
+        elif c in ")]}":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+
+        if depth == 0:
+            prev_ok = (i == 0) or s[i - 1].isspace() or s[i - 1] in (',', ';')
+            if prev_ok:
+                rest = s[i:]
+                if re.match(r"^WITH\s+SYNONYMS\b", rest, re.IGNORECASE):
+                    cut_idx = i
+                    break
+                if re.match(r"^COMMENT\s*=", rest, re.IGNORECASE):
+                    cut_idx = i
+                    break
+        i += 1
+
+    if cut_idx is not None:
+        s = s[:cut_idx]
+    return s.rstrip().rstrip(",").rstrip()
 
 
 class DomainMetric(_StrictModel):
@@ -267,12 +338,25 @@ class DomainMetric(_StrictModel):
     # Optional explicit binding to the concept (dataset) this metric is computed over.
     concept: Optional[str] = None
     semantic_view_name: Optional[str] = None
+    non_additive_dimension: Optional[str] = None
+    advisory_categories: CleanList = Field(default_factory=list)
+    advisory_notes: CleanList = Field(default_factory=list)
     tags: CleanList = Field(default_factory=list)
     # Explicit binding to model measure names ("Measure" or "Table.Measure").
     maps_to: CleanList = Field(default_factory=list)
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
     bi_description: Optional[str] = None
+
+    @field_validator("sql_expression", mode="before")
+    @classmethod
+    def _strip_ddl_clauses(cls, v: Any, info: ValidationInfo) -> Any:
+        cleaned = strip_ddl_clauses(v)
+        if isinstance(v, str) and cleaned != v.strip():
+            m_name = (info.data.get("name") if info and hasattr(info, "data") else None) or "unknown"
+            logger.warning("Stripped DDL clause from metric '%s' sql_expression", m_name)
+        return cleaned
 
     @model_validator(mode="after")
     def _derive_aggregation(self) -> "DomainMetric":
@@ -296,6 +380,7 @@ class DomainRelationship(_StrictModel):
     # Inactive relationships are skipped during automated join generation to prevent phantom/cycle joins.
     is_active: bool = True
     origin: Optional[Origin] = None
+    is_synthesized: Optional[bool] = None
     stale: bool = False
 
 
@@ -335,6 +420,11 @@ class DomainOntology(_StrictModel):
     metrics: List[DomainMetric] = Field(default_factory=list)
     relationships: List[DomainRelationship] = Field(default_factory=list)
     policies: List[DomainPolicy] = Field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        """Alias for domain display name for compatibility with federated loader."""
+        return self.domain or str(self.id or "")
 
     @field_validator("domain")
     @classmethod
@@ -385,7 +475,8 @@ class OntologyCollision(BaseModel):
     conflicting_domains: List[str]
     descriptions: Dict[str, Optional[str]] = Field(default_factory=dict)
     expressions: Dict[str, Optional[str]] = Field(default_factory=dict)
-    severity: str = "WARNING"  # 'WARNING' or 'ERROR'
+    severity: str = "WARNING"  # 'WARNING' or 'ERROR' or 'INFO'
+    identical: bool = False
     message: str
 
 
@@ -403,3 +494,35 @@ class FederatedEnterpriseOntology(BaseModel):
     # tell same-named items of different models apart instead of guessing.
     metric_owners: Dict[str, List[str]] = Field(default_factory=dict)
     concept_owners: Dict[str, List[str]] = Field(default_factory=dict)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if hasattr(self, key):
+            val = getattr(self, key)
+            if val is not None:
+                return val
+        if key == "tables":
+            return {
+                c.name: {
+                    "columns": [a.name for a in getattr(c, "attributes", []) or []],
+                    "grain": getattr(c, "grain", "unknown"),
+                    "source_table": getattr(c, "physical_table", None) or c.name,
+                }
+                for c in self.concepts.values()
+            }
+        if key == "dimensions":
+            dims = []
+            for c in self.concepts.values():
+                for a in getattr(c, "attributes", []) or []:
+                    dims.append({"name": a.name, "table": c.name, "column": a.name})
+            return dims
+        return default
+
+    def __getitem__(self, key: str) -> Any:
+        val = self.get(key)
+        if val is None and not hasattr(self, key) and key not in ("tables", "dimensions"):
+            raise KeyError(key)
+        return val
+
+    def __contains__(self, key: str) -> bool:
+        return hasattr(self, key) or key in ("tables", "dimensions")
+

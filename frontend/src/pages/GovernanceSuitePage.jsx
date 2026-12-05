@@ -1,7 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { authFetch } from '../utils/api';
+import { useProjects } from '../hooks/useProjects';
 import Modal from '../components/common/Modal';
 import { ImpactReport } from '../components/ontology/GovernancePanels';
+import DeployedViewSelector from '../components/common/DeployedViewSelector';
+import WarehouseFilter from '../components/common/WarehouseFilter';
+import EmptyState from '../components/common/EmptyState';
+import DriftSchedules from '../components/drift/DriftSchedules';
 import {
   Play, Check, X, RefreshCw, Clock, Layers, ShieldCheck, ArrowLeftRight,
   Trash2, CheckCircle2, AlertTriangle, Code, Sparkles, HelpCircle,
@@ -46,589 +52,49 @@ const BTN_PRIMARY = {
   color: '#fff',
 };
 
-function useProjects() {
-  const [projects, setProjects] = useState([]);
-  const [projectId, setProjectId] = useState('');
-  useEffect(() => {
-    authFetch('/api/projects?limit=200&offset=0')
-      .then((r) => (r.ok ? r.json() : []))
-      .then((list) => setProjects(Array.isArray(list) ? list : (list?.projects || [])))
-      .catch(() => setProjects([]));
-  }, []);
-  return { projects, projectId, setProjectId };
-}
-
 export function DriftView({ projectId = '' }) {
-  const [events, setEvents] = useState([]);
-  const [schedules, setSchedules] = useState([]);
-  const [intervalMins, setIntervalMins] = useState(60);
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
-  const [filterStatus, setFilterStatus] = useState('all');
-
-  // Blast Radius Modal state for Drift Monitoring
-  const [blastModalOpen, setBlastModalOpen] = useState(false);
-  const [blastTarget, setBlastTarget] = useState('TOTAL_UNITS');
-  const [blastType, setBlastType] = useState('METRIC');
-  const [blastChangeType, setBlastChangeType] = useState('MODIFY_EXPRESSION');
-  const [blastLoading, setBlastLoading] = useState(false);
-  const [blastReport, setBlastReport] = useState(null);
-  const [blastError, setBlastError] = useState('');
-
-  const runBlastSimulation = async (targetOverride, changeTypeOverride, typeOverride) => {
-    const target = (targetOverride ?? blastTarget).trim();
-    if (!target) return;
-    const cType = changeTypeOverride ?? blastChangeType;
-    const tType = typeOverride ?? blastType;
-    setBlastLoading(true);
-    setBlastError('');
-    try {
-      const res = await authFetch('/api/governance/blast-radius', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          target_name: target,
-          target_type: tType,
-          change_type: cType,
-          project_id: projectId || undefined,
-          mock_mode: true,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setBlastError(data.detail || 'Blast radius simulation failed.');
-      } else {
-        setBlastReport(data);
-      }
-    } catch (err) {
-      setBlastError(String(err));
-    } finally {
-      setBlastLoading(false);
-    }
-  };
-
-  const handleOpenBlast = (initialTarget = '') => {
-    const candidate = initialTarget || events[0]?.metric_name || 'TOTAL_UNITS';
-    setBlastTarget(candidate);
-    setBlastType(candidate === 'SalesFact' ? 'TABLE' : 'METRIC');
-    setBlastChangeType('MODIFY_EXPRESSION');
-    setBlastReport(null);
-    setBlastError('');
-    setBlastModalOpen(true);
-    runBlastSimulation(candidate, 'MODIFY_EXPRESSION', candidate === 'SalesFact' ? 'TABLE' : 'METRIC');
-  };
-
-  const refresh = useCallback(async () => {
-    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-    const [eRes, sRes] = await Promise.all([
-      authFetch(`/api/drift/events${qs}`),
-      authFetch(`/api/drift/schedules${qs}`),
-    ]);
-    if (eRes.ok) setEvents((await eRes.json()).events || []);
-    if (sRes.ok) setSchedules((await sRes.json()).schedules || []);
-  }, [projectId]);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  const runNow = async () => {
-    setBusy(true);
-    setMsg('');
-    try {
-      const res = await authFetch('/api/drift/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId || undefined, webhook_url: webhookUrl || undefined }),
-      });
-      const data = await res.json();
-      setMsg(`Checked ${data.checked_metrics} metric(s) · ${data.drift_detected} drift event(s) detected.`);
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const addSchedule = async () => {
-    await authFetch('/api/drift/schedules', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        project_id: projectId || undefined,
-        interval_minutes: Number(intervalMins) || 60,
-        webhook_url: webhookUrl || undefined,
-      }),
-    });
-    await refresh();
-  };
-
-  const resolve = async (id, action) => {
-    const reason = action === 'ignore' ? (window.prompt('Reason for ignoring this drift:') || 'Accepted difference') : 'Approved for sync';
-    await authFetch(`/api/drift/events/${id}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason }),
-    });
-    await refresh();
-  };
-
-  const handleClearEvents = async () => {
-    if (!window.confirm('Clear drift events history?')) return;
-    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-    await authFetch(`/api/drift/events${qs}`, { method: 'DELETE' });
-    await refresh();
-  };
-
-  const pendingCount = events.filter((e) => e.status === 'pending').length;
-  const approvedCount = events.filter((e) => e.status === 'approved').length;
-  const ignoredCount = events.filter((e) => e.status === 'ignored').length;
-
-  const filteredEvents = events.filter((ev) => {
-    if (filterStatus === 'all') return true;
-    return ev.status === filterStatus;
-  });
+  const navigate = useNavigate();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* ── SCHEDULE CONFIGURATION & IMMEDIATE CHECK ─────────────────── */}
-      <div style={CARD}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <input style={{ ...INPUT, width: 90 }} type="number" min={5} value={intervalMins} onChange={(e) => setIntervalMins(e.target.value)} title="Interval (minutes)" />
-          <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>min</span>
-          <input style={{ ...INPUT, flex: 1, minWidth: 220 }} placeholder="Optional Teams / Slack webhook URL" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} />
-          <button type="button" style={BTN} onClick={addSchedule}><Clock size={13} /> Add Schedule</button>
-          <button type="button" style={BTN_PRIMARY} disabled={busy} onClick={runNow}>
-            <Play size={13} /> {busy ? 'Checking…' : 'Check Drift Now'}
-          </button>
+      {/* ── DEDICATED DRIFT MONITORING SUITE BANNER ── */}
+      <div
+        style={{
+          ...CARD,
+          padding: 20,
+          background: 'linear-gradient(135deg, var(--bg-surface) 0%, rgba(59, 130, 246, 0.06) 100%)',
+          border: '1px solid var(--border-main)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ShieldCheck size={18} style={{ color: 'var(--accent-blue, #3b82f6)' }} />
+              <strong style={{ fontSize: 15, color: 'var(--text-primary)' }}>
+                Dedicated Drift Monitoring Suite
+              </strong>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4, maxWidth: 650 }}>
+              Inspect live warehouse views, compare semantic formulas, review grouped additions/deletions, and manage sync approvals.
+            </div>
+          </div>
+
           <button
             type="button"
+            onClick={() => navigate(`/drift${projectId ? `?project=${encodeURIComponent(projectId)}` : ''}`)}
             style={{
-              ...BTN,
-              background: 'rgba(168, 85, 247, 0.1)',
-              borderColor: 'rgba(168, 85, 247, 0.35)',
-              color: 'var(--accent-purple, #a855f7)',
+              ...BTN_PRIMARY,
+              padding: '8px 16px',
+              fontSize: 13,
             }}
-            onClick={() => handleOpenBlast(events[0]?.metric_name || 'TOTAL_UNITS')}
-            title="Check Blast Radius: see how metric changes affect downstream BI reports & AI agents"
           >
-            <Zap size={13} style={{ color: 'var(--accent-purple, #a855f7)' }} /> Check Blast Radius
+            Open Full Drift Suite <ArrowLeftRight size={14} />
           </button>
         </div>
-        {msg && <div style={{ fontSize: 12, color: 'var(--accent-blue)', marginTop: 8 }}>{msg}</div>}
-        {schedules.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-            {schedules.map((s) => (
-              <span key={s.id} style={{ fontSize: 11.5, padding: '4px 10px', borderRadius: 999, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                Every {s.interval_minutes}m ({s.project_id || 'All'})
-                <button type="button" onClick={async () => { await authFetch(`/api/drift/schedules/${s.id}`, { method: 'DELETE' }); refresh(); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-tertiary)' }}>×</button>
-              </span>
-            ))}
-          </div>
-        )}
       </div>
 
-      {/* ── DRIFT APPROVALS & CHANGE REVIEW ───────────────────────────── */}
-      <div style={CARD}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <strong style={{ fontSize: 13 }}>
-            Drift Approvals &amp; Change Detection ({events.length})
-          </strong>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {[
-              { id: 'all', label: `All (${events.length})` },
-              { id: 'pending', label: `Pending (${pendingCount})` },
-              { id: 'approved', label: `Approved (${approvedCount})` },
-              { id: 'ignored', label: `Ignored (${ignoredCount})` },
-            ].map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilterStatus(f.id)}
-                style={{
-                  ...BTN,
-                  padding: '3px 8px',
-                  fontSize: 11,
-                  background: filterStatus === f.id ? 'var(--bg-surface-hover)' : 'transparent',
-                  borderColor: filterStatus === f.id ? 'var(--accent-blue)' : 'var(--border-main)',
-                  color: filterStatus === f.id ? 'var(--accent-blue)' : 'var(--text-secondary)',
-                }}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {filteredEvents.length === 0 && (
-          <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 12.5 }}>
-            No drift events in this view. Run a scheduled drift check to detect changes.
-          </div>
-        )}
-
-        {filteredEvents.map((ev) => {
-          const isPending = ev.status === 'pending';
-          const isApproved = ev.status === 'approved';
-          const isIgnored = ev.status === 'ignored';
-
-          return (
-            <div
-              key={ev.id}
-              style={{
-                padding: 14,
-                borderRadius: 8,
-                background: 'var(--bg-app)',
-                border: `1px solid ${
-                  isPending
-                    ? 'rgba(234, 179, 8, 0.4)'
-                    : isApproved
-                    ? 'rgba(34, 197, 94, 0.3)'
-                    : 'var(--border-main)'
-                }`,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {ev.metric_name}
-                </span>
-                {(ev.badges || [ev.drift_type])
-                  .filter((b) => !['PENDING_APPROVAL', 'APPROVED', 'IGNORED', 'PENDING'].includes(String(b).toUpperCase()))
-                  .map((badge, bIdx) => (
-                  <span
-                    key={bIdx}
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 6px',
-                      borderRadius: 4,
-                      textTransform: 'uppercase',
-                      background: badge.includes('MISMATCH')
-                        ? 'rgba(234, 179, 8, 0.15)'
-                        : badge.includes('FILTER')
-                        ? 'rgba(59, 130, 246, 0.15)'
-                        : badge.includes('DATE') || badge.includes('WINDOW')
-                        ? 'rgba(168, 85, 247, 0.15)'
-                        : badge.includes('APPROVED')
-                        ? 'rgba(34, 197, 94, 0.15)'
-                        : badge.includes('IGNORED')
-                        ? 'rgba(239, 68, 68, 0.15)'
-                        : 'rgba(107, 114, 128, 0.15)',
-                      color: badge.includes('MISMATCH')
-                        ? 'var(--color-warning)'
-                        : badge.includes('FILTER')
-                        ? 'var(--accent-blue)'
-                        : badge.includes('DATE') || badge.includes('WINDOW')
-                        ? 'var(--accent-purple)'
-                        : badge.includes('APPROVED')
-                        ? 'var(--color-success)'
-                        : badge.includes('IGNORED')
-                        ? 'var(--color-error)'
-                        : 'var(--text-secondary)',
-                    }}
-                  >
-                    {badge.replace(/_/g, ' ')}
-                  </span>
-                ))}
-                <span style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: '2px 6px',
-                  borderRadius: 4,
-                  textTransform: 'uppercase',
-                  background: isApproved ? 'rgba(34,197,94,0.15)' : isIgnored ? 'rgba(239,68,68,0.15)' : 'rgba(234,179,8,0.15)',
-                  color: isApproved ? 'var(--color-success)' : isIgnored ? 'var(--color-error)' : 'var(--color-warning)',
-                }}>
-                  {isPending ? 'Pending Approval' : ev.status}
-                </span>
-                <span style={{ flex: 1 }} />
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <button
-                    type="button"
-                    style={{
-                      ...BTN,
-                      padding: '4px 10px',
-                      fontSize: 11.5,
-                      background: 'rgba(168, 85, 247, 0.1)',
-                      borderColor: 'rgba(168, 85, 247, 0.35)',
-                      color: 'var(--accent-purple, #a855f7)',
-                    }}
-                    onClick={() => handleOpenBlast(ev.metric_name)}
-                    title={`Check blast radius and downstream impact for ${ev.metric_name}`}
-                  >
-                    <Zap size={11} /> Blast Radius
-                  </button>
-                  {isPending && (
-                    <>
-                      <button
-                        type="button"
-                        style={{ ...BTN_PRIMARY, background: 'var(--color-success, #22c55e)', color: '#fff', padding: '4px 10px', fontSize: 11.5 }}
-                        onClick={() => resolve(ev.id, 'approve')}
-                        title="Approve changes and automatically sync to Snowflake warehouse"
-                      >
-                        <Check size={12} /> Approve &amp; Sync
-                      </button>
-                      <button
-                        type="button"
-                        style={{ ...BTN, padding: '4px 10px', fontSize: 11.5 }}
-                        onClick={() => resolve(ev.id, 'ignore')}
-                        title="Ignore drift and keep current warehouse definition"
-                      >
-                        <X size={12} /> Ignore
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {ev.story && (
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                  <strong style={{ color: 'var(--text-primary)' }}>Story:</strong> {ev.story}
-                </div>
-              )}
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, fontSize: 11.5 }}>
-                <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
-                  <div style={{ color: 'var(--accent-blue)', fontWeight: 600, marginBottom: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <FileText size={12} /> BI Semantic Model (Modified):
-                  </div>
-                  <code style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>{ev.bi_definition || '—'}</code>
-                </div>
-                <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
-                  <div style={{ color: 'var(--text-secondary)', fontWeight: 600, marginBottom: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <Database size={12} /> Snowflake Warehouse (Current):
-                  </div>
-                  <code style={{ color: 'var(--text-secondary)', wordBreak: 'break-all' }}>{ev.snowflake_definition || '—'}</code>
-                </div>
-                <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)' }}>
-                  <div style={{ color: 'var(--text-primary)', fontWeight: 600, marginBottom: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <Sparkles size={12} style={{ color: 'var(--accent-blue)' }} /> Snowflake Warehouse (Proposed / SemaBridge Logic):
-                    </span>
-                    <span style={{ fontSize: 9.5, padding: '1px 5px', borderRadius: 3, background: 'var(--bg-surface-raised)', border: '1px solid var(--border-main)', color: 'var(--text-secondary)', fontWeight: 700 }}>
-                      SEMABRIDGE
-                    </span>
-                  </div>
-                  <code style={{ color: 'var(--text-primary)', wordBreak: 'break-all', fontWeight: 600 }}>{ev.proposed_snowflake_definition || ev.semabridge_definition || '—'}</code>
-                </div>
-              </div>
-
-              {/* What Changed & Value Impact */}
-              {((ev.what_changed && ev.what_changed.length > 0) || ev.value_impact) && (
-                <div style={{
-                  padding: '10px 12px',
-                  borderRadius: 6,
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  border: '1px solid var(--border-main)',
-                  fontSize: 11.5,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}>
-                  {ev.what_changed && ev.what_changed.length > 0 && (
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
-                      <span style={{ color: 'var(--text-secondary)', fontWeight: 600, minWidth: 92 }}>What changed:</span>
-                      <span style={{ color: 'var(--text-tertiary)', flex: 1 }}>{ev.what_changed.join(' · ')}</span>
-                    </div>
-                  )}
-                  {ev.value_impact && (
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
-                      <span style={{ color: 'var(--text-secondary)', fontWeight: 600, minWidth: 92 }}>Value impact:</span>
-                      <span style={{ color: 'var(--accent-blue, #60a5fa)', fontWeight: 600, flex: 1 }}>{ev.value_impact}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {ev.affected_objects?.length > 0 && (
-                <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                  <strong>Impacted Objects:</strong> {ev.affected_objects.join(', ')}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* ── 3. BLAST RADIUS CHECK MODAL (FOR DRIFT MONITORING) ── */}
-      <Modal
-        open={blastModalOpen}
-        onClose={() => setBlastModalOpen(false)}
-        title="Blast Radius & Downstream BI Impact"
-        size="lg"
-        footer={(
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-            <span style={{ fontSize: 11, color: 'var(--text-tertiary)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-success)' }} />
-              Tracking Downstream BI Dashboards &amp; AI Query Benchmarks
-            </span>
-            <button
-              type="button"
-              style={{ ...BTN, padding: '6px 14px' }}
-              onClick={() => setBlastModalOpen(false)}
-            >
-              Close
-            </button>
-          </div>
-        )}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Informational Banner */}
-          <div style={{
-            padding: '10px 14px',
-            borderRadius: 8,
-            background: 'rgba(168, 85, 247, 0.08)',
-            border: '1px solid rgba(168, 85, 247, 0.25)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Zap size={18} style={{ color: 'var(--accent-purple)' }} />
-              <div>
-                <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
-                  Enterprise Impact &amp; Dependency Cascade
-                </strong>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  Check breaking &amp; safe drift changes cascading to Power BI, Tableau, and Cortex AI verified queries.
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Interactive Simulator Inputs */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(180px, 2fr) minmax(110px, 1fr) minmax(140px, 1.2fr) auto',
-            gap: 8,
-            alignItems: 'center',
-          }}>
-            <input
-              type="text"
-              list="drift-blast-metrics"
-              value={blastTarget}
-              onChange={(e) => setBlastTarget(e.target.value)}
-              placeholder="Target metric, table or column"
-              style={{ ...INPUT, width: '100%', boxSizing: 'border-box' }}
-            />
-            <datalist id="drift-blast-metrics">
-              {Array.from(new Set([
-                'TOTAL_UNITS',
-                'UNITS',
-                'SalesFact',
-                'COUNT_OF_PRODUCT',
-                'SALES_DOL',
-                'SENTIMENT_SCORE',
-                ...events.map((e) => e.metric_name).filter(Boolean),
-              ])).map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
-
-            <select
-              value={blastType}
-              onChange={(e) => {
-                const newType = e.target.value;
-                setBlastType(newType);
-                runBlastSimulation(blastTarget, blastChangeType, newType);
-              }}
-              style={{ ...INPUT, cursor: 'pointer' }}
-            >
-              <option value="METRIC">Metric</option>
-              <option value="COLUMN">Column</option>
-              <option value="TABLE">Table</option>
-            </select>
-
-            <select
-              value={blastChangeType}
-              onChange={(e) => {
-                const newChange = e.target.value;
-                setBlastChangeType(newChange);
-                runBlastSimulation(blastTarget, newChange, blastType);
-              }}
-              style={{ ...INPUT, cursor: 'pointer' }}
-            >
-              <option value="MODIFY_EXPRESSION">MODIFY_EXPRESSION</option>
-              <option value="MODIFY_TYPE">MODIFY_TYPE</option>
-              <option value="RENAME">RENAME</option>
-              <option value="DROP">DROP</option>
-            </select>
-
-            <button
-              type="button"
-              disabled={blastLoading || !blastTarget.trim()}
-              onClick={() => runBlastSimulation()}
-              style={{
-                ...BTN_PRIMARY,
-                background: 'var(--accent-purple, #a855f7)',
-                borderColor: 'var(--accent-purple, #a855f7)',
-                color: '#fff',
-                opacity: blastLoading || !blastTarget.trim() ? 0.6 : 1,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <Play size={12} /> {blastLoading ? 'Checking…' : 'Check'}
-            </button>
-          </div>
-
-          {/* Quick Target Chips */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
-            <span style={{ color: 'var(--text-secondary)' }}>Quick Targets:</span>
-            {['TOTAL_UNITS', 'TOTAL_UNITS_YTD', 'TOTAL_VANARSDEL_UNITS', 'PCT_UNITS_MARKET_SHARE', 'TOTAL_CATEGORY_VOLUME', 'SalesFact', 'COUNT_OF_PRODUCT', 'MARGIN_PCT', 'SALES_DOL', 'SENTIMENT_SCORE']
-              .filter((v, i, arr) => arr.indexOf(v) === i)
-              .map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  style={{
-                    ...BTN,
-                    padding: '2px 7px',
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    background: blastTarget === t ? 'rgba(168, 85, 247, 0.15)' : 'var(--bg-surface-raised)',
-                    borderColor: blastTarget === t ? 'var(--accent-purple)' : 'var(--border-main)',
-                    color: blastTarget === t ? 'var(--accent-purple)' : 'var(--text-secondary)',
-                  }}
-                  onClick={() => {
-                    setBlastTarget(t);
-                    setBlastType(t === 'SalesFact' ? 'TABLE' : 'METRIC');
-                    runBlastSimulation(t, blastChangeType, t === 'SalesFact' ? 'TABLE' : 'METRIC');
-                  }}
-                >
-                  {t}
-                </button>
-              ))}
-          </div>
-
-          {/* Error Message */}
-          {blastError && (
-            <div style={{
-              padding: '8px 12px',
-              borderRadius: 6,
-              background: 'rgba(239, 68, 68, 0.1)',
-              color: 'var(--color-error)',
-              fontSize: 12,
-            }}>
-              {blastError}
-            </div>
-          )}
-
-          {/* Impact Report View */}
-          {blastReport && (
-            <div style={{ marginTop: 4 }}>
-              <ImpactReport
-                report={blastReport}
-                onPickSuggestion={(sug) => {
-                  setBlastTarget(sug);
-                  runBlastSimulation(sug);
-                }}
-              />
-            </div>
-          )}
-        </div>
-      </Modal>
+      {/* ── AUTOMATED DRIFT SCHEDULES ── */}
+      <DriftSchedules projectId={projectId} />
     </div>
   );
 }
@@ -670,7 +136,7 @@ export function ReverseSyncView({ projectId = '' }) {
           setBiAccountId(defBi.id);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadSemanticViews = useCallback(async (acctId) => {
@@ -689,7 +155,7 @@ export function ReverseSyncView({ projectId = '' }) {
         setSemanticView((prev) => (views.some((v) => v.fqn === prev) ? prev : views[0].fqn));
         setViewsStatus(`${views.length} semantic model(s) loaded`);
       } else {
-        setViewsStatus(data?.error || 'No semantic views found in this Snowflake account');
+        setViewsStatus(data?.error || 'No semantic views found in this warehouse account');
       }
     } catch (err) {
       setViewsStatus(String(err));
@@ -715,7 +181,7 @@ export function ReverseSyncView({ projectId = '' }) {
         setBiWorkspaces(ws);
         if (ws.length) setBiWorkspaceId(ws[0].id || ws[0].workspace_id || '');
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [biAccountId]);
 
   useEffect(() => {
@@ -730,7 +196,7 @@ export function ReverseSyncView({ projectId = '' }) {
         setBiModels(models);
         if (models.length) setBiModelId(models[0].id || models[0].model_id || models[0].name || '');
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [biWorkspaceId, biAccountId]);
 
   const runPreview = async () => {
@@ -867,799 +333,106 @@ export function ReverseSyncView({ projectId = '' }) {
   );
 }
 
-function BiTruthView({ projectId }) {
-  const [cases, setCases] = useState([]);
-  const [runs, setRuns] = useState([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [infoMsg, setInfoMsg] = useState('');
-  const [limit, setLimit] = useState(15);
-  const [filter, setFilter] = useState('all'); // 'all' | 'draft' | 'approved' | 'rejected'
-
-  // Forms for adding manual and importing documents
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [showUploadForm, setShowUploadForm] = useState(false);
-
-  // Manual Question fields
-  const [manualQuestion, setManualQuestion] = useState('');
-  const [manualMetric, setManualMetric] = useState('');
-  const [manualExpectedSql, setManualExpectedSql] = useState('');
-  const [manualExpectedDax, setManualExpectedDax] = useState('');
-
-  // Upload fields
-  const [uploadText, setUploadText] = useState('');
-  const [uploadFileName, setUploadFileName] = useState('');
-
-  const refresh = useCallback(async () => {
-    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-    const [cRes, rRes] = await Promise.all([authFetch(`/api/bi-truth/cases${qs}`), authFetch(`/api/bi-truth/runs${qs}`)]);
-    if (cRes.ok) setCases((await cRes.json()).cases || []);
-    if (rRes.ok) setRuns((await rRes.json()).runs || []);
-  }, [projectId]);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  const handleSaveManual = async (e) => {
-    e?.preventDefault();
-    if (!manualQuestion.trim()) {
-      setError('Question text is required.');
-      return;
-    }
-    setError('');
-    setBusy(true);
-    try {
-      const res = await authFetch('/api/bi-truth/cases', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: projectId || undefined,
-          question: manualQuestion.trim(),
-          metric_name: manualMetric.trim() || undefined,
-          expected_sql: manualExpectedSql.trim() || undefined,
-          expected_dax: manualExpectedDax.trim() || undefined,
-          status: 'approved',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setInfoMsg('Question added and approved successfully!');
-        setManualQuestion('');
-        setManualMetric('');
-        setManualExpectedSql('');
-        setManualExpectedDax('');
-        setShowAddForm(false);
-        setTimeout(() => setInfoMsg(''), 4000);
-      } else {
-        setError(data?.detail || 'Failed to save question.');
-      }
-      await refresh();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleImportText = async () => {
-    if (!uploadText.trim()) {
-      setError('Please provide document content or select a file to import.');
-      return;
-    }
-    setError('');
-    setBusy(true);
-    try {
-      const res = await authFetch('/api/bi-truth/cases/import-text', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: projectId || undefined,
-          content: uploadText.trim(),
-          filename: uploadFileName || 'document.csv',
-          status: 'approved',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setInfoMsg(`Successfully imported and approved ${data.added_count || 0} questions from document!`);
-        setUploadText('');
-        setUploadFileName('');
-        setShowUploadForm(false);
-        setTimeout(() => setInfoMsg(''), 4000);
-      } else {
-        setError(data?.detail || 'Failed to import document.');
-      }
-      await refresh();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleFileUpload = (file) => {
-    if (!file) return;
-    setUploadFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      setUploadText(String(e.target?.result || ''));
-    };
-    reader.readAsText(file);
-  };
-
-  const generate = async () => {
-    setError('');
-    setInfoMsg('');
-    setBusy(true);
-    try {
-      const res = await authFetch('/api/bi-truth/generate', {
-        method: 'POST',
-        timeoutMs: 120000,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: projectId || undefined,
-          limit: Number(limit) || 15,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(data?.detail || 'Failed to generate test cases.');
-      } else {
-        if (data.added_count > 0) {
-          setInfoMsg(`Generated ${data.added_count} new test questions from project model.`);
-        } else {
-          setInfoMsg('All model questions are already loaded below.');
-        }
-        setTimeout(() => setInfoMsg(''), 4000);
-      }
-      await refresh();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const clearCases = async () => {
-    if (!window.confirm('Clear all test questions and accuracy results for this project scope?')) return;
-    setError('');
-    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
-    await authFetch(`/api/bi-truth/cases${qs}`, { method: 'DELETE' });
-    setRuns([]);
-    await refresh();
-  };
-
-  const approveAllDrafts = async () => {
-    setError('');
-    setBusy(true);
-    try {
-      const res = await authFetch('/api/bi-truth/cases/batch-status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'approved',
-          project_id: projectId || undefined,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setInfoMsg(`Approved all ${data.updated_count || 'draft'} questions successfully!`);
-        setTimeout(() => setInfoMsg(''), 4000);
-      } else {
-        setError(data?.detail || 'Failed to approve drafts.');
-      }
-      await refresh();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runSuite = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      const res = await authFetch('/api/bi-truth/run', {
-        method: 'POST',
-        timeoutMs: 180000,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId || undefined }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(data?.detail || `Run failed (${res.status})`);
-      }
-      await refresh();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const setStatus = async (id, status) => {
-    await authFetch(`/api/bi-truth/cases/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    await refresh();
-  };
-
-  const latest = runs[0];
-  const draftCount = cases.filter((c) => c.status === 'draft').length;
-  const approvedCount = cases.filter((c) => c.status === 'approved').length;
-
-  const filteredCases = cases.filter((c) => {
-    if (filter === 'all') return true;
-    return c.status === filter;
-  });
-
-  const resultMap = new Map((latest?.results || []).map((r) => [r.case_id, r]));
+export function BiTruthView({ projectId = '' }) {
+  const navigate = useNavigate();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* ── 1. ACTION TOOLBAR ────────────────────────────────────────────── */}
-      <div style={CARD}>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                style={{ ...BTN_PRIMARY, background: 'var(--accent-blue)', color: '#fff' }}
-                disabled={busy}
-                onClick={generate}
-              >
-                <Sparkles size={13} /> {busy ? 'Generating…' : 'Generate Questions'}
-              </button>
-              <select
-                value={limit}
-                onChange={(e) => setLimit(Number(e.target.value))}
-                style={{ ...INPUT, padding: '5px 8px', fontSize: 12, borderRadius: 8, height: 32 }}
-                title="Number of questions to generate"
-              >
-                <option value={10}>10 questions (Fast)</option>
-                <option value={15}>15 questions (Recommended)</option>
-                <option value={20}>20 questions</option>
-                <option value={50}>50 questions</option>
-                <option value={100}>All questions</option>
-              </select>
-            </div>
-            {draftCount > 0 && (
-              <button type="button" style={BTN} onClick={approveAllDrafts}>
-                <Check size={13} /> Approve All Drafts ({draftCount})
-              </button>
-            )}
-            <button
-              type="button"
-              style={{
-                ...BTN,
-                background: showAddForm ? 'var(--bg-surface-hover)' : 'var(--bg-surface-raised)',
-                borderColor: showAddForm ? 'var(--accent-blue)' : 'var(--border-main)',
-                color: showAddForm ? 'var(--accent-blue)' : 'var(--text-primary)',
-              }}
-              onClick={() => {
-                setShowAddForm(!showAddForm);
-                setShowUploadForm(false);
-              }}
-              title="Add a custom question and expected SQL/DAX manually"
-            >
-              <Plus size={13} /> Add Question
-            </button>
-            <button
-              type="button"
-              style={{
-                ...BTN,
-                background: showUploadForm ? 'var(--bg-surface-hover)' : 'var(--bg-surface-raised)',
-                borderColor: showUploadForm ? 'var(--accent-blue)' : 'var(--border-main)',
-                color: showUploadForm ? 'var(--accent-blue)' : 'var(--text-primary)',
-              }}
-              onClick={() => {
-                setShowUploadForm(!showUploadForm);
-                setShowAddForm(false);
-              }}
-              title="Import questions from CSV, TSV, JSON, or text documents"
-            >
-              <Upload size={13} /> Import Document
-            </button>
-            <button
-              type="button"
-              style={{
-                ...BTN_PRIMARY,
-                background: approvedCount > 0 ? 'var(--color-success, #22c55e)' : 'var(--bg-surface-raised)',
-                borderColor: approvedCount > 0 ? 'var(--color-success, #22c55e)' : 'var(--border-main)',
-                color: approvedCount > 0 ? '#fff' : 'var(--text-tertiary)',
-                cursor: approvedCount > 0 ? 'pointer' : 'not-allowed',
-              }}
-              disabled={busy || approvedCount === 0}
-              onClick={runSuite}
-            >
-              <ShieldCheck size={14} /> {busy ? 'Testing Engine…' : `Run Approved Suite (${approvedCount})`}
-            </button>
-            {cases.length > 0 && (
-              <button
-                type="button"
-                style={{ ...BTN, color: 'var(--color-error)' }}
-                onClick={clearCases}
-                title="Wipe test cases for this project"
-              >
-                <Trash2 size={13} /> Clear Questions
-              </button>
-            )}
-          </div>
-
-          {/* Filter Pills */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-            <span style={{ color: 'var(--text-secondary)' }}>Show:</span>
-            {[
-              { id: 'all', label: `All (${cases.length})` },
-              { id: 'draft', label: `Draft (${draftCount})` },
-              { id: 'approved', label: `Approved (${approvedCount})` },
-              { id: 'rejected', label: `Rejected (${cases.filter((c) => c.status === 'rejected').length})` },
-            ].map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilter(f.id)}
-                style={{
-                  ...BTN,
-                  padding: '3px 8px',
-                  fontSize: 11,
-                  background: filter === f.id ? 'var(--bg-surface-hover)' : 'transparent',
-                  borderColor: filter === f.id ? 'var(--accent-blue)' : 'var(--border-main)',
-                  color: filter === f.id ? 'var(--accent-blue)' : 'var(--text-secondary)',
-                }}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {error && (
-          <div style={{ padding: '8px 12px', borderRadius: 6, background: 'rgba(239,68,68,0.1)', color: 'var(--color-error)', fontSize: 12 }}>
-            {error}
-          </div>
-        )}
-
-        {infoMsg && (
-          <div style={{ padding: '8px 12px', borderRadius: 6, background: 'rgba(34,197,94,0.1)', color: 'var(--color-success)', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <CheckCircle2 size={14} /> {infoMsg}
-          </div>
-        )}
-
-        {/* Latest Run Accuracy Banner - only show if test cases exist */}
-        {latest && cases.length > 0 && (
-          <div style={{
-            padding: '12px 16px',
-            borderRadius: 8,
-            background: latest.accuracy_pct >= 90 ? 'rgba(34, 197, 94, 0.08)' : 'rgba(234, 179, 8, 0.08)',
-            border: `1px solid ${latest.accuracy_pct >= 90 ? 'rgba(34, 197, 94, 0.3)' : 'rgba(234, 179, 8, 0.3)'}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 12,
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {latest.accuracy_pct >= 90 ? (
-                <CheckCircle2 size={22} style={{ color: 'var(--color-success, #22c55e)' }} />
-              ) : (
-                <AlertTriangle size={22} style={{ color: 'var(--color-warning, #eab308)' }} />
-              )}
-              <div>
-                <div style={{ fontSize: 13.5, fontWeight: 700 }}>
-                  Truth Suite Accuracy: <span style={{ color: latest.accuracy_pct >= 90 ? 'var(--color-success)' : 'var(--color-warning)' }}>{latest.accuracy_pct}%</span>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  {latest.passed} out of {latest.total} approved questions verified accurately against Snowflake &amp; Cortex semantic layer.
-                </div>
-              </div>
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-              Last executed: {new Date(latest.ran_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ── MANUAL QUESTION ADD FORM ────────────────────────────────────── */}
-      {showAddForm && (
-        <form onSubmit={handleSaveManual} style={{ ...CARD, borderColor: 'var(--accent-blue)', background: 'var(--bg-surface-raised)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div
+        style={{
+          ...CARD,
+          padding: 20,
+          background: 'linear-gradient(135deg, var(--bg-surface) 0%, rgba(59, 130, 246, 0.06) 100%)',
+          border: '1px solid var(--border-main)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+          <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Plus size={16} style={{ color: 'var(--accent-blue)' }} />
-              <strong style={{ fontSize: 13.5 }}>Add Custom Ground-Truth Question</strong>
+              <Target size={18} style={{ color: 'var(--accent-blue, #3b82f6)' }} />
+              <strong style={{ fontSize: 15, color: 'var(--text-primary)' }}>
+                Target-Aware BI Truth Suite
+              </strong>
             </div>
-            <button
-              type="button"
-              style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}
-              onClick={() => setShowAddForm(false)}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-            Manually add an executive question and certified SQL / DAX answer to benchmark against the AI agent.
-          </p>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
-            <div>
-              <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                Question *
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. What were total sales in the West region last year?"
-                value={manualQuestion}
-                onChange={(e) => setManualQuestion(e.target.value)}
-                style={{ ...INPUT, width: '100%', boxSizing: 'border-box' }}
-                autoFocus
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                Metric Tag / Name (Optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Total Sales"
-                value={manualMetric}
-                onChange={(e) => setManualMetric(e.target.value)}
-                style={{ ...INPUT, width: '100%', boxSizing: 'border-box' }}
-              />
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4, maxWidth: 650 }}>
+              Verify warehouse queries, evaluate slice windows, manage critical deploy gates, and benchmark metric accuracy.
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div>
-              <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                Expected SQL (Warehouse Query)
-              </label>
-              <textarea
-                placeholder="e.g. SELECT SUM(sales) FROM sales_fact WHERE region = 'West';"
-                value={manualExpectedSql}
-                onChange={(e) => setManualExpectedSql(e.target.value)}
-                rows={3}
-                style={{ ...INPUT, width: '100%', boxSizing: 'border-box', fontFamily: 'monospace', fontSize: 11.5, resize: 'vertical' }}
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                Expected DAX (Power BI Measure - Optional)
-              </label>
-              <textarea
-                placeholder="e.g. CALCULATE([Total Sales], Customer[Region] = &quot;West&quot;)"
-                value={manualExpectedDax}
-                onChange={(e) => setManualExpectedDax(e.target.value)}
-                rows={3}
-                style={{ ...INPUT, width: '100%', boxSizing: 'border-box', fontFamily: 'monospace', fontSize: 11.5, resize: 'vertical' }}
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 }}>
-            <button
-              type="button"
-              style={BTN}
-              onClick={() => {
-                setShowAddForm(false);
-                setManualQuestion('');
-                setManualMetric('');
-                setManualExpectedSql('');
-                setManualExpectedDax('');
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy || !manualQuestion.trim()}
-              style={{ ...BTN_PRIMARY, background: 'var(--accent-blue)', color: '#fff' }}
-            >
-              <Check size={14} /> Save &amp; Approve Question
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* ── DOCUMENT IMPORT FORM ────────────────────────────────────────── */}
-      {showUploadForm && (
-        <div style={{ ...CARD, borderColor: 'var(--accent-blue)', background: 'var(--bg-surface-raised)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Upload size={16} style={{ color: 'var(--accent-blue)' }} />
-              <strong style={{ fontSize: 13.5 }}>Import Benchmark Questions from Document</strong>
-            </div>
-            <button
-              type="button"
-              style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}
-              onClick={() => setShowUploadForm(false)}
-            >
-              <X size={16} />
-            </button>
-          </div>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)' }}>
-            Upload a spreadsheet (CSV, TSV), JSON evaluation suite, or paste question/answer text. All imported items are approved automatically.
-          </p>
-
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-            <label
-              style={{
-                ...BTN,
-                padding: '8px 14px',
-                cursor: 'pointer',
-                borderColor: uploadFileName ? 'var(--color-success)' : 'var(--border-main)',
-                background: uploadFileName ? 'rgba(34, 197, 94, 0.08)' : 'var(--bg-surface)',
-              }}
-            >
-              <FileText size={14} style={{ color: uploadFileName ? 'var(--color-success)' : 'var(--accent-blue)' }} />
-              {uploadFileName ? `Loaded: ${uploadFileName}` : 'Choose File (.csv, .tsv, .json, .txt, .md)'}
-              <input
-                type="file"
-                accept=".csv,.tsv,.json,.txt,.md,text/csv,application/json,text/plain"
-                onChange={(e) => handleFileUpload(e.target.files?.[0])}
-                style={{ display: 'none' }}
-              />
-            </label>
-
-            <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>Or paste content directly below:</span>
-
-            <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-              <button
-                type="button"
-                style={{ ...BTN, padding: '3px 8px', fontSize: 11 }}
-                onClick={() => {
-                  setUploadFileName('sample_questions.csv');
-                  setUploadText(
-`question,expected_sql,metric_name
-"What is total sales amount?","SELECT SUM(sales) FROM sales_fact;","Total Sales"
-"What is the total order count?","SELECT COUNT(order_id) FROM orders_fact;","Order Count"
-"Show sales by region","SELECT region, SUM(sales) FROM sales_fact GROUP BY region;","Regional Sales"`
-                  );
-                }}
-              >
-                Insert CSV Template
-              </button>
-              <button
-                type="button"
-                style={{ ...BTN, padding: '3px 8px', fontSize: 11 }}
-                onClick={() => {
-                  setUploadFileName('sample_suite.json');
-                  setUploadText(JSON.stringify([
-                    {
-                      "question": "What is the total gross profit?",
-                      "expected_sql": "SELECT SUM(gross_profit) FROM finance_mart;",
-                      "metric_name": "Gross Profit"
-                    },
-                    {
-                      "question": "What is total active customer count?",
-                      "expected_sql": "SELECT COUNT(DISTINCT customer_id) FROM customers WHERE active = true;",
-                      "metric_name": "Active Customers"
-                    }
-                  ], null, 2));
-                }}
-              >
-                Insert JSON Template
-              </button>
-              <button
-                type="button"
-                style={{ ...BTN, padding: '3px 8px', fontSize: 11 }}
-                onClick={() => {
-                  setUploadFileName('sample_qa.txt');
-                  setUploadText(
-`Q: What was total units sold this quarter?
-A: SELECT SUM(units) FROM sales_fact WHERE quarter = 1;
-
-Q: What is total net margin percentage?
-A: SELECT (SUM(margin) / NULLIF(SUM(revenue), 0)) * 100 FROM sales_fact;`
-                  );
-                }}
-              >
-                Insert Q&amp;A Template
-              </button>
-            </div>
-          </div>
-
-          <textarea
-            value={uploadText}
-            onChange={(e) => setUploadText(e.target.value)}
-            rows={7}
-            placeholder="Paste CSV rows, JSON array of questions, or Q: ... A: ... blocks here..."
+          <button
+            type="button"
+            onClick={() => navigate(`/bi-truth${projectId ? `?project=${encodeURIComponent(projectId)}` : ''}`)}
             style={{
-              ...INPUT,
-              width: '100%',
-              boxSizing: 'border-box',
-              fontFamily: 'monospace',
-              fontSize: 12,
-              lineHeight: 1.5,
-              resize: 'vertical',
+              ...BTN_PRIMARY,
+              padding: '8px 16px',
+              fontSize: 13,
             }}
-          />
-
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              style={BTN}
-              onClick={() => {
-                setShowUploadForm(false);
-                setUploadText('');
-                setUploadFileName('');
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy || !uploadText.trim()}
-              onClick={handleImportText}
-              style={{ ...BTN_PRIMARY, background: 'var(--accent-blue)', color: '#fff' }}
-            >
-              <Upload size={14} /> Import &amp; Approve Questions
-            </button>
-          </div>
+          >
+            Open Full BI Truth Suite <ArrowLeftRight size={14} />
+          </button>
         </div>
-      )}
-
-      {/* ── 2. QUESTIONS REVIEW & APPROVAL LIST ─────────────────────────── */}
-      <div style={CARD}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <strong style={{ fontSize: 13 }}>
-            Business Questions &amp; Expected Answers ({filteredCases.length})
-          </strong>
-          <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Approve the questions you want to benchmark against your semantic layer.
-          </span>
-        </div>
-
-        {filteredCases.length === 0 ? (
-          <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 12.5 }}>
-            No test questions in this view. Click <strong>Generate from Project Model &amp; Metrics</strong> above to automatically create questions tailored to your project.
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {filteredCases.map((c) => {
-              const runRes = resultMap.get(c.id);
-              const isApproved = c.status === 'approved';
-              const isRejected = c.status === 'rejected';
-
-              return (
-                <div
-                  key={c.id}
-                  style={{
-                    padding: 12,
-                    borderRadius: 8,
-                    background: 'var(--bg-app)',
-                    border: `1px solid ${
-                      runRes
-                        ? runRes.passed ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'
-                        : isApproved ? 'rgba(34,197,94,0.2)' : 'var(--border-main)'
-                    }`,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
-                        <span style={{
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          padding: '2px 6px',
-                          borderRadius: 4,
-                          textTransform: 'uppercase',
-                          background: isApproved ? 'rgba(34,197,94,0.15)' : isRejected ? 'rgba(239,68,68,0.15)' : 'rgba(59,130,246,0.15)',
-                          color: isApproved ? 'var(--color-success)' : isRejected ? 'var(--color-error)' : 'var(--accent-blue)',
-                        }}>
-                          {c.status}
-                        </span>
-                        {c.metric_name && (
-                          <span style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--accent-blue)' }}>
-                            [{c.metric_name}]
-                          </span>
-                        )}
-                        {runRes && (
-                          <span style={{
-                            fontSize: 10.5,
-                            fontWeight: 700,
-                            padding: '1px 6px',
-                            borderRadius: 4,
-                            background: runRes.passed ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)',
-                            color: runRes.passed ? 'var(--color-success)' : 'var(--color-error)',
-                          }}>
-                            {runRes.passed ? '✓ PASSED' : '✕ FAILED'}
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                        {c.question}
-                      </div>
-                    </div>
-
-                    {/* Approve / Reject Controls */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                      {c.status !== 'approved' && (
-                        <button
-                          type="button"
-                          style={{ ...BTN_PRIMARY, padding: '4px 10px', fontSize: 11 }}
-                          onClick={() => setStatus(c.id, 'approved')}
-                          title="Approve this question for accuracy testing"
-                        >
-                          <Check size={12} /> Approve
-                        </button>
-                      )}
-                      {c.status !== 'rejected' && (
-                        <button
-                          type="button"
-                          style={{ ...BTN, padding: '4px 10px', fontSize: 11 }}
-                          onClick={() => setStatus(c.id, 'rejected')}
-                          title="Reject / Ignore this question"
-                        >
-                          <X size={12} /> Reject
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Expected SQL / Formula preview */}
-                  {(c.expected_sql || c.dax_expression) && (
-                    <div style={{
-                      padding: '6px 10px',
-                      borderRadius: 6,
-                      background: 'var(--bg-surface)',
-                      border: '1px solid var(--border-main)',
-                      fontSize: 11,
-                      fontFamily: 'monospace',
-                      color: 'var(--text-secondary)',
-                      overflowX: 'auto',
-                    }}>
-                      <span style={{ color: 'var(--text-tertiary)', marginRight: 6 }}>Expected SQL:</span>
-                      <span style={{ color: 'var(--color-success)' }}>{c.expected_sql || c.dax_expression}</span>
-                    </div>
-                  )}
-
-                  {/* Execution Results comparison */}
-                  {runRes && (
-                    <div style={{
-                      padding: '6px 10px',
-                      borderRadius: 6,
-                      background: runRes.passed ? 'rgba(34,197,94,0.04)' : 'rgba(239,68,68,0.04)',
-                      border: `1px solid ${runRes.passed ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)'}`,
-                      fontSize: 11,
-                      fontFamily: 'monospace',
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                        <span style={{ fontWeight: 700, color: runRes.passed ? 'var(--color-success)' : 'var(--color-error)' }}>
-                          {runRes.passed ? '✓ AI Engine Generated Matching SQL:' : '✕ AI Engine Output Discrepancy:'}
-                        </span>
-                        <span style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>({runRes.mode})</span>
-                      </div>
-                      <div style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap', maxHeight: 80, overflowY: 'auto' }}>
-                        {runRes.generated_sql || runRes.error || 'No SQL generated'}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
     </div>
   );
 }
 
 function CrossPlatformView({ projectId }) {
-  const [versionTag, setVersionTag] = useState('v1.0.0');
+  const versionTag = 'v1.0.0';
   const [preview, setPreview] = useState(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [accounts, setAccounts] = useState([]);
-  const [sfAccountId, setSfAccountId] = useState('');
-  const [dbAccountId, setDbAccountId] = useState('');
-  const [sfSql, setSfSql] = useState('SELECT 1 AS OK');
-  const [dbSql, setDbSql] = useState('SELECT 1 AS OK');
+  const [accountIdsByEngine, setAccountIdsByEngine] = useState({});
+  const [projectIdsByEngine, setProjectIdsByEngine] = useState({});
+  const [showOtherModelsByEngine, setShowOtherModelsByEngine] = useState({});
+  const [customQueriesByEngine, setCustomQueriesByEngine] = useState({});
+  const [compiledQueries, setCompiledQueries] = useState(null);
+  const [compileMeta, setCompileMeta] = useState(null);
+  const [compiling, setCompiling] = useState(false);
   const [parity, setParity] = useState(null);
   const [checking, setChecking] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [metrics, setMetrics] = useState([]);
+  const [selectedMetric, setSelectedMetric] = useState('');
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+  const [parityMode, setParityMode] = useState('live');
+  const [tolerancePct, setTolerancePct] = useState('0.01');
+  const [validationError, setValidationError] = useState(null);
+  const [showOverrides, setShowOverrides] = useState(false);
+  const [showCompiledQueries, setShowCompiledQueries] = useState(false);
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
+  const [inFlightEngines, setInFlightEngines] = useState(null);
+  const [runElapsedSec, setRunElapsedSec] = useState(0);
+  const [historyMetricFilter, setHistoryMetricFilter] = useState('');
+  const [historyVerdictFilter, setHistoryVerdictFilter] = useState('ALL');
+  const [hideMockRuns, setHideMockRuns] = useState(true);
+  const [historyPage, setHistoryPage] = useState(0);
+  const [activeTab, setActiveTab] = useState('verify');
+  const [deletingHistory, setDeletingHistory] = useState(false);
+  const activeProjectRef = useRef(projectId);
+  const runSeqRef = useRef(0);
+  const parityResultRef = useRef(null);
+
+  const parityStorageKey = (pid) => (pid ? `semabridge.cross_platform.last_parity.${pid}` : null);
+
+  useEffect(() => {
+    const key = parityStorageKey(projectId);
+    if (!key) return;
+    try {
+      if (parity) {
+        window.sessionStorage.setItem(key, JSON.stringify(parity));
+      } else {
+        window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage quota/private mode errors
+    }
+  }, [parity, projectId]);
+
+  useEffect(() => {
+    if (!checking) return undefined;
+    const id = setInterval(() => setRunElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [checking]);
 
   useEffect(() => {
     authFetch('/api/accounts')
@@ -1667,98 +440,1082 @@ function CrossPlatformView({ projectId }) {
       .then((list) => {
         const rows = Array.isArray(list) ? list : (list?.accounts || []);
         setAccounts(rows);
-        const sf = rows.find((a) => String(a.connector_type || '').toUpperCase() === 'SNOWFLAKE');
-        const db = rows.find((a) => String(a.connector_type || '').toUpperCase() === 'DATABRICKS');
-        if (sf) setSfAccountId(sf.id);
-        if (db) setDbAccountId(db.id);
+        const defaults = {};
+        rows.forEach((a) => {
+          const eng = String(a.connector_type || '').toLowerCase();
+          if (eng && !defaults[eng]) defaults[eng] = a.id;
+        });
+        setAccountIdsByEngine(defaults);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
+  const loadHistory = useCallback(async (pid) => {
+    if (!pid) {
+      setHistory([]);
+      return;
+    }
+    try {
+      const res = await authFetch(`/api/cross-platform/history?project_id=${encodeURIComponent(pid)}&limit=100`);
+      if (res.ok && activeProjectRef.current === pid) {
+        const data = await res.json();
+        setHistory(data.runs || []);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const deleteAllHistory = async () => {
+    if (!projectId || deletingHistory) return;
+    if (!window.confirm('Delete all cross-platform parity history for this project permanently? This cannot be undone.')) {
+      return;
+    }
+    setDeletingHistory(true);
+    try {
+      const res = await authFetch(`/api/cross-platform/history?project_id=${encodeURIComponent(projectId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setHistory([]);
+        setHistoryPage(0);
+        setParity(null);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDeletingHistory(false);
+    }
+  };
+
+  const deleteSingleHistory = async (runId) => {
+    if (!runId || deletingHistory) return;
+    if (!window.confirm('Delete this parity run permanently?')) return;
+    setDeletingHistory(true);
+    try {
+      const qs = projectId
+        ? `project_id=${encodeURIComponent(projectId)}&run_id=${encodeURIComponent(runId)}`
+        : `run_id=${encodeURIComponent(runId)}`;
+      const res = await authFetch(`/api/cross-platform/history?${qs}`, { method: 'DELETE' });
+      if (res.ok) {
+        setHistory((prev) => prev.filter((r) => r.run_id !== runId));
+        if (parity?.run_id === runId) setParity(null);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDeletingHistory(false);
+    }
+  };
+
+  const compileQueriesFor = useCallback(async (metricName, nextProjectIds = {}) => {
+    if (!metricName) return;
+    const reqProject = projectId;
+    setCompiling(true);
+    try {
+      const cleanPids = Object.fromEntries(
+        Object.entries(nextProjectIds || {}).filter(([, v]) => Boolean(v))
+      );
+      const res = await authFetch('/api/cross-platform/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: reqProject || undefined,
+          project_ids: Object.keys(cleanPids).length > 0 ? cleanPids : undefined,
+          metric_name: metricName,
+          engines: ['snowflake', 'databricks', 'fabric'],
+        }),
+      });
+      if (res.ok && activeProjectRef.current === reqProject) {
+        const data = await res.json();
+        setCompiledQueries(data.engines || null);
+        setCompileMeta({
+          logical_model_id: data.logical_model_id || '',
+          logical_model_name: data.logical_model_name || '',
+          cross_project: Boolean(data.cross_project),
+          cross_model: Boolean(data.cross_model),
+          cross_project_note: data.cross_project_note || '',
+        });
+      }
+    } catch {
+      // ignore
+    } finally {
+      if (activeProjectRef.current === reqProject) {
+        setCompiling(false);
+      }
+    }
+  }, [projectId]);
+
+  const handleMetricSelect = useCallback(async (metricName) => {
+    runSeqRef.current += 1;
+    setSelectedMetric(metricName);
+    setCustomQueriesByEngine({});
+    setShowOverrides(false);
+    setCompiledQueries(null);
+    setParity(null);
+    setValidationError(null);
+    if (!metricName) return;
+    await compileQueriesFor(metricName, projectIdsByEngine);
+  }, [compileQueriesFor, projectIdsByEngine]);
+
+  const handleEngineProjectChange = useCallback(async (eng, nextPid) => {
+    const nextMap = { ...projectIdsByEngine, [eng]: nextPid };
+    setProjectIdsByEngine(nextMap);
+    setParity(null);
+    if (selectedMetric) {
+      await compileQueriesFor(selectedMetric, nextMap);
+    }
+  }, [compileQueriesFor, projectIdsByEngine, selectedMetric]);
+
+  useEffect(() => {
+    activeProjectRef.current = projectId;
+    runSeqRef.current += 1;
+    // Stage 5: Clear all project-scoped state on project switch
+    setMetrics([]);
+    setSelectedMetric('');
+    setProjectIdsByEngine({});
+    setShowOtherModelsByEngine({});
+    setCustomQueriesByEngine({});
+    setShowOverrides(false);
+    setCompiledQueries(null);
+    setCompileMeta(null);
+    setPreview(null);
+    let restoredParity = null;
+    if (projectId) {
+      try {
+        const saved = window.sessionStorage.getItem(`semabridge.cross_platform.last_parity.${projectId}`);
+        if (saved) restoredParity = JSON.parse(saved);
+      } catch {
+        restoredParity = null;
+      }
+    }
+    setParity(restoredParity);
+    setHistory([]);
+    setValidationError(null);
+
+    if (!projectId) return;
+
+    const reqProject = projectId;
+    setLoadingMetrics(true);
+    authFetch(`/api/reconciliation/project-metrics?project_id=${encodeURIComponent(reqProject)}`)
+      .then((r) => (r.ok ? r.json() : { metrics: [] }))
+      .then((data) => {
+        if (activeProjectRef.current === reqProject) {
+          setMetrics(data.metrics || []);
+        }
+      })
+      .catch(() => { })
+      .finally(() => {
+        if (activeProjectRef.current === reqProject) {
+          setLoadingMetrics(false);
+        }
+      });
+    loadHistory(reqProject);
+  }, [projectId, loadHistory]);
+
   const loadPreview = async () => {
-    const res = await authFetch('/api/cross-platform/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_id: projectId || undefined, version_tag: versionTag }),
-    });
-    if (res.ok) setPreview(await res.json());
+    const reqProject = projectId;
+    setLoadingPreview(true);
+    try {
+      const res = await authFetch('/api/cross-platform/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: reqProject || undefined,
+          metric: selectedMetric || undefined,
+          version_tag: versionTag,
+        }),
+      });
+      if (res.ok && activeProjectRef.current === reqProject) {
+        const data = await res.json();
+        setPreview(data);
+        if ((!metrics || metrics.length === 0) && data.metrics?.length > 0) {
+          setMetrics(data.metrics);
+        }
+      }
+    } finally {
+      if (activeProjectRef.current === reqProject) {
+        setLoadingPreview(false);
+      }
+    }
   };
 
   const runParity = async () => {
+    setValidationError(null);
+    const trimmedTol = String(tolerancePct ?? '').trim();
+    const parsedTol = Number(trimmedTol);
+    if (trimmedTol === '' || Number.isNaN(parsedTol) || parsedTol < 0 || parsedTol > 100) {
+      setValidationError('Tolerance % must be between 0 and 100.');
+      return;
+    }
+
+    const activeCustomQueries = Object.fromEntries(
+      Object.entries(customQueriesByEngine)
+        .map(([k, v]) => [k, String(v || '').trim()])
+        .filter(([, v]) => Boolean(v))
+    );
+    const hasCustomQuery = Object.keys(activeCustomQueries).length > 0;
+    if (!selectedMetric && !hasCustomQuery) {
+      setValidationError('Please select a metric or enter a custom query before running parity.');
+      return;
+    }
+
+    const reqProject = projectId;
+    const seq = ++runSeqRef.current;
+    const activeAccountIds = Object.fromEntries(
+      Object.entries(accountIdsByEngine).filter(([, v]) => Boolean(v))
+    );
+    const activeProjectIds = Object.fromEntries(
+      parityEngines
+        .map((eng) => [eng, projectIdsByEngine[eng] || ''])
+        .filter(([, v]) => Boolean(v))
+    );
+    const initialProgress = {};
+    parityEngines.forEach((eng) => {
+      const hasCustom = Boolean(String(customQueriesByEngine[eng] || '').trim());
+      const isCfg = parityMode === 'mock' || hasCustom || Boolean(compiledQueries?.[eng]?.configured);
+      initialProgress[eng] = isCfg ? 'querying' : 'not_configured';
+    });
+    setRunElapsedSec(0);
+    setInFlightEngines(initialProgress);
+    setParity(null);
     setChecking(true);
     try {
       const res = await authFetch('/api/cross-platform/parity-check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        timeoutMs: 180000,
         body: JSON.stringify({
-          project_id: projectId || undefined,
-          sql_snowflake: sfSql,
-          sql_databricks: dbSql,
-          snowflake_account_id: sfAccountId || undefined,
-          databricks_account_id: dbAccountId || undefined,
+          project_id: reqProject || undefined,
+          project_ids: Object.keys(activeProjectIds).length > 0 ? activeProjectIds : undefined,
+          metric_name: selectedMetric || undefined,
+          engines: parityEngines,
+          mode: parityMode,
+          tolerance_pct: parsedTol,
+          custom_queries: hasCustomQuery ? activeCustomQueries : undefined,
+          account_ids: Object.keys(activeAccountIds).length > 0 ? activeAccountIds : undefined,
         }),
       });
-      if (res.ok) setParity(await res.json());
+      if (activeProjectRef.current !== reqProject || runSeqRef.current !== seq) return;
+      if (res.ok) {
+        setParity(await res.json());
+        loadHistory(reqProject);
+        requestAnimationFrame(() => {
+          parityResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        const msg = err.detail || 'Parity check request failed';
+        setParity({
+          parity_passed: false,
+          verdict: 'ERROR',
+          verdict_label: /timed out/i.test(msg) ? 'REQUEST TIMED OUT' : 'EXECUTION ERROR',
+          error: msg,
+        });
+      }
+    } catch (exc) {
+      if (activeProjectRef.current === reqProject && runSeqRef.current === seq) {
+        const msg = String(exc?.message || exc);
+        setParity({
+          parity_passed: false,
+          verdict: 'ERROR',
+          verdict_label: /timed out/i.test(msg) ? 'REQUEST TIMED OUT' : 'EXECUTION ERROR',
+          error: msg,
+        });
+      }
     } finally {
-      setChecking(false);
+      if (activeProjectRef.current === reqProject && runSeqRef.current === seq) {
+        setChecking(false);
+        setInFlightEngines(null);
+      }
     }
   };
 
-  const sfAccounts = accounts.filter((a) => String(a.connector_type || '').toUpperCase() === 'SNOWFLAKE');
-  const dbAccounts = accounts.filter((a) => String(a.connector_type || '').toUpperCase() === 'DATABRICKS');
+  const parityEngines = compiledQueries && Object.keys(compiledQueries).length > 0
+    ? Object.keys(compiledQueries)
+    : ['snowflake', 'databricks', 'fabric'];
+
+  const accountsForEngine = (eng) =>
+    accounts.filter((a) => String(a.connector_type || '').toLowerCase() === String(eng || '').toLowerCase());
+
+  const engineTargetLabel = (platform) => {
+    const p = String(platform || '').toLowerCase();
+    const selectedId = accountIdsByEngine[p];
+    const acc = accountsForEngine(p).find((a) => a.id === selectedId);
+    if (acc) return acc.tag || acc.identity_email || acc.id;
+    const label = p ? `${p.charAt(0).toUpperCase()}${p.slice(1)}` : 'Engine';
+    return p === 'fabric' ? 'Project Fabric workspace' : `Project ${label} target`;
+  };
+
+  const hasAnyCustomQuery = Object.values(customQueriesByEngine).some((v) => Boolean(String(v || '').trim()));
+  const allEnginesUnconfigured = Boolean(
+    compiledQueries &&
+    Object.keys(compiledQueries).length > 0 &&
+    Object.values(compiledQueries).every((c) => !c?.configured)
+  );
+  const runDisabledReason = checking
+    ? 'Parity run in flight…'
+    : !projectId
+      ? 'Select a project to run parity'
+      : (!selectedMetric && !hasAnyCustomQuery)
+        ? 'Select a metric or enter a custom query override'
+        : (parityMode !== 'mock' && allEnginesUnconfigured && !hasAnyCustomQuery)
+          ? 'No parity engine configured for this project'
+          : '';
+
+  const exportEvidence = (run) => {
+    if (!run) return;
+    const isMock = run.mode === 'mock';
+    const isPartial = Boolean(run.partial);
+    const passed = Boolean(run.parity_passed ?? (run.verdict === 'PASS'));
+    const payload = {
+      run_id: run.run_id || null,
+      project_id: run.project_id || projectId || null,
+      project_ids: run.project_ids || projectIdsByEngine || null,
+      metric_name: run.metric_name || selectedMetric || null,
+      verdict: run.verdict || null,
+      verdict_label: run.verdict_label || null,
+      mode: run.mode || parityMode,
+      mock_run: isMock,
+      partial_run: isPartial,
+      certifiable: !isMock && !isPartial && passed,
+      tolerance_pct: run.tolerance_pct ?? null,
+      compared_count: run.compared_count ?? 0,
+      requested_count: run.requested_count ?? (run.results?.length || 0),
+      executed_at: run.executed_at || new Date().toISOString(),
+      owner_id: run.owner_id || null,
+      diverging_pairs: run.diverging_pairs || [],
+      results: (run.results || []).map((r) => ({
+        platform: r.platform,
+        target: engineTargetLabel(r.platform),
+        status: r.status,
+        value: r.value ?? null,
+        execution_ms: r.execution_ms ?? null,
+        query_text: r.query_text || null,
+        error: r.error || null,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cross-platform-parity-${(payload.metric_name || 'custom').replace(/[^a-zA-Z0-9_-]/g, '_')}-${payload.run_id || 'evidence'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const ENGINE_STATUS_STYLE = {
+    SUCCESS: { label: 'Succeeded', color: 'var(--color-success, #22c55e)', bg: 'rgba(34, 197, 94, 0.14)' },
+    NO_VALUE: { label: 'No usable value', color: 'var(--color-warning, #f59e0b)', bg: 'rgba(245, 158, 11, 0.14)' },
+    EXECUTION_FAILED: { label: 'Failed to execute', color: 'var(--color-error, #ef4444)', bg: 'rgba(239, 68, 68, 0.14)' },
+    NOT_CONFIGURED: { label: 'Not configured', color: 'var(--text-tertiary, #94a3b8)', bg: 'rgba(148, 163, 184, 0.14)' },
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {[
+          { id: 'verify', label: 'Verify', icon: ArrowLeftRight },
+          { id: 'history', label: `History (${history.length})`, icon: Clock },
+        ].map((t) => {
+          const Icon = t.icon;
+          const active = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              style={{
+                ...BTN,
+                padding: '6px 12px',
+                fontSize: 12,
+                fontWeight: active ? 700 : 600,
+                background: active ? 'var(--accent-blue, #6366f1)' : 'var(--bg-surface)',
+                color: active ? '#fff' : 'var(--text-secondary)',
+                border: active ? '1px solid var(--accent-blue, #6366f1)' : '1px solid var(--border-main)',
+              }}
+            >
+              <Icon size={13} /> {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'verify' && (
+      <>
       <div style={CARD}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Snowflake Account
-            <select style={INPUT} value={sfAccountId} onChange={(e) => setSfAccountId(e.target.value)}>
-              <option value="">{sfAccounts.length ? 'Select Snowflake…' : 'No Snowflake connected'}</option>
-              {sfAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', flex: '1 1 280px', minWidth: 240 }}>
+            Metric to Verify
+            <select
+              style={{ ...INPUT, fontSize: 13, padding: '8px 10px' }}
+              value={selectedMetric}
+              onChange={(e) => handleMetricSelect(e.target.value)}
+              aria-label="Metric to verify"
+            >
+              <option value="">{metrics.length ? 'Select metric to verify…' : (loadingMetrics ? 'Loading metrics…' : 'No metrics in project')}</option>
+              {metrics.map((m) => (
+                <option key={m.name} value={m.name}>
+                  {m.label ? `${m.label} (${m.name})` : m.name}
+                </option>
+              ))}
             </select>
           </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Databricks Account
-            <select style={INPUT} value={dbAccountId} onChange={(e) => setDbAccountId(e.target.value)}>
-              <option value="">{dbAccounts.length ? 'Select Databricks…' : 'No Databricks connected'}</option>
-              {dbAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
-            </select>
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            Version Tag
-            <input style={INPUT} value={versionTag} onChange={(e) => setVersionTag(e.target.value)} placeholder="Version tag" />
-          </label>
+          <button
+            type="button"
+            style={{
+              ...BTN_PRIMARY,
+              padding: '8px 14px',
+              opacity: runDisabledReason ? 0.55 : 1,
+              cursor: runDisabledReason ? 'not-allowed' : 'pointer',
+            }}
+            disabled={Boolean(runDisabledReason)}
+            title={runDisabledReason || 'Run Cross-Platform Parity'}
+            onClick={runParity}
+          >
+            <Play size={13} /> {checking ? 'Running Parity…' : 'Run Cross-Platform Parity'}
+          </button>
+          <button type="button" style={BTN} disabled={loadingPreview} onClick={loadPreview}>
+            <Layers size={13} /> {loadingPreview ? 'Compiling…' : 'Preview Definitions'}
+          </button>
+          {(compiling || compiledQueries) && (
+            <button type="button" style={BTN} onClick={() => setShowCompiledQueries((v) => !v)}>
+              <Code size={13} /> {showCompiledQueries ? 'Hide Compiled Queries' : 'Show Compiled Queries'}
+            </button>
+          )}
+          <button
+            type="button"
+            style={BTN}
+            onClick={() => setShowOverrides((v) => !v)}
+          >
+            <Code size={13} /> {showOverrides || hasAnyCustomQuery ? 'Hide Query Overrides' : 'Custom Query Override'}
+          </button>
+          <button
+            type="button"
+            style={BTN}
+            onClick={() => setShowAdvancedSettings((v) => !v)}
+          >
+            {showAdvancedSettings ? 'Hide Advanced' : `Advanced (${parityMode}, ${tolerancePct || '0.01'}%)`}
+          </button>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" style={BTN_PRIMARY} onClick={loadPreview}><Layers size={13} /> Preview Snowflake · Databricks · Fabric</button>
-          <button type="button" style={BTN} disabled={checking} onClick={runParity}><Play size={13} /> {checking ? 'Running…' : 'Run Side-by-Side Parity'}</button>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 8 }}>
-          <input style={INPUT} value={sfSql} onChange={(e) => setSfSql(e.target.value)} placeholder="Snowflake SQL" />
-          <input style={INPUT} value={dbSql} onChange={(e) => setDbSql(e.target.value)} placeholder="Databricks SQL" />
-        </div>
+
+        {showAdvancedSettings && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+            {['snowflake', 'databricks'].map((eng) => {
+              const engAccounts = accountsForEngine(eng);
+              const title = `${eng.charAt(0).toUpperCase()}${eng.slice(1)} Account`;
+              const compiledInfo = compiledQueries?.[eng];
+              const isEngineUnavailable = Boolean(compiledQueries && compiledInfo && !compiledInfo.configured);
+              const unavailReason = compiledInfo?.reason || `No ${eng} deployment for this project`;
+              return (
+                <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {title}
+                  <select
+                    style={{
+                      ...INPUT,
+                      opacity: isEngineUnavailable ? 0.55 : 1,
+                      cursor: isEngineUnavailable ? 'not-allowed' : 'pointer',
+                    }}
+                    disabled={isEngineUnavailable}
+                    title={isEngineUnavailable ? unavailReason : title}
+                    value={accountIdsByEngine[eng] || ''}
+                    onChange={(e) => setAccountIdsByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
+                  >
+                    <option value="">
+                      {isEngineUnavailable
+                        ? `Unavailable — no ${eng} deployment`
+                        : (engAccounts.length ? `Select ${eng}…` : `No ${eng} connected`)}
+                    </option>
+                    {engAccounts.map((a) => <option key={a.id} value={a.id}>{a.tag || a.identity_email || a.id}</option>)}
+                  </select>
+                </label>
+              );
+            })}
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Execution Mode
+              <select
+                style={INPUT}
+                value={parityMode}
+                onChange={(e) => {
+                  runSeqRef.current += 1;
+                  setParityMode(e.target.value);
+                  setParity(null);
+                }}
+              >
+                <option value="live">Live Engine</option>
+                <option value="mock">Mock / Baseline</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Tolerance %
+              <input
+                style={INPUT}
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                value={tolerancePct}
+                onChange={(e) => setTolerancePct(e.target.value)}
+                placeholder="0.01"
+              />
+            </label>
+          </div>
+        )}
+
+        {validationError && (
+          <div style={{ fontSize: 12, color: 'var(--color-error, #ef4444)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
+            {validationError}
+          </div>
+        )}
+
+        {(runDisabledReason || (checking && inFlightEngines)) && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {runDisabledReason && !checking && (
+              <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                {runDisabledReason}
+              </span>
+            )}
+            {checking && inFlightEngines && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5 }}>
+                <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  Running ({runElapsedSec}s):
+                </span>
+                {parityEngines.map((eng) => {
+                  const st = inFlightEngines[eng];
+                  const isQ = st === 'querying';
+                  return (
+                    <span
+                      key={eng}
+                      style={{
+                        fontSize: 10.5,
+                        padding: '2px 7px',
+                        borderRadius: 4,
+                        background: isQ ? 'rgba(99, 102, 241, 0.16)' : 'rgba(148, 163, 184, 0.14)',
+                        color: isQ ? 'var(--accent-blue, #818cf8)' : 'var(--text-tertiary)',
+                        fontWeight: 600,
+                        textTransform: 'capitalize',
+                      }}
+                    >
+                      {eng}: {isQ ? 'Querying…' : 'Skipped (not configured)'}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Logical model banner & per-engine resolved deployment cards */}
+        {(compiling || compiledQueries) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {compileMeta?.logical_model_name && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '6px 10px', borderRadius: 6, background: compileMeta.cross_project ? 'rgba(245, 158, 11, 0.08)' : 'var(--bg-app)', border: `1px solid ${compileMeta.cross_project ? 'rgba(245, 158, 11, 0.35)' : 'var(--border-subtle)'}`, fontSize: 11.5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ color: 'var(--text-tertiary)' }}>Logical Model:</span>
+                  <strong style={{ color: 'var(--text-primary)' }}>{compileMeta.logical_model_name}</strong>
+                  {compileMeta.logical_model_id && (
+                    <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                      ({compileMeta.logical_model_id})
+                    </span>
+                  )}
+                </div>
+                {compileMeta.cross_project && (
+                  <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }} title={compileMeta.cross_project_note}>
+                    CROSSES PROJECTS{compileMeta.cross_model ? ' & MODELS' : ''}
+                  </span>
+                )}
+              </div>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+              {parityEngines.map((eng) => {
+                const info = compiledQueries?.[eng];
+                const isOverridden = Boolean(String(customQueriesByEngine[eng] || '').trim());
+                const isQuerying = checking && inFlightEngines?.[eng] === 'querying';
+                const resolvedPid = info?.project_id || projectIdsByEngine[eng] || projectId || '';
+                const hasProjectOverride = Boolean(projectIdsByEngine[eng]);
+                const resBadge = info?.resolution_source === 'logical_model'
+                  ? 'Resolved from model'
+                  : (hasProjectOverride ? 'Override' : 'Active project');
+                const sameCands = info?.same_model_candidates || [];
+                const otherCands = info?.other_model_candidates || [];
+                const showOther = Boolean(showOtherModelsByEngine[eng]) || Boolean(
+                  hasProjectOverride && otherCands.some((c) => c.project_id === projectIdsByEngine[eng])
+                );
+                return (
+                  <div key={eng} style={{ padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${isQuerying ? 'rgba(99, 102, 241, 0.5)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                      <strong style={{ textTransform: 'uppercase' }}>{eng}</strong>
+                      <span style={{
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 4,
+                        background: isQuerying ? 'rgba(99, 102, 241, 0.18)' : (isOverridden ? 'rgba(99, 102, 241, 0.16)' : (info?.configured ? 'rgba(34, 197, 94, 0.14)' : 'rgba(148, 163, 184, 0.14)')),
+                        color: isQuerying ? 'var(--accent-blue, #818cf8)' : (isOverridden ? 'var(--accent-blue)' : (info?.configured ? '#22c55e' : 'var(--text-tertiary)')),
+                      }}>
+                        {isQuerying ? 'Querying…' : (isOverridden ? 'Custom override active' : (compiling ? 'Compiling…' : (info?.configured ? 'Configured' : 'Not configured')))}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Project: <strong style={{ color: 'var(--text-primary)' }}>{resolvedPid || '–'}</strong></span>
+                        <span style={{ fontSize: 9.5, color: hasProjectOverride ? '#f59e0b' : 'var(--text-tertiary)', flexShrink: 0 }}>{resBadge}</span>
+                      </div>
+                      {info?.view && (
+                        <div style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={info.view}>
+                          View: {info.view}
+                        </div>
+                      )}
+                    </div>
+                    {info && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                        {sameCands.length === 0 && !showOther ? (
+                          <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', padding: '4px 6px', borderRadius: 4, border: '1px dashed var(--border-subtle)' }}>
+                            No project of this model is deployed to {eng}.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                            <select
+                              style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5, flex: 1, minWidth: 0, maxWidth: '100%' }}
+                              aria-label={`${eng} project`}
+                              value={projectIdsByEngine[eng] || ''}
+                              onChange={(e) => handleEngineProjectChange(eng, e.target.value)}
+                            >
+                              <option value="">Auto (resolve from logical model)</option>
+                              {sameCands.map((c) => (
+                                <option key={c.project_id} value={c.project_id}>
+                                  {c.project_name && c.project_name !== c.project_id ? `${c.project_name} (${c.project_id})` : c.project_id}
+                                </option>
+                              ))}
+                              {showOther && otherCands.length > 0 && (
+                                <optgroup label="Different logical model (cross-model)">
+                                  {otherCands.map((c) => (
+                                    <option key={c.project_id} value={c.project_id}>
+                                      {c.project_name && c.project_name !== c.project_id ? `${c.project_name} (${c.project_id})` : c.project_id}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                            {hasProjectOverride && (
+                              <button
+                                type="button"
+                                onClick={() => handleEngineProjectChange(eng, '')}
+                                style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 10, padding: '0 2px', flexShrink: 0 }}
+                                title="Reset to logical model resolution"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {otherCands.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowOtherModelsByEngine((prev) => ({ ...prev, [eng]: !prev[eng] }))}
+                            style={{ alignSelf: 'flex-start', background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: 10, padding: 0, textDecoration: 'underline' }}
+                          >
+                            {showOther ? 'Hide other models' : `Compare a different model (${otherCands.length})…`}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {!info?.configured && info?.reason && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
+                          {info.reason}
+                        </div>
+                        {info?.available_projects?.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {info.available_projects.map((candPid) => (
+                              <button
+                                key={candPid}
+                                type="button"
+                                onClick={() => handleEngineProjectChange(eng, candPid)}
+                                style={{
+                                  fontSize: 10,
+                                  padding: '2px 7px',
+                                  borderRadius: 4,
+                                  border: '1px solid var(--border-focus, rgba(99, 102, 241, 0.45))',
+                                  background: 'rgba(99, 102, 241, 0.12)',
+                                  color: 'var(--accent-blue, #818cf8)',
+                                  cursor: 'pointer',
+                                  fontWeight: 600,
+                                }}
+                                title={`Use ${candPid} for ${eng}`}
+                              >
+                                Use {candPid}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {showCompiledQueries && (
+                      <pre style={{ margin: 0, fontSize: 10.5, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.45, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+                        {info?.query || info?.reason || (compiling ? 'Compiling…' : 'No compiled query')}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {(showOverrides || hasAnyCustomQuery) && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+            {parityEngines.map((eng) => {
+              const val = customQueriesByEngine[eng] || '';
+              const hasVal = Boolean(val.trim());
+              const label = `${eng.charAt(0).toUpperCase()}${eng.slice(1)}`;
+              return (
+                <label key={eng} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>{label} Custom Query Override {hasVal ? '(active)' : '(optional)'}</span>
+                    {hasVal && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomQueriesByEngine((prev) => ({ ...prev, [eng]: '' }))}
+                        style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', fontSize: 11, padding: 0 }}
+                      >
+                        Reset to compiled
+                      </button>
+                    )}
+                  </span>
+                  <textarea
+                    style={{ ...INPUT, height: 64, fontFamily: 'monospace', resize: 'vertical' }}
+                    value={val}
+                    onChange={(e) => setCustomQueriesByEngine((prev) => ({ ...prev, [eng]: e.target.value }))}
+                    placeholder={`Leave blank to run compiled ${label} query`}
+                  />
+                </label>
+              );
+            })}
+          </div>
+        )}
+
         {parity && (
-          <div style={{ fontSize: 12, padding: 10, borderRadius: 8, background: 'var(--bg-app)', border: '1px solid var(--border-main)' }}>
-            <strong style={{ color: parity.parity_passed ? 'var(--color-success)' : 'var(--color-warning)' }}>
-              {parity.parity_passed ? 'PARITY PASSED' : 'PARITY MISMATCH / NOT EXECUTED'}
-            </strong>
-            <div>Snowflake: {parity.snowflake?.success ? `${parity.snowflake.row_count} row(s)` : (parity.snowflake?.error || 'failed')}</div>
-            <div>Databricks: {parity.databricks?.success ? `${parity.databricks.row_count} row(s)` : (parity.databricks?.error || 'failed')}</div>
+          <div ref={parityResultRef} style={{ fontSize: 12, padding: 14, borderRadius: 8, background: 'var(--bg-app)', border: `1px solid ${parity.mode === 'mock' ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-main)'}`, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {parity.parity_passed ? <CheckCircle2 size={18} color="var(--color-success)" /> : <AlertTriangle size={18} color="var(--color-warning)" />}
+                <strong style={{ fontSize: 15, color: parity.parity_passed ? (parity.partial ? '#f59e0b' : 'var(--color-success)') : 'var(--color-warning)' }}>
+                  {parity.verdict_label || (parity.parity_passed ? 'PARITY PASSED' : (parity.verdict === 'NOT_COMPARABLE' ? 'NOT COMPARABLE' : 'PARITY MISMATCH'))}
+                </strong>
+                {parity.mode === 'mock' && (
+                  <span style={{ fontSize: 10, padding: '2px 7px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.18)', color: '#f59e0b', fontWeight: 800, border: '1px solid rgba(245, 158, 11, 0.4)' }}>
+                    MOCK / BASELINE — NOT CERTIFIABLE
+                  </span>
+                )}
+                {parity.cross_project && (
+                  <span style={{ fontSize: 10, padding: '2px 7px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b', fontWeight: 700, border: '1px solid rgba(245, 158, 11, 0.35)' }} title={parity.cross_project_note}>
+                    CROSS-PROJECT COMPARISON{parity.cross_model ? ' (DIFFERENT MODELS)' : ''}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: 'var(--text-secondary)' }}>
+                <span>
+                  {parity.logical_model_name ? `Model: ${parity.logical_model_name} · ` : ''}
+                  Tolerance: {parity.tolerance_pct !== undefined && parity.tolerance_pct !== null ? `${parity.tolerance_pct}%` : '–'}
+                  {' · '}Mode: {parity.mode || '–'}
+                  {' · '}Compared: {parity.compared_count ?? 0} of {parity.requested_count ?? (parity.results?.length || 0)}
+                  {' · '}Not configured: {parity.not_configured_count ?? (parity.results || []).filter((r) => r.status === 'NOT_CONFIGURED').length}
+                  {' · '}Diverging pairs: {parity.diverging_count ?? (parity.diverging_pairs?.length || 0)}
+                </span>
+                <button
+                  type="button"
+                  style={{ ...BTN, padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => exportEvidence(parity)}
+                >
+                  <Download size={12} /> Export Evidence
+                </button>
+              </div>
+            </div>
+
+            {/* Lead with the three engine numbers side-by-side */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+              {(parity.results || []).map((r) => {
+                const st = ENGINE_STATUS_STYLE[r.status] || ENGINE_STATUS_STYLE.NOT_CONFIGURED;
+                const hasVal = r.value !== null && r.value !== undefined;
+                return (
+                  <div key={r.platform} style={{ padding: 12, borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ textTransform: 'capitalize', fontSize: 12.5, color: 'var(--text-primary)' }}>{r.platform}</strong>
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: st.bg, color: st.color }}>
+                        {st.label}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'monospace', letterSpacing: '-0.02em', color: hasVal ? 'var(--text-primary)' : 'var(--text-tertiary)', lineHeight: 1.2 }}>
+                      {hasVal ? r.value : '–'}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                      <span>{r.project_id || engineTargetLabel(r.platform)}</span>
+                      <span>{typeof r.execution_ms === 'number' ? `${r.execution_ms.toFixed(1)} ms` : '–'}</span>
+                    </div>
+                    {r.view && (
+                      <div style={{ fontSize: 10, fontFamily: 'monospace', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.view}>
+                        {r.view}
+                      </div>
+                    )}
+                    {r.error && (
+                      <div style={{ fontSize: 10.5, color: st.color, whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.35 }}>
+                        {r.error}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {parity.diverging_pairs?.length > 0 && (
+              <div style={{ fontSize: 11, color: 'var(--color-warning)', background: 'rgba(239, 68, 68, 0.08)', padding: '6px 10px', borderRadius: 6 }}>
+                <strong>Diverging Pairs:</strong> {parity.diverging_pairs.join(' · ')}
+              </div>
+            )}
+            {parity.error && !(parity.results || []).some((r) => r.error) && (
+              <div style={{ color: 'var(--color-warning)', fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{parity.error}</div>
+            )}
           </div>
         )}
       </div>
+
       {preview && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
           {Object.entries(preview.previews || {}).map(([platform, info]) => (
             <div key={platform} style={CARD}>
-              <strong style={{ textTransform: 'uppercase', fontSize: 12 }}>{platform} ({info.metric_count} metrics)</strong>
+              <strong style={{ textTransform: 'uppercase', fontSize: 12 }}>{platform} ({info.metric_count} metric{info.metric_count === 1 ? '' : 's'})</strong>
               {info.gaps?.length > 0 && <div style={{ fontSize: 11, color: 'var(--color-warning)' }}>{info.gaps.join(' · ')}</div>}
               <pre style={{ margin: 0, fontSize: 11, maxHeight: 260, overflow: 'auto', background: 'var(--bg-app)', padding: 10, borderRadius: 8 }}>{info.definition}</pre>
             </div>
           ))}
         </div>
       )}
+      </>
+      )}
+
+      {activeTab === 'history' && (history.length === 0 ? (
+        <div style={CARD}>
+          <EmptyState
+            icon={Clock}
+            title="No cross-platform parity runs yet"
+            description="Run a cross-platform parity check on the Verify tab to record run history for this project."
+          />
+        </div>
+      ) : (() => {
+        const filteredHistory = history.filter((h) => {
+          if (hideMockRuns && h.mode === 'mock') return false;
+          if (historyMetricFilter.trim()) {
+            const q = historyMetricFilter.trim().toLowerCase();
+            if (!String(h.metric_name || '').toLowerCase().includes(q)) return false;
+          }
+          if (historyVerdictFilter !== 'ALL') {
+            const vLabel = String(h.verdict_label || h.verdict || '').toUpperCase();
+            if (historyVerdictFilter === 'PARTIAL') {
+              if (!h.partial && !vLabel.includes('PARTIAL')) return false;
+            } else if (historyVerdictFilter === 'PASS') {
+              if (h.verdict !== 'PASS' || h.partial || vLabel.includes('PARTIAL')) return false;
+            } else if (h.verdict !== historyVerdictFilter) {
+              return false;
+            }
+          }
+          return true;
+        });
+        const pageSize = 10;
+        const totalPages = Math.max(1, Math.ceil(filteredHistory.length / pageSize));
+        const safePage = Math.min(historyPage, totalPages - 1);
+        const pageRows = filteredHistory.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+        return (
+          <div style={CARD}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <strong style={{ fontSize: 12.5 }}>
+                Recent Parity Runs ({filteredHistory.length}{filteredHistory.length !== history.length ? ` of ${history.length}` : ''})
+              </strong>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5 }}>
+                <input
+                  style={{ ...INPUT, width: 160, padding: '4px 8px', fontSize: 11.5 }}
+                  placeholder="Filter metric…"
+                  aria-label="Filter history by metric"
+                  value={historyMetricFilter}
+                  onChange={(e) => { setHistoryMetricFilter(e.target.value); setHistoryPage(0); }}
+                />
+                <select
+                  style={{ ...INPUT, width: 150, padding: '4px 8px', fontSize: 11.5 }}
+                  aria-label="Filter history by verdict"
+                  value={historyVerdictFilter}
+                  onChange={(e) => { setHistoryVerdictFilter(e.target.value); setHistoryPage(0); }}
+                >
+                  <option value="ALL">All verdicts</option>
+                  <option value="PASS">PASS (full)</option>
+                  <option value="PARTIAL">PARTIAL PASS</option>
+                  <option value="FAIL">FAIL</option>
+                  <option value="NOT_COMPARABLE">NOT_COMPARABLE</option>
+                </select>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: 'var(--text-secondary)', fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={hideMockRuns}
+                    onChange={(e) => { setHideMockRuns(e.target.checked); setHistoryPage(0); }}
+                  />
+                  Hide mock runs
+                </label>
+                {projectId && history.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={deletingHistory}
+                    onClick={deleteAllHistory}
+                    style={{
+                      ...BTN,
+                      padding: '4px 9px',
+                      fontSize: 11,
+                      color: '#ef4444',
+                      borderColor: 'rgba(239, 68, 68, 0.35)',
+                      background: 'rgba(239, 68, 68, 0.08)',
+                      opacity: deletingHistory ? 0.55 : 1,
+                    }}
+                    title="Delete all cross-platform parity history for this project permanently"
+                  >
+                    <Trash2 size={11} /> {deletingHistory ? 'Deleting…' : 'Delete History Permanently'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', color: 'var(--text-tertiary)', borderBottom: '1px solid var(--border-main)' }}>
+                    <th style={{ padding: '6px 8px' }}>Metric</th>
+                    <th style={{ padding: '6px 8px' }}>Verdict</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Snowflake</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Databricks</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Fabric</th>
+                    <th style={{ padding: '6px 8px' }}>Compared</th>
+                    <th style={{ padding: '6px 8px' }}>Mode</th>
+                    <th style={{ padding: '6px 8px' }}>Tolerance</th>
+                    <th style={{ padding: '6px 8px' }}>Time</th>
+                    <th style={{ padding: '6px 8px' }}>When</th>
+                    <th style={{ padding: '6px 8px' }}>Evidence</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} style={{ padding: '12px 8px', textAlign: 'center', color: 'var(--text-tertiary)' }}>
+                        No parity runs match the current filters.
+                      </td>
+                    </tr>
+                  ) : pageRows.map((h) => {
+                    const byPlat = Object.fromEntries((h.results || []).map((r) => [String(r.platform || '').toLowerCase(), r]));
+                    const renderEngineCell = (plat) => {
+                      const r = byPlat[plat];
+                      if (!r) return <span style={{ color: 'var(--text-tertiary)' }}>–</span>;
+                      if (r.value !== null && r.value !== undefined) {
+                        return <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--text-primary)' }}>{r.value}</span>;
+                      }
+                      if (r.status === 'NO_VALUE') {
+                        return (
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }} title={r.error || 'No usable value'}>
+                            NO_VALUE
+                          </span>
+                        );
+                      }
+                      if (r.status === 'EXECUTION_FAILED') {
+                        return (
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444' }} title={r.error || 'Execution failed'}>
+                            ERR
+                          </span>
+                        );
+                      }
+                      return <span style={{ color: 'var(--text-tertiary)' }} title={r.error || r.status}>–</span>;
+                    };
+                    return (
+                      <tr
+                        key={h.run_id}
+                        style={{ borderBottom: '1px solid var(--border-subtle)', cursor: 'pointer' }}
+                        onClick={() => {
+                          setParity({ ...h, parity_passed: h.verdict === 'PASS' });
+                          setActiveTab('verify');
+                          requestAnimationFrame(() => {
+                            parityResultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          });
+                        }}
+                      >
+                        <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{h.metric_name || '–'}</td>
+                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>
+                          {h.verdict_label || h.verdict}
+                          {h.cross_project && (
+                            <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }} title={h.cross_project_note || 'Cross-project comparison'}>
+                              CROSS-PROJECT
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('snowflake')}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('databricks')}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right' }}>{renderEngineCell('fabric')}</td>
+                        <td style={{ padding: '6px 8px' }}>{h.compared_count}/{h.requested_count}</td>
+                        <td style={{ padding: '6px 8px' }}>
+                          {h.mode === 'mock' ? (
+                            <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }}>
+                              MOCK (Not certifiable)
+                            </span>
+                          ) : (h.mode || 'live')}
+                        </td>
+                        <td style={{ padding: '6px 8px' }}>{h.tolerance_pct !== null && h.tolerance_pct !== undefined ? `${h.tolerance_pct}%` : '–'}</td>
+                        <td style={{ padding: '6px 8px' }}>{typeof h.execution_ms === 'number' ? `${h.execution_ms.toFixed(1)} ms` : '–'}</td>
+                        <td style={{ padding: '6px 8px', color: 'var(--text-tertiary)' }}>{h.executed_at ? new Date(h.executed_at).toLocaleString() : '–'}</td>
+                        <td style={{ padding: '6px 8px', display: 'flex', gap: 6, alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            style={{ ...BTN, padding: '3px 7px', fontSize: 10.5 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              exportEvidence(h);
+                            }}
+                          >
+                            <Download size={11} /> Export
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingHistory}
+                            title="Delete this run permanently"
+                            aria-label="Delete run permanently"
+                            style={{
+                              ...BTN,
+                              padding: '3px 6px',
+                              fontSize: 10.5,
+                              color: '#ef4444',
+                              borderColor: 'rgba(239, 68, 68, 0.35)',
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteSingleHistory(h.run_id);
+                            }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {totalPages > 1 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: 'var(--text-secondary)', paddingTop: 4 }}>
+                <span>Page {safePage + 1} of {totalPages}</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" style={{ ...BTN, padding: '3px 8px', fontSize: 11 }} disabled={safePage === 0} onClick={() => setHistoryPage((p) => Math.max(0, p - 1))}>
+                    Previous
+                  </button>
+                  <button type="button" style={{ ...BTN, padding: '3px 8px', fontSize: 11 }} disabled={safePage >= totalPages - 1} onClick={() => setHistoryPage((p) => Math.min(totalPages - 1, p + 1))}>
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })())}
     </div>
   );
 }
@@ -1771,7 +1528,15 @@ const TITLES = {
 };
 
 export default function GovernanceSuitePage({ mode = 'drift' }) {
-  const { projects, projectId, setProjectId } = useProjects();
+  const {
+    filteredProjects,
+    selectedProjectId: projectId,
+    setSelectedProjectId: setProjectId,
+    availableWarehouses,
+    warehouseCounts,
+    selectedWarehouse,
+    setSelectedWarehouse,
+  } = useProjects();
   const [title, subtitle] = TITLES[mode] || TITLES.drift;
   return (
     <div style={{ height: '100%', overflow: 'auto', padding: '24px 28px', background: 'var(--bg-app)' }}>
@@ -1781,17 +1546,43 @@ export default function GovernanceSuitePage({ mode = 'drift' }) {
             <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: 'var(--text-primary)' }}>{title}</h1>
             <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>{subtitle}</div>
           </div>
-          <select style={INPUT} value={projectId} onChange={(e) => setProjectId(e.target.value)} aria-label="Project scope">
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.id || p.name} value={p.id || p.name}>{p.name || p.id}</option>
-            ))}
-          </select>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <WarehouseFilter
+              warehouses={availableWarehouses}
+              selectedWarehouse={selectedWarehouse}
+              onSelectWarehouse={setSelectedWarehouse}
+              counts={warehouseCounts}
+              compact
+            />
+            <select style={INPUT} value={projectId} onChange={(e) => setProjectId(e.target.value)} aria-label="Project scope">
+              <option value="">All projects ({filteredProjects.length})</option>
+              {filteredProjects.map((p) => {
+                const pid = p.id || p.project_id || p.name;
+                return (
+                  <option key={pid} value={pid}>
+                    {p.name && p.name !== pid ? `${p.name} (${pid})` : pid} {p.platform ? `[${p.platform}]` : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
         </div>
-        {mode === 'drift' && <DriftView projectId={projectId} />}
-        {mode === 'reverse-sync' && <ReverseSyncView projectId={projectId} />}
-        {mode === 'bi-truth' && <BiTruthView projectId={projectId} />}
-        {mode === 'cross-platform' && <CrossPlatformView projectId={projectId} />}
+        {selectedWarehouse && filteredProjects.length === 0 ? (
+          <EmptyState
+            icon={Database}
+            title={`No projects for ${selectedWarehouse}`}
+            description="There are no projects associated with this warehouse platform."
+            actionLabel="Clear warehouse filter"
+            onAction={() => setSelectedWarehouse('')}
+          />
+        ) : (
+          <>
+            {mode === 'drift' && <DriftView projectId={projectId} />}
+            {mode === 'reverse-sync' && <ReverseSyncView projectId={projectId} />}
+            {mode === 'bi-truth' && <BiTruthView projectId={projectId} />}
+            {mode === 'cross-platform' && <CrossPlatformView projectId={projectId} projects={filteredProjects} />}
+          </>
+        )}
       </div>
     </div>
   );

@@ -707,6 +707,18 @@ class SemanticViewBuilder:
                     logger.info("Emitting unreachable metric '%s' on '%s' as NULL placeholder: %s", m_name, curr_ds, reason)
                     m.sql_expression = "CAST(NULL AS DOUBLE)"
                     m.is_placeholder = True
+                    if hasattr(m, "sync_failure_reason") and not getattr(m, "sync_failure_reason", None):
+                        m.sync_failure_reason = reason
+                    if hasattr(m, "advisory_categories"):
+                        cats = list(getattr(m, "advisory_categories", None) or [])
+                        if "translation_declined" not in cats:
+                            cats.append("translation_declined")
+                        m.advisory_categories = cats
+                    if hasattr(m, "advisory_notes"):
+                        notes = list(getattr(m, "advisory_notes", None) or [])
+                        if reason and reason not in notes:
+                            notes.append(reason)
+                        m.advisory_notes = notes
                     surviving_metrics.append(m)
                     if getattr(self, "drop_ledger", None):
                         self.drop_ledger.record("metric", m_name, DropStage.DDL_EMISSION, reason, dataset=curr_ds, by_design=by_design)

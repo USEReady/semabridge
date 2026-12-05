@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -26,6 +26,7 @@ from semabridge.reconciliation.golden_verifier import (
     VerificationResult,
     VerificationTolerance,
 )
+from semabridge.reconciliation.time_window_service import TimeWindowReconcileRequest
 
 logger = logging.getLogger("semabridge.api.reconciliation_router")
 
@@ -48,19 +49,50 @@ class GenerateQueriesRequest(BaseModel):
     )
 
 
+def _resolve_tolerance(
+    raw_tol: Optional[Union[VerificationTolerance, Dict[str, Any], float, int]],
+    raw_pct: Optional[float] = None,
+) -> VerificationTolerance:
+    """Safely construct VerificationTolerance from objects, dicts, floats, or percentages."""
+    if isinstance(raw_tol, VerificationTolerance):
+        return raw_tol
+    if isinstance(raw_tol, dict):
+        abs_val = raw_tol.get("absolute_tolerance", raw_tol.get("tolerance_pct", 0.01))
+        rel_val = raw_tol.get("relative_tolerance", 0.0001)
+        mismatch_val = raw_tol.get("max_mismatch_percentage", 0.0)
+        try:
+            return VerificationTolerance(
+                absolute_tolerance=max(0.0, float(abs_val if abs_val is not None else 0.01)),
+                relative_tolerance=max(0.0, float(rel_val if rel_val is not None else 0.0001)),
+                max_mismatch_percentage=max(0.0, min(100.0, float(mismatch_val if mismatch_val is not None else 0.0))),
+            )
+        except Exception:
+            return VerificationTolerance()
+    if isinstance(raw_tol, (int, float)):
+        val = max(0.0, float(raw_tol))
+        return VerificationTolerance(absolute_tolerance=val, relative_tolerance=val)
+    if raw_pct is not None:
+        val = max(0.0, float(raw_pct))
+        return VerificationTolerance(absolute_tolerance=val, relative_tolerance=val)
+    return VerificationTolerance()
+
+
 class ReconcileDataRequest(BaseModel):
-    metric_name: str
-    dax_results: List[Dict[str, Any]]
-    sql_results: List[Dict[str, Any]]
-    dimension_keys: List[str] = Field(default_factory=list)
-    dax_query: str = ""
-    sql_query: str = ""
-    tolerance: Optional[VerificationTolerance] = None
+    metric_name: Optional[str] = ""
+    dax_results: Optional[List[Any]] = None
+    sql_results: Optional[List[Any]] = None
+    dimension_keys: Optional[List[str]] = Field(default_factory=list)
+    dax_query: Optional[str] = ""
+    sql_query: Optional[str] = ""
+    tolerance: Optional[Union[VerificationTolerance, Dict[str, Any], float, int]] = None
+    tolerance_pct: Optional[float] = None
     project_id: Optional[str] = None
     domain: Optional[str] = None
     view_metric: Optional[str] = None
-    certified_by: str = "semabridge_verifier"
-    persist_certification: bool = True
+    target_table_or_view: Optional[str] = None
+    target_platform: Optional[str] = None
+    certified_by: Optional[str] = "semabridge_verifier"
+    persist_certification: Optional[bool] = True
 
 
 class RunDaxRequest(BaseModel):
@@ -106,24 +138,25 @@ def _run_fabric_project_dax(target, query: str) -> Dict[str, Any]:
 class CertifyMetricRequest(BaseModel):
     project_id: Optional[str] = None
     domain: Optional[str] = None
-    metric_name: str
+    metric_name: Optional[str] = ""
     view_metric: Optional[str] = None
-    metric_sql_expression: str = ""
-    target_table_or_view: str
+    metric_sql_expression: Optional[str] = ""
+    target_table_or_view: Optional[str] = "SEMANTIC_VIEW"
     target_kind: Optional[str] = "semantic_view"
-    dimensions: List[str] = Field(default_factory=list)
-    pbi_dimension_columns: List[str] = Field(default_factory=list)
-    filters: List[str] = Field(default_factory=list)
+    dimensions: Optional[List[str]] = Field(default_factory=list)
+    pbi_dimension_columns: Optional[List[str]] = Field(default_factory=list)
+    filters: Optional[List[str]] = Field(default_factory=list)
     dax_backend: Optional[str] = None
     dax_port: Optional[int] = None
     dax_dataset_id: Optional[str] = None
     dax_workspace: Optional[str] = None
     dax_workspace_id: Optional[str] = None
-    dax_results: Optional[List[Dict[str, Any]]] = None
+    dax_results: Optional[List[Any]] = None
     custom_sql_query: Optional[str] = None
-    tolerance: Optional[VerificationTolerance] = None
-    certified_by: str = "semabridge_verifier"
-    register_verified_query: bool = False
+    tolerance: Optional[Union[VerificationTolerance, Dict[str, Any], float, int]] = None
+    tolerance_pct: Optional[float] = None
+    certified_by: Optional[str] = "semabridge_verifier"
+    register_verified_query: Optional[bool] = False
     verified_question: Optional[str] = None
 
 
@@ -205,17 +238,13 @@ _FORBIDDEN_SQL_STMT_RE = re.compile(
 
 
 def _get_project_domains_for_validation(project_id: Optional[str]) -> List[Any]:
-    """The project's domains (``ontology_store.domains_for``); ``[]`` when none -- never all domains."""
+    """The project's domains (``ontology_store.domains_for``); ``[]`` when none -- raises on load error."""
     pid = (project_id or "").strip()
     if not pid:
         return []
-    try:
-        from semabridge.ontology.store import ontology_store
+    from semabridge.ontology.store import ontology_store
 
-        return list(ontology_store.domains_for(pid))
-    except Exception as exc:
-        logger.warning("Could not resolve domains of project %s: %s", pid, exc)
-        return []
+    return list(ontology_store.domains_for(pid))
 
 
 def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kind: Optional[str]) -> None:
@@ -254,8 +283,77 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
                 if cand:
                     project_metrics.setdefault(m_c, set()).add(normalize_separator_ident(cand, pct_word=True))
 
+    resolved_dims: List[str] = []
+    for d in dims:
+        clean_d = d.strip()
+        # If d is a single word or label without dot, attempt to auto-resolve to TABLE.COLUMN from project ontology
+        if "." not in clean_d and concept_attrs:
+            d_norm = normalize_separator_ident(clean_d)
+            matched_pairs = []
+            for tbl, cols in concept_attrs.items():
+                for col in cols:
+                    if normalize_separator_ident(col) == d_norm:
+                        matched_pairs.append((tbl, col))
+            if len(matched_pairs) >= 1:
+                clean_d = f"{matched_pairs[0][0]}.{matched_pairs[0][1]}"
+
+        # Handle identifiers with spaces or brackets: e.g. Table.[Account Name] or Table."Account Name" or Table.Account Name
+        if "." in clean_d:
+            parts = clean_d.split(".", 1)
+            tbl_part = parts[0].strip().strip("[]").strip('"')
+            col_part = parts[1].strip().strip("[]").strip('"')
+            # Quote if contains space or special characters
+            if " " in col_part and not (col_part.startswith('"') and col_part.endswith('"')):
+                col_part = f'"{col_part}"'
+            if " " in tbl_part and not (tbl_part.startswith('"') and tbl_part.endswith('"')):
+                tbl_part = f'"{tbl_part}"'
+            clean_d = f"{tbl_part}.{col_part}"
+
+        if resolved_kind == "semantic_view":
+            if not _QUALIFIED_IDENT_RE.fullmatch(clean_d):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Dimension '{d}' must be a valid TABLE.COLUMN identifier (no free text).",
+                )
+        else:
+            if not (_QUALIFIED_IDENT_RE.fullmatch(clean_d) or _DIM_IDENT_RE.fullmatch(clean_d)):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Dimension '{d}' must be a valid identifier (no free text).",
+                )
+        if "." in clean_d:
+            d_tbl, d_col = [p.strip('"') for p in clean_d.split(".", 1)]
+            if concept_attrs:
+                attrs = concept_attrs.get(normalize_separator_ident(d_tbl))
+                if attrs is None:
+                    # Check case-insensitive match
+                    for cand_tbl, cand_attrs in concept_attrs.items():
+                        if cand_tbl.casefold() == d_tbl.casefold():
+                            attrs = cand_attrs
+                            break
+                if attrs is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dimension table '{d_tbl}' in '{clean_d}' does not exist in the selected project.",
+                    )
+                d_norm = normalize_separator_ident(d_col)
+                norm_attrs = {normalize_separator_ident(a) for a in attrs}
+                if d_norm not in norm_attrs and not strip_reserved_column_prefix(d_col, attrs):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Dimension column '{clean_d}' does not exist on table '{d_tbl}' in the selected project.",
+                    )
+        resolved_dims.append(clean_d)
+    req.dimensions = resolved_dims
+
     if (resolved_kind or "").strip().lower() == "semantic_view":
-        sv_metric = expr or req.metric_name.strip()
+        sv_metric = _effective_semantic_view_metric(expr, req.metric_name.strip())
+        if "." not in sv_metric and project_metrics:
+            m_norm = normalize_separator_ident(sv_metric, pct_word=True)
+            for c_name, m_set in project_metrics.items():
+                if m_norm in m_set:
+                    sv_metric = f"{c_name}.{sv_metric}"
+                    break
         if not _QUALIFIED_IDENT_RE.fullmatch(sv_metric):
             raise HTTPException(
                 status_code=400,
@@ -274,28 +372,6 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
                     status_code=400,
                     detail=f"Metric '{sv_metric}' was not found in the selected project's semantic model.",
                 )
-
-        for d in dims:
-            if not _QUALIFIED_IDENT_RE.fullmatch(d):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Dimension '{d}' must be a valid TABLE.COLUMN identifier (no free text).",
-                )
-            d_tbl, d_col = [p.strip('"') for p in d.split(".", 1)]
-            if concept_attrs:
-                attrs = concept_attrs.get(normalize_separator_ident(d_tbl))
-                if attrs is None:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Dimension table '{d_tbl}' in '{d}' does not exist in the selected project.",
-                    )
-                d_norm = normalize_separator_ident(d_col)
-                norm_attrs = {normalize_separator_ident(a) for a in attrs}
-                if d_norm not in norm_attrs and not strip_reserved_column_prefix(d_col, attrs):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Dimension column '{d}' does not exist on table '{d_tbl}' in the selected project.",
-                    )
         return
 
     # Physical table validation: require a single valid SQL expression (reject free text or multi-statements)
@@ -353,8 +429,8 @@ def _validate_generate_queries_request(req: GenerateQueriesRequest, resolved_kin
             detail=f"Invalid SQL formula expression '{expr}': free text is not allowed; provide a valid SQL expression.",
         )
 
-    for d in dims:
-        if not _DIM_IDENT_RE.fullmatch(d):
+    for d in (req.dimensions or []):
+        if not _DIM_IDENT_RE.fullmatch(d) and not _QUALIFIED_IDENT_RE.fullmatch(d):
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid dimension '{d}': expected COLUMN or TABLE.COLUMN identifier.",
@@ -394,6 +470,314 @@ def _validate_certify_request(req: "CertifyMetricRequest", sql_metric_token: str
     if (resolved_kind or "").strip().lower() == "semantic_view":
         probe.metric_sql_expression = _effective_semantic_view_metric(probe.metric_sql_expression, sql_metric_token)
     _validate_generate_queries_request(probe, resolved_kind)
+    req.dimensions = probe.dimensions
+
+
+def resolve_pbi_measure_and_dimensions(
+    project_id: Optional[str],
+    metric_name: str,
+    dimensions: Optional[List[str]] = None,
+) -> Tuple[str, List[str], Optional[str]]:
+    """Resolve target metric and dimensions to their corresponding Power BI DAX measure and dimension references.
+
+    Returns: (dax_measure_name, pbi_dim_references, dax_expression)
+    """
+    raw_metric = (metric_name or "").strip()
+    norm_metric = raw_metric.casefold()
+    clean_target_metric = raw_metric.split(".")[-1].strip("[]").strip('"')
+    clean_norm = clean_target_metric.casefold()
+
+    dax_measure_name = clean_target_metric
+    dax_expression: Optional[str] = None
+
+    try:
+        project_domains = _get_project_domains_for_validation(project_id)
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot validate metric-dimension pairing for project '{project_id}': {exc}"
+        ) from exc if project_id else []
+
+    # 1. Search in project domain metrics
+    for dom in project_domains:
+        for m in getattr(dom, "metrics", []) or []:
+            cand_names = [
+                str(getattr(m, "name", "") or "").casefold(),
+                str(getattr(m, "logical_name", "") or "").casefold(),
+                str(getattr(m, "label", "") or "").casefold(),
+            ]
+            if clean_norm in cand_names or norm_metric in cand_names:
+                dax_measure_name = getattr(m, "label", None) or getattr(m, "name", clean_target_metric)
+                dax_expression = getattr(m, "dax_expression", None)
+                break
+        if dax_expression:
+            break
+
+    # 2. Build concept mapping for dimensions (detecting ambiguous collisions)
+    concept_map: Dict[str, Any] = {}
+    ambiguous_concepts: Dict[str, List[str]] = {}
+    attr_map: Dict[str, Dict[str, str]] = {}
+    ambiguous_attrs: Dict[str, Dict[str, List[str]]] = {}
+
+    def _record_map(target_dict: Dict[str, str], amb_dict: Dict[str, List[str]], key: str, val: str) -> None:
+        if key in target_dict and target_dict[key] != val:
+            cands = amb_dict.setdefault(key, [target_dict[key]])
+            if val not in cands:
+                cands.append(val)
+        else:
+            target_dict[key] = val
+
+    for dom in project_domains:
+        for c in getattr(dom, "concepts", []) or []:
+            c_source_name = c.name
+            c_target_name = getattr(c, "logical_name", None) or c.name
+            _record_map(concept_map, ambiguous_concepts, c_target_name.casefold(), c_source_name)
+            _record_map(concept_map, ambiguous_concepts, c_source_name.casefold(), c_source_name)
+
+            c_key = c_source_name.casefold()
+            col_dict = attr_map.setdefault(c_key, {})
+            col_amb = ambiguous_attrs.setdefault(c_key, {})
+            for a in getattr(c, "attributes", []) or []:
+                a_source_name = a.name
+                a_target_name = getattr(a, "logical_name", None) or a.name
+                _record_map(col_dict, col_amb, a_target_name.casefold(), a_source_name)
+                _record_map(col_dict, col_amb, a_source_name.casefold(), a_source_name)
+
+    def _resolve_concept_and_attr(tbl_part: str, col_part: str, raw_dim: str) -> Tuple[str, str]:
+        t_cf = tbl_part.casefold()
+        if t_cf in ambiguous_concepts:
+            raise ValueError(
+                f"Ambiguous concept '{tbl_part}' in dimension '{raw_dim}' matches multiple concepts: {ambiguous_concepts[t_cf]}."
+            )
+        if t_cf not in concept_map:
+            raise ValueError(f"Unknown concept '{tbl_part}' in dimension '{raw_dim}'.")
+        src_tbl = concept_map[t_cf]
+        c_cf = src_tbl.casefold()
+        cols_for_tbl = attr_map.get(c_cf, {})
+        col_amb_for_tbl = ambiguous_attrs.get(c_cf, {})
+        a_cf = col_part.casefold()
+        if a_cf in col_amb_for_tbl:
+            raise ValueError(
+                f"Ambiguous attribute '{col_part}' on concept '{src_tbl}' in dimension '{raw_dim}' "
+                f"matches multiple attributes: {col_amb_for_tbl[a_cf]}."
+            )
+        if a_cf not in cols_for_tbl:
+            raise ValueError(f"Unknown attribute '{col_part}' on concept '{src_tbl}' in dimension '{raw_dim}'.")
+        return src_tbl, cols_for_tbl[a_cf]
+
+    pbi_dims: List[str] = []
+    for d in (dimensions or []):
+        d_clean = str(d or "").strip()
+        if not d_clean:
+            continue
+        if d_clean.startswith("'") and "[" in d_clean and d_clean.endswith("]"):
+            tbl_part, col_part = d_clean[:-1].split("[", 1)
+            tbl_part = tbl_part.strip().strip("'")
+            col_part = col_part.strip()
+            if project_domains:
+                src_tbl, src_col = _resolve_concept_and_attr(tbl_part, col_part, d_clean)
+                pbi_dims.append(f"'{src_tbl}'[{src_col}]")
+            else:
+                pbi_dims.append(d_clean)
+            continue
+        if "." in d_clean:
+            tbl_part, col_part = [p.strip().strip("'").strip('"').strip("[]") for p in d_clean.split(".", 1)]
+            if project_domains:
+                src_tbl, src_col = _resolve_concept_and_attr(tbl_part, col_part, d_clean)
+            else:
+                src_tbl = concept_map.get(tbl_part.casefold(), tbl_part)
+                cols_for_tbl = attr_map.get(src_tbl.casefold(), {})
+                src_col = cols_for_tbl.get(col_part.casefold(), col_part)
+            pbi_dims.append(f"'{src_tbl}'[{src_col}]")
+        else:
+            if project_domains:
+                raise ValueError(f"Dimension '{d_clean}' must be concept-qualified as 'CONCEPT.ATTRIBUTE'.")
+            col_part = d_clean.strip("[]")
+            pbi_dims.append(f"[{col_part}]")
+
+    return dax_measure_name, pbi_dims, dax_expression
+
+
+def _build_domain_traversal_context(project_domains: List[Any]) -> Dict[str, Any]:
+    """Build concept, alias, and metric lookup maps for relationship reachability."""
+    concept_map: Dict[str, str] = {}
+    concept_aliases_by_src: Dict[str, Set[str]] = {}
+    metrics_by_key: Dict[str, Any] = {}
+
+    for dom in project_domains or []:
+        for c in getattr(dom, "concepts", []) or []:
+            c_src = str(getattr(c, "name", "") or "").strip()
+            c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
+            aliases = concept_aliases_by_src.setdefault(c_src.casefold(), set()) if c_src else None
+            if c_src:
+                concept_map[c_src.casefold()] = c_src
+                aliases.add(c_src)
+            if c_tgt:
+                concept_map[c_tgt.casefold()] = c_src
+                if aliases is not None:
+                    aliases.add(c_tgt)
+        for m in getattr(dom, "metrics", []) or []:
+            for ck in (
+                str(getattr(m, "name", "") or "").casefold(),
+                str(getattr(m, "logical_name", "") or "").casefold(),
+                str(getattr(m, "label", "") or "").casefold(),
+            ):
+                if ck:
+                    metrics_by_key.setdefault(ck, m)
+
+    return {
+        "domains": project_domains or [],
+        "concept_map": concept_map,
+        "concept_aliases_by_src": concept_aliases_by_src,
+        "metrics_by_key": metrics_by_key,
+    }
+
+
+def _compute_reachable_concepts(
+    ctx: Dict[str, Any],
+    matched_metric_obj: Any,
+    metric_name: str,
+) -> Tuple[List[str], Optional[Set[str]], bool]:
+    """Compute concepts reachable from a metric's owning concept via active/USERELATIONSHIP edges."""
+    concept_map: Dict[str, str] = ctx["concept_map"]
+    metrics_by_key: Dict[str, Any] = ctx["metrics_by_key"]
+    project_domains: List[Any] = ctx["domains"]
+
+    raw_metric = (metric_name or "").strip()
+    clean_metric = raw_metric.split(".")[-1].strip("[]").strip('"').casefold()
+    raw_fold = raw_metric.casefold()
+
+    if matched_metric_obj is None:
+        matched_metric_obj = metrics_by_key.get(clean_metric) or metrics_by_key.get(raw_fold)
+
+    metric_concepts: List[str] = []
+    if matched_metric_obj is not None:
+        mc = str(getattr(matched_metric_obj, "concept", None) or "").strip()
+        if mc:
+            metric_concepts.append(concept_map.get(mc.casefold(), mc))
+
+    # Infer owning concepts from SQL/DAX if m.concept is missing
+    if matched_metric_obj is not None and not metric_concepts:
+        dax_t = str(getattr(matched_metric_obj, "dax_expression", None) or "")
+        sql_t = str(getattr(matched_metric_obj, "sql_expression", None) or "")
+        for tbl_ref in re.findall(r"'([^']+)'\s*\[", dax_t):
+            c_res = concept_map.get(tbl_ref.strip().casefold())
+            if c_res and c_res not in metric_concepts:
+                metric_concepts.append(c_res)
+        for tbl_ref in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\.', sql_t):
+            c_res = concept_map.get(tbl_ref.strip().casefold())
+            if c_res and c_res not in metric_concepts:
+                metric_concepts.append(c_res)
+
+    # Collect USERELATIONSHIP pairs activated by this metric (or transitively referenced measures)
+    activated_pairs: Set[Tuple[str, str]] = set()
+    if matched_metric_obj is not None:
+        visited_m: Set[str] = {clean_metric, raw_fold}
+        stack_m = [matched_metric_obj]
+        while stack_m:
+            cur_m = stack_m.pop()
+            cur_dax = str(getattr(cur_m, "dax_expression", None) or "")
+            for m_ur in re.finditer(
+                r"\bUSERELATIONSHIP\s*\(\s*'([^']+)'\s*\[[^\]]+\]\s*,\s*'([^']+)'\s*\[[^\]]+\]\s*\)",
+                cur_dax,
+                re.I,
+            ):
+                t1 = concept_map.get(m_ur.group(1).strip().casefold(), m_ur.group(1).strip()).casefold()
+                t2 = concept_map.get(m_ur.group(2).strip().casefold(), m_ur.group(2).strip()).casefold()
+                activated_pairs.add((t1, t2))
+                activated_pairs.add((t2, t1))
+            for ref in re.findall(r"(?<!')\[([^\]]+)\]", cur_dax):
+                rk = ref.strip().casefold()
+                if rk and rk not in visited_m and rk in metrics_by_key:
+                    visited_m.add(rk)
+                    stack_m.append(metrics_by_key[rk])
+
+    adj: Dict[str, Set[str]] = {}
+    has_relationships = False
+    for dom in project_domains:
+        for rel in getattr(dom, "relationships", []) or []:
+            ft = str(getattr(rel, "from_concept", None) or getattr(rel, "from_table", None) or "").strip()
+            tt = str(getattr(rel, "to_concept", None) or getattr(rel, "to_table", None) or "").strip()
+            if not ft or not tt:
+                continue
+            ft_src = concept_map.get(ft.casefold(), ft).casefold()
+            tt_src = concept_map.get(tt.casefold(), tt).casefold()
+            is_active = getattr(rel, "is_active", True) is not False
+            if not is_active and (ft_src, tt_src) not in activated_pairs:
+                continue
+            has_relationships = True
+            card = str(getattr(rel, "cardinality", "") or "").upper()
+            if "ONE_TO_MANY" in card:
+                adj.setdefault(tt_src, set()).add(ft_src)
+            elif "ONE_TO_ONE" in card or "MANY_TO_MANY" in card:
+                adj.setdefault(ft_src, set()).add(tt_src)
+                adj.setdefault(tt_src, set()).add(ft_src)
+            else:
+                adj.setdefault(ft_src, set()).add(tt_src)
+
+    if not metric_concepts or not has_relationships:
+        return metric_concepts, None, has_relationships
+
+    reachable: Set[str] = {mc.casefold() for mc in metric_concepts}
+    queue = list(reachable)
+    while queue:
+        curr = queue.pop(0)
+        for nxt in adj.get(curr, ()):
+            if nxt not in reachable:
+                reachable.add(nxt)
+                queue.append(nxt)
+
+    return metric_concepts, reachable, has_relationships
+
+
+def validate_metric_dimension_pairing(
+    project_id: Optional[str],
+    metric_name: str,
+    dimensions: Optional[List[str]] = None,
+) -> None:
+    """Verify every requested dimension belongs to a concept reachable from the metric's concept.
+
+    Follows active MANY_TO_ONE and ONE_TO_ONE relationships from the metric's owning concept
+    so fact-to-fact cross-calendar mispairings are refused before building or running queries.
+    Raises ValueError with a descriptive reason on invalid pairing.
+    """
+    if not project_id or not metric_name or not dimensions:
+        return
+    try:
+        project_domains = _get_project_domains_for_validation(project_id)
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot validate metric-dimension pairing for project '{project_id}': {exc}"
+        ) from exc
+    if not project_domains:
+        return
+
+    ctx = _build_domain_traversal_context(project_domains)
+    concept_map = ctx["concept_map"]
+    metric_concepts, reachable, has_relationships = _compute_reachable_concepts(
+        ctx, None, metric_name
+    )
+
+    if not metric_concepts or not has_relationships or reachable is None:
+        return
+
+    metric_concept = ", ".join(metric_concepts)
+
+    for d in dimensions:
+        d_clean = str(d or "").strip()
+        if not d_clean:
+            continue
+        if d_clean.startswith("'") and "[" in d_clean:
+            tbl_part = d_clean.split("[", 1)[0].strip().strip("'")
+        elif "." in d_clean:
+            tbl_part = d_clean.split(".", 1)[0].strip().strip("'").strip('"').strip("[]")
+        else:
+            continue
+        dim_concept = concept_map.get(tbl_part.casefold(), tbl_part)
+        if dim_concept.casefold() not in reachable:
+            raise ValueError(
+                f"Metric '{metric_name}' (concept '{metric_concept}') does not join to "
+                f"dimension '{d_clean}' (concept '{dim_concept}')."
+            )
 
 
 @router.post("/generate-queries", response_model=Dict[str, str])
@@ -404,10 +788,24 @@ def generate_reconciliation_queries(req: GenerateQueriesRequest) -> Dict[str, st
     verifier = GoldenQueryVerifier()
     resolved_kind = _resolve_target_kind(req)
     _validate_generate_queries_request(req, resolved_kind)
+    try:
+        dax_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
+            req.project_id,
+            req.metric_name,
+            req.dimensions,
+        )
+        validate_metric_dimension_pairing(
+            req.project_id,
+            req.metric_name,
+            req.dimensions,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     dax_query = verifier.generate_dax_query(
         metric_name=req.metric_name,
-        dimensions=req.dimensions,
+        dimensions=pbi_dims,
         filters=req.filters,
+        measure_name=dax_measure_name,
     )
     sql_query = verifier.generate_sql_query(
         metric_name=req.metric_name,
@@ -427,30 +825,88 @@ def generate_reconciliation_queries(req: GenerateQueriesRequest) -> Dict[str, st
 @router.post("/verify", response_model=VerificationResult)
 def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
     """Compare DAX vs SQL result sets, compute parity metrics, and persist project certifications."""
-    verifier = GoldenQueryVerifier(default_tolerance=req.tolerance)
+    from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
+    mock_active = is_mock_parity_enabled()
+
+    metric_name = (req.metric_name or req.view_metric or "UNKNOWN_METRIC").strip()
+    dim_keys = [str(d).strip() for d in (req.dimension_keys or []) if str(d).strip()]
+    tol = _resolve_tolerance(req.tolerance, req.tolerance_pct)
+
+    raw_dax = req.dax_results or []
+    clean_dax: List[Dict[str, Any]] = []
+    for r in raw_dax:
+        if isinstance(r, dict):
+            clean_dax.append(r)
+        elif r is not None:
+            clean_dax.append({metric_name: r})
+
+    sql_rows = req.sql_results
+    if not sql_rows and clean_dax and req.project_id:
+        from semabridge.reconciliation.golden_dataset_service import execute_warehouse_target_for_golden_dataset
+        target_v = req.target_table_or_view or req.view_metric or "SEMANTIC_VIEW"
+        wh_rows, executed_sql, _ = execute_warehouse_target_for_golden_dataset(
+            project_id=req.project_id,
+            target_platform=req.target_platform or "SNOWFLAKE",
+            target_view=target_v,
+            metric_name=metric_name,
+            dimensions=dim_keys,
+        )
+        sql_rows = wh_rows
+        if not req.sql_query:
+            req.sql_query = executed_sql
+
+    clean_sql: List[Dict[str, Any]] = []
+    for r in (sql_rows or []):
+        if isinstance(r, dict):
+            clean_sql.append(r)
+        elif r is not None:
+            clean_sql.append({metric_name: r})
+
+    if not clean_dax:
+        return VerificationResult(
+            metric_name=metric_name,
+            dimension_keys=dim_keys,
+            total_rows_compared=0,
+            total_rows=len(clean_sql),
+            matched_rows=0,
+            mismatched_rows=0,
+            max_absolute_delta=0.0,
+            max_percentage_delta=0.0,
+            status="PBI_VALUES_NEEDED",
+            dax_query_executed=req.dax_query or "",
+            sql_query_executed=req.sql_query or "",
+            certification_badge="Power BI values needed",
+            sample_mismatches=[],
+            comparison_rows=[],
+            message="Power BI values needed: upload a Power BI CSV or connect Power BI Desktop / Fabric to compare slices.",
+        )
+
+    verifier = GoldenQueryVerifier(default_tolerance=tol)
     result = verifier.reconcile_data(
-        metric_name=req.metric_name,
-        dax_rows=req.dax_results,
-        sql_rows=req.sql_results,
-        dimension_keys=req.dimension_keys,
-        dax_query=req.dax_query,
-        sql_query=req.sql_query,
-        custom_tolerance=req.tolerance,
+        metric_name=metric_name,
+        dax_rows=clean_dax,
+        sql_rows=clean_sql,
+        dimension_keys=dim_keys,
+        dax_query=req.dax_query or "",
+        sql_query=req.sql_query or "",
+        custom_tolerance=tol,
     )
-    if req.persist_certification and (req.project_id or req.domain or req.view_metric):
-        tol = req.tolerance or verifier.tolerance
+
+    if mock_active:
+        result = result.model_copy(update={"status": "SIMULATED", "certification_badge": "SIMULATED"})
+    elif req.persist_certification and (req.project_id or req.domain or req.view_metric) and result.status == "CERTIFIED":
         save_certification_record(
-            metric_name=req.metric_name,
+            metric_name=metric_name,
             status=result.status,
             certification_badge=result.certification_badge,
             project_id=req.project_id,
             domain=req.domain,
             view_metric=req.view_metric,
-            dimensions=req.dimension_keys,
-            dax_query=req.dax_query,
-            sql_query=req.sql_query,
-            dax_row_count=len(req.dax_results),
-            sql_row_count=len(req.sql_results),
+            dimensions=dim_keys,
+            dax_query=req.dax_query or "",
+            sql_query=req.sql_query or "",
+            dax_row_count=len(clean_dax),
+            sql_row_count=len(clean_sql),
             matched_rows=result.matched_rows,
             mismatched_rows=result.mismatched_rows,
             max_absolute_delta=result.max_absolute_delta,
@@ -458,8 +914,29 @@ def verify_metric_results(req: ReconcileDataRequest) -> VerificationResult:
             absolute_tolerance=tol.absolute_tolerance,
             relative_tolerance=tol.relative_tolerance,
             max_mismatch_percentage=tol.max_mismatch_percentage,
-            certified_by=req.certified_by,
+            certified_by=req.certified_by or "semabridge_verifier",
         )
+        if req.project_id and req.sql_query:
+            try:
+                from semabridge.ai.verified_queries_service import record_query_execution, save_verified_query
+                record_query_execution(
+                    project_id=req.project_id,
+                    sql=req.sql_query,
+                    success=True,
+                    execution_type="reconciliation",
+                    view_name=req.view_metric or "SEMANTIC_VIEW",
+                    target=req.target_platform or "SNOWFLAKE",
+                )
+                save_verified_query(
+                    project_id=req.project_id,
+                    question=f"Verified {metric_name}",
+                    sql=req.sql_query,
+                    confirmed=True,
+                    view_name=req.view_metric,
+                    target=req.target_platform or "SNOWFLAKE",
+                )
+            except Exception as vq_err:
+                logger.debug("Failed registering verified query from reconciliation: %s", vq_err)
     return result
 
 
@@ -504,24 +981,6 @@ def execute_dax_endpoint(req: RunDaxRequest) -> Dict[str, Any]:
             "metadata": res.metadata,  # hardcoding-ok: response key
         }
     except DaxExecutionError as exc:
-        from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
-
-        if is_mock_parity_enabled():
-            return {
-                "success": True,
-                "backend": "mock_fabric_analysis",
-                "columns": ["Slice", "Value"],
-                "rows": [
-                    {"Slice": "Abbas", "Value": 342},
-                    {"Slice": "Aliqui", "Value": 280},
-                    {"Slice": "Barba", "Value": 515},
-                    {"Slice": "Curio", "Value": 190},
-                    {"Slice": "Fama", "Value": 430},
-                ],
-                "row_count": 5,
-                "execution_ms": 10.0,
-                "metadata": {"mock": True},
-            }
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -545,17 +1004,77 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
     """Execute SQL (Snowflake SEMANTIC_VIEW) + DAX (automated or supplied), verify parity, and persist certification."""
     from semabridge.ai.verified_queries_service import save_verified_query_record
     from semabridge.api.routers.ai_router import ExecuteQueryRequest, execute_semantic_query
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
 
-    if not req.metric_name.strip() or not req.target_table_or_view.strip():
+    uid = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, uid, log_prefix="ReconcileAuth")
+
+    metric_name = (req.metric_name or req.view_metric or "").strip()
+    target_table_or_view = (req.target_table_or_view or "SEMANTIC_VIEW").strip()
+    if not metric_name or not target_table_or_view:
         raise HTTPException(status_code=400, detail="metric_name and target_table_or_view are required.")
 
-    view_metric = (req.view_metric or req.metric_name).strip()
-    verifier = GoldenQueryVerifier(default_tolerance=req.tolerance)
+    view_metric = (req.view_metric or metric_name).strip()
+    tol = _resolve_tolerance(req.tolerance, req.tolerance_pct)
+    verifier = GoldenQueryVerifier(default_tolerance=tol)
     sql_metric_token = view_metric if (req.target_kind or "").lower() == "semantic_view" else req.metric_name
 
     # Same model validation as /generate-queries before anything executes live: the metric that will
     # actually be queried (and every dimension) must exist in the selected project's semantic model.
     _validate_certify_request(req, sql_metric_token)
+
+    from semabridge.ai.metric_execution.service import check_project_metric_comparable
+    is_comp_metric, comp_metric_reason = check_project_metric_comparable(req.project_id, req.metric_name)
+    if not is_comp_metric:
+        return {
+            "verification": VerificationResult(
+                metric_name=req.metric_name,
+                dimension_keys=list(req.dimensions or []),
+                total_rows_compared=0,
+                total_rows=0,
+                matched_rows=0,
+                mismatched_rows=0,
+                not_comparable_rows=0,
+                status="ERROR",
+                dax_query_executed="",
+                sql_query_executed="",
+                certification_badge="NOT COMPARABLE",
+                message=comp_metric_reason,
+            ).model_dump(),
+            "certification": None,
+            "dax_backend": None,
+            "verified_query_registered": False,
+            "verified_query": None,
+            "can_certify": False,
+            "is_upload": False,
+            "verdict": "NOT_COMPARABLE",
+            "status": "NOT_COMPARABLE",
+            "reason": comp_metric_reason,
+            "message": comp_metric_reason,
+        }
+
+    from semabridge.ai.project_connection import _project_meta
+    meta = _project_meta(req.project_id) if req.project_id else {}
+    target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+    is_dbx = (
+        str(meta.get("target_platform") or "").lower() == "databricks"
+        or str(getattr(target_dict, "get", lambda *a: "")("platform") or getattr(target_dict, "get", lambda *a: "")("type") or "").lower() == "databricks"
+    )
+    target_engine = "DATABRICKS" if is_dbx else "SNOWFLAKE"
+
+    # If target_table_or_view was generic "SEMANTIC_VIEW", resolve actual view name if available
+    if target_table_or_view.upper() == "SEMANTIC_VIEW":
+        resolved_sv = meta.get("semantic_view_name") or (target_dict.get("semantic_view") if isinstance(target_dict, dict) else None)
+        if resolved_sv:
+            target_table_or_view = str(resolved_sv).strip()
+
+    # Qualify view with database and schema if unqualified and target specifies them
+    if isinstance(target_dict, dict) and "." not in target_table_or_view and target_table_or_view.upper() != "SEMANTIC_VIEW":
+        tgt_db = target_dict.get("database")
+        tgt_schema = target_dict.get("schema") or target_dict.get("schema_name")
+        if tgt_db and tgt_schema:
+            target_table_or_view = f"{tgt_db}.{tgt_schema}.{target_table_or_view}"
 
     if req.custom_sql_query and req.custom_sql_query.strip():
         sql_query = req.custom_sql_query.strip()
@@ -563,16 +1082,87 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         sql_query = verifier.generate_sql_query(
             metric_name=sql_metric_token,
             metric_sql_expression=req.metric_sql_expression or req.metric_name,
-            target_table_or_view=req.target_table_or_view,
+            target_table_or_view=target_table_or_view,
             dimensions=req.dimensions,
             filters=req.filters,
             target_kind=req.target_kind,
         )
-    pbi_dims = req.pbi_dimension_columns or req.dimensions
+    dax_measure_name, pbi_dims, _ = resolve_pbi_measure_and_dimensions(
+        req.project_id,
+        req.metric_name,
+        req.pbi_dimension_columns or req.dimensions,
+    )
+
+    # If live DAX is needed (no uploaded rows, no explicit PBI dimension overrides), verify every
+    # requested dimension resolves to an original Power BI 'Table'[Column] in the source model.
+    has_manual_dax = req.dax_results is not None and len(req.dax_results) > 0
+    if not has_manual_dax and not req.pbi_dimension_columns and req.dimensions and req.project_id:
+        project_domains = _get_project_domains_for_validation(req.project_id)
+        if project_domains:
+            known_concepts: Dict[str, str] = {}
+            known_attrs: Dict[str, set] = {}
+            for dom in project_domains:
+                for c in getattr(dom, "concepts", []) or []:
+                    c_src = str(getattr(c, "name", "") or "").strip()
+                    c_tgt = str(getattr(c, "logical_name", None) or c_src).strip()
+                    if not c_src:
+                        continue
+                    known_concepts[c_src.casefold()] = c_src
+                    known_concepts[c_tgt.casefold()] = c_src
+                    attr_set = known_attrs.setdefault(c_src.casefold(), set())
+                    for a in getattr(c, "attributes", []) or []:
+                        a_src = str(getattr(a, "name", "") or "").strip()
+                        a_tgt = str(getattr(a, "logical_name", None) or a_src).strip()
+                        if a_src:
+                            attr_set.add(a_src.casefold())
+                        if a_tgt:
+                            attr_set.add(a_tgt.casefold())
+            for raw_d in req.dimensions:
+                d_str = str(raw_d or "").strip()
+                if not d_str or (d_str.startswith("'") and "[" in d_str):
+                    continue
+                missing_pbi = False
+                if "." in d_str:
+                    t_p, c_p = [p.strip().strip("'\"").strip("[]") for p in d_str.split(".", 1)]
+                    src_t = known_concepts.get(t_p.casefold())
+                    if not src_t or c_p.casefold() not in known_attrs.get(src_t.casefold(), set()):
+                        missing_pbi = True
+                else:
+                    missing_pbi = True
+                if missing_pbi:
+                    msg = f"Dimension '{d_str}' has no original Power BI name in the source model and cannot be compared against the source."
+                    return {
+                        "verification": VerificationResult(
+                            metric_name=req.metric_name,
+                            dimension_keys=[d_str],
+                            total_rows_compared=0,
+                            total_rows=0,
+                            matched_rows=0,
+                            mismatched_rows=0,
+                            not_comparable_rows=0,
+                            status="ERROR",
+                            dax_query_executed="",
+                            sql_query_executed=sql_query,
+                            certification_badge="NOT COMPARABLE",
+                            message=msg,
+                        ).model_dump(),
+                        "certification": None,
+                        "dax_backend": None,
+                        "verified_query_registered": False,
+                        "verified_query": None,
+                        "can_certify": False,
+                        "is_upload": False,
+                        "verdict": "NOT_COMPARABLE",
+                        "status": "NOT_COMPARABLE",
+                        "reason": msg,
+                        "message": msg,
+                    }
+
     dax_query = verifier.generate_dax_query(
         metric_name=req.metric_name,
         dimensions=pbi_dims,
         filters=req.filters,
+        measure_name=dax_measure_name,
     )
 
     sql_rows: List[Dict[str, Any]] = []
@@ -590,7 +1180,7 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         mock_sql, mock_dax = generate_mock_comparative_data(
             metric_name=req.metric_name,
             dimensions=pbi_dims,
-            target_table_or_view=req.target_table_or_view,
+            target_table_or_view=target_table_or_view,
             project_id=req.project_id,
         )
         sql_rows = mock_sql
@@ -598,12 +1188,12 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         dax_backend_used = "mock_fabric_analysis"
     else:
         # Real connection execution path
-        # 1. Execute Snowflake / SQL query live (non-simulated)
+        # 1. Execute SQL query live (non-simulated)
         uid = getattr(request.state, "user_id", None)
         exec_resp = execute_semantic_query(
             ExecuteQueryRequest(
                 sql=sql_query,
-                target="SNOWFLAKE",
+                target=target_engine,
                 project_id=req.project_id,
                 limit=100000,
                 allow_simulated=False,
@@ -613,25 +1203,31 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         if not exec_resp.success or exec_resp.is_simulated:
             raise HTTPException(
                 status_code=400,
-                detail=f"Live Snowflake execution failed: {exec_resp.error or exec_resp.message or 'unknown error'}",
+                detail=f"Live {target_engine} execution failed: {exec_resp.error or exec_resp.message or 'unknown error'}",
             )
 
         raw_sf_rows = [dict(zip(exec_resp.columns, r)) for r in exec_resp.rows]
+        sql_capped = len(raw_sf_rows) >= 100000
         vm_col = view_metric.split(".")[-1].upper()
+        norm_pbi_dims = [
+            (p.split("[")[-1].rstrip("]").strip() if "[" in p else p.split(".")[-1].strip())
+            for p in pbi_dims
+        ]
         for row in raw_sf_rows:
             up = {str(k).upper(): v for k, v in row.items()}
             mapped: Dict[str, Any] = {req.metric_name: up.get(vm_col)}
-            for vd, pc in zip(req.dimensions, pbi_dims):
+            for vd, pc in zip(req.dimensions, norm_pbi_dims):
                 mapped[pc] = up.get(vd.split(".")[-1].upper())
             sql_rows.append(mapped)
 
         # 2. Obtain DAX rows via supplied export or automated run_dax backend
+        has_manual_dax = req.dax_results is not None and len(req.dax_results) > 0
         fabric_target = (
             _fabric_project_dax_target(req.project_id, req.dax_backend, req.dax_dataset_id)
-            if req.dax_results is None
+            if not has_manual_dax
             else None
         )
-        if req.dax_results is not None:
+        if has_manual_dax:
             dax_rows = req.dax_results
             dax_backend_used = "manual_rows"
         elif fabric_target is not None:
@@ -648,53 +1244,90 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
                     workspace=req.dax_workspace,
                     workspace_id=req.dax_workspace_id,
                 )
-                dax_rows = dax_exec.rows
-                dax_backend_used = dax_exec.backend
-            except DaxExecutionError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if dax_exec and dax_exec.success and dax_exec.rows:
+                    dax_rows = dax_exec.rows
+                    dax_backend_used = dax_exec.backend
+            except Exception as exc:
+                logger.info("Automated DAX backend not available: %s", exc)
+                dax_rows = []
+
+        if not dax_rows:
+            needed_result = VerificationResult(
+                metric_name=req.metric_name,
+                dimension_keys=pbi_dims,
+                total_rows_compared=0,
+                total_rows=len(sql_rows),
+                matched_rows=0,
+                mismatched_rows=0,
+                max_absolute_delta=0.0,
+                max_percentage_delta=0.0,
+                status="PBI_VALUES_NEEDED",
+                dax_query_executed=dax_query,
+                sql_query_executed=sql_query,
+                certification_badge="Power BI values needed",
+                sample_mismatches=[],
+                comparison_rows=[],
+                message="Power BI values needed: upload a Power BI CSV or connect Power BI Desktop / Fabric to compare slices.",
+            )
+            return {
+                "verification": needed_result.model_dump(),
+                "certification": None,
+                "dax_backend": None,
+                "verified_query_registered": False,
+                "verified_query": None,
+                "status": "PBI_VALUES_NEEDED",
+                "message": "Power BI values needed: upload a Power BI CSV or connect Power BI Desktop / Fabric to compare slices.",
+            }
 
     # 3. Verify mathematical parity and persist certification record
     result = verifier.reconcile_data(
         metric_name=req.metric_name,
         dax_rows=dax_rows,
         sql_rows=sql_rows,
-        dimension_keys=pbi_dims,
+        dimension_keys=norm_pbi_dims if not mock_active else pbi_dims,
         dax_query=dax_query,
         sql_query=sql_query,
         custom_tolerance=req.tolerance,
     )
     tol = req.tolerance or verifier.tolerance
-    cert_record = save_certification_record(
-        metric_name=req.metric_name,
-        status=result.status,
-        certification_badge=result.certification_badge,
-        project_id=req.project_id,
-        domain=req.domain,
-        view_metric=view_metric,
-        dimensions=pbi_dims,
-        dax_query=dax_query,
-        sql_query=sql_query,
-        dax_row_count=len(dax_rows),
-        sql_row_count=len(sql_rows),
-        matched_rows=result.matched_rows,
-        mismatched_rows=result.mismatched_rows,
-        max_absolute_delta=result.max_absolute_delta,
-        max_percentage_delta=result.max_percentage_delta,
-        absolute_tolerance=tol.absolute_tolerance,
-        relative_tolerance=tol.relative_tolerance,
-        max_mismatch_percentage=tol.max_mismatch_percentage,
-        certified_by=req.certified_by,
-    )
+    cert_status = "SIMULATED" if mock_active else result.status
+    cert_badge = "SIMULATED" if mock_active else result.certification_badge
+    is_upload = (not mock_active) and (dax_backend_used == "manual_rows")
+    cert_record = None
+    if mock_active:
+        result = result.model_copy(update={"status": "SIMULATED", "certification_badge": "SIMULATED"})
+    elif result.status == "CERTIFIED" and not is_upload:
+        cert_record = save_certification_record(
+            metric_name=req.metric_name,
+            status=cert_status,
+            certification_badge=cert_badge,
+            project_id=req.project_id,
+            domain=req.domain,
+            view_metric=view_metric,
+            dimensions=pbi_dims,
+            dax_query=dax_query,
+            sql_query=sql_query,
+            dax_row_count=len(dax_rows),
+            sql_row_count=len(sql_rows),
+            matched_rows=result.matched_rows,
+            mismatched_rows=result.mismatched_rows,
+            max_absolute_delta=result.max_absolute_delta,
+            max_percentage_delta=result.max_percentage_delta,
+            absolute_tolerance=tol.absolute_tolerance,
+            relative_tolerance=tol.relative_tolerance,
+            max_mismatch_percentage=tol.max_mismatch_percentage,
+            certified_by=req.certified_by,
+        )
 
     verified_entry = None
-    if req.register_verified_query and result.status == "CERTIFIED":
+    if req.register_verified_query and (not mock_active) and (not is_upload) and result.status == "CERTIFIED":
         question_text = (req.verified_question or "").strip() or (
             f"What is {req.metric_name}" + (f" by {', '.join(pbi_dims)}" if pbi_dims else "") + "?"
         )
         verified_entry = save_verified_query_record(
             question=question_text,
             sql=sql_query,
-            target="SNOWFLAKE",
+            target=target_engine,
             project_id=req.project_id,
             domain=req.domain,
         )
@@ -705,6 +1338,8 @@ def certify_metric_end_to_end(req: CertifyMetricRequest, request: Request) -> Di
         "dax_backend": dax_backend_used,
         "verified_query_registered": verified_entry is not None,
         "verified_query": verified_entry,
+        "can_certify": bool((not mock_active) and (not is_upload) and result.status == "CERTIFIED"),
+        "is_upload": is_upload,
     }
 
 
@@ -765,8 +1400,13 @@ def export_evidence_pack(
     project_id: Optional[str] = None,
     domain: Optional[str] = None,
     approver: Optional[str] = None,
+    request: Request = None,
 ) -> Response:
     """Export certification evidence pack as PDF or Excel (.xlsx) with audit trail ID."""
+    if request is not None and project_id:
+        from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+        uid = require_request_user_id(request)
+        assert_project_access(project_id, uid, log_prefix="EvidenceAuth")
     from semabridge.reconciliation.evidence_pack import (
         build_evidence_pdf,
         build_evidence_xlsx,
@@ -868,6 +1508,18 @@ def update_metric_sql_expression(req: UpdateMetricSqlRequest) -> Dict[str, Any]:
     if not new_sql:
         raise HTTPException(status_code=400, detail="sql_expression must not be empty.")
 
+    # Check for self-referencing expression that only references the metric itself
+    clean_sql = new_sql.strip().replace('"', '').replace("'", "").replace("`", "").casefold()
+    m_bare = m_name_clean.replace('"', '').replace("'", "").replace("`", "").casefold()
+    m_leaf = m_bare.split(".")[-1]
+    has_sql_calc = bool(re.search(r"[()+\-*/=<>]|\b(?:CASE|WHEN|THEN|ELSE|END|AND|OR|NOT|SUM|COUNT|AVG|MIN|MAX|DIV0|COALESCE|IFF)\s*\(", new_sql, re.I))
+    parts = [p.strip() for p in clean_sql.split(".") if p.strip()]
+    if not has_sql_calc and (clean_sql == m_bare or clean_sql == m_leaf or (len(parts) <= 2 and parts[-1] == m_leaf)):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Self-referencing SQL expression is not allowed: '{new_sql}' only references metric '{m_name_clean}'. Provide a real SQL expression (e.g. COUNT(BU.BU)).",
+        )
+
     target_dom = None
     target_metric: Optional[DomainMetric] = None
     m_cf = m_name_clean.casefold()
@@ -907,6 +1559,21 @@ def update_metric_sql_expression(req: UpdateMetricSqlRequest) -> Dict[str, Any]:
             detail=f"Metric '{m_name_clean}' not found in ontology.",
         )
 
+    tm_bare = target_metric.name.strip().replace('"', '').replace("'", "").replace("`", "").casefold()
+    tm_leaf = tm_bare.split(".")[-1]
+    c_name = getattr(target_metric, "concept", "") or ""
+    c_clean = c_name.strip().replace('"', '').replace("'", "").casefold()
+    self_refs = {tm_bare, tm_leaf, m_bare, m_leaf}
+    if c_clean:
+        self_refs.add(f"{c_clean}.{tm_leaf}")
+        self_refs.add(f"{c_clean}.{m_leaf}")
+        self_refs.add(f"{c_clean}.{tm_bare}")
+    if not has_sql_calc and clean_sql in self_refs:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Self-referencing SQL expression is not allowed: '{new_sql}' only references metric '{target_metric.name}'. Provide a real SQL expression (e.g. COUNT(BU.BU)).",
+        )
+
     updated_metrics = []
     for m in target_dom.metrics:
         if m.name.casefold() == target_metric.name.casefold():
@@ -933,28 +1600,241 @@ def update_metric_sql_expression(req: UpdateMetricSqlRequest) -> Dict[str, Any]:
     }
 
 
+def _build_metrics_from_project_snapshots_or_view(project_id: str, dep_info: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Build reconciliation metrics from the project's latest successful deployed model (snapshot) or semantic view."""
+    from semabridge.ontology.project_models import project_models, ProjectModel
+    from semabridge.ontology.per_model import build_model_domain
+    from semabridge.repository.model_repository import ModelRepository
+
+    view_name = dep_info.get("semantic_view") or dep_info.get("view_name") or ""
+    metrics_list: List[Dict[str, Any]] = []
+    seen: Set[Any] = set()
+
+    # 1. Try from project models and snapshots
+    try:
+        pms = project_models(project_id, repo=ModelRepository())
+    except Exception as exc:
+        logger.debug("project_models lookup failed for %s: %s", project_id, exc)
+        pms = []
+
+    models_with_blob = [pm for pm in pms if pm.blob]
+    if not models_with_blob:
+        try:
+            head = ModelRepository().get_head(project_id)
+            if head and head.sml_blob:
+                models_with_blob = [
+                    ProjectModel(
+                        model_id=project_id,
+                        model_name=dep_info.get("model_name") or project_id,
+                        snapshot_id=head.snapshot_id,
+                        blob=head.sml_blob,
+                        semantic_view=view_name,
+                    )
+                ]
+        except Exception as exc:
+            logger.debug("get_head lookup failed for %s: %s", project_id, exc)
+
+    for pm in models_with_blob:
+        try:
+            dom = build_model_domain(project_id, pm)
+            concept_map = {c.name: c for c in getattr(dom, "concepts", [])}
+            for c in getattr(dom, "concepts", []):
+                if getattr(c, "logical_name", None):
+                    concept_map[c.logical_name] = c
+
+            sv_dom = getattr(dom, "semantic_view_name", None) or view_name
+            for m in getattr(dom, "metrics", []):
+                seen_key = (sv_dom.split(".")[-1].casefold() if sv_dom else dom.domain, m.name)
+                if seen_key in seen:
+                    continue
+                seen.add(seen_key)
+                c = concept_map.get(m.concept)
+                dims = []
+                if c:
+                    for a in getattr(c, "attributes", []):
+                        if not a.is_hidden and not re.search(r"INT|DEC|FLOAT|NUM", a.data_type or "", re.I):
+                            dim_name = f"{c.logical_name or c.name}.{a.logical_name or a.name}"
+                            dims.append(dim_name)
+
+                target_view = getattr(m, "semantic_view_name", None) or sv_dom or (c.physical_table if c else m.concept) or ""
+                target_kind = "semantic_view" if (sv_dom or getattr(m, "semantic_view_name", None)) else "table"
+
+                metrics_list.append({
+                    "name": m.name,
+                    "logical_name": m.logical_name or m.name,
+                    "label": m.label or m.name,
+                    "domain": dom.domain,
+                    "domain_id": dom.id,
+                    "model_id": getattr(dom, "source_model_id", None),
+                    "dax_expression": m.dax_expression or "",
+                    "sql_expression": m.sql_expression or "",
+                    "target_table_or_view": target_view,
+                    "target_kind": target_kind,
+                    "concept": m.concept,
+                    "dimensions": dims,
+                })
+        except Exception as exc:
+            logger.debug("Failed building domain from model %s: %s", pm.model_name, exc)
+
+    if metrics_list:
+        return metrics_list
+
+    # 2. Try DDL parsing if available
+    ddl = dep_info.get("ddl")
+    target_view = view_name or "SEMANTIC_VIEW"
+    if ddl and isinstance(ddl, str):
+        try:
+            from semabridge.connectors.snowflake_emitter_parts.semantic_view_items import SemanticViewDDL
+            from semabridge.ontology.models import strip_ddl_clauses
+
+            sv = SemanticViewDDL(ddl)
+            sv_dims: List[str] = []
+            for d in sv.items("DIMENSIONS"):
+                d_id = f"{d.alias}.{d.name}" if d.alias and d.name and "." not in d.name else d.name
+                if d_id and d_id not in sv_dims:
+                    sv_dims.append(d_id)
+
+            for m in sv.items("METRICS"):
+                m_name = m.name
+                if m_name and m_name not in seen:
+                    seen.add(m_name)
+                    clean_sql = strip_ddl_clauses(m.expr)
+                    metrics_list.append({
+                        "name": m_name,
+                        "logical_name": m_name,
+                        "label": m_name,
+                        "domain": project_id,
+                        "domain_id": project_id,
+                        "model_id": None,
+                        "dax_expression": "",
+                        "sql_expression": clean_sql,
+                        "target_table_or_view": target_view,
+                        "target_kind": "semantic_view",
+                        "concept": m.alias or "",
+                        "dimensions": sv_dims,
+                        "is_private": bool(m.private),
+                    })
+        except Exception as exc:
+            logger.debug("Failed extracting metrics from SemanticViewDDL: %s", exc)
+
+    if metrics_list:
+        return metrics_list
+
+    # 3. Try DESCRIBE SEMANTIC VIEW in Snowflake
+    if view_name:
+        try:
+            from semabridge.api.routers.ai_router import execute_semantic_query, ExecuteQueryRequest
+            desc_resp = execute_semantic_query(
+                ExecuteQueryRequest(
+                    sql=f"DESCRIBE SEMANTIC VIEW {view_name}",
+                    target="SNOWFLAKE",
+                    project_id=project_id,
+                )
+            )
+            rows = desc_resp.rows or []
+            cols = [str(c).upper() for c in (desc_resp.columns or [])]
+            kind_idx = cols.index("KIND") if "KIND" in cols else -1
+            name_idx = cols.index("NAME") if "NAME" in cols else 0
+            expr_idx = cols.index("EXPRESSION") if "EXPRESSION" in cols else -1
+
+            dims = []
+            metrics_raw = []
+            for r in rows:
+                k = str(r[kind_idx]).upper() if kind_idx >= 0 and kind_idx < len(r) else ""
+                n = str(r[name_idx]).strip().replace('"', '') if name_idx < len(r) else ""
+                e = str(r[expr_idx]).strip() if expr_idx >= 0 and expr_idx < len(r) else n
+                if "DIMENSION" in k:
+                    dims.append(n)
+                elif "METRIC" in k or not k:
+                    metrics_raw.append((n, e))
+
+            for n, e in metrics_raw:
+                if n and n not in seen:
+                    seen.add(n)
+                    metrics_list.append({
+                        "name": n,
+                        "logical_name": n,
+                        "label": n,
+                        "domain": project_id,
+                        "domain_id": project_id,
+                        "model_id": None,
+                        "dax_expression": "",
+                        "sql_expression": e,
+                        "target_table_or_view": view_name,
+                        "target_kind": "semantic_view",
+                        "concept": "",
+                        "dimensions": dims,
+                    })
+        except Exception as exc:
+            logger.debug("DESCRIBE SEMANTIC VIEW failed for %s: %s", view_name, exc)
+
+    return metrics_list
+
+
 @router.get("/project-metrics", response_model=Dict[str, Any])
-def get_project_reconciliation_metrics(project_id: Optional[str] = None) -> Dict[str, Any]:
+def get_project_reconciliation_metrics(
+    project_id: Optional[str] = None,
+    view: Optional[str] = None,
+) -> Dict[str, Any]:
     """List metrics with DAX expressions, Snowflake SQL expressions, deployed view names, and dimensions."""
     from semabridge.ontology.store import ontology_store
     from semabridge.repository.model_repository import ModelRepository
 
-    dep_info: Dict[str, Any] = {}
-    if project_id:
+    raw_pid = (project_id or "").strip() or None
+    canonical_pid = raw_pid
+    if raw_pid:
         try:
-            dep_info = ModelRepository().get_project_deployment_info(project_id)
+            from semabridge.api.services.project_shared import resolve_canonical_project_id
+            c = resolve_canonical_project_id(raw_pid)
+            if c:
+                canonical_pid = c
+        except Exception:
+            pass
+
+    resolved_view = None
+    dep_info: Dict[str, Any] = {}
+    if canonical_pid:
+        repo = ModelRepository()
+        try:
+            if view:
+                resolved_view = repo.validate_project_view(canonical_pid, view)
+            else:
+                deployments = repo.list_project_deployments(canonical_pid, include_unmanaged=True)
+                latest = next((d for d in deployments if d.get("is_latest")), None)
+                resolved_view = latest["semantic_view"] if latest else None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        try:
+            dep_info = repo.get_project_deployment_info(canonical_pid)
         except Exception:
             dep_info = {}
 
-    domains = _get_project_domains_for_validation(project_id) if project_id else list(
+    if resolved_view:
+        dep_info["semantic_view"] = resolved_view
+        dep_info["view_name"] = resolved_view.strip().split(".")[-1].strip('"')
+
+    domains = _get_project_domains_for_validation(canonical_pid) if canonical_pid else list(
         ontology_store.get_federated_ontology().domains.values()
     )
+    if canonical_pid and not domains and raw_pid != canonical_pid:
+        domains = _get_project_domains_for_validation(raw_pid)
+
+    if canonical_pid and not domains:
+        try:
+            from semabridge.ontology.per_model import sync_project_model_domains
+            sync_project_model_domains(canonical_pid, ontology_store)
+            domains = _get_project_domains_for_validation(canonical_pid)
+        except Exception as ex:
+            logger.debug("Auto-refresh of ontology domains for project %s failed: %s", canonical_pid, ex)
+
     # A domain without its own view only inherits the project's deployed view
     # when the project has a single view (multi-model: one view per model).
     own_views = {str(getattr(d, "semantic_view_name", "") or "").split(".")[-1].casefold() for d in domains}
     own_views.discard("")
-    view_name = "" if len(own_views) > 1 else (dep_info.get("semantic_view") or dep_info.get("view_name") or "")
+    view_name = resolved_view or ("" if len(own_views) > 1 else (dep_info.get("semantic_view") or dep_info.get("view_name") or ""))
 
+    traversal_ctx = _build_domain_traversal_context(domains)
     metrics_list = []
     seen = set()
     for dom in domains:
@@ -981,6 +1861,15 @@ def get_project_reconciliation_metrics(project_id: Optional[str] = None) -> Dict
             target_view = getattr(m, "semantic_view_name", None) or sv_dom or (c.physical_table if c else m.concept) or ""
             target_kind = "semantic_view" if (sv_dom or getattr(m, "semantic_view_name", None)) else "table"
 
+            from semabridge.ai.metric_execution.service import is_comparable_against_source
+            is_comp, comp_reason = is_comparable_against_source(m)
+            _, reachable_set, has_rels = _compute_reachable_concepts(traversal_ctx, m, m.name)
+            reachable_concepts = (
+                sorted({alias for rc in reachable_set for alias in traversal_ctx["concept_aliases_by_src"].get(rc, {rc})})
+                if (reachable_set is not None and has_rels)
+                else None
+            )
+
             metrics_list.append({
                 "name": m.name,
                 "logical_name": m.logical_name or m.name,
@@ -994,11 +1883,265 @@ def get_project_reconciliation_metrics(project_id: Optional[str] = None) -> Dict
                 "target_kind": target_kind,
                 "concept": m.concept,
                 "dimensions": dims,
+                "reachable_concepts": reachable_concepts,
+                "origin": getattr(m, "origin", None),
+                "is_synthesized": getattr(m, "is_synthesized", None),
+                "non_additive_dimension": getattr(m, "non_additive_dimension", None),
+                "advisory_categories": list(getattr(m, "advisory_categories", None) or []),
+                "advisory_notes": list(getattr(m, "advisory_notes", None) or []),
+                "source_comparable": is_comp,
+                "non_comparable_reason": comp_reason,
             })
 
+    if not metrics_list and canonical_pid:
+        metrics_list = _build_metrics_from_project_snapshots_or_view(canonical_pid, dep_info)
+
+    all_dims = []
+    seen_dims = set()
+    for dom in domains:
+        for c in getattr(dom, "concepts", []):
+            c_name = c.logical_name or c.name
+            for a in getattr(c, "attributes", []):
+                if not getattr(a, "is_hidden", False) and not re.search(r"INT|DEC|FLOAT|NUM", getattr(a, "data_type", "") or "", re.I):
+                    qname = f"{c_name}.{a.logical_name or a.name}"
+                    if qname not in seen_dims:
+                        seen_dims.add(qname)
+                        all_dims.append({
+                            "qualified_name": qname,
+                            "table": c_name,
+                            "column": a.logical_name or a.name,
+                            "label": f"{c_name} → {a.logical_name or a.name}",
+                        })
+
     return {
-        "project_id": project_id,
+        "project_id": canonical_pid or project_id,
+        "view": resolved_view,
+        "semantic_view": resolved_view,
         "count": len(metrics_list),
         "metrics": metrics_list,
+        "dimensions": all_dims,
     }
+
+
+# ─── SML SYNCHRONIZATION & GOLDEN DATASET WORKFLOW ───────────────────────────
+
+class SyncSmlRequest(BaseModel):
+    project_id: Optional[str] = None
+    force: bool = False
+
+
+@router.post("/sync-sml", response_model=Dict[str, Any])
+def sync_sml_endpoint(
+    req: SyncSmlRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Synchronize Semantic Modeling Layer (SML) definitions with ontology domains and project configurations."""
+    import time
+    from semabridge.api.services.project_shared import resolve_canonical_project_id
+    from semabridge.ontology.per_model import sync_project_model_domains
+    from semabridge.ontology.store import DomainOntologyStore
+
+    if not req.project_id or not str(req.project_id).strip() or str(req.project_id).strip().lower() == "default":
+        raise HTTPException(status_code=422, detail="A valid project_id is required; implicit 'default' is not allowed.")
+    canonical_pid = resolve_canonical_project_id(req.project_id) or req.project_id
+
+    store = DomainOntologyStore()
+    try:
+        report = sync_project_model_domains(canonical_pid, store)
+    except Exception as exc:
+        logger.warning("Error syncing SML domains for %s: %s", canonical_pid, exc)
+        raise HTTPException(status_code=500, detail=f"SML synchronization failed: {str(exc)}")
+
+    # Persist last_sml_sync in project configuration metadata
+    try:
+        from semabridge.api.services.project_config_store import get_project_config, save_project_config
+        cfg = get_project_config(canonical_pid) or {}
+        cfg["last_sml_sync"] = {
+            "timestamp": time.time(),
+            "status": "SYNCHRONIZED",
+            "domains": list(report.keys()) if isinstance(report, dict) else [],
+        }
+        save_project_config(canonical_pid, cfg, reason="sml_sync")
+    except Exception as ex:
+        logger.debug("Could not record last_sml_sync in project config: %s", ex)
+
+    return {
+        "success": True,
+        "status": "SYNCHRONIZED",
+        "project_id": canonical_pid,
+        "domains_synced": len(report) if isinstance(report, dict) else 1,
+        "report": report if isinstance(report, dict) else {},
+        "timestamp": time.time(),
+    }
+
+
+class GoldenDatasetUploadRequest(BaseModel):
+    project_id: str
+    name: Optional[str] = "Golden Dataset"
+    raw_content: str
+    metric_column: Optional[str] = None
+    dimension_columns: List[str] = Field(default_factory=list)
+
+
+@router.post("/golden-dataset/upload", response_model=Dict[str, Any])
+def upload_golden_dataset_endpoint(req: GoldenDatasetUploadRequest) -> Dict[str, Any]:
+    """Upload, parse, validate, version, and persist a reference golden dataset."""
+    from semabridge.reconciliation.golden_dataset_service import (
+        parse_and_validate_dataset,
+        save_golden_dataset,
+    )
+
+    parsed = parse_and_validate_dataset(
+        raw_content=req.raw_content,
+        metric_column=req.metric_column,
+        dimension_columns=req.dimension_columns,
+    )
+    if not parsed.get("success"):
+        raise HTTPException(status_code=400, detail=parsed.get("error", "Failed to parse dataset."))
+
+    saved = save_golden_dataset(
+        project_id=req.project_id,
+        name=req.name or "Golden Dataset",
+        parsed_data=parsed,
+        raw_content=req.raw_content,
+    )
+    return saved
+
+
+class GoldenDatasetReconcileRequest(BaseModel):
+    project_id: str
+    metric_name: str
+    dimension_keys: List[str] = Field(default_factory=list)
+    dataset_id: Optional[str] = None
+    raw_content: Optional[str] = None
+    golden_rows: Optional[List[Dict[str, Any]]] = None
+    target_view: Optional[str] = None
+    target_platform: Optional[str] = "SNOWFLAKE"
+    metric_column: Optional[str] = None
+    slice_column: Optional[str] = None
+    tolerance_pct: float = 0.01
+    null_policy: str = "STRICT_NULL"
+    filename: Optional[str] = None
+    upload_timestamp: Optional[str] = None
+
+
+@router.post("/golden-dataset/reconcile", response_model=Dict[str, Any])
+def reconcile_golden_dataset_endpoint(
+    req: GoldenDatasetReconcileRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Reconcile reference golden dataset rows against live warehouse results with deployment gates."""
+    from semabridge.reconciliation.golden_dataset_service import (
+        get_golden_dataset,
+        parse_and_validate_dataset,
+        reconcile_golden_dataset_end_to_end,
+    )
+
+    rows = req.golden_rows or []
+    if not rows and req.raw_content:
+        parsed = parse_and_validate_dataset(
+            raw_content=req.raw_content,
+            metric_column=req.metric_column or req.metric_name,
+            dimension_columns=req.dimension_keys,
+        )
+        if not parsed.get("success"):
+            raise HTTPException(status_code=400, detail=parsed.get("error", "Failed to parse dataset."))
+        rows = parsed.get("rows", [])
+
+    if not rows and req.dataset_id:
+        saved = get_golden_dataset(req.project_id, req.dataset_id)
+        if saved:
+            rows = saved.get("rows", [])
+
+    if not rows:
+        raise HTTPException(
+            status_code=400,
+            detail="No golden rows provided. Provide golden_rows, raw_content, or a valid dataset_id.",
+        )
+
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    user_id = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, user_id, log_prefix="GoldenDatasetAuth")
+
+    res = reconcile_golden_dataset_end_to_end(
+        project_id=req.project_id,
+        metric_name=req.metric_name,
+        dimension_keys=req.dimension_keys,
+        golden_rows=rows,
+        target_view=req.target_view,
+        target_platform=req.target_platform,
+        metric_column=req.metric_column,
+        slice_column=req.slice_column,
+        tolerance_pct=req.tolerance_pct,
+        null_policy=req.null_policy,
+        owner_id=user_id,
+        filename=req.filename,
+        upload_timestamp=req.upload_timestamp,
+    )
+    return res
+
+
+@router.get("/golden-dataset/{dataset_id}", response_model=Dict[str, Any])
+def get_golden_dataset_endpoint(project_id: str, dataset_id: str) -> Dict[str, Any]:
+    """Retrieve saved golden dataset metadata and rows."""
+    from semabridge.reconciliation.golden_dataset_service import get_golden_dataset
+    dataset = get_golden_dataset(project_id, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail=f"Golden dataset '{dataset_id}' not found.")
+    return dataset
+
+
+@router.post("/time-window/reconcile", response_model=Dict[str, Any])
+def reconcile_time_window_endpoint(
+    req: TimeWindowReconcileRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Dynamically execute period-by-period DAX vs warehouse SQL parity comparisons."""
+    from semabridge.reconciliation.time_window_service import reconcile_time_window_parity_end_to_end
+
+    from semabridge.api.services.project_ownership_service import assert_project_access, require_request_user_id
+    user_id = require_request_user_id(request)
+    if req.project_id:
+        assert_project_access(req.project_id, user_id, log_prefix="GoldenDatasetAuth")
+
+    tgt_plat = (req.target_platform or "").strip().upper()
+    if not tgt_plat:
+        from semabridge.ai.project_connection import _project_meta
+        meta = _project_meta(req.project_id) if req.project_id else {}
+        plat_cands = [
+            str(meta.get("target_type") or "").strip().upper(),
+            str(meta.get("target_platform") or "").strip().upper(),
+        ]
+        target_dict = meta.get("target") or (meta.get("targets")[0] if isinstance(meta.get("targets"), list) and meta.get("targets") else {})
+        if isinstance(target_dict, dict):
+            plat_cands.append(str(target_dict.get("platform") or target_dict.get("type") or "").strip().upper())
+        resolved_plat = next((p for p in plat_cands if p in ("SNOWFLAKE", "DATABRICKS")), None)
+        if not resolved_plat:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Target warehouse platform is not configured for project '{req.project_id}' and was not specified in the request.",
+            )
+        tgt_plat = resolved_plat
+
+    tol = req.tolerance_pct if req.tolerance_pct is not None else 0.01
+    if tol < 0.0 or tol > 100.0:
+        raise HTTPException(status_code=422, detail=f"Tolerance percentage must be between 0.0 and 100.0% (received {tol}).")
+
+    return reconcile_time_window_parity_end_to_end(
+        project_id=req.project_id,
+        metric_name=req.metric_name,
+        date_dimension=req.date_dimension,
+        granularity=req.granularity,
+        start_date=req.start_date,
+        end_date=req.end_date,
+        target_platform=tgt_plat,
+        target_view=req.target_view,
+        tolerance_pct=tol,
+        null_policy=req.null_policy or "STRICT_NULL",
+        owner_id=user_id,
+        target_kind=req.target_kind,
+    )
+
+
 

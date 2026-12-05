@@ -113,13 +113,46 @@ async def export_pbix_via_fabric(
             overwrite=request.overwrite_existing,
         )
 
+        # Record Fabric model pointer on project configuration and metadata
+        pub_dataset_id = publish_result.get("id") or publish_result.get("dataset_id")
+        pub_workspace_id = request.workspace_id or publish_result.get("workspace_id")
+        if pub_dataset_id and pub_workspace_id:
+            try:
+                import yaml
+                from semabridge.api.services.project_config_store import get_project_config_text, save_project_config
+                cfg_txt = get_project_config_text(project_id) or ""
+                p_cfg = yaml.safe_load(cfg_txt) if cfg_txt else {}
+                if not isinstance(p_cfg, dict):
+                    p_cfg = {}
+                s_cfg = p_cfg.setdefault("source", {})
+                s_cfg["workspace_id"] = pub_workspace_id
+                s_cfg["dataset_id"] = pub_dataset_id
+                s_cfg["semantic_model_id"] = pub_dataset_id
+                save_project_config(project_id, yaml.safe_dump(p_cfg), reason="publish_to_fabric")
+            except Exception as store_err:
+                logger.error("Failed to persist published Fabric model pointer to project config: %s", store_err)
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Published to Fabric, but failed to persist model pointer to project config: {store_err}",
+                ) from store_err
+
+            try:
+                from semabridge.api.services.project_shared import _compat_projects
+                if project_id in _compat_projects:
+                    _compat_projects[project_id]["workspace_id"] = pub_workspace_id
+                    _compat_projects[project_id]["dataset_id"] = pub_dataset_id
+                    _compat_projects[project_id]["source_workspace_id"] = pub_workspace_id
+                    _compat_projects[project_id]["source_dataset_id"] = pub_dataset_id
+            except Exception:
+                pass
+
         # Build the Fabric workspace URL
         fabric_base = "https://app.fabric.microsoft.com/groups"
         workspace_url = f"{fabric_base}/{request.workspace_id}"
 
         logger.info(
             f"Project '{project_id}' exported to Fabric workspace '{request.workspace_id}' "
-            f"as '{model_name}'"
+            f"as '{model_name}' (dataset_id: {pub_dataset_id})"
         )
 
         return PbixViaFabricResponse(

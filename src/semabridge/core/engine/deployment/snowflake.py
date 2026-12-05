@@ -87,12 +87,35 @@ def target_snowflake_config(context: RunContext):
     from semabridge.auth.credential_builder import build_snowflake_config, project_snowflake_target
 
     with db_manager.get_session() as session:
-        account = session.execute(
-            select(Account).where(
-                Account.connector_type == "SNOWFLAKE",
-                Account.id == identity_id,
-            )
-        ).scalars().first()
+        account = None
+        if identity_id:
+            account = session.execute(
+                select(Account).where(
+                    Account.connector_type == "SNOWFLAKE",
+                    Account.id == identity_id,
+                )
+            ).scalars().first()
+
+        if not account:
+            # Fall back to default or active Snowflake account configured in database
+            account = session.execute(
+                select(Account).where(
+                    Account.connector_type == "SNOWFLAKE",
+                    Account.is_default == True,
+                )
+            ).scalars().first()
+            if not account:
+                account = session.execute(
+                    select(Account).where(
+                        Account.connector_type == "SNOWFLAKE",
+                        Account.status == "Active",
+                    )
+                ).scalars().first()
+            if account:
+                logger.info(
+                    "Resolved active Snowflake account %s (%s) for target (fallback from identity_id %s)",
+                    account.tag, account.id, identity_id,
+                )
 
         if not account:
             logger.warning(
@@ -174,10 +197,12 @@ def preview_table_bindings(context: RunContext) -> Dict[str, Any]:
 
     sf_cfg = target_snowflake_config(context)
     try:
+        cur_project_id = (context.config_payload or {}).get("binding_project_id") or context.project_id
         emitter = SnowflakeEmitter(
             sf_cfg,
             behavior=context.behavior,
             physical_namespace=emitter_physical_namespace(context),
+            project_id=str(cur_project_id) if cur_project_id else None,
         )
         emitter.binding_scope = table_binding_scope(context)
         plan = emitter.preview_table_bindings(context.sml_model)
@@ -248,10 +273,12 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
     from semabridge.connectors.snowflake_emitter import SnowflakeEmitter
     from semabridge.core.engine.targets.snowflake import emitter_physical_namespace
 
+    cur_project_id = (context.config_payload or {}).get("binding_project_id") or context.project_id
     emitter = SnowflakeEmitter(
         sf_cfg,
         behavior=context.behavior,
         physical_namespace=emitter_physical_namespace(context),
+        project_id=str(cur_project_id) if cur_project_id else None,
     )
     emitter.binding_scope = table_binding_scope(context)
     deployment_method = getattr(sf_cfg, "deployment_method", "ddl") or "ddl"
@@ -299,6 +326,8 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
                 for entry in (getattr(emitter, "data_backfill_results", None) or [])
             ]
             context.cortex_validation_results = list(getattr(emitter, "cortex_validation_results", None) or [])
+            context.ti_anchor_stats = list(getattr(emitter, "ti_anchor_stats", None) or [])
+            context.ti_failed_closed_metrics = list(getattr(emitter, "ti_failed_closed_metrics", None) or [])
             context.deployed_ddl_text = getattr(emitter, "_last_deployed_ddl_text", None)
             # Journal of the warehouse objects this deploy staged, promoted,
             # dropped and cleaned up (connectors/staged_deploy.py).

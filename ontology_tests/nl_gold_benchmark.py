@@ -67,7 +67,7 @@ def evaluate_gold_suite(
             exp_dims = _norm_set(case.get("expected_dimensions") or [])
             exp_filters = [str(f).strip().upper() for f in (case.get("expected_filters") or [])]
 
-            plan = engine.resolve_query(q, semantic_view=dom.semantic_view_name)
+            plan = engine.resolve_query(q, dialect="SNOWFLAKE", semantic_view=dom.semantic_view_name, offline_draft=True)
             got_metrics = _norm_set(plan.detected_metrics)
             got_dims = _norm_set(plan.detected_dimensions)
             got_filters_upper = " ".join(plan.filters).upper()

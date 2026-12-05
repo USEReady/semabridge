@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Callable, List, Optional, Set, Tuple
+from typing import Any, List, Optional, Set, Tuple
 from semabridge.core.exceptions import ConnectorError
 from semabridge.utils.logger import get_logger
 
@@ -353,6 +353,72 @@ def validate_read_only_sql(sql: str, *, warn_only: Optional[bool] = None) -> boo
         )
 
     clean = non_empty[0]
+
+    # Strip comments and string literals to inspect query structure for mutations
+    code_no_strings = re.sub(r"'(?:''|[^'])*'", "''", strip_sql_comments(clean))
+    code_no_strings = re.sub(r'"(?:""|[^"])*"', '""', code_no_strings)
+    code_no_strings = re.sub(r"\$\$.*?\$\$", "$$$$", code_no_strings, flags=re.DOTALL)
+
+    import sqlglot
+    import sqlglot.expressions as exp
+
+    # Check statement AST types instead of substring keyword matching
+    # to avoid blocking valid column names (comment, list, set, use) and functions (GET())
+    try:
+        parsed_statements = sqlglot.parse(clean, read="snowflake")
+    except Exception as exc:
+        preview = clean[:120].replace("\n", " ")
+        return _reject(
+            f"Read-only SQL guard refused unparseable SQL ({type(exc).__name__}): {preview!r}."
+        )
+
+    if parsed_statements:
+        forbidden_types = tuple(
+            t for t in (
+                exp.Insert, exp.Delete, exp.Update, exp.Drop, exp.Alter, exp.Create,
+                exp.Merge, exp.TruncateTable, exp.Comment, exp.Use, exp.Set,
+                exp.Commit, exp.Rollback, exp.ListStage, exp.Put,
+                getattr(exp, "Copy", None),
+            ) if t is not None
+        )
+        for stmt in parsed_statements:
+            if not stmt:
+                continue
+            found_forbidden = list(stmt.find_all(forbidden_types))
+            if found_forbidden:
+                node = found_forbidden[0]
+                kw = type(node).__name__.upper()
+                preview = clean[:120].replace("\n", " ")
+                return _reject(f"Read-only SQL guard blocked forbidden operation '{kw}': {preview!r}.")
+
+            for cmd_node in stmt.find_all(exp.Command):
+                cmd_text = (cmd_node.this or "").strip().upper()
+                cmd_kw = cmd_text.split()[0] if cmd_text else "COMMAND"
+                if cmd_kw in {"CREATE", "ALTER", "DROP", "TRUNCATE", "USE", "SET", "UNSET", "COMMENT", "CALL", "EXECUTE", "COPY", "PUT", "GET", "REMOVE", "LIST", "GRANT", "REVOKE", "BEGIN", "COMMIT", "ROLLBACK", "UNDROP"}:
+                    preview = clean[:120].replace("\n", " ")
+                    return _reject(f"Read-only SQL guard blocked forbidden command '{cmd_kw}': {preview!r}.")
+
+    # Check statement-leading keyword (top-level operation)
+    clean_first_word = re.match(r"^\s*([A-Za-z]+)\b", clean)
+    if clean_first_word:
+        first_kw = clean_first_word.group(1).upper()
+        if first_kw in {"DELETE", "INSERT", "UPDATE", "DROP", "ALTER", "TRUNCATE", "MERGE", "CREATE", "GRANT", "REVOKE", "CALL", "EXECUTE", "COPY", "PUT", "USE", "UNDROP", "COMMENT", "BEGIN", "COMMIT", "ROLLBACK", "SET", "UNSET", "REMOVE", "LIST"}:
+            preview = clean[:120].replace("\n", " ")
+            return _reject(f"Read-only SQL guard blocked forbidden operation '{first_kw}': {preview!r}.")
+
+    # For nested DML mutations in non-AST constructs
+    is_show_or_desc = bool(re.match(r"^\s*(SHOW|DESCRIBE|DESC)\b", clean, re.IGNORECASE))
+    if not is_show_or_desc:
+        mutation_match = re.search(
+            r"\b(DELETE\s+FROM|INSERT\s+INTO|INSERT\s+OVERWRITE|UPDATE\s+\w+\s+SET|DROP\s+(?:TABLE|VIEW|SCHEMA|DATABASE)|TRUNCATE\s+TABLE|ALTER\s+(?:TABLE|SESSION|USER)|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMPORARY\s+)?(?:TABLE|VIEW|SEMANTIC\s+VIEW)|GRANT\s+\w+\s+ON|REVOKE\s+\w+\s+ON|EXECUTE\s+IMMEDIATE)\b",
+            code_no_strings,
+            re.IGNORECASE,
+        )
+        if mutation_match:
+            kw = mutation_match.group(1).upper()
+            preview = clean[:120].replace("\n", " ")
+            return _reject(f"Read-only SQL guard blocked forbidden operation '{kw}': {preview!r}.")
+
     for pattern, op_name in _EXPLICIT_FORBIDDEN_PATTERNS:
         if pattern.search(clean):
             preview = clean[:120].replace("\n", " ")
@@ -373,8 +439,12 @@ def validate_read_only_sql(sql: str, *, warn_only: Optional[bool] = None) -> boo
                 f"Read-only SQL guard blocked potentially side-effecting system function '{sys_func}': {preview!r}."
             )
 
+    clean_unwrapped = clean.strip()
+    while clean_unwrapped.startswith("(") and clean_unwrapped.endswith(")"):
+        clean_unwrapped = clean_unwrapped[1:-1].strip()
+
     for pattern, action_name in _ALLOWLIST_PATTERNS:
-        if action_name in _READ_ONLY_ALLOWED_ACTIONS and pattern.search(clean):
+        if action_name in _READ_ONLY_ALLOWED_ACTIONS and (pattern.search(clean) or pattern.search(clean_unwrapped)):
             return True
 
     preview = clean[:120].replace("\n", " ")

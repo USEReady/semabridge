@@ -293,6 +293,22 @@ class ExecutionEngine:
                         repo = AccountRepository(session)
                         account = repo.get_account_by_id(account_id)
                         if not account:
+                            from sqlalchemy import select
+                            from semabridge.repository.orm.models import Account
+                            account = session.execute(
+                                select(Account).where(
+                                    Account.connector_type == "SNOWFLAKE",
+                                    Account.is_default == True,
+                                )
+                            ).scalars().first()
+                            if not account:
+                                account = session.execute(
+                                    select(Account).where(
+                                        Account.connector_type == "SNOWFLAKE",
+                                        Account.status == "Active",
+                                    )
+                                ).scalars().first()
+                        if not account:
                             logger.warning("Account credential injection: no account found for %s", account_id)
                         else:
                             connector = account.connector_type.upper()
@@ -438,19 +454,25 @@ class ExecutionEngine:
                             )
 
                         try:
-                            self.db_manager.mark_snapshot_deployed(
+                            marked = self.db_manager.mark_snapshot_deployed(
                                 context.sml_snapshot_id,
                                 target_database=t_db,
                                 target_schema=t_schema,
                                 view_name=t_vn,
+                                allow_view_takeover=bool(getattr(context, "allow_view_takeover", False)),
                             )
                         except TypeError:
-                            self.db_manager.mark_snapshot_deployed(context.sml_snapshot_id)
+                            marked = self.db_manager.mark_snapshot_deployed(context.sml_snapshot_id)
+                        if marked is False:
+                            raise RuntimeError(
+                                f"Deployment record could not be committed for snapshot {context.sml_snapshot_id}"
+                            )
                     except Exception as mark_exc:
-                        logger.warning(
+                        logger.error(
                             "Could not mark snapshot %s as deployed: %s",
                             context.sml_snapshot_id, mark_exc,
                         )
+                        raise
             else:
                 self._record_step(9, StepStatus.SKIPPED, "Deployment skipped")
             

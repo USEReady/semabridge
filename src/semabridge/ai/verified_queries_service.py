@@ -314,10 +314,18 @@ def save_verified_query_record(
     return {"verified_item": _row_to_dict(row), "artifact_path": f"database:ai_verified_queries/{row.id}"}
 
 
+def _normalize_question(text: Optional[str]) -> str:
+    """Normalize a natural-language question for exact-intent VQR matching."""
+    import re
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", str(text or "").casefold())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def list_verified_queries_for_project(
     project_id: str,
     domain: Optional[str] = None,
     view_name: Optional[str] = None,
+    exclude_failed_certification: bool = False,
 ) -> List[Dict[str, Any]]:
     """Return verified queries strictly scoped to ``project_id`` (and optionally ``domain`` / ``view_name``)."""
     pid = _clean_project_id(project_id)
@@ -333,7 +341,93 @@ def list_verified_queries_for_project(
         rows = session.execute(
             stmt.order_by(AIVerifiedQueryRow.created_at.asc())
         ).scalars().all()
-        return [_row_to_dict(r) for r in rows]
+        items = [_row_to_dict(r) for r in rows]
+
+    if not exclude_failed_certification or not items:
+        return items
+
+    try:
+        from semabridge.reconciliation.certification_service import check_sql_certification_status
+        filtered: List[Dict[str, Any]] = []
+        for item in items:
+            sql_text = str(item.get("sql") or "")
+            if sql_text:
+                status = check_sql_certification_status(sql_text, project_id=pid)
+                if status.get("failed"):
+                    continue
+            filtered.append(item)
+        return filtered
+    except Exception:
+        return items
+
+
+def _is_verified_query_deployment_superseded(
+    project_id: str,
+    item: Dict[str, Any],
+) -> Tuple[bool, Optional[str]]:
+    """Return (is_superseded, reason) if the certified query's deployment is superseded or inactive."""
+    try:
+        from semabridge.repository.model_repository import ModelRepository
+
+        repo = ModelRepository()
+        deps = repo.list_project_deployments(project_id, include_unmanaged=True)
+        if not deps:
+            return False, None
+        item_view = str(item.get("view_name") or "").strip().casefold()
+        item_snap = str(item.get("deployment_snapshot_id") or "").strip()
+        latest_deps = [d for d in deps if d.get("is_latest")]
+        if item_view:
+            matching_latest = [
+                d for d in latest_deps
+                if str(d.get("semantic_view") or "").strip().casefold() == item_view
+                or str(d.get("view") or "").strip().casefold() == item_view.split(".")[-1].strip('"')
+            ]
+            if not matching_latest:
+                return True, "This question's verified query was certified against a deployment that has been superseded."
+            if item_snap and all(str(d.get("snapshot_id") or "").strip() != item_snap for d in matching_latest):
+                return True, "This question's verified query was certified against an older deployment snapshot that has been superseded."
+        return False, None
+    except Exception:
+        return False, None
+
+
+def find_matching_verified_query(
+    project_id: str,
+    question: str,
+    *,
+    view_name: Optional[str] = None,
+    target: Optional[str] = None,
+    exclude_failed_certification: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Return a saved verified query whose normalized question matches ``question``.
+
+    If the certified query's deployment has been superseded, returns a withholding marker
+    dict ``{"_withheld": True, "reason": ...}`` so callers refuse reuse rather than
+    serving stale certification or silently regenerating.
+    """
+    q_norm = _normalize_question(question)
+    if not q_norm or not project_id:
+        return None
+    items = list_verified_queries_for_project(
+        project_id,
+        exclude_failed_certification=exclude_failed_certification,
+    )
+    t_norm = str(target or "").strip().upper()
+    v_norm = str(view_name or "").strip().casefold()
+    for item in items:
+        if _normalize_question(item.get("question")) != q_norm:
+            continue
+        item_view = str(item.get("view_name") or "").strip().casefold()
+        if v_norm and item_view and item_view != v_norm:
+            continue
+        item_target = str(item.get("target") or "").strip().upper()
+        if t_norm and t_norm != "LOCAL" and item_target and item_target != t_norm:
+            continue
+        is_sup, sup_reason = _is_verified_query_deployment_superseded(project_id, item)
+        if is_sup:
+            return {"_withheld": True, "reason": sup_reason, "name": item.get("name") or item.get("question")}
+        return item
+    return None
 
 
 def delete_verified_query(project_id: str, query_id_or_name: str) -> bool:

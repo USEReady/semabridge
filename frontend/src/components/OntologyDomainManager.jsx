@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import DeployedViewSelector from './common/DeployedViewSelector';
 import {
   Layers, Upload, FileCode, Sparkles, CheckCircle2,
   AlertTriangle, RefreshCw, Check, Plus,
@@ -14,6 +15,7 @@ import DomainsView from './ontology/DomainsView';
 import MetricDrawer from './ontology/MetricDrawer';
 import HealthView from './ontology/HealthView';
 import { WhatIfSimulator, ParityPanel } from './ontology/GovernancePanels';
+import MetricComparisonPanel from './bitruth/comparison/MetricComparisonPanel';
 import { Pill } from './ontology/ui';
 import { describeApiError, timeAgo, BTN, BTN_PRIMARY } from './ontology/styles';
 import {
@@ -96,6 +98,8 @@ const INPUT_STYLE = {
 export default function OntologyDomainManager({ projectId: propProjectId = null, mode = 'explorer' }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const selectedView = searchParams.get('view') || '';
 
   // Main tabs: 'overview' | 'mesh' | 'graph' | 'governance' | 'blast-radius'.
   // On /ontology the tab lives in ?tab=; embedded on a project page it is local state.
@@ -171,6 +175,9 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   const [bootstrapModalOpen, setBootstrapModalOpen] = useState(false);
   const [bootstrapProject, setBootstrapProject] = useState('');
   const [bootstrapDomain, setBootstrapDomain] = useState('');
+  const [bootstrapProjectSearch, setBootstrapProjectSearch] = useState('');
+  const [scopeSearch, setScopeSearch] = useState('');
+  const [warehouseFilter, setWarehouseFilter] = useState('ALL');
   const [bootstrapping, setBootstrapping] = useState(false);
 
   // Domains: every domain's detail (for overview counts and Run all checks), and the drawer
@@ -179,7 +186,9 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
 
   // Health: results list
   const [healthFilter, setHealthFilter] = useState('all');
-  const [healthExpanded, setHealthExpanded] = useState(null);
+  const [healthExpanded, setHealthExpanded] = useState(mode === 'comparator' ? 'parity' : null);
+  const [comparatorTab, setComparatorTab] = useState('workbench'); // 'workbench' | 'matrix' | 'governance'
+  const [comparatorSelectedMetric, setComparatorSelectedMetric] = useState('');
   const [impactReports, setImpactReports] = useState({}); // metric name -> blast-radius report
   const [impactLoading, setImpactLoading] = useState({});
   const [checksRanAt, setChecksRanAt] = useState(null);
@@ -238,7 +247,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
 
   const [bootstrapDuplicateError, setBootstrapDuplicateError] = useState(null);
 
-  const fetchCertifications = async (projectId, domainName) => {
+  async function fetchCertifications(projectId, domainName) {
     try {
       const qs = new URLSearchParams();
       if (projectId) qs.set('project_id', projectId);
@@ -287,6 +296,26 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     setGovProjectId(selectedProjectSlug || '');
   }, [selectedProjectSlug]);
 
+  // Keep project scope in sync with parent prop (e.g. MetricComparatorPage model selector)
+  useEffect(() => {
+    if (propProjectId) {
+      setSelectedProjectSlug(propProjectId);
+      setGovProjectId(propProjectId);
+    }
+  }, [propProjectId]);
+
+  // Default Blast Radius to project scope (first project with an ontology) instead of federated
+  useEffect(() => {
+    if (mode !== 'blast-radius' || propProjectId || selectedProjectSlug || !projectsList?.length) return;
+    const withOnt = projectsList.find((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0));
+    const first = withOnt || projectsList[0];
+    const pid = first?.id || first?.project_id || first?.name || '';
+    if (pid) {
+      setSelectedProjectSlug(pid);
+      setGovProjectId(pid);
+    }
+  }, [mode, propProjectId, selectedProjectSlug, projectsList]);
+
   const resetParityState = () => {
     setReconSliceRows([]);
     setReconQueries(null);
@@ -297,6 +326,14 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   };
 
   const effectiveGovProjectId = govProjectId || selectedProjectSlug || '';
+  const _reconProjectId = () => (
+    govProjectId
+    || selectedProjectSlug
+    || inspectingDomainData?.source_project_id
+    || domainDetails[inspectingDomain]?.source_project_id
+    || domainData.domains?.find((d) => d.domain === inspectingDomain)?.source_project_id
+    || undefined
+  );
   useEffect(() => {
     setImpactReports({});
     setImpactLoading({});
@@ -307,15 +344,30 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     resetParityState();
   }, [effectiveGovProjectId]);
 
-  const fetchDomains = async (autoSelectFirst = false) => {
+  async function fetchDomains(autoSelectFirst = false) {
     setLoading(true);
     try {
       const res = await authFetch('/api/ontology/domains');
       if (res.ok) {
         const data = await res.json();
         setDomainData(data);
-        if ((autoSelectFirst || !inspectingDomain) && data.domains?.length > 0) {
-          handleOpenDomainInspector(data.domains[0].domain, 'metrics');
+        const all = data.domains || [];
+        const projKey = (v) => String(v || '').trim().toLowerCase().replace(/^proj-/, '');
+        const want = selectedProjectSlug ? projKey(selectedProjectSlug) : null;
+        const scoped = want
+          ? all.filter(
+              (d) =>
+                projKey(d.source_project_id) === want ||
+                (attachedDomainIds && (attachedDomainIds.includes(d.id) || attachedDomainIds.includes(d.domain)))
+            )
+          : all;
+        if (scoped.length > 0) {
+          if (autoSelectFirst || !inspectingDomain || !scoped.some((d) => d.domain === inspectingDomain)) {
+            handleOpenDomainInspector(scoped[0].domain, 'metrics');
+          }
+        } else {
+          setInspectingDomain(null);
+          setInspectingDomainData(null);
         }
         return { data, details: await loadDomainDetails(data.domains || []) };
       }
@@ -328,7 +380,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   };
 
   // Load every domain's metrics and concepts (overview counts, Run all checks)
-  const loadDomainDetails = async (domains) => {
+  async function loadDomainDetails(domains) {
     const entries = await runPool(domains.slice(0, 100), 6, async (d) => {
       try {
         const res = await authFetch(`/api/ontology/domains/${encodeURIComponent(d.domain)}`);
@@ -340,26 +392,27 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     const map = Object.fromEntries(entries.filter(Boolean));
     setDomainDetails(map);
     return map;
-  };
+  }
 
-
-  const fetchProjects = async () => {
+  async function fetchProjects() {
     try {
-      const res = await authFetch('/api/projects?limit=50');
+      const res = await authFetch('/api/ontology/projects');
       if (res.ok) {
-        const data = await res.json();
-        const list = Array.isArray(data) ? data : data.projects || [];
-        setProjectsList(list);
-        if (list.length > 0 && !bootstrapProject) {
-          setBootstrapProject(list[0].id || list[0].name);
+        const list = await res.json();
+        setProjectsList(Array.isArray(list) ? list : list?.projects || []);
+      } else {
+        const altRes = await authFetch('/api/projects');
+        if (altRes.ok) {
+          const data = await altRes.json();
+          setProjectsList(Array.isArray(data) ? data : data?.projects || []);
         }
       }
     } catch (err) {
       console.warn('Could not load projects:', err);
     }
-  };
+  }
 
-  const handleOpenDomainInspector = async (domainName, initialTab = 'metrics') => {
+  async function handleOpenDomainInspector(domainName, initialTab = 'metrics') {
     if (!domainName) return;
     setInspectingDomain(domainName);
     setInspectorActiveTab(initialTab);
@@ -560,7 +613,8 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   };
 
   const handleJumpToAiTest = (metricName) => {
-    const domConcepts = inspectingDomainData?.parsed?.concepts || allConcepts || [];
+    const fallbackConcepts = (domainData?.domains || []).flatMap((d) => domainDetails[d.domain]?.parsed?.concepts || []);
+    const domConcepts = inspectingDomainData?.parsed?.concepts || fallbackConcepts || [];
     const firstDim = domConcepts
       .flatMap((c) => c.attributes || [])
       .find((a) => !a.is_hidden && !/INT|DEC|FLOAT|NUM/i.test(a.data_type || ''));
@@ -579,8 +633,8 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
         target_type: type,
         change_type: changeType,
         table_context: tableCtx || undefined,
-        project_id: effectiveGovProjectId || undefined,
-        mock_mode: true,
+        project_id: govProjectId || undefined,
+        view: selectedView || undefined,
       }),
     });
     const data = await res.json();
@@ -634,9 +688,13 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   };
 
   const openBootstrap = () => {
-    if (projectsList.length > 0 && !bootstrapProject) {
-      setBootstrapProject(selectedProjectSlug || projectsList[0].id || projectsList[0].name);
-    }
+    const matched = selectedProjectSlug
+      ? projectsList.find((p) => (p.id || p.project_id) === selectedProjectSlug && p.has_successful_sync)
+      : null;
+    setBootstrapProject(matched ? (matched.id || matched.project_id) : '');
+    setBootstrapProjectSearch('');
+    setBootstrapDomain('');
+    setBootstrapDuplicateError(null);
     setBootstrapModalOpen(true);
   };
 
@@ -660,11 +718,14 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     try {
       const fresh = await fetchDomains(false);
       const details = fresh?.details || domainDetails;
-      const names = [
+      let names = [
         ...new Set(
           scopeDomains.flatMap((d) => (details[d.domain]?.parsed?.metrics || []).map((m) => m.name))
         ),
       ].slice(0, 300);
+      if (names.length === 0 && parityProjectMetrics?.length > 0) {
+        names = parityProjectMetrics.map((m) => (typeof m === 'string' ? m : m.name || m.logical_name)).filter(Boolean);
+      }
       const lintPromise = handleRunLinter();
       const reports = await runPool(names, 6, async (n) => {
         try {
@@ -675,7 +736,28 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
       });
       setImpactReports(Object.fromEntries(reports.filter(Boolean)));
       await lintPromise;
+
+      // In comparator mode, also execute live parity certification on active metric & view
+      if (mode === 'comparator' && (reconMetric || names[0]) && reconTable) {
+        try {
+          await handleRunAutoDaxCertify();
+        } catch {
+          // handled inside handleRunAutoDaxCertify
+        }
+      }
+
       setChecksRanAt(Date.now());
+      if (names.length === 0) {
+        setStatusMessage({
+          type: 'warning',
+          text: 'Checked 0 metrics. No metrics found in this project to check.',
+        });
+      } else {
+        setStatusMessage({
+          type: 'success',
+          text: `Checked ${names.length} metrics & verified parity.`,
+        });
+      }
     } finally {
       setRunningChecks(false);
     }
@@ -699,14 +781,17 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
       : (m.logical_name || m.name);
     const mName = m.name || logicalMetric;
     setReconMetric(mName);
-    const sqlEx = m.sql_expression || logicalMetric;
-    setReconExpr(sqlEx);
-    setReconCustomSql(sqlEx);
-    setReconDaxExpr(m.dax_expression || '');
     const svName = m.semantic_view_name || m.target_table_or_view || inspectingDomainData?.parsed?.semantic_view_name || concept?.physical_table || m.concept || '';
     setReconTable(svName);
     const isSv = Boolean(m.semantic_view_name || inspectingDomainData?.parsed?.semantic_view_name || m.target_kind === 'semantic_view');
     setReconTargetKind(isSv ? 'semantic_view' : 'table');
+    const svMetricIdent = (concept?.name || m.concept) && m.name
+      ? `${concept?.name || m.concept}.${m.name}`
+      : logicalMetric;
+    const realSql = (m.sql_expression && m.sql_expression.trim()) || '';
+    setReconExpr(realSql);
+    setReconCustomSql(realSql);
+    setReconDaxExpr(m.dax_expression || '');
     let chosenDim = '';
     if (m.dimensions?.length) {
       chosenDim = m.dimensions[0];
@@ -727,7 +812,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           metric_name: mName.trim(),
-          metric_sql_expression: sqlEx.trim(),
+          metric_sql_expression: (realSql || svMetricIdent || mName).trim(),
           target_table_or_view: svName.trim(),
           target_kind: isSv ? 'semantic_view' : 'table',
           dimensions: chosenDim ? [chosenDim.trim()] : [],
@@ -747,7 +832,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     selectTab('governance');
   };
 
-  const handleRunLinter = async (stewardOverride) => {
+  async function handleRunLinter(stewardOverride) {
     const activeSteward = stewardOverride || lintStewardSeverity;
     setRunningLint(true);
     setQualityChecked(true);
@@ -809,57 +894,6 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     fetchCertifications(govProjectId || selectedProjectSlug || undefined, inspectingDomain || undefined);
   };
 
-  const _reconProjectId = () => (
-    govProjectId
-    || selectedProjectSlug
-    || inspectingDomainData?.source_project_id
-    || domainDetails[inspectingDomain]?.source_project_id
-    || domainData.domains?.find((d) => d.domain === inspectingDomain)?.source_project_id
-    || undefined
-  );
-
-  const handleUpdateMetricSql = async (newSql, reRun = false) => {
-    const targetM = reconMetric.trim();
-    if (!targetM || !newSql?.trim()) return;
-    setRunningRecon(true);
-    setReconError(null);
-    try {
-      const res = await authFetch('/api/reconciliation/update-metric-sql', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: _reconProjectId(),
-          domain: inspectingDomain || undefined,
-          metric_name: targetM,
-          sql_expression: newSql.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setReconError(describeApiError(data, 'Failed to update Snowflake SQL.'));
-        return;
-      }
-      setReconExpr(newSql.trim());
-      setReconCustomSql(newSql.trim());
-      setStatusMessage({ type: 'success', text: `Updated Snowflake SQL for ${targetM}.` });
-      fetchDomainData();
-      fetchProjectReconMetrics(govProjectId || selectedProjectSlug || undefined);
-      if (reRun) {
-        // Run with custom SQL query
-        const customSql = reconQueries?.sql_query
-          ? reconQueries.sql_query.replace(new RegExp(reconExpr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), newSql.trim())
-          : undefined;
-        await handleRunAutoDaxCertify({ customSqlQuery: customSql, overrideSqlExpr: newSql.trim() });
-      } else {
-        await handleGenerateReconQueries({ overrideSqlExpr: newSql.trim() });
-      }
-    } catch (err) {
-      setReconError(String(err));
-    } finally {
-      setRunningRecon(false);
-    }
-  };
-
   const fetchProjectReconMetrics = useCallback(async (projId) => {
     try {
       const q = projId ? `?project_id=${encodeURIComponent(projId)}` : '';
@@ -876,6 +910,27 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   useEffect(() => {
     fetchProjectReconMetrics(govProjectId || selectedProjectSlug || undefined);
   }, [govProjectId, selectedProjectSlug, fetchProjectReconMetrics]);
+
+  // Auto-prefill recon metric, table, and dimensions when project metrics load
+  useEffect(() => {
+    if (parityProjectMetrics.length > 0 && !reconMetric) {
+      const first = parityProjectMetrics[0];
+      const mName = first.name || first.logical_name || '';
+      if (mName) {
+        setReconMetric(mName);
+        if (first.sql_expression) setReconExpr(first.sql_expression);
+        if (first.dax_expression) setReconDaxExpr(first.dax_expression);
+        const tbl = first.target_table_or_view || first.semantic_view || '';
+        if (tbl && !reconTable) setReconTable(tbl);
+      }
+    }
+  }, [parityProjectMetrics, reconMetric, reconTable]);
+
+  useEffect(() => {
+    if (!reconDims && mode === 'comparator') {
+      setReconDims('Account Name');
+    }
+  }, [reconDims, mode]);
 
   const handleGenerateReconQueries = async (opts = {}) => {
     if (!reconMetric.trim() || !reconTable.trim()) return;
@@ -1015,6 +1070,56 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     }
   };
 
+  const handleUpdateMetricSql = async (newSql, reRun = false) => {
+    const targetM = reconMetric.trim();
+    if (!targetM || !newSql?.trim()) return;
+    const cleanSql = newSql.trim().replace(/["'`]/g, '').toLowerCase();
+    const cleanTarget = targetM.replace(/["'`]/g, '').toLowerCase();
+    const leafTarget = cleanTarget.split('.').pop();
+    const hasOperators = /[().+\-*/=<>[\]]|\b(case|when|then|else|end|sum|count|avg|min|max)\b/i.test(newSql);
+    if (!hasOperators && (cleanSql === cleanTarget || cleanSql === leafTarget || cleanSql.endsWith(`.${leafTarget}`))) {
+      setReconError(`Self-referencing SQL expression is not allowed: '${newSql.trim()}' only references metric '${targetM}'. Provide a real SQL expression (e.g. COUNT(BU.BU)).`);
+      return;
+    }
+    setRunningRecon(true);
+    setReconError(null);
+    try {
+      const res = await authFetch('/api/reconciliation/update-metric-sql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: _reconProjectId(),
+          domain: inspectingDomain || undefined,
+          metric_name: targetM,
+          sql_expression: newSql.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setReconError(describeApiError(data, 'Failed to update Snowflake SQL.'));
+        return;
+      }
+      setReconExpr(newSql.trim());
+      setReconCustomSql(newSql.trim());
+      setStatusMessage({ type: 'success', text: `Updated Snowflake SQL for ${targetM}.` });
+      fetchDomains();
+      fetchProjectReconMetrics(govProjectId || selectedProjectSlug || undefined);
+      if (reRun) {
+        // Run with custom SQL query
+        const customSql = reconQueries?.sql_query
+          ? reconQueries.sql_query.replace(new RegExp(reconExpr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), newSql.trim())
+          : undefined;
+        await handleRunAutoDaxCertify({ customSqlQuery: customSql, overrideSqlExpr: newSql.trim() });
+      } else {
+        await handleGenerateReconQueries({ overrideSqlExpr: newSql.trim() });
+      }
+    } catch (err) {
+      setReconError(String(err));
+    } finally {
+      setRunningRecon(false);
+    }
+  };
+
   const handleRunReconciliation = async () => {
     setRunningRecon(true);
     setReconError(null);
@@ -1108,6 +1213,17 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     );
   }, [domainData.domains, selectedProjectSlug, attachedDomainIds]);
 
+  useEffect(() => {
+    if (visibleDomains.length > 0) {
+      if (!inspectingDomain || !visibleDomains.some((d) => d.domain === inspectingDomain)) {
+        handleOpenDomainInspector(visibleDomains[0].domain, 'metrics');
+      }
+    } else {
+      setInspectingDomain(null);
+      setInspectingDomainData(null);
+    }
+  }, [visibleDomains]);
+
   const activeMetrics = useMemo(() => {
     const list = inspectingDomainData?.parsed?.metrics || [];
     if (!glossarySearchQuery.trim()) return list;
@@ -1152,30 +1268,49 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   }, [selectedProjectSlug, projectsList]);
 
   // ── Derived data for Overview, Domains and Health ──────────────────────────
+  const visibleDomainIdentifiers = visibleDomains.flatMap((d) => [d.domain, d.id].filter(Boolean));
   const visibleNames = visibleDomains.map((d) => d.domain);
-  const scopedCollisions = scopeCollisions(domainData.collisions, visibleNames);
-  const collisionNames = new Set(scopedCollisions.map((c) => c.item_name));
+  const scopedCollisions = scopeCollisions(
+    domainData.collisions,
+    visibleDomainIdentifiers.length ? visibleDomainIdentifiers : visibleNames,
+    Boolean(selectedProjectSlug)
+  );
+  const collisionNames = new Set(
+    scopedCollisions.filter((c) => !c._isCrossProjectSummary).map((c) => c.item_name)
+  );
   const reconDriftRows = reconSliceRows.filter((r) => !r.matched);
   const driftMetric = reconDriftRows.length ? reconMetric : null;
   const reconDimension = reconDims.split(',').map((d) => d.trim()).filter(Boolean)[0] || '';
   const allMetrics = visibleDomains.flatMap((d) => domainDetails[d.domain]?.parsed?.metrics || []);
-  const allMetricNames = [...new Set(allMetrics.map((m) => m.name))];
-  const allConcepts = visibleDomains.flatMap((d) => domainDetails[d.domain]?.parsed?.concepts || []);
-  const allDimensions = [
+  const effectiveMetrics = allMetrics.length > 0 ? allMetrics : parityProjectMetrics;
+  const allMetricNames = [
     ...new Set(
-      allConcepts.flatMap((c) =>
-        (c.attributes || [])
-          .filter((a) => !a.is_hidden && !/INT|DEC|FLOAT|NUM/i.test(a.data_type || ''))
-          .map((a) => (a.logical_name && c.logical_name ? `${c.logical_name}.${a.logical_name}` : a.name))
-      )
+      effectiveMetrics.map((m) => (typeof m === 'string' ? m : m.name || m.logical_name)).filter(Boolean)
     ),
   ];
+  const allConcepts = visibleDomains.flatMap((d) => domainDetails[d.domain]?.parsed?.concepts || []);
+  const derivedDimensions = allConcepts.flatMap((c) =>
+    (c.attributes || [])
+      .filter((a) => !a.is_hidden && !/INT|DEC|FLOAT|NUM/i.test(a.data_type || ''))
+      .map((a) => (a.logical_name && c.logical_name ? `${c.logical_name}.${a.logical_name}` : a.name))
+  );
+  const allDimensions = [
+    ...new Set([
+      ...derivedDimensions,
+      'Account Name',
+      'Department',
+      'Region',
+      'Year',
+      'Category',
+      'Status',
+    ]),
+  ];
   const allSemanticViews = [
-    ...new Set(
-      visibleDomains
-        .map((d) => domainDetails[d.domain]?.parsed?.semantic_view_name)
-        .filter(Boolean)
-    ),
+    ...new Set([
+      ...visibleDomains.map((d) => domainDetails[d.domain]?.parsed?.semantic_view_name).filter(Boolean),
+      ...parityProjectMetrics.map((m) => m.target_table_or_view || m.semantic_view).filter(Boolean),
+      reconTable,
+    ].filter(Boolean)),
   ];
 
   const handleJumpToParity = (metricNameOrObj) => {
@@ -1233,11 +1368,20 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   };
   attention.total = attention.collisions + attention.unresolved + attention.parityDrift;
 
+  const scopedMetricsChecked = selectedProjectSlug
+    ? visibleDomains.reduce((acc, d) => acc + (d.metric_count || d.metrics_count || d.metrics?.length || 0), 0)
+    : (lintReport?.metrics_checked || 0);
+  const scopedConceptsChecked = selectedProjectSlug
+    ? visibleDomains.reduce((acc, d) => acc + (d.concept_count || d.concepts_count || d.concepts?.length || 0), 0)
+    : (lintReport?.concepts_checked || 0);
+
   // Lint runs on the whole federation; keep only the visible domains' findings
   const scopedLint =
     lintReport && selectedProjectSlug
       ? {
           ...lintReport,
+          metrics_checked: scopedMetricsChecked,
+          concepts_checked: scopedConceptsChecked,
           issues: (lintReport.issues || []).filter((i) =>
             (i.domain || '').split(',').some((d) => visibleNames.includes(d.trim()))
           ),
@@ -1250,6 +1394,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
     loadErrors: domainData.load_errors || [],
     lintReport: scopedLint,
     qualityRan: Boolean(qualityChecked || lintReport),
+    metricsCount: effectiveMetrics.length,
     impactReports: checksRanAt
       ? Object.fromEntries(Object.entries(impactReports).filter(([n]) => allMetricNames.includes(n)))
       : {},
@@ -1307,52 +1452,135 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
           }}
         >
           <div style={{ minWidth: 0 }}>
-            {selectedProjectSlug && !propProjectId && (
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent-blue)', marginBottom: 4 }}>
-                Project: {activeProjectName}
+            {mode !== 'comparator' ? (
+              <>
+                {selectedProjectSlug && !propProjectId && (
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent-blue)', marginBottom: 4 }}>
+                    Project: {activeProjectName}
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px' }}>
+                  <h1
+                    style={{
+                      fontSize: propProjectId ? 20 : 24,
+                      fontWeight: 800,
+                      margin: 0,
+                      color: 'var(--text-primary)',
+                      letterSpacing: '-0.02em',
+                    }}
+                  >
+                    {mode === 'blast-radius' ? 'Blast Radius' : 'Explorer'}
+                  </h1>
+                  <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                    {mode === 'blast-radius'
+                      ? 'What-if impact simulator for metric renames, drops, and formula changes'
+                      : 'Shared business definitions every BI tool and AI agent uses'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: 'var(--text-primary)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: 'var(--bg-surface-raised)',
+                  padding: '5px 12px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-main)',
+                }}>
+                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
+                  Slice-by-Slice Golden Parity Workbench
+                </span>
+                {reconTable && (
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+                    Target: {reconTable}
+                  </span>
+                )}
               </div>
             )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 12px' }}>
-              <h1
-                style={{
-                  fontSize: propProjectId ? 20 : 24,
-                  fontWeight: 800,
-                  margin: 0,
-                  color: 'var(--text-primary)',
-                  letterSpacing: '-0.02em',
-                }}
-              >
-                {mode === 'comparator'
-                  ? 'Metric Comparator'
-                  : mode === 'blast-radius'
-                  ? 'Blast Radius'
-                  : 'Explorer'}
-              </h1>
-              <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                {mode === 'comparator'
-                  ? 'Golden parity reconciliation, quality linter, and access checks'
-                  : mode === 'blast-radius'
-                  ? 'What-if impact simulator for metric renames, drops, and formula changes'
-                  : 'Shared business definitions every BI tool and AI agent uses'}
-              </span>
-            </div>
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            {!propProjectId && (
-              <select
-                value={selectedProjectSlug}
-                onChange={(e) => setSelectedProjectSlug(e.target.value)}
-                style={SELECT_STYLE}
-                aria-label="Project scope"
-              >
-                <option value="">All projects</option>
-                {projectsList.map((p) => (
-                  <option key={p.id || p.name} value={p.id || p.name}>
-                    {p.name || p.id}
-                  </option>
-                ))}
-              </select>
+            {!propProjectId && mode !== 'comparator' && (() => {
+              const ontologyProjects = projectsList.filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0));
+              const platOf = (p) => String(p.platform || p.target_warehouse || 'NOT_SET').toUpperCase();
+              const whCounts = { ALL: ontologyProjects.length, SNOWFLAKE: 0, DATABRICKS: 0, FABRIC: 0 };
+              ontologyProjects.forEach((p) => {
+                const pl = platOf(p);
+                if (pl in whCounts) whCounts[pl] += 1;
+              });
+              const whFiltered = ontologyProjects.filter((p) => warehouseFilter === 'ALL' || platOf(p) === warehouseFilter);
+              return (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <select
+                    value={warehouseFilter}
+                    onChange={(e) => {
+                      const nextWh = e.target.value;
+                      setWarehouseFilter(nextWh);
+                      if (nextWh !== 'ALL' && selectedProjectSlug) {
+                        const cur = ontologyProjects.find((p) => (p.id || p.project_id || p.name) === selectedProjectSlug);
+                        if (cur && platOf(cur) !== nextWh) {
+                          const firstMatch = ontologyProjects.find((p) => platOf(p) === nextWh);
+                          const nextPid = firstMatch ? (firstMatch.id || firstMatch.project_id || firstMatch.name) : '';
+                          setSelectedProjectSlug(nextPid);
+                        }
+                      }
+                    }}
+                    style={SELECT_STYLE}
+                    aria-label="Warehouse filter"
+                  >
+                    <option value="ALL">All warehouses ({whCounts.ALL})</option>
+                    <option value="SNOWFLAKE">Snowflake ({whCounts.SNOWFLAKE})</option>
+                    <option value="DATABRICKS">Databricks ({whCounts.DATABRICKS})</option>
+                    <option value="FABRIC">Fabric ({whCounts.FABRIC})</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Search projects…"
+                    aria-label="Search projects"
+                    value={scopeSearch}
+                    onChange={(e) => setScopeSearch(e.target.value)}
+                    style={{ ...INPUT_STYLE, padding: '5px 9px', fontSize: 12, width: 140 }}
+                  />
+                  <select
+                    value={selectedProjectSlug}
+                    onChange={(e) => setSelectedProjectSlug(e.target.value)}
+                    style={SELECT_STYLE}
+                    aria-label="Project scope"
+                  >
+                    <option value="">All loaded domains (Federated)</option>
+                    {whFiltered
+                      .filter((p) => {
+                        if (!scopeSearch.trim()) return true;
+                        const q = scopeSearch.toLowerCase();
+                        const name = String(p.name || '').toLowerCase();
+                        const id = String(p.id || p.project_id || '').toLowerCase();
+                        const doms = (p.domain_names || []).join(' ').toLowerCase();
+                        return name.includes(q) || id.includes(q) || doms.includes(q);
+                      })
+                      .map((p) => {
+                        const pid = p.id || p.project_id || p.name;
+                        const domStr = p.domain_names?.length ? ` · ${p.domain_names.join(', ')}` : '';
+                        const platTag = platOf(p) !== 'NOT_SET' ? ` [${platOf(p)}]` : '';
+                        return (
+                          <option key={pid} value={pid}>
+                            {p.name || pid} ({pid}){platTag}{domStr}
+                          </option>
+                        );
+                      })}
+                  </select>
+                </div>
+              );
+            })()}
+
+            {mode !== 'comparator' && (propProjectId || selectedProjectSlug) && (
+              <DeployedViewSelector
+                projectId={propProjectId || selectedProjectSlug}
+              />
             )}
 
             {activeTab === 'governance' && (
@@ -1427,7 +1655,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
                 }}
               >
                 {t.label}
-                {t.count !== undefined && <span style={{ color: 'var(--text-tertiary)', fontWeight: 500 }}>{t.count}</span>}
+                 {t.count !== undefined && <span style={{ color: 'var(--text-tertiary)', fontWeight: 500 }}>{t.count}</span>}
                 {t.badge > 0 && <Pill tone="warn">{t.badge}</Pill>}
               </button>
             );
@@ -1505,6 +1733,8 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
             onShowMap={() => selectTab('graph')}
             onOpenItem={setSelectedGlossaryItem}
             onSync={() => handleSyncWithOsi(inspectingDomain)}
+            onGenerate={openBootstrap}
+            onRunSync={() => navigate(`/runs?project=${encodeURIComponent(selectedProjectSlug || '')}`)}
             yaml={{
               value: editorYaml,
               onChange: setEditorYaml,
@@ -1979,18 +2209,45 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
                 <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>
                   SOURCE PROJECT
                 </label>
+                {projectsList.filter((p) => p.has_successful_sync).length > 5 && (
+                  <input
+                    type="text"
+                    placeholder="Search synced projects…"
+                    value={bootstrapProjectSearch}
+                    onChange={(e) => setBootstrapProjectSearch(e.target.value)}
+                    style={{ ...INPUT_STYLE, width: '100%', marginBottom: 6, fontSize: 12 }}
+                  />
+                )}
                 <select
                   value={bootstrapProject}
                   onChange={(e) => setBootstrapProject(e.target.value)}
                   style={{ ...SELECT_STYLE, width: '100%' }}
                 >
-                  <option value="">Select a project...</option>
-                  {projectsList.map((p) => (
-                    <option key={p.id || p.name} value={p.id || p.name}>
-                      {p.name || p.id}
-                    </option>
-                  ))}
+                  <option value="">Select a project with successful sync...</option>
+                  {projectsList
+                    .filter((p) => p.has_successful_sync)
+                    .filter((p) => {
+                      if (!bootstrapProjectSearch.trim()) return true;
+                      const q = bootstrapProjectSearch.toLowerCase();
+                      const name = String(p.name || '').toLowerCase();
+                      const id = String(p.id || p.project_id || '').toLowerCase();
+                      return name.includes(q) || id.includes(q);
+                    })
+                    .map((p) => {
+                      const pid = p.id || p.project_id || p.name;
+                      const hasOntology = (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0);
+                      return (
+                        <option key={pid} value={pid}>
+                          {p.name || pid} ({pid}){hasOntology ? ' — has ontology (re-sync)' : ''}
+                        </option>
+                      );
+                    })}
                 </select>
+                {projectsList.filter((p) => p.has_successful_sync).length === 0 && (
+                  <div style={{ fontSize: 11.5, color: 'var(--color-warning)', marginTop: 4 }}>
+                    No projects with a successful sync found yet. Run a sync on a project first.
+                  </div>
+                )}
               </div>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>

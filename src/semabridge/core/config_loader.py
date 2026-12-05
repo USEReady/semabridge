@@ -298,13 +298,13 @@ def get_config(project_id: str) -> Dict[str, Any]:
     """
     Load a modular project configuration and its mapping profile.
     """
-    # 1. Load the Project file (support both config/ and Config/ path casings).
-    project_candidates = [
-        Path("config/projects") / f"{project_id}.yaml",
-        Path("config/projects") / f"{project_id}.yml",
-        Path("Config/projects") / f"{project_id}.yaml",
-        Path("Config/projects") / f"{project_id}.yml",
-    ]
+    # 1. Load the Project file (support both config/ and Config/ path casings, anchored via ConfigPathResolver).
+    from semabridge.core.config_paths import ConfigPathResolver
+    _resolver = ConfigPathResolver()
+    project_candidates = []
+    for _cfg_root in _resolver.config_roots():
+        project_candidates.append(_cfg_root / "projects" / f"{project_id}.yaml")
+        project_candidates.append(_cfg_root / "projects" / f"{project_id}.yml")
     project_path = next((p for p in project_candidates if p.exists()), None)
     if project_path is None:
         raise ConfigLoadError(
@@ -316,19 +316,25 @@ def get_config(project_id: str) -> Dict[str, Any]:
     if not isinstance(project_cfg, dict):
         raise ConfigLoadError(f"Invalid project config format: {project_path}")
 
+    try:
+        from semabridge.utils.upload_storage import persist_source_uploads
+        if persist_source_uploads(project_cfg):
+            with open(project_path, "w", encoding="utf-8") as f:
+                yaml.safe_dump(project_cfg, f, sort_keys=False)
+    except Exception as heal_err:
+        logger.debug("Auto-heal of project config %s failed: %s", project_path, heal_err)
+
     # Self-contained project YAMLs are valid without mapping_profile.
     # In that case, return the project config as-is.
     profile_name = project_cfg.get("mapping_profile")
     if not profile_name:
         return project_cfg
 
-    # 2. Load the Mapping Profile (support both config/ and Config/ path casings).
-    profile_candidates = [
-        Path("config/profiles") / f"{profile_name}.yaml",
-        Path("config/profiles") / f"{profile_name}.yml",
-        Path("Config/profiles") / f"{profile_name}.yaml",
-        Path("Config/profiles") / f"{profile_name}.yml",
-    ]
+    # 2. Load the Mapping Profile (support both config/ and Config/ path casings, anchored via ConfigPathResolver).
+    profile_candidates = []
+    for _cfg_root in _resolver.config_roots():
+        profile_candidates.append(_cfg_root / "profiles" / f"{profile_name}.yaml")
+        profile_candidates.append(_cfg_root / "profiles" / f"{profile_name}.yml")
     profile_path = next((p for p in profile_candidates if p.exists()), None)
     if profile_path is None:
         raise ConfigLoadError(

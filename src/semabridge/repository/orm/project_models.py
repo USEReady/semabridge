@@ -101,6 +101,60 @@ class DriftEventRow(Base):
     updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=lambda: _utc_now())
 
 
+class DriftBaselineRow(Base):
+    """Post-deployment baseline for a semantic view (governance/drift_service).
+    Replaces local JSON baselines storage with database persistence.
+    """
+
+    __tablename__ = "drift_baselines"
+    __table_args__ = (
+        Index("ix_drift_baselines_project", "project_id"),
+        Index("ix_drift_baselines_view", "view_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    view_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=lambda: _utc_now())
+
+
+class DriftLastCheckRow(Base):
+    """Last drift check execution result for a project/view (governance/drift_service).
+    Replaces local JSON last_checks storage with database persistence.
+    """
+
+    __tablename__ = "drift_last_checks"
+    __table_args__ = (
+        Index("ix_drift_last_checks_project", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    view_name: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=lambda: _utc_now())
+
+
+class DriftScheduleRow(Base):
+    """Recurring drift check schedule (governance/drift_service).
+    Replaces local JSON schedules storage with database persistence.
+    """
+
+    __tablename__ = "drift_schedules"
+    __table_args__ = (
+        Index("ix_drift_schedules_project", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String(PROJECT_ID_LENGTH), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=lambda: _utc_now())
+
+
 class RetentionPolicy(Base):
     """User-configurable retention policy per project.
 
@@ -199,4 +253,34 @@ class MappingOverride(Base):
         return (
             f"<MappingOverride(project_id={self.project_id!r}, model_key={self.model_key!r}, "
             f"source_path={self.source_path!r}, target_name={self.target_name!r})>"
+        )
+
+
+class LogicalModelOverride(Base):
+    """Explicit database-backed logical_model_id override per canonical project key."""
+
+    __tablename__ = "logical_model_overrides"
+
+    project_key: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), primary_key=True)
+    logical_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=_utc_now)
+
+    def __repr__(self) -> str:
+        return f"<LogicalModelOverride(project_key={self.project_key!r}, logical_model_id={self.logical_model_id!r})>"
+
+
+class CanonicalPlatformDeployment(Base):
+    """Explicit canonical project_id per (logical_model_id, platform) for cross-platform parity."""
+
+    __tablename__ = "canonical_platform_deployments"
+
+    logical_model_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(64), primary_key=True)
+    canonical_project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False, default=_utc_now)
+
+    def __repr__(self) -> str:
+        return (
+            f"<CanonicalPlatformDeployment(logical_model_id={self.logical_model_id!r}, "
+            f"platform={self.platform!r}, canonical_project_id={self.canonical_project_id!r})>"
         )

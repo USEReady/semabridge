@@ -1,14 +1,171 @@
 {
-  "proj-multi_sync": {
+  "proj-adfs": {
     "models": {
       "competitive_marketing_analysis": [
-        "multi_sync__competitive_marketing_analysis"
+        "adfs__competitive_marketing_analysis"
+      ]
+    },
+    "shared": []
+  },
+  "proj-ai_databricks": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "ai_databricks__artificial_intelligence_sample"
       ],
-      "continent": [
-        "multi_sync__continent"
-      ],
-      "core_finance_v1": [
-        "multi_sync__core_finance_v1"
+      "semabridge_public_artificial_intelligence_sample_metric_view": [
+        "ai_databricks__artificial_intelligence_sample"
+      ]
+    },
+    "shared": []
+  },
+  "proj-ai_sample_test": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "ai_sample_test__artificial_intelligence_sample"
+      ]
+    },
+    "shared": []
+  },
+  "proj-aia": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "aia__artificial_intelligence_sample"
+      ]
+    },
+    "shared": []
+  },
+  "proj-arti_fabric": {
+    "models": {
+      "artificial_intelligence_sample_1": [
+        "arti_fabric__artificial_intelligence_sample_1"
+      ]
+    },
+    "shared": []
+  },
+  "proj-artificial-intelligence": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "artificial_intelligence__artificial_intelligence_sample"
+      ]
+    },
+    "shared": []
+  },
+  "proj-compe-databricks": {
+    "models": {
+      "competitive_marketing_analysis": [
+        "compe_databricks__competitive_marketing_analysis"
+      ]
+    },
+    "shared": []
+  },
+  "proj-edge-sf": {
+    "models": {
+      "edge_synth_model": [
+        "edge_sf__edge_synth_model"
+      ]
+    },
+    "shared": []
+  },
+  "proj-employee-hiring": {
+    "models": {
+      "employee_hiring_and_history": [
+        "employee_hiring__employee_hiring_and_history"
+      ]
+    },
+    "shared": []
+  },
+  "proj-employee_hiring": {
+    "models": {
+      "employee_hiring_and_history": [
+        "employee_hiring__employee_hiring_and_history"
+      ]
+    },
+    "shared": []
+  },
+  "proj-hr": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "hr__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-hr_new_fab": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "hr_new_fab__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-hr_t": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "hr_t__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-human-res": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "human_res__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-human-reso": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "human_reso__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-human-resource_fabric": {
+    "models": {
+      "human_resources_sample_pbix": [
+        "human_resource_fabric__human_resources_sample_pbix"
+      ]
+    },
+    "shared": []
+  },
+  "proj-le": {
+    "models": {
+      "life_expectancy_v202009": [
+        "le__life_expectancy_v202009"
+      ]
+    },
+    "shared": []
+  },
+  "proj-le_test_26nov": {
+    "models": {
+      "life_expectancy_v202009": [
+        "le_test_26nov__life_expectancy_v202009"
+      ]
+    },
+    "shared": []
+  },
+  "proj-life-expectancy": {
+    "models": {
+      "life_expectancy_v202009": [
+        "life_expectancy__life_expectancy_v202009"
+      ]
+    },
+    "shared": []
+  },
+  "proj-reveune-opportunities": {
+    "models": {
+      "revenue_opportunities": [
+        "reveune_opportunities__revenue_opportunities"
+      ]
+    },
+    "shared": []
+  },
+  "proj-zero-tables": {
+    "models": {
+      "artificial_intelligence_sample": [
+        "zero_tables__artificial_intelligence_sample"
       ]
     },
     "shared": []

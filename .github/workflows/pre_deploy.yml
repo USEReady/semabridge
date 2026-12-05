@@ -57,7 +57,7 @@ jobs:
 
       - name: Run Backend Regression Test Suite
         run: |
-          pytest Tests/test_scheduler_and_sync_modes.py Tests/test_job_runs_listing.py Tests/test_blast_radius_and_linter.py Tests/test_golden_verifier.py Tests/test_nl_gold_benchmark.py Tests/test_governance_scope_and_quality.py -v
+          pytest Tests/test_scheduler_and_sync_modes.py Tests/test_job_runs_listing.py Tests/test_blast_radius_and_linter.py Tests/test_golden_verifier.py Tests/test_nl_gold_benchmark.py Tests/test_governance_scope_and_quality.py Tests/ask_tests Tests/characterization Tests/governance_regression Tests/ai_sql_guard_tests Tests/bi_truth_tests Tests/blast_radius_tests Tests/comparator_tests Tests/cross_platform_tests Tests/drift_tests Tests/edge_catalogue Tests/edge_suite Tests/governance_tests Tests/test_drift_monitoring_edge_cases.py Tests/test_fabric_batch2.py Tests/test_roadmap_and_ux_features.py Tests/test_drift_baseline_lifecycle.py -m "not live and not slow" -v
 
       - name: Run Governance Quality Gate
         # An empty/absent Config/ontologies store passes with a notice (nothing to govern).

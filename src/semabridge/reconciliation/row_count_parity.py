@@ -67,6 +67,6 @@ def verify_row_count_parity(
         "total_tables": len(results),
         "matched_tables": len(results) - len(mismatches),
         "mismatched_tables": len(mismatches),
-        "details": results,
+        "details": results,  # hardcoding-ok: response key
         "mismatches": mismatches,
     }

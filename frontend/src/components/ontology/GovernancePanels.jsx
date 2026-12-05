@@ -17,9 +17,12 @@ import {
   ChevronDown,
   ChevronRight,
   Check,
+  Info,
 } from 'lucide-react';
 import { BTN_SM, BTN_PRIMARY, INPUT_STYLE, SELECT_STYLE, MONO, plural } from './styles';
 import { Pill } from './ui';
+import ImpactDependencyGraph from '../governance/ImpactDependencyGraph';
+import MetricComparisonPanel from '../bitruth/comparison/MetricComparisonPanel';
 
 const PANEL = {
   padding: 16,
@@ -35,8 +38,8 @@ const PANEL = {
 
 const itemLabel = (x) => (x && typeof x === 'object' ? x.name || x.object_name || String(x) : String(x));
 
-function ImpactGroup({ title, items, tone, onOpenParity }) {
-  const isMetrics = title === 'Metrics';
+function ImpactGroup({ title, subtitle, items = [], tone, emptyText, onOpenParity }) {
+  const isMetrics = title === 'Metrics' || title === 'Downstream Metrics';
   return (
     <div style={{
       padding: 12,
@@ -48,18 +51,45 @@ function ImpactGroup({ title, items, tone, onOpenParity }) {
       display: 'flex',
       flexDirection: 'column',
     }}>
-      <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{title}</div>
-      <div style={{ fontSize: 22, fontWeight: 800, color: items.length ? tone : 'var(--text-tertiary)', marginTop: 2 }}>
-        {items.length}
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            {title}
+          </div>
+          {subtitle && (
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
+              {subtitle}
+            </div>
+          )}
+        </div>
+        <div style={{ fontSize: 22, fontWeight: 800, color: items.length ? tone : 'var(--text-tertiary)', flexShrink: 0, lineHeight: 1 }}>
+          {items.length}
+        </div>
       </div>
-      {items.length > 0 && (
+
+      {items.length === 0 ? (
+        <div style={{
+          marginTop: 10,
+          padding: '14px 10px',
+          borderRadius: 6,
+          background: 'var(--bg-app)',
+          border: '1px dashed var(--border-main)',
+          color: 'var(--text-tertiary)',
+          fontSize: 11,
+          fontStyle: 'italic',
+          textAlign: 'center',
+        }}>
+          {emptyText || `No downstream ${title.toLowerCase()} affected`}
+        </div>
+      ) : (
         <div style={{
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
-          marginTop: 8,
-          maxHeight: 240,
+          marginTop: 10,
+          maxHeight: 150,
           overflowY: 'auto',
+          overflowX: 'hidden',
           minWidth: 0,
         }}>
           {items.slice(0, 15).map((it, i) => {
@@ -75,9 +105,9 @@ function ImpactGroup({ title, items, tone, onOpenParity }) {
                 onClick={isMetrics && onOpenParity ? () => onOpenParity(mName) : undefined}
                 style={{
                   display: 'flex',
-                  alignItems: 'flex-start',
+                  alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 6,
+                  gap: 8,
                   fontFamily: MONO,
                   fontSize: 10.5,
                   padding: '4px 8px',
@@ -88,20 +118,37 @@ function ImpactGroup({ title, items, tone, onOpenParity }) {
                   maxWidth: '100%',
                   boxSizing: 'border-box',
                   cursor: isMetrics && onOpenParity ? 'pointer' : 'default',
+                  overflow: 'hidden',
                 }}
               >
-                <span style={{
-                  wordBreak: 'break-word',
-                  overflowWrap: 'anywhere',
-                  minWidth: 0,
-                  flex: '1 1 auto',
-                  color: 'var(--text-primary)',
-                  fontWeight: 500,
-                  lineHeight: 1.35,
-                }}>
+                <span
+                  title={mName}
+                  style={{
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    minWidth: 100,
+                    flex: '1 1 auto',
+                    color: 'var(--text-primary)',
+                    fontWeight: 600,
+                  }}
+                >
                   {mName}
                 </span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0, marginTop: 1 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  {obj?.risk && (
+                    <span style={{
+                      fontSize: 9,
+                      fontWeight: 700,
+                      padding: '1px 5px',
+                      borderRadius: 4,
+                      background: obj.risk === 'BREAKING' ? 'rgba(239, 68, 68, 0.15)' : obj.risk === 'ADVISORY' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(59, 130, 246, 0.15)',
+                      color: obj.risk === 'BREAKING' ? 'var(--color-error)' : obj.risk === 'ADVISORY' ? 'var(--color-warning)' : 'var(--accent-blue)',
+                      border: `1px solid ${obj.risk === 'BREAKING' ? 'rgba(239, 68, 68, 0.3)' : obj.risk === 'ADVISORY' ? 'rgba(245, 158, 11, 0.3)' : 'rgba(59, 130, 246, 0.3)'}`
+                    }}>
+                      {obj.risk}
+                    </span>
+                  )}
                   {obj && (
                     <span style={{ fontSize: 9, fontWeight: 700, color: hop === 'TRANSITIVE' ? 'var(--color-warning)' : 'var(--accent-blue)' }}>
                       [{hop}]
@@ -125,9 +172,9 @@ function ImpactGroup({ title, items, tone, onOpenParity }) {
             );
           })}
           {items.length > 15 && (
-            <span style={{ fontSize: 11, color: 'var(--text-tertiary)', padding: '2px 4px' }}>
+            <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', textAlign: 'center', padding: '2px 0' }}>
               +{items.length - 15} more
-            </span>
+            </div>
           )}
         </div>
       )}
@@ -135,46 +182,238 @@ function ImpactGroup({ title, items, tone, onOpenParity }) {
   );
 }
 
-export function ImpactReport({ report, onPickSuggestion, onOpenParity }) {
+export function ImpactReport({ report, onOpenParity, onEvaluateAddition, isFinding = false, style: customStyle }) {
   if (!report) return null;
   const sev = report.severity;
   const sevTone = sev === 'BREAKING' ? 'bad' : sev === 'SAFE' ? 'ok' : sev === 'NOT_FOUND' ? 'n' : 'warn';
   const sevLabel = sev === 'SAFE' ? 'Safe' : sev === 'BREAKING' ? 'Breaking' : sev === 'NOT_FOUND' ? 'NOT_FOUND' : 'Degraded';
   return (
-    <div style={PANEL}>
+    <div style={{ ...PANEL, ...customStyle }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Pill tone={sevTone}>{sevLabel}</Pill>
+          {report.risk && (
+            <Pill tone={report.risk === 'BREAKING' ? 'bad' : report.risk === 'ADVISORY' ? 'warn' : 'ok'}>
+              Risk: {report.risk}
+            </Pill>
+          )}
           <strong style={{ fontSize: 13 }}>
             {report.change_type?.replace('_', ' ').toLowerCase()} {report.target_object}
           </strong>
         </div>
         <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-          {sev === 'NOT_FOUND' ? 'Target not found in scope' : `${plural(report.total_impacted_items || 0, 'downstream item')} affected`}
+          {sev === 'NOT_FOUND'
+            ? (report.not_found_reason || `No such object '${report.target_object}' in this project.`)
+            : (report.total_impacted_items === 0
+              ? `Found in scope — 0 downstream dependants`
+              : `${plural(report.total_impacted_items || 0, 'downstream item')} affected`)}
         </span>
       </div>
 
-      {sev === 'NOT_FOUND' && Array.isArray(report.suggestions) && report.suggestions.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12 }}>
-          <span style={{ color: 'var(--text-secondary)' }}>Did you mean:</span>
-          {report.suggestions.map((s) => (
-            <button
-              key={s}
-              type="button"
-              style={{ ...BTN_SM, fontFamily: MONO }}
-              onClick={() => onPickSuggestion && onPickSuggestion(s)}
-            >
-              {s}
-            </button>
-          ))}
+      {/* Trace Scope & Warehouse Context */}
+      <div style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '6px 14px',
+        fontSize: 11.5,
+        color: 'var(--text-secondary)',
+        padding: '6px 10px',
+        borderRadius: 6,
+        background: 'var(--bg-app)',
+        border: '1px solid var(--border-subtle)',
+      }}>
+        <span><strong>Object:</strong> <code>{report.target_object}</code> ({report.target_type})</span>
+        <span>
+          <strong>Scope:</strong>{' '}
+          {report.scope === 'project' || report.project_id
+            ? `Project (${report.project_id})`
+            : `Federated (${report.domain_count ? `${report.domain_count} loaded domains` : 'All loaded domains'})`}
+        </span>
+        <span>
+          <strong>Source:</strong>{' '}
+          {report.view
+            ? 'Extracted model (ontology) + Deployed view'
+            : 'Extracted model (ontology) — warehouse not checked (no deployed view)'}
+        </span>
+        {report.platform && <span><strong>Warehouse:</strong> {String(report.platform).toUpperCase()}</span>}
+        {report.view && <span><strong>Deployed View:</strong> <code style={{ fontSize: 11 }}>{report.view}</code></span>}
+      </div>
+
+      {sev === 'NOT_FOUND' && (
+        <div style={{
+          padding: '10px 12px',
+          borderRadius: 8,
+          background: 'rgba(239, 68, 68, 0.08)',
+          border: '1px solid rgba(239, 68, 68, 0.25)',
+          color: 'var(--text-primary)',
+          fontSize: 12,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}>
+          <div>
+            <strong>Status:</strong> {report.not_found_reason || `Object '${report.target_object}' is not deployed in the baseline.`}
+          </div>
+          {report.empty_messages?.warehouse_references && (
+            <div style={{ color: 'var(--text-secondary)', fontSize: 11.5 }}>
+              {report.empty_messages.warehouse_references}
+            </div>
+          )}
+          {!isFinding && onEvaluateAddition && (
+            <div style={{ marginTop: 4 }}>
+              <button
+                type="button"
+                style={{
+                  ...BTN_SM,
+                  background: 'var(--accent-purple, #a855f7)',
+                  color: '#fff',
+                  borderColor: 'var(--accent-purple, #a855f7)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+                onClick={() => onEvaluateAddition(report.target_object)}
+              >
+                + Evaluate as Warehouse Addition (ADD)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {sev !== 'NOT_FOUND' && report.total_impacted_items === 0 && (
+        <div style={{
+          padding: '12px 14px',
+          borderRadius: 8,
+          background: 'rgba(34, 197, 94, 0.08)',
+          border: '1px solid rgba(34, 197, 94, 0.25)',
+          color: 'var(--text-primary)',
+          fontSize: 12,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}>
+          <div>
+            <strong>Status:</strong> {report.empty_messages?.summary || `Nothing depends on '${report.target_object}'. No downstream metrics, BI dashboards, or AI queries are affected.`}
+          </div>
+          {report.empty_messages?.warehouse_references && (
+            <div style={{ color: 'var(--text-secondary)', fontSize: 11.5 }}>
+              <strong>Warehouse:</strong> {report.empty_messages.warehouse_references}
+            </div>
+          )}
         </div>
       )}
 
       {sev !== 'NOT_FOUND' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, minWidth: 0 }}>
-          <ImpactGroup title="Metrics" items={report.affected_metrics || []} tone="var(--color-warning)" onOpenParity={onOpenParity} />
-          <ImpactGroup title="BI reports" items={report.affected_bi_reports || []} tone="var(--color-error)" />
-          <ImpactGroup title="AI agents" items={report.affected_ai_tools || []} tone="var(--accent-purple)" />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, minWidth: 0 }}>
+            <ImpactGroup
+              title="Downstream Metrics"
+              subtitle="Derived measures & calculation items"
+              items={report.affected_metrics || []}
+              tone="var(--color-warning)"
+              emptyText="No downstream metrics affected"
+              onOpenParity={onOpenParity}
+            />
+            <ImpactGroup
+              title="BI Reports & Dashboards"
+              subtitle="Reports consuming affected metrics"
+              items={report.affected_bi_reports || []}
+              tone="var(--color-error)"
+              emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream BI reports affected')}
+            />
+            <ImpactGroup
+              title="AI Agents & Semantic Tools"
+              subtitle="Cortex & Genie tools using this view"
+              items={report.affected_ai_tools || []}
+              tone="var(--accent-purple)"
+              emptyText={report.empty_messages?.consumers || (!report.view ? 'Not checked — no deployed view' : 'No downstream AI tools or agents affected')}
+            />
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', lineHeight: 1.4 }}>
+            <strong>Discovery scope:</strong> Checks SemaBridge verified/certified queries, Snowflake outbound shares &amp; staged Cortex YAML, and Databricks Unity Catalog table lineage &amp; Genie spaces. Cannot see external BI dashboards (Power BI/Tableau/Looker) built directly on the warehouse, Databricks Lakeview dashboards, materialized tables outside UC lineage, or ad-hoc queries.
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Dependency Graph View */}
+      {sev !== 'NOT_FOUND' && (
+        <div style={{ flex: 1, minHeight: 460, display: 'flex', flexDirection: 'column' }}>
+          <ImpactDependencyGraph report={report} />
+        </div>
+      )}
+
+      {/* Stated Dimension Constraints in Comment */}
+      {Array.isArray(report.stated_dimension_constraints) && report.stated_dimension_constraints.length > 0 && (
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border-main)', fontSize: 11.5 }}>
+          <strong style={{ color: 'var(--accent-purple)', display: 'block', marginBottom: 4 }}>
+            Stated Query Dimension Constraints (from comment)
+          </strong>
+          <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--text-secondary)' }}>
+            {report.stated_dimension_constraints.map((c, i) => (
+              <li key={i}>
+                <code style={{ color: 'var(--text-primary)', fontWeight: 700 }}>{c.dimension}</code>: {c.details}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Referencing Metrics */}
+      {Array.isArray(report.referencing_metrics) && report.referencing_metrics.length > 0 && (
+        <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border-main)', fontSize: 11.5 }}>
+          <strong style={{ color: 'var(--accent-blue)', display: 'block', marginBottom: 4 }}>
+            Referencing Metrics (in comments or expressions)
+          </strong>
+          <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--text-secondary)' }}>
+            {report.referencing_metrics.map((m, i) => (
+              <li key={i}>
+                <code style={{ color: 'var(--text-primary)', fontWeight: 700 }}>{m.name}</code> ({m.reference_type}): {m.details}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Certified Queries & BI-Truth Cases */}
+      {((report.certified_queries?.length > 0) || (report.bi_truth_cases?.length > 0)) && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+          {report.certified_queries?.length > 0 && (
+            <div style={{ padding: '8px 12px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)', fontSize: 11.5 }}>
+              <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 4 }}>Certified Queries</strong>
+              <ul style={{ margin: 0, paddingLeft: 16, color: 'var(--text-secondary)' }}>
+                {report.certified_queries.map((q, i) => (
+                  <li key={i}>{q.name}: {q.details}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {report.bi_truth_cases?.length > 0 && (
+            <div style={{ padding: '8px 12px', borderRadius: 6, background: 'var(--bg-surface)', border: '1px solid var(--border-main)', fontSize: 11.5 }}>
+              <strong style={{ color: 'var(--color-success)', display: 'block', marginBottom: 4 }}>BI-Truth Cases</strong>
+              <ul style={{ margin: 0, paddingLeft: 16, color: 'var(--text-secondary)' }}>
+                {report.bi_truth_cases.map((c, i) => (
+                  <li key={i}>{c.name}: {c.details}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Source Model Parity */}
+      {report.source_model_difference && (
+        <div style={{
+          padding: '8px 12px',
+          borderRadius: 6,
+          background: report.source_model_difference.differs ? 'rgba(234, 179, 8, 0.08)' : 'rgba(34, 197, 94, 0.08)',
+          border: '1px solid var(--border-main)',
+          fontSize: 11.5,
+          color: 'var(--text-secondary)',
+        }}>
+          <strong>Source Model Comparison:</strong>{' '}
+          {report.source_model_difference.details === 'No source model description found to compare.'
+            ? 'No descriptions present in this synced model (nothing to compare).'
+            : report.source_model_difference.details}
         </div>
       )}
 
@@ -187,9 +426,10 @@ export function ImpactReport({ report, onPickSuggestion, onOpenParity }) {
             ))}
           </ul>
           {onOpenParity && (
-            <div style={{ marginTop: 10 }}>
+            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
+                disabled={!report.view}
                 style={{
                   ...BTN_SM,
                   background: 'var(--accent-blue, #2563eb)',
@@ -198,21 +438,28 @@ export function ImpactReport({ report, onPickSuggestion, onOpenParity }) {
                   fontWeight: 600,
                   padding: '5px 12px',
                   borderRadius: 6,
-                  cursor: 'pointer',
+                  cursor: report.view ? 'pointer' : 'not-allowed',
+                  opacity: report.view ? 1 : 0.45,
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
                   boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
                 }}
                 onClick={() => {
+                  if (!report.view) return;
                   const firstMetric = report.affected_metrics?.[0];
                   const mName = typeof firstMetric === 'object' ? (firstMetric.name || firstMetric.object_name) : firstMetric;
                   onOpenParity(mName || report.target_object);
                 }}
-                title="Open Golden Query Verifier (Parity check) with this metric prefilled"
+                title={report.view ? 'Open Golden Query Verifier (Parity check) with this metric prefilled' : 'Disabled: no deployed view to compare against'}
               >
                 Run Golden Query Verifier (Parity) →
               </button>
+              {!report.view && (
+                <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                  Disabled — deploy a semantic view first to run parity verification.
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -261,12 +508,18 @@ export function WhatIfSimulator({ gov, metricOptions, onOpenParity }) {
               style={{ ...SELECT_STYLE, fontSize: 12 }}
               aria-label="Governance scope"
             >
-              <option value="">All loaded domains</option>
-              {(projectsList || []).map((p) => (
-                <option key={p.id || p.name} value={p.id || p.name}>
-                  {p.name || p.id}
-                </option>
-              ))}
+              <option value="">All loaded domains (Federated)</option>
+              {(projectsList || [])
+                .filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0))
+                .map((p) => {
+                  const pid = p.id || p.project_id || p.name;
+                  const domStr = p.domain_names?.length ? ` · ${p.domain_names.join(', ')}` : '';
+                  return (
+                    <option key={pid} value={pid}>
+                      {p.name || pid} ({pid}){domStr}
+                    </option>
+                  );
+                })}
             </select>
           </label>
         )}
@@ -325,7 +578,7 @@ export function WhatIfSimulator({ gov, metricOptions, onOpenParity }) {
   );
 }
 
-export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimensionOptions = [], semanticViewOptions = [] }) {
+export function ParityPanel({ gov = {}, metricOptions = [], dimensionOptions = [], semanticViewOptions = [] }) {
   const {
     govProjectId = '',
     setGovProjectId,
@@ -345,7 +598,7 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
     reconDaxText,
     setReconDaxText,
     reconSqlText,
-    setReconSqlText,
+    setReconSqlText: _setReconSqlText,
     reconAbsTol,
     setReconAbsTol,
     reconRelTol,
@@ -355,10 +608,10 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
     reconRegisterVerified,
     setReconRegisterVerified,
     runningRecon,
-    onGenerateReconQueries,
+    onGenerateReconQueries: _onGenerateReconQueries,
     onRunLiveSql,
     onRunAutoDaxCertify,
-    onRunRecon,
+    onRunRecon: _onRunRecon,
     onResetRecon,
     reconResult,
     reconSliceRows,
@@ -373,12 +626,62 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
   const [showQueries, setShowQueries] = React.useState(true);
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const [isEditingSql, setIsEditingSql] = React.useState(false);
-  const [editableSql, setEditableSql] = React.useState(reconExpr || '');
-  const [lastReconExpr, setLastReconExpr] = React.useState(reconExpr);
-  if (reconExpr !== lastReconExpr) {
-    setLastReconExpr(reconExpr);
-    setEditableSql(reconExpr || '');
+  const [parityMode, setParityMode] = React.useState('sliced');
+
+  const availableMetrics = React.useMemo(() => {
+    if (parityProjectMetrics?.length > 0) return parityProjectMetrics;
+    if (allMetrics?.length > 0) {
+      if (govProjectId) {
+        const want = String(govProjectId).toLowerCase().replace(/^proj-/, '');
+        return allMetrics.filter((m) => {
+          const mPid = String(m.source_project_id || '').toLowerCase().replace(/^proj-/, '');
+          return mPid === want;
+        });
+      }
+      return allMetrics;
+    }
+    return (metricOptions || []).map((name) => ({ name, logical_name: name }));
+  }, [parityProjectMetrics, allMetrics, govProjectId, metricOptions]);
+
+  const effectiveSqlExpr = React.useMemo(() => {
+    if (reconExpr) {
+      const cleanExpr = String(reconExpr).trim().replace(/["'`]/g, '').toLowerCase();
+      const cleanMetric = String(reconMetric || '').trim().replace(/["'`]/g, '').toLowerCase();
+      const leafMetric = cleanMetric.split('.').pop();
+      if (cleanExpr !== cleanMetric && cleanExpr !== leafMetric) {
+        return reconExpr;
+      }
+    }
+    const match = availableMetrics.find(
+      (m) => m.name === reconMetric || m.logical_name === reconMetric || `${m.concept}.${m.logical_name}` === reconMetric
+    );
+    if (match?.sql_expression) {
+      const cleanMatch = match.sql_expression.trim().replace(/["'`]/g, '').toLowerCase();
+      const cleanMetric = String(reconMetric || '').trim().replace(/["'`]/g, '').toLowerCase();
+      const leafMetric = cleanMetric.split('.').pop();
+      if (cleanMatch !== cleanMetric && cleanMatch !== leafMetric) {
+        return match.sql_expression;
+      }
+    }
+    return '';
+  }, [reconExpr, reconMetric, availableMetrics]);
+
+  const [prevEffectiveSql, setPrevEffectiveSql] = React.useState(effectiveSqlExpr);
+  const [userEditableSql, setUserEditableSql] = React.useState(null);
+
+  if (prevEffectiveSql !== effectiveSqlExpr) {
+    setPrevEffectiveSql(effectiveSqlExpr);
+    setUserEditableSql(null);
   }
+  const editableSql = userEditableSql !== null ? userEditableSql : (effectiveSqlExpr || reconExpr || '');
+  const setEditableSql = setUserEditableSql;
+
+  const metricSqlDisplay = React.useMemo(() => {
+    if (effectiveSqlExpr) return effectiveSqlExpr;
+    if (reconMetric) return '(No SQL expression in deployed view)';
+    return 'Select a DAX measure from the dropdown above';
+  }, [effectiveSqlExpr, reconMetric]);
+
   const [copiedKey, setCopiedKey] = React.useState(null);
   const [expectedPbiTotal, setExpectedPbiTotal] = React.useState('');
   const [showPbiWebHelp, setShowPbiWebHelp] = React.useState(false);
@@ -389,21 +692,6 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
   };
-
-  const availableMetrics = React.useMemo(() => {
-    if (parityProjectMetrics?.length > 0) return parityProjectMetrics;
-    if (allMetrics?.length > 0) {
-      if (govProjectId) {
-        return allMetrics.filter((m) => {
-          const domStr = String(m.domain || m._domain || '').toLowerCase();
-          const projStr = String(govProjectId).toLowerCase();
-          return domStr.includes(projStr) || m.source_project_id === govProjectId;
-        });
-      }
-      return allMetrics;
-    }
-    return (metricOptions || []).map((name) => ({ name, logical_name: name }));
-  }, [parityProjectMetrics, allMetrics, govProjectId, metricOptions]);
 
   const handleSelectMetric = (val) => {
     if (!val) return;
@@ -583,10 +871,123 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
     };
   }, [expectedPbiTotal, sfTotalSum, reconMaxMismatchPct, reconAbsTol]);
 
-  const isMismatch = reconResult && reconResult.status !== 'CERTIFIED';
+  const isSimulated = Boolean(
+    reconResult && (
+      reconResult.status === 'SIMULATED' ||
+      reconResult.certification_badge === 'SIMULATED' ||
+      reconResult.is_simulated
+    )
+  );
+  const isPbiNeeded = Boolean(
+    reconResult && (
+      reconResult.status === 'PBI_VALUES_NEEDED' ||
+      reconResult.certification_badge?.toLowerCase().includes('values needed')
+    )
+  );
+  const totalRows = reconResult
+    ? (reconResult.total_rows ?? reconResult.total_rows_compared ?? ((reconResult.matched_rows || 0) + (reconResult.mismatched_rows || 0)))
+    : 0;
+  const hasMismatches = reconResult ? (reconResult.mismatched_rows || 0) > 0 : false;
+  const isAllMatched = Boolean(
+    reconResult && !isPbiNeeded && (
+      reconResult.status === 'CERTIFIED' ||
+      (totalRows > 0 && reconResult.matched_rows === totalRows && !hasMismatches)
+    )
+  );
+  const isMismatch = Boolean(reconResult && !isSimulated && !isPbiNeeded && (hasMismatches || reconResult.status === 'FAILED'));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* ── SUB-MODE TOGGLE BAR: REAL-TIME COMPARATOR vs MANUAL CSV ── */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '10px 14px',
+        borderRadius: 8,
+        background: 'var(--bg-surface-raised)',
+        border: '1px solid var(--border-main)',
+        flexWrap: 'wrap',
+        gap: 8,
+      }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => setParityMode('sliced')}
+            style={{
+              padding: '7px 16px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              background: parityMode === 'sliced' ? 'var(--accent-blue, #2563eb)' : 'transparent',
+              color: parityMode === 'sliced' ? '#ffffff' : 'var(--text-secondary)',
+              border: parityMode === 'sliced' ? '1px solid var(--accent-blue, #2563eb)' : '1px solid var(--border-main)',
+              cursor: 'pointer',
+              boxShadow: parityMode === 'sliced' ? '0 1px 3px rgba(0,0,0,0.2)' : 'none',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            📊 Slice-by-Slice Golden Parity (Dimensions &amp; Evidence)
+          </button>
+          <button
+            type="button"
+            onClick={() => setParityMode('realtime')}
+            style={{
+              padding: '7px 16px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              background: parityMode === 'realtime' ? 'var(--accent-blue, #2563eb)' : 'transparent',
+              color: parityMode === 'realtime' ? '#ffffff' : 'var(--text-secondary)',
+              border: parityMode === 'realtime' ? '1px solid var(--accent-blue, #2563eb)' : '1px solid var(--border-main)',
+              cursor: 'pointer',
+              boxShadow: parityMode === 'realtime' ? '0 1px 3px rgba(0,0,0,0.2)' : 'none',
+              transition: 'all 0.15s ease',
+            }}
+          >
+            ⚡ Single-Metric Quick Execution
+          </button>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{
+            display: 'inline-block',
+            width: 7,
+            height: 7,
+            borderRadius: '50%',
+            background: parityMode === 'sliced' ? '#10b981' : '#64748b',
+          }} />
+          {parityMode === 'sliced' ? 'Multi-dimensional slice reconciliation & audit evidence' : 'Live single-measure comparator'}
+        </div>
+      </div>
+
+      {parityMode === 'realtime' ? (() => {
+        const activeProj = (projectsList || []).find((p) => (p.id || p.project_id || p.name) === govProjectId);
+        const projPlat = String(activeProj?.platform || activeProj?.target_warehouse || '').toUpperCase();
+        const resolvedTargetPlatform = projPlat === 'DATABRICKS' ? 'DATABRICKS' : 'SNOWFLAKE';
+        return (
+          <div style={{
+            background: 'var(--bg-surface)',
+            borderRadius: 10,
+            border: '1px solid var(--border-main)',
+            overflow: 'hidden',
+          }}>
+            <MetricComparisonPanel
+              projectId={govProjectId || 'default'}
+              availableMetrics={availableMetrics.map((m) => m.name || m.logical_name || String(m))}
+              initialMetric={reconMetric || ''}
+              currentView={semanticViewOptions?.[0] || reconTable || ''}
+              targetPlatform={resolvedTargetPlatform}
+            />
+          </div>
+        );
+      })() : (
+        <>
       {/* ── 1. PROJECT & DAX SELECTION CARD ─────────────────────────────── */}
       <div style={{
         display: 'grid',
@@ -606,12 +1007,18 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
             onChange={(e) => setGovProjectId?.(e.target.value)}
             style={{ ...SELECT_STYLE, width: '100%', fontSize: 12.5 }}
           >
-            <option value="">All Projects / Global</option>
-            {projectsList.map((p) => (
-              <option key={p.id || p.name} value={p.id || p.name}>
-                {p.name || p.id}
-              </option>
-            ))}
+            <option value="">All loaded domains</option>
+            {(projectsList || [])
+              .filter((p) => (p.ontology_domain_count > 0) || (p.domain_names && p.domain_names.length > 0))
+              .map((p) => {
+                const pid = p.id || p.project_id || p.name;
+                const domStr = p.domain_names?.length ? ` · ${p.domain_names.join(', ')}` : '';
+                return (
+                  <option key={pid} value={pid}>
+                    {p.name || pid} ({pid}){domStr}
+                  </option>
+                );
+              })}
           </select>
         </div>
 
@@ -624,7 +1031,11 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
             onChange={(e) => handleSelectMetric(e.target.value)}
             style={{ ...SELECT_STYLE, width: '100%', fontSize: 12.5, fontFamily: MONO }}
           >
-            <option value="">-- Choose DAX Measure from Project --</option>
+            <option value="">
+              {availableMetrics.length === 0
+                ? '-- No metrics found for this project --'
+                : '-- Choose DAX Measure from Project --'}
+            </option>
             {availableMetrics.map((m, idx) => {
               const val = m.name || m.logical_name;
               const formulaPreview = m.dax_expression ? ` = ${m.dax_expression.slice(0, 32)}…` : '';
@@ -635,6 +1046,11 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
               );
             })}
           </select>
+          {availableMetrics.length === 0 && (
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+              No metrics found for this project yet. Run sync or generate ontology first.
+            </div>
+          )}
         </div>
       </div>
 
@@ -757,7 +1173,7 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
             whiteSpace: 'pre-wrap',
             minHeight: 38,
           }}>
-            {reconExpr || (reconMetric ? reconMetric : 'Select a DAX measure from the dropdown above')}
+            {metricSqlDisplay}
           </div>
 
           {showQueries && reconQueries?.sql_query && (
@@ -835,7 +1251,17 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
             <button
               type="button"
               disabled={runningRecon || !editableSql.trim()}
-              onClick={() => onUpdateMetricSql?.(editableSql, true)}
+              onClick={() => {
+                const cleanSql = editableSql.trim().replace(/["'`]/g, '').toLowerCase();
+                const cleanTarget = String(reconMetric || '').trim().replace(/["'`]/g, '').toLowerCase();
+                const leafTarget = cleanTarget.split('.').pop();
+                const hasOperators = /[().+\-*/=<>[\]]|\b(case|when|then|else|end|sum|count|avg|min|max|div0|coalesce|iff)\b/i.test(editableSql);
+                if (!hasOperators && (cleanSql === cleanTarget || cleanSql === leafTarget || cleanSql.endsWith(`.${leafTarget}`))) {
+                  alert(`Self-referencing expression not allowed: '${editableSql.trim()}' only references the metric itself. Provide a real SQL expression (e.g. COUNT(BU.BU)).`);
+                  return;
+                }
+                onUpdateMetricSql?.(editableSql, true);
+              }}
               style={{ ...BTN_PRIMARY, opacity: runningRecon || !editableSql.trim() ? 0.6 : 1 }}
             >
               <CheckCheck size={13} /> {runningRecon ? 'Updating & Verifying…' : 'Update SQL & Re-Check Parity'}
@@ -843,7 +1269,17 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
             <button
               type="button"
               disabled={runningRecon || !editableSql.trim()}
-              onClick={() => onUpdateMetricSql?.(editableSql, false)}
+              onClick={() => {
+                const cleanSql = editableSql.trim().replace(/["'`]/g, '').toLowerCase();
+                const cleanTarget = String(reconMetric || '').trim().replace(/["'`]/g, '').toLowerCase();
+                const leafTarget = cleanTarget.split('.').pop();
+                const hasOperators = /[().+\-*/=<>[\]]|\b(case|when|then|else|end|sum|count|avg|min|max|div0|coalesce|iff)\b/i.test(editableSql);
+                if (!hasOperators && (cleanSql === cleanTarget || cleanSql === leafTarget || cleanSql.endsWith(`.${leafTarget}`))) {
+                  alert(`Self-referencing expression not allowed: '${editableSql.trim()}' only references the metric itself. Provide a real SQL expression (e.g. COUNT(BU.BU)).`);
+                  return;
+                }
+                onUpdateMetricSql?.(editableSql, false);
+              }}
               style={BTN_SM}
             >
               Save SQL to Model Only
@@ -1069,14 +1505,16 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
                 style={{ ...INPUT_STYLE, width: 68 }}
               />
             </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(reconRegisterVerified)}
-                onChange={(e) => setReconRegisterVerified?.(e.target.checked)}
-              />
-              Register verified query when certified
-            </label>
+            {!isSimulated && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(reconRegisterVerified)}
+                  onChange={(e) => setReconRegisterVerified?.(e.target.checked)}
+                />
+                Register verified query when certified
+              </label>
+            )}
           </div>
 
           <div>
@@ -1113,32 +1551,83 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
       )}
 
       {/* ── 7. PARITY & DRIFT KPI SUMMARY BANNER ────────────────────────── */}
-      {reconResult && (
+      {reconResult && isPbiNeeded && (
         <div style={{
           ...PANEL,
           padding: 16,
-          background: reconResult.status === 'CERTIFIED' ? 'rgba(34, 197, 94, 0.05)' : 'rgba(239, 68, 68, 0.05)',
-          border: `1px solid ${reconResult.status === 'CERTIFIED' ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`,
+          background: 'rgba(245, 158, 11, 0.06)',
+          border: '1px solid rgba(245, 158, 11, 0.4)',
           gap: 12,
         }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {reconResult.status === 'CERTIFIED' ? (
+              <AlertTriangle size={22} style={{ color: 'var(--color-warning, #f59e0b)' }} />
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Pill tone="warning">Power BI values needed</Pill>
+                  <strong style={{ fontSize: 13.5 }}>Power BI Values Required</strong>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {reconResult.message || 'SemaBridge executed the warehouse query, but Power BI DAX values are needed to verify mathematical parity.'}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <label
+                style={{ ...BTN_PRIMARY, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 12px', fontSize: 12 }}
+                title="Upload CSV exported from Power BI Web"
+              >
+                <Upload size={13} /> <strong>Upload CSV</strong>
+                <input type="file" accept=".json,.csv,.tsv" style={{ display: 'none' }} onChange={(e) => handleDaxFile(e.target.files?.[0])} />
+              </label>
+              <button
+                type="button"
+                style={{ ...BTN_SM, padding: '6px 12px', fontSize: 12 }}
+                onClick={() => setShowPbiWebHelp(true)}
+              >
+                Connect Power BI
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reconResult && !isPbiNeeded && (
+        <div style={{
+          ...PANEL,
+          padding: 16,
+          background: isSimulated
+            ? 'rgba(59, 130, 246, 0.05)'
+            : (isAllMatched ? 'rgba(34, 197, 94, 0.05)' : 'rgba(239, 68, 68, 0.05)'),
+          border: `1px solid ${isSimulated
+            ? 'rgba(59, 130, 246, 0.35)'
+            : (isAllMatched ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)')}`,
+          gap: 12,
+        }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              {isSimulated ? (
+                <Info size={22} style={{ color: 'var(--accent-blue)' }} />
+              ) : isAllMatched ? (
                 <CheckCircle2 size={22} style={{ color: 'var(--color-success)' }} />
               ) : (
                 <AlertTriangle size={22} style={{ color: 'var(--color-error)' }} />
               )}
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Pill tone={reconResult.status === 'CERTIFIED' ? 'ok' : 'bad'}>
-                    {reconResult.status === 'CERTIFIED' ? 'CERTIFIED PARITY' : 'DRIFT DETECTED'}
+                  <Pill tone={isSimulated ? 'info' : (isAllMatched ? 'ok' : 'bad')}>
+                    {isSimulated ? 'SIMULATED' : (isAllMatched ? 'Match' : 'Drift detected')}
                   </Pill>
-                  <strong style={{ fontSize: 13.5 }}>{reconResult.certification_badge}</strong>
+                  <strong style={{ fontSize: 13.5 }}>
+                    {isSimulated ? 'SIMULATED' : (reconResult.certification_badge || (isAllMatched ? 'Certified Match' : 'Drift detected'))}
+                  </strong>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  {reconResult.status === 'CERTIFIED'
-                    ? 'Values in Snowflake match Power BI within specified tolerances.'
-                    : 'Mathematical discrepancy identified between Power BI and Snowflake.'}
+                  {isSimulated
+                    ? 'Simulated comparative check (SEMABRIDGE_MOCK_PARITY active). Certification is disabled.'
+                    : (isAllMatched
+                      ? 'Values in Snowflake match Power BI within specified tolerances.'
+                      : 'Mathematical discrepancy identified between Power BI and Snowflake.')}
                 </div>
               </div>
             </div>
@@ -1146,20 +1635,14 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
             <div style={{ display: 'flex', gap: 16 }}>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Matched Rows</div>
-                {(() => {
-                  const totalRows = reconResult.total_rows ?? reconResult.total_rows_compared ?? ((reconResult.matched_rows || 0) + (reconResult.mismatched_rows || 0));
-                  const isAllMatched = reconResult.status === 'CERTIFIED' || (totalRows > 0 && reconResult.matched_rows === totalRows);
-                  return (
-                    <div style={{
-                      fontSize: 16,
-                      fontWeight: 700,
-                      fontFamily: MONO,
-                      color: isAllMatched ? 'var(--color-success)' : 'var(--color-error)',
-                    }}>
-                      {reconResult.matched_rows} / {totalRows}
-                    </div>
-                  );
-                })()}
+                <div style={{
+                  fontSize: 16,
+                  fontWeight: 700,
+                  fontFamily: MONO,
+                  color: isAllMatched ? 'var(--color-success)' : 'var(--color-error)',
+                }}>
+                  {reconResult.matched_rows} / {totalRows}
+                </div>
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Max Drift %</div>
@@ -1401,6 +1884,8 @@ export function ParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dimens
           )}
         </div>
       )}
+        </>
+      )}
     </div>
   );
 }
@@ -1606,6 +2091,36 @@ export function QualityIssues({ issues, onOpenMetric, gov }) {
 }
 
 export function CollisionDetail({ collision, onOpenMetric }) {
+  if (collision?.occurrences && Array.isArray(collision.occurrences)) {
+    return (
+      <div style={{ ...PANEL, gap: 12 }}>
+        {collision.occurrences.map((c, idx) => {
+          const doms = c.conflicting_domains || Object.keys(c.expressions || {});
+          return (
+            <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 6, borderBottom: idx < collision.occurrences.length - 1 ? '1px solid var(--border-main)' : 'none', paddingBottom: 8 }}>
+              <div style={{ fontWeight: 600, fontSize: 12 }}>{c.item_name} ({doms.join(' · ')})</div>
+              {doms.map((d) => (
+                <div key={d} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 12 }}>
+                  <b style={{ minWidth: 140 }}>{d}</b>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <code style={{ fontFamily: MONO, fontSize: 11.5 }}>{c.expressions?.[d] || 'no formula'}</code>
+                    {c.descriptions?.[d] && (
+                      <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>{c.descriptions[d]}</div>
+                    )}
+                  </div>
+                  {onOpenMetric && (
+                    <button type="button" style={BTN_SM} onClick={() => onOpenMetric(c.item_name, d)}>
+                      Open in {d}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
   const doms = collision.conflicting_domains || Object.keys(collision.expressions || {});
   return (
     <div style={{ ...PANEL, gap: 8 }}>

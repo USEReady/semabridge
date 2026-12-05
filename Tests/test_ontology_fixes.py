@@ -137,7 +137,7 @@ metrics:
 
 
 def test_a4_no_duplicate_dimensions():
-    plan = _engine(_NL_YAML).resolve_query("gross margin by region")
+    plan = _engine(_NL_YAML).resolve_query("gross margin by region", dialect="SNOWFLAKE", offline_draft=True)
     assert len(plan.detected_dimensions) == len(set(plan.detected_dimensions))
     assert "region" in plan.detected_dimensions
     gb = plan.generated_sql.split("GROUP BY", 1)[-1]
@@ -147,16 +147,16 @@ def test_a4_no_duplicate_dimensions():
 
 def test_a5_date_column_resolved_and_quarter_numeric():
     eng = _engine(_NL_YAML)
-    plan = eng.resolve_query("gross margin by region in 2024")
+    plan = eng.resolve_query("gross margin by region in 2024", dialect="SNOWFLAKE", offline_draft=True)
     assert "YEAR(sale_date) = 2024" in plan.filters
-    plan_q = eng.resolve_query("gross margin by region in Q1 2024")
+    plan_q = eng.resolve_query("gross margin by region in Q1 2024", dialect="SNOWFLAKE", offline_draft=True)
     assert "QUARTER(sale_date) = 1" in plan_q.filters
     assert not any("'Q1'" in f for f in plan_q.filters)
 
 
 def test_a5_fallback_date_column_emits_warning():
     nodate = _NL_YAML.replace("      - {name: sale_date, data_type: DATE}\n", "")
-    plan = _engine(nodate).resolve_query("gross margin by region in 2024")
+    plan = _engine(nodate).resolve_query("gross margin by region in 2024", dialect="SNOWFLAKE", offline_draft=True)
     assert not any("YEAR(date)" in f for f in plan.filters)
     assert plan.filters == []
     assert plan.warnings
@@ -243,7 +243,7 @@ metrics:
     filter_expression: "order_status = 'COMPLETED'"
 """
     eng = _engine(yaml_text)
-    plan = eng.resolve_query("net margin in 2024")
+    plan = eng.resolve_query("net margin in 2024", dialect="SNOWFLAKE", offline_draft=True)
     # 1. Composite metric expression is expanded from upstream metrics
     assert "(SUM(revenue)) - (SUM(cogs)) AS net_margin" in plan.generated_sql
     assert set(plan.derived_from_metrics) == {"total_revenue", "total_cogs"}
@@ -289,10 +289,10 @@ metrics:
     aggregation_type: NONE
 """
     eng = _engine(yaml_text)
-    plan = eng.resolve_query("How many workers by branches?")
+    plan = eng.resolve_query("How many workers by branches?", dialect="SNOWFLAKE", offline_draft=True)
     assert plan.detected_dimensions == ["Branch"]
 
-    plan2 = eng.resolve_query("How many hirable events by statuses?")
+    plan2 = eng.resolve_query("How many hirable events by statuses?", dialect="SNOWFLAKE", offline_draft=True)
     assert plan2.detected_metrics == ["Hirable Events"]
     assert plan2.detected_dimensions == ["Status"]
     assert "COUNT(" in plan2.generated_sql
@@ -322,20 +322,20 @@ metrics:
     eng = _engine(yaml_text)
 
     # On raw tables (no semantic_view), cross-metric ref + window & non-additive must be blocked
-    raw_share = eng.resolve_query("dept share")
+    raw_share = eng.resolve_query("dept share", dialect="SNOWFLAKE", offline_draft=True)
     assert raw_share.detected_metrics == []
     assert any("SEMANTIC_VIEW" in w for w in raw_share.warnings)
 
-    raw_snap = eng.resolve_query("ending bal")
+    raw_snap = eng.resolve_query("ending bal", dialect="SNOWFLAKE", offline_draft=True)
     assert raw_snap.detected_metrics == []
     assert any("SEMANTIC_VIEW" in w for w in raw_snap.warnings)
 
     # Through SEMANTIC_VIEW, both execute cleanly via SEMANTIC_VIEW(...)
-    sv_share = eng.resolve_query("dept share", semantic_view="DB.SCH.LEDGER_SV")
+    sv_share = eng.resolve_query("dept share by dept", dialect="SNOWFLAKE", semantic_view="DB.SCH.LEDGER_SV")
     assert sv_share.detected_metrics == ["DEPT_SHARE"]
     assert "FROM SEMANTIC_VIEW(DB.SCH.LEDGER_SV" in sv_share.generated_sql
 
-    sv_snap = eng.resolve_query("ending bal", semantic_view="DB.SCH.LEDGER_SV")
+    sv_snap = eng.resolve_query("ending bal", dialect="SNOWFLAKE", semantic_view="DB.SCH.LEDGER_SV")
     assert sv_snap.detected_metrics == ["ENDING_BAL"]
     assert "FROM SEMANTIC_VIEW(DB.SCH.LEDGER_SV" in sv_snap.generated_sql
 

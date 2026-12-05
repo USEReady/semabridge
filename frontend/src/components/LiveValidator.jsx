@@ -14,8 +14,11 @@ export default function LiveValidator() {
 
     useEffect(() => {
         let active = true;
+        let isPolling = false;
 
         const poll = async () => {
+            if (isPolling) return; // Prevent concurrent overlapping requests
+            isPolling = true;
             try {
                 const result = await api.validateLive();
                 if (!active) return;
@@ -37,14 +40,16 @@ export default function LiveValidator() {
                 prevIssueCount.current = totalIssues;
             } catch {
                 // Silently retry — API might be temporarily unavailable
+            } finally {
+                isPolling = false;
             }
         };
 
-        // Initial check after 3s delay (give API time to start)
-        const initialTimeout = setTimeout(poll, 3000);
+        // Initial check after 5s delay (give API time to start)
+        const initialTimeout = setTimeout(poll, 5000);
 
-        // Then poll every 30 seconds
-        const interval = setInterval(poll, 30000);
+        // Then poll every 60 seconds
+        const interval = setInterval(poll, 60000);
 
         return () => {
             active = false;

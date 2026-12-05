@@ -7,6 +7,7 @@ intermediate representation, applying semantic enrichment like DAX translation.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set
 from semabridge.core.interfaces import BaseConverter
@@ -52,6 +53,8 @@ from semabridge.converter.dax_ast_parser import (
     ADVISORY_CATEGORY_DISCONNECTED_SELECTOR_DECOMPOSED,
     ADVISORY_CATEGORY_TI_ANCHORED_TO_CURRENT_DATE,
     ADVISORY_NOTE_TI_ANCHORED_TO_CURRENT_DATE,
+    ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE,
+    ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE,
 )
 from semabridge.connectors.inference_engine import SmlInferenceEngine
 from semabridge.connectors.measure_detector import MeasureDetector
@@ -67,6 +70,7 @@ _TRANSLATION_ADVISORY_NOTES = {
     ADVISORY_CATEGORY_LAG_PERIOD_UNSHIFTED_FALLBACK: ADVISORY_NOTE_LAG_PERIOD_UNSHIFTED_FALLBACK,
     ADVISORY_CATEGORY_CALCULATE_FILTER_SEMANTICS: ADVISORY_NOTE_CALCULATE_FILTER_SEMANTICS,
     ADVISORY_CATEGORY_TI_ANCHORED_TO_CURRENT_DATE: ADVISORY_NOTE_TI_ANCHORED_TO_CURRENT_DATE,
+    ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE: ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE,
 }
 
 
@@ -110,6 +114,21 @@ class OSIToSMLConverter(BaseConverter):
         from semabridge.converter.sml_to_osi import SMLToOSIConverter
         return SMLToOSIConverter().to_osi(sml_model)
 
+    def convert(
+        self,
+        osi_model: OSIModel,
+        row_counts: Optional[Dict[str, int]] = None,
+    ) -> SMLModel:
+        """Alias for from_osi to provide uniform convert interface."""
+        return self.from_osi(osi_model, row_counts=row_counts)
+
+    def to_sml(
+        self,
+        osi_model: OSIModel,
+        row_counts: Optional[Dict[str, int]] = None,
+    ) -> SMLModel:
+        """Alias for from_osi to provide explicit to_sml interface."""
+        return self.from_osi(osi_model, row_counts=row_counts)
 
     def from_osi(
         self,
@@ -357,6 +376,18 @@ class OSIToSMLConverter(BaseConverter):
             # a user sees at mapping/dry-run time, never what deploys.
             self._flag_unreachable_dimension_calculates(sml)
 
+            # 4a3. Governed splits at sync time: for each measure whose DAX is
+            # CALCULATE(<agg>, <row-level predicate on one table>), emit a boolean
+            # dimension on that table named from the measure (IS_<MEASURE>).
+            emit_splits = (
+                os.getenv("SEMABRIDGE_EMIT_GOVERNED_SPLITS", "false").lower() in ("true", "1")
+                or getattr(self, "emit_governed_splits", False)
+                or getattr(getattr(self, "behavior", None), "emit_governed_splits", False)
+                or getattr(osi_model, "emit_governed_splits", False)
+            )
+            if emit_splits:
+                self._emit_governed_splits(sml)
+
             # 4a2. Disconnected selector decomposition disabled — keep metrics single as built.
             # self._decompose_disconnected_selector_metrics(
             #     sml,
@@ -579,10 +610,16 @@ class OSIToSMLConverter(BaseConverter):
             is_hidden=osi_metric.is_hidden,
             complexity_tier=1,
             sync_enabled=False,
+            is_placeholder=True,
             sync_failure_reason=(
                 "not applicable: the Power BI measure refers to column(s) missing from the "
                 f"source model, so it is broken in Power BI too: {', '.join(missing_refs[:5])}"
             ),
+            advisory_categories=["translation_declined"],
+            advisory_notes=[
+                "not applicable: the Power BI measure refers to column(s) missing from the "
+                f"source model, so it is broken in Power BI too: {', '.join(missing_refs[:5])}"
+            ],
             access_modifier=osi_metric.access_modifier,
             synonyms=list(osi_metric.synonyms),
             synonym_sources=dict(osi_metric.synonym_sources),
@@ -1324,6 +1361,118 @@ class OSIToSMLConverter(BaseConverter):
                 metric.advisory_notes.append(hit.reason)
                 metric.advisory_categories.append(hit.category)
 
+    def _emit_governed_splits(self, sml: SMLModel) -> None:
+        """For each measure whose DAX is CALCULATE(<agg>, <row-level predicate on one table>),
+        emit a boolean dimension on that table named from the measure (IS_<MEASURE>), with the same predicate."""
+        from semabridge.converter.dax_ast_parser import (
+            DaxAstParser,
+            DaxSqlRenderer,
+            _collect_column_ref_tables,
+            FunctionCallNode,
+        )
+        from semabridge.sml.models import SMLColumn, DataType as SMLDataType, SMLDimension, SMLAttribute
+
+        parser = DaxAstParser()
+        renderer = DaxSqlRenderer()
+
+        for metric in sml.metrics:
+            dax = (metric.expression or "").strip()
+            if not dax or not dax.upper().startswith("CALCULATE"):
+                continue
+
+            try:
+                node = parser.parse(dax)
+            except Exception:
+                continue
+
+            if not (isinstance(node, FunctionCallNode) and node.func.upper() == "CALCULATE" and len(node.args) >= 2):
+                continue
+
+            filter_args = node.args[1:]
+            all_tables: Set[str] = set()
+            for f_arg in filter_args:
+                all_tables |= _collect_column_ref_tables(f_arg)
+
+            if len(all_tables) != 1:
+                logger.debug(
+                    "Skipping governed split for '%s': predicate references %d tables (%s)",
+                    metric.unique_name,
+                    len(all_tables),
+                    all_tables,
+                )
+                continue
+
+            target_table = next(iter(all_tables))
+            ds = next(
+                (d for d in sml.datasets if d.unique_name.casefold() == target_table.casefold()),
+                None,
+            )
+            if not ds:
+                continue
+
+            rendered_preds = []
+            skip = False
+            for f_arg in filter_args:
+                try:
+                    p_sql = renderer._render_calc_filter_predicate(f_arg)
+                    if p_sql:
+                        rendered_preds.append(p_sql)
+                except Exception as ex:
+                    logger.debug("Skipping governed split for '%s': predicate is not row-level: %s", metric.unique_name, ex)
+                    skip = True
+                    break
+
+            if skip or not rendered_preds:
+                continue
+
+            combined_sql = " AND ".join(rendered_preds)
+            if re.search(r"\b(CURRENT_DATE|CURRENT_TIMESTAMP|GETDATE|SYSDATE|NOW|LOCALTIMESTAMP)\b", combined_sql, re.IGNORECASE):
+                logger.info("Skipping governed split for '%s': predicate uses CURRENT_DATE or timestamp function", metric.unique_name)
+                continue
+            metric.filter_predicate = combined_sql
+
+            from semabridge.utils.identifiers import IdentifierSanitizer
+            sanitizer = IdentifierSanitizer()
+            clean_m_name = sanitizer.to_alias(metric.unique_name).strip("_").upper()
+            split_col_name = sanitizer.to_alias(f"IS_{clean_m_name}").strip("_").upper()
+
+            from semabridge.core.upsert_delta import normalize_name
+
+            existing_cols = {normalize_name(c.unique_name) for c in ds.columns}
+            if normalize_name(split_col_name) in existing_cols:
+                logger.info("Skipping governed split '%s': normalized name '%s' collides with existing column.", metric.unique_name, split_col_name)
+                continue
+
+            split_col = SMLColumn(
+                unique_name=split_col_name,
+                label=split_col_name,
+                data_type=SMLDataType.BOOLEAN,
+                is_calculated=True,
+                is_split_dimension=True,
+                expression=combined_sql,
+            )
+            ds.columns.append(split_col)
+
+            existing_dim = next((d for d in sml.dimensions if d.dataset.casefold() == ds.unique_name.casefold()), None)
+            new_attr = SMLAttribute(
+                unique_name=split_col_name,
+                label=split_col_name,
+                dataset=ds.unique_name,
+                dataset_column=split_col_name,
+            )
+            if existing_dim:
+                existing_dim.attributes.append(new_attr)
+            else:
+                sml.dimensions.append(
+                    SMLDimension(
+                        unique_name=f"{ds.unique_name}_{split_col_name}",
+                        label=split_col_name,
+                        dataset=ds.unique_name,
+                        attributes=[new_attr],
+                    )
+                )
+            logger.info("Emitted governed split dimension '%s' on dataset '%s' with predicate '%s'", split_col_name, ds.unique_name, combined_sql)
+
     def _convert_relationship(self, osi_rel: OSIRelationship) -> Optional[SMLRelationship]:
         try:
              sml_card = getattr(SMLCardinality, osi_rel.cardinality.name, SMLCardinality.MANY_TO_ONE)
@@ -1451,6 +1600,7 @@ class OSIToSMLConverter(BaseConverter):
                         aggregation=agg,
                         confidence=float(measure.get("confidence", 0.7)),
                         sync_enabled=True,
+                        is_synthesized=True,
                         complexity_tier=1,
                     )
                 )

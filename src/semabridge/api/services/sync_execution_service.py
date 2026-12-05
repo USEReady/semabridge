@@ -165,6 +165,14 @@ def _load_config(payload: Dict[str, Any], normalize_yaml_windows_path_fields) ->
         else:
             raise parse_err
 
+    from semabridge.utils.upload_storage import persist_source_uploads
+    if persist_source_uploads(config):
+        try:
+            with open(config_path, "w", encoding="utf-8") as f:
+                yaml.safe_dump(config, f, sort_keys=False)
+        except Exception as save_err:
+            logger.debug("Could not auto-save healed project config %s: %s", config_path, save_err)
+
     return str(config_path), config
 
 def _resolve_target_config(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -371,11 +379,13 @@ def _build_sync_jobs(
             )
 
         if explicit_pbix and not models_list:
+            from semabridge.utils.upload_storage import resolve_source_pbix_path
+            resolved_explicit = resolve_source_pbix_path(explicit_pbix) or explicit_pbix
             sync_jobs.append(
                 {
                     "dataset_id": None,
-                    "pbix_path": explicit_pbix,
-                    "model_label": clean_pbix_model_name(explicit_pbix),
+                    "pbix_path": resolved_explicit,
+                    "model_label": clean_pbix_model_name(resolved_explicit),
                     "source_ref": explicit_pbix,
                 }
             )
@@ -517,6 +527,11 @@ def _resolve_pbix_for_model(model_name: str, base_dir: Path) -> tuple[Optional[s
             f"PBIX file not found: '{model_name}' is ambiguous ({len(matches)} files match: {shown}). "
             "Use the exact file name or a full path."
         )
+    from semabridge.utils.upload_storage import resolve_source_pbix_path
+    resolved = resolve_source_pbix_path(model_name)
+    if resolved and Path(resolved).exists():
+        return resolved, None
+
     return None, (
         f"PBIX file not found: '{model_name}' (searched '{base_dir}'). "
         "Ensure the .pbix file exists in source.pbix_folder or set source.pbix_path."
@@ -993,6 +1008,8 @@ def _run_single_job_impl(
                 "dropped_entities": summary_data.get("dropped_entities") or [],
                 "data_backfill_results": summary_data.get("data_backfill_results") or [],
                 "cortex_validation_results": summary_data.get("cortex_validation_results") or [],
+                "ti_anchor_stats": summary_data.get("ti_anchor_stats") or [],
+                "ti_failed_closed_metrics": summary_data.get("ti_failed_closed_metrics") or [],
                 "upsert_delta": summary_data.get("upsert_delta"),
                 "pbix_path": job.get("pbix_path"),
                 "view_name": _resolve_result_view_name(run_context, target_type),
@@ -1222,6 +1239,8 @@ def _failed_result(
         "dropped_entities": drops,
         "data_backfill_results": [],
         "cortex_validation_results": [],
+        "ti_anchor_stats": [],
+        "ti_failed_closed_metrics": [],
         "upsert_delta": None,
         "pbix_path": job.get("pbix_path"),
         "view_name": None,
@@ -1567,6 +1586,55 @@ def execute_sync_request(payload: Dict[str, Any], normalize_yaml_windows_path_fi
         overall_status = "conflict"
     else:
         overall_status = "failed"
+
+    if succeeded and requested_project_id:
+        # Persist Fabric model pointer (workspace_id, dataset_id) to project config so
+        # Metric Comparator / readiness reads the same source pointer the sync just used.
+        if is_fabric_bound:
+            first_fabric_job = next(
+                (
+                    j for j in sync_jobs
+                    if (j.get("identity") or {}).get("model_id") or j.get("dataset_id")
+                ),
+                None,
+            )
+            if first_fabric_job:
+                ident = first_fabric_job.get("identity") or {}
+                sync_ws_id = str(ident.get("workspace_id") or first_fabric_job.get("workspace_id") or "").strip()
+                sync_ds_id = str(ident.get("model_id") or first_fabric_job.get("dataset_id") or "").strip()
+                if sync_ws_id and sync_ds_id:
+                    try:
+                        import yaml as _yaml
+                        from semabridge.api.services.project_config_store import get_project_config_text, save_project_config
+                        cfg_txt = get_project_config_text(requested_project_id) or ""
+                        p_cfg = _yaml.safe_load(cfg_txt) if cfg_txt else {}
+                        if not isinstance(p_cfg, dict):
+                            p_cfg = {}
+                        s_cfg = p_cfg.setdefault("source", {})
+                        if s_cfg.get("workspace_id") != sync_ws_id or s_cfg.get("dataset_id") != sync_ds_id:
+                            s_cfg["workspace_id"] = sync_ws_id
+                            s_cfg["dataset_id"] = sync_ds_id
+                            s_cfg["semantic_model_id"] = sync_ds_id
+                            save_project_config(requested_project_id, _yaml.safe_dump(p_cfg), reason="fabric_sync")
+                    except Exception as store_err:
+                        logger.warning("Could not persist Fabric model pointer to project config for %s: %s", requested_project_id, store_err)
+                    try:
+                        from semabridge.api.services.project_shared import _compat_projects
+                        if requested_project_id in _compat_projects:
+                            _compat_projects[requested_project_id]["workspace_id"] = sync_ws_id
+                            _compat_projects[requested_project_id]["dataset_id"] = sync_ds_id
+                            _compat_projects[requested_project_id]["source_workspace_id"] = sync_ws_id
+                            _compat_projects[requested_project_id]["source_dataset_id"] = sync_ds_id
+                    except Exception:
+                        pass
+
+        try:
+            from semabridge.ontology.per_model import sync_project_model_domains
+            from semabridge.ontology.store import ontology_store
+            sync_project_model_domains(requested_project_id, ontology_store)
+            logger.info("Automatically refreshed ontology domain for project %s after successful sync", requested_project_id)
+        except Exception as ex:
+            logger.warning("Could not auto-refresh ontology domains for project %s: %s", requested_project_id, ex)
 
     last_summary = next(
         (result.get("summary") for result in reversed(per_model_results) if isinstance(result.get("summary"), dict)),
