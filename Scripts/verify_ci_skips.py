@@ -19,6 +19,10 @@ ALLOWED_REASON_PATTERNS = [
     r"SEMABRIDGE_SLOW_TESTS",
     r"wall-clock timing test",
     r"got empty parameter set",
+    r"SB_DRIFT_IMPL=product",
+    r"SB_BR_API_BASE",
+    r"SB_BT_API_BASE",
+    r"SB_BT_RUN=1",
 ]
 
 
