@@ -337,15 +337,25 @@ def _assert_test_database_session(session, fixture_name: str) -> None:
         raise RuntimeError(
             f"{fixture_name} refused to run: SEMABRIDGE_LIVE_DB=1 is enabled."
         )
+    from urllib.parse import unquote
     from sqlalchemy.engine import make_url
 
     bound_url = str(getattr(getattr(session, "bind", None), "url", "") or "")
     expected_url = os.environ.get("SEMABRIDGE_DATABASE_URL") or _WORKER_SQLITE_URL
-    is_mem_sqlite = bound_url.startswith("sqlite:///file:mem_") or bound_url in (
-        "sqlite:///:memory:",
-        "sqlite://",
+    bound_unquoted = unquote(bound_url)
+    is_mem_sqlite = (
+        bound_unquoted.startswith("sqlite:///file:mem_")
+        or bound_unquoted.startswith("sqlite:///file::memory:")
+        or bound_unquoted in ("sqlite:///:memory:", "sqlite://")
     )
-    if not is_mem_sqlite or make_url(bound_url) != make_url(expected_url):
+    b_u = make_url(bound_unquoted)
+    e_u = make_url(unquote(expected_url))
+    same_target = (
+        b_u.drivername == e_u.drivername
+        and unquote(str(b_u.database or "")) == unquote(str(e_u.database or ""))
+        and dict(b_u.query) == dict(e_u.query)
+    )
+    if not is_mem_sqlite or not same_target:
         raise RuntimeError(
             f"{fixture_name} refused to delete rows on non-test database: "
             f"bound_url={bound_url!r}, expected={expected_url!r}."
