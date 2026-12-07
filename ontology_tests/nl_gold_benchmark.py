@@ -71,7 +71,7 @@ def evaluate_gold_suite(
             got_metrics = _norm_set(plan.detected_metrics)
             got_dims = _norm_set(plan.detected_dimensions)
             got_filters_upper = " ".join(plan.filters).upper()
-            sql_upper = plan.generated_sql.upper()
+            sql_upper = (plan.generated_sql or "").upper()
 
             errors: List[str] = []
             if "FROM ANALYTICS" in sql_upper:
