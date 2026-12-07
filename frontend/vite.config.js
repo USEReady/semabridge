@@ -49,9 +49,9 @@ export default defineConfig(({ mode }) => {
               if (id.includes('@xyflow') || id.includes('reactflow')) return 'vendor-reactflow'
               // Search lib
               if (id.includes('minisearch')) return 'vendor-search'
-              // React core
-              if (id.includes('react-dom') || id.includes('react/')) return 'vendor-react'
-              // Everything else in node_modules
+              // Everything else, React included. React must share a chunk with the
+              // libraries that use it: a separate React chunk ends up in a circular
+              // import with this one and the page loads blank ("reading 'createContext'").
               return 'vendor'
             }
           },
