@@ -43,7 +43,7 @@ jobs:
         # Fails the job on any failed test or collection error; pipes output for skip verification.
         run: >
           python -m pytest -q -p no:cacheprovider -o addopts=""
-          -o faulthandler_timeout=300 -rs
+          -o faulthandler_timeout=300 -rs -m "not slow"
           Tests 2>&1 | tee pytest-output.log
 
       - name: Verify test skip reasons

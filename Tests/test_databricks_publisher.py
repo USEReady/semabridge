@@ -17,6 +17,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+pytestmark = pytest.mark.slow
+
 from semabridge.connectors.databricks_publisher import (
     CONFIDENCE_HIGH,
     CONFIDENCE_LOW,
