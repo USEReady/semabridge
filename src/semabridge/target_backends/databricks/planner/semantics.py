@@ -125,16 +125,30 @@ class SemanticsReader:
             sem.issue = (UNRECOGNISED, "the measure has no aggregate")
         return sem
 
-    def _constant_only(self, sem: MeasureSemantics, _seen: Optional[Set[str]] = None) -> bool:
-        """No aggregate of its own, built only from constant measures. Each measure is
-        visited once: a reference loop (A -> B -> A) is never followed forever."""
-        seen = set() if _seen is None else _seen
-        if sem.name in seen:
+    def _constant_only(self, sem: MeasureSemantics, _path: Optional[Set[str]] = None,
+                       _done: Optional[Dict[str, bool]] = None) -> bool:
+        """No aggregate of its own, built only from constant measures.
+
+        ``_path`` holds the measures on the CURRENT path only: meeting one of them again is
+        a reference loop (A -> B -> A), which is not "constant", and is never followed
+        forever. A measure reached twice through different branches (a diamond:
+        A = [B] + [C], C = [B] + 1) is not a loop. ``_done`` remembers finished answers,
+        so each measure is worked out once and dense models stay fast."""
+        path = set() if _path is None else _path
+        done: Dict[str, bool] = {} if _done is None else _done
+        if sem.name in done:
+            return done[sem.name]
+        if sem.name in path:
             return False
-        seen.add(sem.name)
-        return bool(sem.measure_refs) and all(
-            self.read(r).constant is not None or self._constant_only(self.read(r), seen)
-            for r in sem.measure_refs if r in self.graph.measures)
+        path.add(sem.name)
+        try:
+            result = bool(sem.measure_refs) and all(
+                self.read(r).constant is not None or self._constant_only(self.read(r), path, done)
+                for r in sem.measure_refs if r in self.graph.measures)
+        finally:
+            path.discard(sem.name)
+        done[sem.name] = result
+        return result
 
     def _merge(self, ref: str, acc: _Acc) -> None:
         acc.refs.append(ref)

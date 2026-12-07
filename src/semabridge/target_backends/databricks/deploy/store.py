@@ -89,6 +89,10 @@ def start_run(*, run_id: str, project_id: str, model_key: str, plan_revision: in
 
 
 def finish_run(run_id: str, status: str, summary: Dict[str, Any]) -> None:
+    """Set the run's status and MERGE ``summary`` into what the run already recorded:
+    later steps (reconcile, verify, override, re-verify) add their keys and never wipe
+    earlier ones -- e.g. the ``naming`` record the deploy saved, which decides the
+    model's naming for good."""
     from sqlalchemy import select
 
     m = _models()
@@ -96,8 +100,13 @@ def finish_run(run_id: str, status: str, summary: Dict[str, Any]) -> None:
     with _db().get_session() as s:
         row = s.execute(select(m.DatabricksDeployment).where(m.DatabricksDeployment.run_id == run_id)).scalars().first()
         if row is not None:
+            try:
+                existing = json.loads(row.summary_json) if row.summary_json else {}
+            except ValueError:
+                existing = {}
+            merged = {**(existing if isinstance(existing, dict) else {}), **(summary or {})}
             row.status = status
-            row.summary_json = json.dumps(summary, default=str)
+            row.summary_json = json.dumps(merged, default=str)
             row.finished_at = _now()
 
 

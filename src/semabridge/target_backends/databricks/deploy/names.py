@@ -159,11 +159,16 @@ def naming_policy(project_id: Optional[str], model_key: Optional[str],
             from semabridge.target_backends.databricks.deploy import store
 
             owned = [str(fqn).rsplit(".", 1)[-1] for fqn in store.owned_objects(str(project_id), key)]
-        except Exception:
-            owned = []
+        except Exception as exc:                  # never guess (see the unreadable history above)
+            logger.warning("Databricks owned objects could not be read: %s", type(exc).__name__)
+            return {"policy": UNKNOWN, "prefix": None, "decided_by": "history_unreadable"}
         if owned and prefix and all(n.startswith(f"{prefix}_") for n in owned):
             return {"policy": PREFIXED, "prefix": prefix, "decided_by": "deployed_objects"}
-        return {"policy": PLAIN, "prefix": None, "decided_by": "deployed_before_prefixes"}
+        if owned:
+            return {"policy": PLAIN, "prefix": None, "decided_by": "deployed_before_prefixes"}
+        # Runs without a naming record that left NO recorded object (uncertain, failed
+        # early, or the record was lost) prove nothing about naming: decide as if the
+        # model had not been deployed (plan cache, else new model) -- never "plain".
     if cached and cached.get("policy") in (PREFIXED, PLAIN):
         return {"policy": cached["policy"], "prefix": cached.get("prefix") if cached["policy"] == PREFIXED else None,
                 "decided_by": "plan_cache"}

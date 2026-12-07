@@ -48,6 +48,27 @@ from semabridge.core.engine.exceptions import (
 
 logger = get_logger(__name__)
 
+SNOWFLAKE_ACCOUNT_REQUIRED = (
+    "This project has no linked Snowflake account, and the server's shared Snowflake login needs an "
+    "admin's approval. Link a Snowflake account to the project (Edit -> connection step), or ask an admin "
+    "to add you to SEMABRIDGE_SHARED_IDENTITY_USERS."
+)
+
+
+def _require_shared_snowflake_login(context: RunContext) -> None:
+    """The server's own Snowflake login (settings / .env) is a shared identity: with
+    auth on, a project without a linked account may use it only when the acting user
+    or the project's owner is an admin or allow-listed (auth.shared_identity). With
+    auth off (single-user mode) it is always allowed, as before."""
+    from semabridge.auth.shared_identity import shared_identity_allowed
+
+    payload = getattr(context, "config_payload", None) or {}
+    project_ids = [str(payload.get("binding_project_id") or ""), str(getattr(context, "project_id", "") or "")]
+    if not shared_identity_allowed(user_id=getattr(context, "user_id", None),
+                                   project_ids=[p for p in project_ids if p]):
+        raise AuthenticationError(SNOWFLAKE_ACCOUNT_REQUIRED)
+
+
 def target_snowflake_config(context: RunContext):
     """The Snowflake config this run's target uses: built from the target's
     linked account (identity_id) when it has one, else the run's config.
@@ -78,6 +99,7 @@ def target_snowflake_config(context: RunContext):
             context.target_credential_origin = "ambient config (no linked account)"
 
     if not identity_id:
+        _require_shared_snowflake_login(context)
         _mark_ambient_fallback()
         return context.config.snowflake
 
@@ -99,6 +121,7 @@ def target_snowflake_config(context: RunContext):
                 "No linked Snowflake account found for identity_id %s; falling back to global Snowflake settings",
                 identity_id,
             )
+            _require_shared_snowflake_login(context)
             _mark_ambient_fallback()
             return context.config.snowflake
 
