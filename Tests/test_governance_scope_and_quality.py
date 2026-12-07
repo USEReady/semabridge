@@ -382,8 +382,12 @@ def test_demo_data_never_appears_without_flag(monkeypatch):
     events = get_default_mock_drift_events("proj-comp")
     assert events == []
 
-    # With flag, events appear
+    # With SEMABRIDGE_MOCK_DRIFT alone (demo mode not globally armed), events must stay empty
     monkeypatch.setenv("SEMABRIDGE_MOCK_DRIFT", "true")
+    assert get_default_mock_drift_events("proj-comp") == []
+
+    # With both server demo-mode kill-switch and mock drift flag enabled, events appear
+    monkeypatch.setenv("SEMABRIDGE_DEMO_MODE", "true")
     events_enabled = get_default_mock_drift_events("proj-comp")
     assert len(events_enabled) > 0
     assert any(e["metric_name"] == "PCT_UNITS_MARKET_SHARE" for e in events_enabled)
@@ -398,8 +402,12 @@ def test_ontology_projects_endpoint_enrichment_and_pagination(monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert isinstance(data, list)
-    # Total workspace projects > 50 are returned without limit=50 truncation
-    assert len(data) > 50
+    # All workspace projects are returned without limit=50 truncation
+    all_resp = client.get("/api/projects?limit=1000")
+    assert all_resp.status_code == 200
+    all_body = all_resp.json()
+    expected_total = len(all_body.get("projects", all_body) if isinstance(all_body, dict) else all_body)
+    assert len(data) == expected_total and len(data) > 0
     # Every project has enriched sync and domain fields
     for p in data:
         assert "has_successful_sync" in p
