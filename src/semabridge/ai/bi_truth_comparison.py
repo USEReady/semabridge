@@ -389,8 +389,22 @@ def compare_truth_results(
     metric_name: Optional[str] = None,
 ) -> Tuple[bool, Optional[str], Dict[str, Any]]:
     """Backward-compatible adapter for existing bi_truth_service callers."""
-    tol = tolerance if tolerance is not None else get_default_tolerance()
-    floor = absolute_floor if absolute_floor is not None else get_default_absolute_floor()
+    try:
+        tol = tolerance if tolerance is not None else get_default_tolerance()
+        floor = absolute_floor if absolute_floor is not None else get_default_absolute_floor()
+    except (ValueError, RuntimeError) as exc:
+        reason = f"Comparison tolerance/floor configuration error: {exc}"
+        return False, reason, {
+            "tolerance": tolerance,
+            "absolute_floor": absolute_floor,
+            "rule_applied": "config_error",
+            "expected_row_count": expected_row_count,
+            "actual_row_count": None,
+            "delta": None,
+            "variance_pct": None,
+            "verdict": Verdict.NOT_COMPARABLE.value,
+            "reason": reason,
+        }
     tol_pct = tol * 100.0 if tol < 1.0 else tol
 
     if (

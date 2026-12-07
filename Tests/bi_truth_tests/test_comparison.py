@@ -298,3 +298,32 @@ def test_1_30_multi_row_value_differing_fails_naming_that_row():
     assert ok is False
     assert details["verdict"] == "FAIL"
     assert "Beta" in (err or "")
+
+
+def test_1_31_invalid_tolerance_or_floor_config_returns_not_comparable(monkeypatch):
+    import pytest
+    from semabridge.ai.bi_truth_comparison import (
+        compare_truth_results,
+        get_default_absolute_floor,
+        get_default_tolerance,
+    )
+
+    monkeypatch.setenv("SEMABRIDGE_BI_TRUTH_TOLERANCE", "not-a-float")
+    with pytest.raises(ValueError, match="SEMABRIDGE_BI_TRUTH_TOLERANCE"):
+        get_default_tolerance()
+
+    ok, err, details = compare_truth_results(100.0, 100.0)
+    assert ok is False
+    assert details["verdict"] == "NOT_COMPARABLE"
+    assert details["rule_applied"] == "config_error"
+    assert "SEMABRIDGE_BI_TRUTH_TOLERANCE" in (err or "")
+
+    monkeypatch.delenv("SEMABRIDGE_BI_TRUTH_TOLERANCE", raising=False)
+    monkeypatch.setenv("SEMABRIDGE_BI_TRUTH_ABSOLUTE_FLOOR", "bad-floor")
+    with pytest.raises(ValueError, match="SEMABRIDGE_BI_TRUTH_ABSOLUTE_FLOOR"):
+        get_default_absolute_floor()
+
+    ok2, err2, details2 = compare_truth_results(0.0, 0.0)
+    assert ok2 is False
+    assert details2["verdict"] == "NOT_COMPARABLE"
+    assert "SEMABRIDGE_BI_TRUTH_ABSOLUTE_FLOOR" in (err2 or "")

@@ -242,3 +242,15 @@ def test_unstaged_deploy_replaces_live_views_with_copy_grants(monkeypatch):
     assert emitter.deploy(_model(), sync_mode="copy") is True
     sv_writes = [s for _, s in _writes(calls) if "SEMANTIC VIEW" in s.upper() and s.upper().lstrip().startswith("CREATE")]
     assert sv_writes and all(s.rstrip().rstrip(";").endswith("COPY GRANTS") for s in sv_writes)
+
+
+def test_staged_promote_records_executed_ddl_in_deploy_event_detail():
+    executed = []
+    staged = StagedDeploy(lambda _c, sql, **_kw: executed.append(sql), "TEST_DB", "TEST_SCHEMA", token="AB12")
+    staged.stage_enriched_view(object(), LIVE_ENRICHED, ENRICHED_SQL)
+    staged.to_staging(SV_DDL)
+    staged.promote(object(), [SV_DDL])
+    promoted_view = [e for e in staged.events if e["action"] == "promoted" and e["object_type"] == "VIEW"]
+    promoted_sv = [e for e in staged.events if e["action"] == "promoted" and e["object_type"] == "SEMANTIC VIEW"]
+    assert len(promoted_view) == 1 and "COPY GRANTS" in (promoted_view[0]["detail"] or "")
+    assert len(promoted_sv) == 1 and "SEMANTIC VIEW" in (promoted_sv[0]["detail"] or "") and "COPY GRANTS" in promoted_sv[0]["detail"]

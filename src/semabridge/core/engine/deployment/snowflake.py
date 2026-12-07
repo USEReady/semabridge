@@ -333,8 +333,13 @@ def _do_snowflake_deploy(self, context: RunContext, sf_cfg) -> None:
             # dropped and cleaned up (connectors/staged_deploy.py).
             from semabridge.connectors.staged_deploy import persist_deploy_events
 
+            deploy_events_to_persist = list(getattr(emitter, "deploy_events", None) or [])
+            if context.deployed_ddl_text:
+                for ev in deploy_events_to_persist:
+                    if ev.get("action") == "promoted" and ev.get("object_type") == "SEMANTIC VIEW" and not ev.get("detail"):
+                        ev["detail"] = context.deployed_ddl_text
             persist_deploy_events(
-                list(getattr(emitter, "deploy_events", None) or []),
+                deploy_events_to_persist,
                 run_id=getattr(context, "run_id", None),
                 project_id=getattr(context, "project_id", None),
                 model=getattr(context, "project_name", None),

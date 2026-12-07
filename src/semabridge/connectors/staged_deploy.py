@@ -261,15 +261,23 @@ class StagedDeploy:
         for live_upper, (live, _staging, create_sql) in self.enriched.items():
             previous[live_upper] = self._capture_live_ddl(cursor, live)
             # COPY GRANTS: the live enriched view keeps its grants.
-            self._execute(cursor, with_view_copy_grants(create_sql), context="promote-enriched-view")
-            self._event("promoted", "VIEW", live)
+            rendered_enriched = with_view_copy_grants(create_sql)
+            self._execute(cursor, rendered_enriched, context="promote-enriched-view")
+            self._event("promoted", "VIEW", live, detail=rendered_enriched)
         try:
+            rendered_semantic_ddls: List[str] = []
             for ddl in semantic_ddls:
                 # COPY GRANTS: replacing the live view must keep the access
                 # other roles were granted on it.
-                self._execute(cursor, with_copy_grants(ddl), context="promote-semantic-view")
-            for live, _staging in self.semantic_views:
-                self._event("promoted", "SEMANTIC VIEW", live)
+                rendered_ddl = with_copy_grants(ddl)
+                self._execute(cursor, rendered_ddl, context="promote-semantic-view")
+                rendered_semantic_ddls.append(rendered_ddl)
+            for idx, (live, _staging) in enumerate(self.semantic_views):
+                matched_ddl = next(
+                    (d for d in rendered_semantic_ddls if live.upper() in d.upper()),
+                    rendered_semantic_ddls[idx] if idx < len(rendered_semantic_ddls) else (rendered_semantic_ddls[0] if len(rendered_semantic_ddls) == 1 else None),
+                )
+                self._event("promoted", "SEMANTIC VIEW", live, detail=matched_ddl)
         except Exception as exc:
             for live, _staging in self.semantic_views:
                 self._event("promote_failed", "SEMANTIC VIEW", live, "failed", str(exc))
