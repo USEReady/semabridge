@@ -1030,9 +1030,11 @@ class MetricsClauseBuilder:
                 if node.op == "/":
                     return f"({left} / NULLIF({right}, 0))"
                 if node.op in ("+", "-"):
-                    # DAX BLANK arithmetic: BLANK - x = -x; BLANK - BLANK = BLANK.
+                    # DAX BLANK arithmetic: BLANK - metric = -metric; BLANK - BLANK = BLANK.
+                    # When one side is a non-null literal (e.g. metric - 1), preserve NULL
+                    # so empty slices return NULL instead of 0 - 1 = -1.
                     if isinstance(node.left, LiteralNode) or isinstance(node.right, LiteralNode):
-                        return f"(COALESCE({left}, 0) {node.op} COALESCE({right}, 0))"
+                        return f"({left} {node.op} {right})"
                     return (
                         f"(CASE WHEN {left} IS NULL AND {right} IS NULL THEN NULL "
                         f"ELSE COALESCE({left}, 0) {node.op} COALESCE({right}, 0) END)"

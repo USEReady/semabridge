@@ -37,15 +37,15 @@ def get_default_tolerance() -> float:
     if val:
         try:
             return float(val)
-        except ValueError:
-            pass
+        except ValueError as exc:
+            raise ValueError(f"Invalid SEMABRIDGE_BI_TRUTH_TOLERANCE={val!r}: {exc}") from exc
     try:
         from semabridge.core.settings import get_settings
         cfg = getattr(get_settings(), "bi_truth", None)
         if cfg and hasattr(cfg, "tolerance"):
             return float(cfg.tolerance)
-    except Exception:
-        pass
+    except Exception as exc:
+        raise RuntimeError(f"Failed reading bi_truth.tolerance from settings: {exc}") from exc
     return 1e-3
 
 
@@ -55,15 +55,15 @@ def get_default_absolute_floor() -> float:
     if val:
         try:
             return float(val)
-        except ValueError:
-            pass
+        except ValueError as exc:
+            raise ValueError(f"Invalid SEMABRIDGE_BI_TRUTH_ABSOLUTE_FLOOR={val!r}: {exc}") from exc
     try:
         from semabridge.core.settings import get_settings
         cfg = getattr(get_settings(), "bi_truth", None)
         if cfg and hasattr(cfg, "absolute_floor"):
             return float(cfg.absolute_floor)
-    except Exception:
-        pass
+    except Exception as exc:
+        raise RuntimeError(f"Failed reading bi_truth.absolute_floor from settings: {exc}") from exc
     return 1e-4
 
 

@@ -1818,10 +1818,13 @@ def _run_drift_check_impl(
                 is_legacy = bool(str(ev.get("id", "")).startswith("ev-old") or not ev.get("category"))
                 if is_legacy:
                     ev["status"] = "superseded"
-                    ev["resolution_reason"] = "Superseded: no longer detected in live warehouse view"
+                    ev["resolution_reason"] = "Superseded: baseline replaced or legacy event"
+                elif run_baseline_source in ("adopted_live", "live_capture"):
+                    ev["status"] = "resolved"
+                    ev["resolution_reason"] = "resolved: no longer detected — baseline updated/adopted from live warehouse view"
                 else:
                     ev["status"] = "resolved"
-                    ev["resolution_reason"] = "resolved: no longer detected in live warehouse view"
+                    ev["resolution_reason"] = "resolved: no longer detected — drift reverted or fixed in live warehouse view"
                 ev["resolved_at"] = now
                 ev["updated_at"] = now
                 _update_event_row(ev)

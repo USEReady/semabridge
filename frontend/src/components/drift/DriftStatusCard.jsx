@@ -32,6 +32,7 @@ export default function DriftStatusCard({
   baselineAt,
   baselineSource,
   objectsCompared = null,
+  objectBreakdown = null,
   metricsCompared = 0,
   driftDetected = 0,
   totalCount,
@@ -64,6 +65,10 @@ export default function DriftStatusCard({
     effectiveStatus = 'NOT_CHECKED';
     if (!effectiveReasonCode) effectiveReasonCode = 'NO_DEPLOY_BASELINE';
   }
+
+  const breakdownTooltip = objectBreakdown && typeof objectBreakdown === 'object'
+    ? `${objectBreakdown.tables ?? 0} tables · ${objectBreakdown.relationships ?? 0} relationships · ${objectBreakdown.facts ?? 0} facts · ${objectBreakdown.dimensions ?? 0} dimensions · ${objectBreakdown.metrics ?? 0} metrics`
+    : undefined;
 
   const statusInfo = getStatusDetails(effectiveStatus);
   const reasonInfo = getReasonDetails(effectiveReasonCode, effectiveReasonMsg);
@@ -216,7 +221,7 @@ export default function DriftStatusCard({
               >
                 {totalUnfilteredCount > 0 ? `0 Pending Drift (${totalUnfilteredCount} total)` : '0 Drift'}
               </span>
-              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }} title={breakdownTooltip}>
                 No pending changes across {objectsCompared !== null && objectsCompared !== undefined ? `${objectsCompared} object(s) · ` : ''}{metricsCompared !== null && metricsCompared !== undefined ? metricsCompared : '—'} metric(s) verified since {baselineSource === 'deploy' ? 'deploy' : baselineSource === 'adopted_live' ? 'adopted live' : (baselineSource || 'baseline')} baseline ({baselineAt ? formatTime(baselineAt) : 'recorded'}) · Checked {checkedAt ? formatTime(checkedAt) : 'just now'}
               </span>
               {baselineSource === 'adopted_live' && (
@@ -311,7 +316,7 @@ export default function DriftStatusCard({
                     : `${totalCount ?? driftDetected} event(s)`}
                 </span>
               </div>
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }} title={breakdownTooltip}>
                 Checked {checkedAt ? formatTime(checkedAt) : 'just now'} · {formatComparedObjectsAndMetrics(objectsCompared, metricsCompared)}
               </div>
             </div>

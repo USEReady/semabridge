@@ -3550,6 +3550,13 @@ class DaxSqlRenderer:
             clean_left = self._unwrap_str(left)
             clean_right = self._unwrap_str(right)
 
+            # Only coalesce-and-guard when BOTH operands are nullable (metric +/- metric).
+            # When one operand is a non-null literal (e.g. ROUND(AVG(x)/30, 1) - 1),
+            # coalescing the metric to 0 turns BLANK - 1 into -1 instead of NULL.
+            if not is_left_nullable or not is_right_nullable:
+                nullable_cond = f"({clean_left})" if is_left_nullable else f"({clean_right})"
+                return f"CASE WHEN {nullable_cond} IS NULL THEN NULL ELSE {left} {sql_op} {right} END"
+
             left_cond = f"({clean_left})"
             right_cond = f"({clean_right})"
 

@@ -187,6 +187,7 @@ export default function DriftMonitoringPage() {
   const [blastReport, setBlastReport] = useState(null);
   const [blastError, setBlastError] = useState('');
   const [projectMetrics, setProjectMetrics] = useState([]);
+  const [projectMetricsError, setProjectMetricsError] = useState('');
 
   // Match project ID flexibly across clean ids and display names
   const cleanPid = normalizeProjectId;
@@ -324,14 +325,24 @@ export default function DriftMonitoringPage() {
         clearTimeout(timer);
       };
     }
+    setProjectMetricsError('');
     const viewParam = selectedView ? `&view=${encodeURIComponent(selectedView)}` : '';
     authFetch(`/api/reconciliation/project-metrics?project_id=${encodeURIComponent(selectedProjectId)}${viewParam}`)
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        if (!r.ok) {
+          const errBody = await r.json().catch(() => ({}));
+          throw new Error(errBody.detail || `Failed to load project metrics (HTTP ${r.status})`);
+        }
+        return r.json();
+      })
       .then((d) => {
         if (!ignore) setProjectMetrics(d?.metrics || []);
       })
-      .catch(() => {
-        if (!ignore) setProjectMetrics([]);
+      .catch((err) => {
+        if (!ignore) {
+          setProjectMetrics([]);
+          setProjectMetricsError(err?.message || String(err) || 'Failed to load project metrics');
+        }
       });
     return () => {
       ignore = true;
@@ -523,6 +534,7 @@ export default function DriftMonitoringPage() {
             baseline_source: pData.baseline_source,
             baseline_at: pData.baseline_at,
             objects_compared: pData.objects_compared,
+            object_breakdown: pData.object_breakdown,
             metrics_compared: pData.metrics_compared,
           };
           setPagedEvents(pData.events || []);
@@ -707,6 +719,7 @@ export default function DriftMonitoringPage() {
             baseline_source: data.baseline_source,
             baseline_at: data.baseline_at,
             objects_compared: data.objects_compared,
+            object_breakdown: data.object_breakdown,
             metrics_compared: data.metrics_compared,
           },
         }));
@@ -1094,6 +1107,7 @@ export default function DriftMonitoringPage() {
                 baselineAt={curDriftState.baselineAt}
                 baselineSource={curDriftState.baselineSource}
                 objectsCompared={curTarget.objects_compared ?? null}
+                objectBreakdown={curTarget.object_breakdown ?? null}
                 metricsCompared={curTarget.metrics_compared ?? curTarget.baseline_metrics ?? null}
                 driftDetected={countsByStatus.pending !== undefined ? countsByStatus.pending : curDriftState.pendingCount}
                 totalCount={findingsTotalCount}
@@ -1117,6 +1131,11 @@ export default function DriftMonitoringPage() {
               {checkMsg && (
                 <div style={{ padding: '8px 12px', borderRadius: 6, background: 'rgba(59, 130, 246, 0.1)', color: 'var(--accent-blue)', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CheckCircle2 size={14} /> {checkMsg}
+                </div>
+              )}
+              {projectMetricsError && (
+                <div style={{ padding: '8px 12px', borderRadius: 6, background: 'rgba(239, 68, 68, 0.1)', color: '#f87171', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <AlertTriangle size={14} /> {projectMetricsError}
                 </div>
               )}
 

@@ -86,9 +86,9 @@ function useSnapshotDiff(run) {
           if (m.status === 'removed') removed += 1;
           else if (m.status === 'added') added += 1;
         });
-        const before = diff?.metadata_diff?.snapshot_a?.model_count || 0;
-        const after = diff?.metadata_diff?.snapshot_b?.model_count || 0;
-        setStats({ added, removed, kept: Math.max(0, before - removed), after });
+        const before = diff?.metadata_diff?.snapshot_a?.model_count ?? null;
+        const after = diff?.metadata_diff?.snapshot_b?.model_count ?? null;
+        setStats({ added, removed, kept: before !== null ? Math.max(0, before - removed) : null, after });
       })
       .catch(() => { if (alive) setStats({ error: true }); });
     return () => { alive = false; };
@@ -322,7 +322,7 @@ export default function RunDrawer({
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 6 }}>
               Started {formatDateTime(run.started_at)} · {run.schedule && run.schedule !== 'Manual' ? 'Scheduled' : 'Started by hand'}
-              {run.total_models ? ` · ${run.models_synced ?? 0} of ${run.total_models} model${run.total_models === 1 ? '' : 's'} synced` : ''}
+              {run.total_models ? ` · ${run.models_synced ?? '—'} of ${run.total_models} model${run.total_models === 1 ? '' : 's'} synced` : ''}
             </div>
 
             {['failed', 'interrupted', 'partial', 'skipped'].includes(status) && (run.error || run.message) && (

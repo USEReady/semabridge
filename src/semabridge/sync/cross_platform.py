@@ -974,8 +974,8 @@ def _find_projects_with_platform_deployment(
                     break
         return found
     except Exception as exc:
-        logger.warning("Failed discovering other platform deployments for %s: %s", platform, exc)
-        return []
+        logger.error("Failed discovering other platform deployments for %s: %s", platform, exc)
+        raise
 
 
 def _collect_engine_candidates(
