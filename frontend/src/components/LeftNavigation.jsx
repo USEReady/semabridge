@@ -48,11 +48,11 @@ export default function LeftNavigation({ onEmergencyReset, searchQuery = '' }) {
     {
       label: null,
       items: [
+        { to: '/projects', label: 'Projects',          icon: FolderOpen },
+        { to: '/runs',     label: 'Runs',              icon: PlayCircle },
+        { to: '/drift',    label: 'Drift Monitoring',  icon: Radio },
         { to: '/advisor',  label: 'Migration Advisor', icon: Compass },
-        { to: '/projects', label: 'Projects',        icon: FolderOpen },
-        { to: '/runs',     label: 'Runs',            icon: PlayCircle },
-        { to: '/drift',    label: 'Drift Monitoring', icon: Radio },
-        { to: '/ask',      label: 'Ask AI',          icon: Sparkles },
+        { to: '/ask',      label: 'Ask AI',            icon: Sparkles },
       ],
     },
     {
