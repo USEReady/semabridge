@@ -10,16 +10,26 @@ Only known shapes are accepted (allow-list). Anything else gives an issue and
 the measure is left out; nothing is guessed. A bounded cross-check then
 compares the tree with the converted SQL: every table the SQL names must be in
 the tree, and the SQL's COUNT(*)s must equal the tree's row counts.
+
+No recursion ACROSS measures: each measure's own DAX is read once on its own (its
+aggregates, conditions, flags and -- in order -- the measures it references);
+references are then resolved with an explicit stack, in exactly the order a
+depth-first read would follow them, so a chain of any length works and the
+results are those of the depth-first read. "Built only from constants" comes from
+the reference graph's strongly connected components (planner.scc, the same
+analysis as the stage-1 loop check), decided once per measure, dependencies first.
 """
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from semabridge.target_backends.databricks.planner import dax_view as dv
 from semabridge.target_backends.databricks.planner import sqltext
 from semabridge.target_backends.databricks.planner.graph import ModelGraph
 from semabridge.target_backends.databricks.planner.model import Aggregate, MeasureSemantics
+from semabridge.target_backends.databricks.planner.scc import is_loop, strongly_connected
 
 COLUMN_AGGREGATES = {
     "SUM", "AVERAGE", "AVG", "MIN", "MAX", "COUNT", "COUNTA", "COUNTBLANK",
@@ -58,110 +68,180 @@ class _Issue(Exception):
 
 
 class _Acc:
-    """What one measure's walk collects."""
+    """What one measure's own walk collects. ``ops`` keeps its aggregates and its
+    measure references in walk order, so referenced measures' aggregates are merged
+    in exactly the place the reference appears."""
 
     def __init__(self) -> None:
-        self.aggregates: List[Aggregate] = []
+        self.ops: List[Tuple[str, Any]] = []      # ("agg", Aggregate) | ("ref", measure name)
         self.conditions: Set[str] = set()
         self.refs: List[str] = []
         self.calculate = False
         self.removal = False
         self.time = False
 
+    def add(self, aggregate: Aggregate) -> None:
+        self.ops.append(("agg", aggregate))
+
+
+@dataclass
+class _Own:
+    """One measure's own reading (no other measure involved)."""
+
+    name: str
+    acc: _Acc = field(default_factory=_Acc)
+    constant: Optional[str] = None
+    issue: Optional[Tuple[str, str]] = None       # parse failure or an unrecognised shape
+
+
+@dataclass
+class _Frame:
+    own: _Own
+    next_op: int = 0
+
 
 class SemanticsReader:
     def __init__(self, graph: ModelGraph) -> None:
         self.graph = graph
         self._cache: Dict[str, MeasureSemantics] = {}
-        self._stack: List[str] = []
+        self._own: Dict[str, _Own] = {}
+        self._const_only: Optional[Dict[str, bool]] = None
 
     # --- public --------------------------------------------------------------------------
 
     def read(self, name: str) -> MeasureSemantics:
+        """The measure's semantics, its references merged. Iterative: references are
+        resolved with an explicit stack in depth-first order (the order a recursive
+        read follows them), so results do not depend on how long a chain is."""
         if name in self._cache:
             return self._cache[name]
-        if name in self._stack:
-            loop = " -> ".join(self._stack[self._stack.index(name):] + [name])
-            return MeasureSemantics(name=name, issue=(CYCLE, loop))
+        frames: List[_Frame] = [_Frame(self._own_reading(name))]
+        while frames:
+            frame = frames[-1]
+            ops = frame.own.acc.ops
+            pushed = False
+            while frame.next_op < len(ops):
+                kind, value = ops[frame.next_op]
+                if kind == "ref" and value not in self._cache and not _on(frames, value):
+                    frames.append(_Frame(self._own_reading(value)))     # read it first, then resume here
+                    pushed = True
+                    break
+                frame.next_op += 1
+            if pushed:
+                continue
+            self._cache[frame.own.name] = self._finish(frame.own, frames)
+            frames.pop()
+        return self._cache[name]
+
+    # --- one measure on its own ------------------------------------------------------------
+
+    def _own_reading(self, name: str) -> _Own:
+        if name in self._own:
+            return self._own[name]
         metric = self.graph.measures[name]
-        self._stack.append(name)
-        try:
-            sem = self._read(metric)
-        finally:
-            self._stack.pop()
-        self._cache[name] = sem
-        return sem
-
-    # --- walk ----------------------------------------------------------------------------
-
-    def _read(self, metric) -> MeasureSemantics:
-        name = metric.unique_name
+        own = _Own(name=name)
         tree = dv.parse(getattr(metric, "expression", "") or "")
         if tree is None:
-            return MeasureSemantics(name=name, issue=(UNRECOGNISED, "the DAX could not be parsed"))
-        home = self.graph.table(getattr(metric, "dataset", ""))
-        acc = _Acc()
-        try:
-            root = tree
-            while isinstance(root, dv.VarNode):
-                root = root.body
-            constant = _numeric_literal(root)
-            if constant is None:
-                self._scalar(tree, acc, home, set())
-        except _Issue as exc:
-            return MeasureSemantics(name=name, measure_refs=tuple(acc.refs), issue=(exc.code, exc.detail))
+            own.issue = (UNRECOGNISED, "the DAX could not be parsed")
+        else:
+            home = self.graph.table(getattr(metric, "dataset", ""))
+            try:
+                root = tree
+                while isinstance(root, dv.VarNode):
+                    root = root.body
+                own.constant = _numeric_literal(root)
+                if own.constant is None:
+                    self._scalar(tree, own.acc, home, set())
+            except _Issue as exc:
+                own.issue = (exc.code, exc.detail)
+                own.constant = None
+        self._own[name] = own
+        return own
+
+    def _resolved(self, ref: str, frames: List[_Frame]) -> MeasureSemantics:
+        """A referenced measure's semantics while ``frames`` are being read: cached, or --
+        when it is still being read further down the stack -- a reference loop."""
+        if ref in self._cache:
+            return self._cache[ref]
+        names = [f.own.name for f in frames]
+        loop = " -> ".join(names[names.index(ref):] + [ref])
+        return MeasureSemantics(name=ref, issue=(CYCLE, loop))
+
+    def _finish(self, own: _Own, frames: List[_Frame]) -> MeasureSemantics:
+        """Merge the references (all read by now) into the measure's own reading."""
+        acc = own.acc
+        if own.issue is not None:
+            return MeasureSemantics(name=own.name, measure_refs=tuple(acc.refs), issue=own.issue)
+        aggregates: List[Aggregate] = []
+        conditions: Set[str] = set(acc.conditions)
+        calculate, removal, time_ = acc.calculate, acc.removal, acc.time
+        for kind, value in acc.ops:
+            if kind == "agg":
+                aggregates.append(value)
+                continue
+            sub = self._resolved(value, frames)
+            if sub.issue is not None:
+                continue  # Stage 1 leaves the parent out with the dependency as root cause
+            for a in sub.aggregates:
+                aggregates.append(Aggregate(a.function, a.grain, a.value_tables, a.condition_tables,
+                                            a.row_count, a.via_measure or value))
+            conditions |= set(sub.condition_tables)
+            calculate |= sub.uses_calculate
+            removal |= sub.filter_removal
+            time_ |= sub.time_intelligence
         sem = MeasureSemantics(
-            name=name,
-            aggregates=acc.aggregates,
-            condition_tables=frozenset(acc.conditions),
+            name=own.name,
+            aggregates=aggregates,
+            condition_tables=frozenset(conditions),
             measure_refs=tuple(dict.fromkeys(acc.refs)),
-            uses_calculate=acc.calculate,
-            filter_removal=acc.removal,
-            time_intelligence=acc.time,
-            constant=constant,
+            uses_calculate=calculate,
+            filter_removal=removal,
+            time_intelligence=time_,
+            constant=own.constant,
         )
-        deps_ok = all(self.read(r).issue is None for r in sem.measure_refs if r in self.graph.measures)
-        if constant is None and not sem.aggregates and deps_ok and not self._constant_only(sem):
+        deps_ok = all(self._resolved(r, frames).issue is None for r in sem.measure_refs if r in self.graph.measures)
+        if own.constant is None and not sem.aggregates and deps_ok and not self._constant_only(own.name):
             sem.issue = (UNRECOGNISED, "the measure has no aggregate")
         return sem
 
-    def _constant_only(self, sem: MeasureSemantics, _path: Optional[Set[str]] = None,
-                       _done: Optional[Dict[str, bool]] = None) -> bool:
-        """No aggregate of its own, built only from constant measures.
+    # --- built only from constants ---------------------------------------------------------
 
-        ``_path`` holds the measures on the CURRENT path only: meeting one of them again is
-        a reference loop (A -> B -> A), which is not "constant", and is never followed
-        forever. A measure reached twice through different branches (a diamond:
-        A = [B] + [C], C = [B] + 1) is not a loop. ``_done`` remembers finished answers,
-        so each measure is worked out once and dense models stay fast."""
-        path = set() if _path is None else _path
-        done: Dict[str, bool] = {} if _done is None else _done
-        if sem.name in done:
-            return done[sem.name]
-        if sem.name in path:
-            return False
-        path.add(sem.name)
-        try:
-            result = bool(sem.measure_refs) and all(
-                self.read(r).constant is not None or self._constant_only(self.read(r), path, done)
-                for r in sem.measure_refs if r in self.graph.measures)
-        finally:
-            path.discard(sem.name)
-        done[sem.name] = result
+    def _constant_only(self, name: str) -> bool:
+        """No aggregate of its own, built only from constant measures (directly or through
+        measures that are themselves built only from constants). Decided once per measure
+        over the whole model, from the reference graph's strongly connected components:
+        a measure in a reference loop, or built on one, is never "constant only"; a
+        measure reached through several branches (A = [B] + [C], C = [B] + 1) is simply
+        decided once and reused."""
+        if self._const_only is None:
+            self._const_only = self._decide_constant_only()
+        return self._const_only.get(name, False)
+
+    def _decide_constant_only(self) -> Dict[str, bool]:
+        names = list(self.graph.measures)
+        owns = {n: self._own_reading(n) for n in names}
+
+        def refs_of(n: str) -> List[str]:
+            own = owns[n]
+            refs = own.acc.refs if own.issue is not None else list(dict.fromkeys(own.acc.refs))
+            return [r for r in refs if r in self.graph.measures]
+
+        refs = {n: refs_of(n) for n in names}
+        literal = {n: owns[n].constant is not None and owns[n].issue is None for n in names}
+        result: Dict[str, bool] = {}
+        for component in strongly_connected(names, refs):       # dependencies first
+            if is_loop(component, refs):
+                for n in component:
+                    result[n] = False
+                continue
+            n = component[0]
+            result[n] = bool(refs[n]) and all(literal[r] or result.get(r, False) for r in refs[n])
         return result
 
     def _merge(self, ref: str, acc: _Acc) -> None:
+        """Record a measure reference in walk order (merged later, see _finish)."""
         acc.refs.append(ref)
-        sub = self.read(ref)
-        if sub.issue is not None:
-            return  # Stage 1 leaves the parent out with the dependency as root cause
-        for a in sub.aggregates:
-            acc.aggregates.append(Aggregate(a.function, a.grain, a.value_tables, a.condition_tables,
-                                            a.row_count, a.via_measure or ref))
-        acc.conditions |= set(sub.condition_tables)
-        acc.calculate |= sub.uses_calculate
-        acc.removal |= sub.filter_removal
-        acc.time |= sub.time_intelligence
+        acc.ops.append(("ref", ref))
 
     # name resolution ---------------------------------------------------------------------
 
@@ -240,11 +320,11 @@ class SemanticsReader:
             for a in node.args:
                 self._scalar(a, acc, home, vars_)
         elif fn in COLUMN_AGGREGATES:
-            acc.aggregates.append(self._column_aggregate(fn, node, home))
+            acc.add(self._column_aggregate(fn, node, home))
         elif fn == "COUNTROWS":
-            acc.aggregates.append(self._countrows(node, home, acc))
+            acc.add(self._countrows(node, home, acc))
         elif fn in ITERATORS:
-            acc.aggregates.append(self._iterator(fn, node, home, acc))
+            acc.add(self._iterator(fn, node, home, acc))
         elif fn == "CALCULATE":
             if not node.args:
                 raise _Issue(UNRECOGNISED, "CALCULATE without an expression")
@@ -427,6 +507,11 @@ class SemanticsReader:
             elif isinstance(n, dv.FunctionCallNode) and n.func.upper() not in ("NOT", "AND", "OR", "BLANK"):
                 return False
         return True
+
+
+def _on(frames: List[_Frame], name: str) -> bool:
+    """Is ``name`` being read further down the stack (a reference loop)?"""
+    return any(f.own.name == name for f in frames)
 
 
 def cross_check(sem: MeasureSemantics, sql: Optional[str], graph: ModelGraph) -> Optional[Tuple[str, str]]:

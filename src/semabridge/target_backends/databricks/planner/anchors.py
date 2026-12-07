@@ -28,6 +28,7 @@ from semabridge.target_backends.databricks.planner.model import (
 from semabridge.target_backends.databricks.planner import sqltext
 from semabridge.utils.naming import sanitize_column
 from semabridge.target_backends.databricks.planner.semantics import CYCLE, SemanticsReader, count_grains, cross_check
+from semabridge.target_backends.databricks.planner.scc import is_loop, strongly_connected
 
 CALC_FLAG = "calculate_filter_semantics_difference"
 TIME_FLAG = "time_intelligence_anchored_to_current_date"
@@ -64,72 +65,38 @@ def _flags(metric) -> Set[str]:
 
 
 def _order(graph: ModelGraph, reader: SemanticsReader) -> List[str]:
-    """Measures in dependency order (references first); stable by model order."""
+    """Measures in dependency order (references first); stable by model order.
+
+    Depth-first, post-order, following each measure's references in their order
+    and skipping one already placed or on the current path (a loop) -- iterative
+    (an explicit stack), so a long chain of measures never hits a recursion limit."""
     out: List[str] = []
     seen: Set[str] = set()
-
-    def visit(name: str, stack: Tuple[str, ...]) -> None:
-        if name in seen or name in stack:
-            return
-        sem = reader.read(name)
-        for r in sem.measure_refs:
-            if r in graph.measures:
-                visit(r, stack + (name,))
-        seen.add(name)
-        out.append(name)
-
-    for name in graph.measures:
-        visit(name, ())
-    return out
-
-
-def _strongly_connected(nodes: List[str], refs: Dict[str, List[str]]) -> List[List[str]]:
-    """Tarjan's strongly connected components, iterative (no recursion limit);
-    linear in measures + references, however large the model."""
-    index: Dict[str, int] = {}
-    low: Dict[str, int] = {}
-    on_stack: Set[str] = set()
-    stack: List[str] = []
-    out: List[List[str]] = []
-    counter = 0
-    for root in nodes:
-        if root in index:
+    for root in graph.measures:
+        if root in seen:
             continue
-        work = [(root, iter(refs.get(root, ())))]
-        index[root] = low[root] = counter
-        counter += 1
-        stack.append(root)
-        on_stack.add(root)
+        on_path: Set[str] = {root}
+        work = [(root, iter(reader.read(root).measure_refs))]
         while work:
-            node, children = work[-1]
+            name, refs = work[-1]
             advanced = False
-            for child in children:
-                if child not in index:
-                    index[child] = low[child] = counter
-                    counter += 1
-                    stack.append(child)
-                    on_stack.add(child)
-                    work.append((child, iter(refs.get(child, ()))))
+            for r in refs:
+                if r in graph.measures and r not in seen and r not in on_path:
+                    on_path.add(r)
+                    work.append((r, iter(reader.read(r).measure_refs)))
                     advanced = True
                     break
-                if child in on_stack:
-                    low[node] = min(low[node], index[child])
             if advanced:
                 continue
             work.pop()
-            if work:
-                parent = work[-1][0]
-                low[parent] = min(low[parent], low[node])
-            if low[node] == index[node]:
-                component: List[str] = []
-                while True:
-                    member = stack.pop()
-                    on_stack.discard(member)
-                    component.append(member)
-                    if member == node:
-                        break
-                out.append(component)
+            on_path.discard(name)
+            seen.add(name)
+            out.append(name)
     return out
+
+
+#: Tarjan's strongly connected components (shared with the measure reader)
+_strongly_connected = strongly_connected
 
 
 def _shortest_loop(start: str, refs: Dict[str, List[str]], members: Set[str]) -> Optional[Tuple[str, ...]]:
@@ -164,7 +131,7 @@ def _cycles(graph: ModelGraph, reader: SemanticsReader) -> Dict[str, str]:
     on_loop: Dict[str, str] = {}
     for component in _strongly_connected(names, refs):
         members = set(component)
-        if len(component) == 1 and component[0] not in refs.get(component[0], ()):
+        if not is_loop(component, refs):
             continue                                      # a single measure without a self-reference
         for start in sorted(component, key=order.__getitem__):
             if start in on_loop:
