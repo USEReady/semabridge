@@ -38,15 +38,19 @@ def test_baseline_persisted_to_database_and_visible_across_processes(tmp_path, m
     )
     assert base is not None
 
-    with ds._drift_session() as s:
-        row = s.get(DriftBaselineRow, f"alpha-drift:{ds._full_view_key(vname)}")
-        assert row is not None
-        assert row.version >= 1
-        assert "KPI_ALPHA" in row.payload_json
+    # Simulate a second process / fresh connection by resetting db_manager & baseline cache
+    # (the shared in-memory SQLite DB remains alive via conftest's keepalive connection).
+    db_manager.reset()
+    try:
+        from semabridge.governance.drift import baseline_store
+        baseline_store._CACHE.clear()
+    except Exception:
+        pass
 
     fetched = ds.get_deploy_baseline(pid, vname)
     assert fetched is not None
     assert fetched["metrics"]["KPI_ALPHA"] == "SUM(AMOUNT)"
+    assert fetched.get("baseline_source") == "deploy"
 
 
 def test_no_baseline_returns_not_checked_without_ontology_sql_fallback(monkeypatch):
