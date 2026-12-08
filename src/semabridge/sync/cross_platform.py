@@ -302,10 +302,17 @@ def _list_platform_deployments(project_id: Optional[str], platform: str) -> List
     try:
         from semabridge.repository.model_repository import ModelRepository
         deps = ModelRepository().list_project_deployments(pid, include_unmanaged=True) or []
-        for d in deps:
-            d_plat = str(d.get("platform") or d.get("target_platform") or "").strip().lower()
+        plat_deps = [
+            d for d in deps
+            if str(d.get("platform") or d.get("target_platform") or "").strip().lower() == norm_plat
+            and str(d.get("semantic_view") or "").strip()
+        ]
+        # Prefer managed deployments owned by this project so unrelated views in a shared schema don't cause false ambiguity
+        managed_deps = [d for d in plat_deps if d.get("managed")]
+        effective_deps = managed_deps if managed_deps else plat_deps
+        for d in effective_deps:
             sv = str(d.get("semantic_view") or "").strip()
-            if d_plat == norm_plat and sv and sv.lower() not in seen_views:
+            if sv.lower() not in seen_views:
                 seen_views.add(sv.lower())
                 found.append({
                     "platform": norm_plat,
@@ -1064,6 +1071,7 @@ def compile_cross_platform_queries(
 
         if ambig_reason:
             cand_pids = eng_meta.get("candidate_projects") or [c["project_id"] for c in same_cands]
+            avail_views = [d["semantic_view"] for d in _list_platform_deployments(eng_project_id, eng)] if eng_project_id else []
             compiled[eng] = {
                 "project_id": eng_project_id,
                 "view": eng_view,
@@ -1077,6 +1085,7 @@ def compile_cross_platform_queries(
                 "same_model_candidates": same_cands,
                 "other_model_candidates": other_cands,
                 **({"available_projects": cand_pids} if cand_pids else {}),
+                **({"available_views": avail_views} if avail_views else {}),
             }
             continue
 

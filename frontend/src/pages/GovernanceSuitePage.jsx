@@ -383,6 +383,7 @@ function CrossPlatformView({ projectId }) {
   const [accounts, setAccounts] = useState([]);
   const [accountIdsByEngine, setAccountIdsByEngine] = useState({});
   const [projectIdsByEngine, setProjectIdsByEngine] = useState({});
+  const [viewsByEngine, setViewsByEngine] = useState({});
   const [showOtherModelsByEngine, setShowOtherModelsByEngine] = useState({});
   const [customQueriesByEngine, setCustomQueriesByEngine] = useState({});
   const [compiledQueries, setCompiledQueries] = useState(null);
@@ -508,7 +509,7 @@ function CrossPlatformView({ projectId }) {
     }
   };
 
-  const compileQueriesFor = useCallback(async (metricName, nextProjectIds = {}) => {
+  const compileQueriesFor = useCallback(async (metricName, nextProjectIds = {}, nextViews = {}) => {
     if (!metricName) return;
     const reqProject = projectId;
     setCompiling(true);
@@ -516,12 +517,16 @@ function CrossPlatformView({ projectId }) {
       const cleanPids = Object.fromEntries(
         Object.entries(nextProjectIds || {}).filter(([, v]) => Boolean(v))
       );
+      const cleanViews = Object.fromEntries(
+        Object.entries(nextViews || {}).filter(([, v]) => Boolean(v))
+      );
       const res = await authFetch('/api/cross-platform/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: reqProject || undefined,
           project_ids: Object.keys(cleanPids).length > 0 ? cleanPids : undefined,
+          views: Object.keys(cleanViews).length > 0 ? cleanViews : undefined,
           metric_name: metricName,
           engines: ['snowflake', 'databricks', 'fabric'],
         }),
@@ -555,17 +560,28 @@ function CrossPlatformView({ projectId }) {
     setParity(null);
     setValidationError(null);
     if (!metricName) return;
-    await compileQueriesFor(metricName, projectIdsByEngine);
-  }, [compileQueriesFor, projectIdsByEngine]);
+    await compileQueriesFor(metricName, projectIdsByEngine, viewsByEngine);
+  }, [compileQueriesFor, projectIdsByEngine, viewsByEngine]);
 
   const handleEngineProjectChange = useCallback(async (eng, nextPid) => {
     const nextMap = { ...projectIdsByEngine, [eng]: nextPid };
+    const nextViews = { ...viewsByEngine, [eng]: '' };
     setProjectIdsByEngine(nextMap);
+    setViewsByEngine(nextViews);
     setParity(null);
     if (selectedMetric) {
-      await compileQueriesFor(selectedMetric, nextMap);
+      await compileQueriesFor(selectedMetric, nextMap, nextViews);
     }
-  }, [compileQueriesFor, projectIdsByEngine, selectedMetric]);
+  }, [compileQueriesFor, projectIdsByEngine, viewsByEngine, selectedMetric]);
+
+  const handleEngineViewChange = useCallback(async (eng, nextView) => {
+    const nextViews = { ...viewsByEngine, [eng]: nextView };
+    setViewsByEngine(nextViews);
+    setParity(null);
+    if (selectedMetric) {
+      await compileQueriesFor(selectedMetric, projectIdsByEngine, nextViews);
+    }
+  }, [compileQueriesFor, projectIdsByEngine, viewsByEngine, selectedMetric]);
 
   useEffect(() => {
     activeProjectRef.current = projectId;
@@ -574,6 +590,7 @@ function CrossPlatformView({ projectId }) {
     setMetrics([]);
     setSelectedMetric('');
     setProjectIdsByEngine({});
+    setViewsByEngine({});
     setShowOtherModelsByEngine({});
     setCustomQueriesByEngine({});
     setShowOverrides(false);
@@ -670,6 +687,11 @@ function CrossPlatformView({ projectId }) {
         .map((eng) => [eng, projectIdsByEngine[eng] || ''])
         .filter(([, v]) => Boolean(v))
     );
+    const activeViews = Object.fromEntries(
+      parityEngines
+        .map((eng) => [eng, viewsByEngine[eng] || ''])
+        .filter(([, v]) => Boolean(v))
+    );
     const initialProgress = {};
     parityEngines.forEach((eng) => {
       const hasCustom = Boolean(String(customQueriesByEngine[eng] || '').trim());
@@ -688,6 +710,7 @@ function CrossPlatformView({ projectId }) {
         body: JSON.stringify({
           project_id: reqProject || undefined,
           project_ids: Object.keys(activeProjectIds).length > 0 ? activeProjectIds : undefined,
+          views: Object.keys(activeViews).length > 0 ? activeViews : undefined,
           metric_name: selectedMetric || undefined,
           engines: parityEngines,
           mode: parityMode,
@@ -1124,6 +1147,19 @@ function CrossPlatformView({ projectId }) {
                         <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
                           {info.reason}
                         </div>
+                        {info?.available_views?.length > 0 && (
+                          <select
+                            style={{ ...INPUT, padding: '3px 6px', fontSize: 10.5, width: '100%' }}
+                            aria-label={`${eng} view`}
+                            value={viewsByEngine[eng] || ''}
+                            onChange={(e) => handleEngineViewChange(eng, e.target.value)}
+                          >
+                            <option value="">Select deployment view…</option>
+                            {info.available_views.map((v) => (
+                              <option key={v} value={v}>{v}</option>
+                            ))}
+                          </select>
+                        )}
                         {info?.available_projects?.length > 0 && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                             {info.available_projects.map((candPid) => (
