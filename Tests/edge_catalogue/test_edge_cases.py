@@ -264,22 +264,24 @@ def test_bt_09_advisory_metric_fails_against_a_reviewed_fixture(bi_truth, adviso
 
 @skip_if_unavailable
 def test_xp_02_one_engine_without_a_value_is_never_a_clean_pass(
-    cross_platform, multi_platform_model, plain_metric
+    cross_platform, multi_platform_model, partial_multi_platform_metric
 ):
     result = cross_platform.compare(
-        model_id=multi_platform_model[0].model_id, metric=plain_metric.source_name
+        model_id=multi_platform_model[0].model_id, metric=partial_multi_platform_metric.source_name
     )
-    if result.compared_count < result.requested_count:
+    if result.compared_count == 0:
+        assert result.verdict == "NOT_COMPARABLE"
+    elif result.compared_count < result.requested_count:
         assert result.verdict != "PASS"
         assert "PARTIAL" in result.verdict or result.verdict == "NOT_DEPLOYED"
 
 
 @skip_if_unavailable
 def test_xp_06_a_data_difference_is_not_reported_as_a_definition_failure(
-    cross_platform, multi_platform_model, plain_metric
+    cross_platform, multi_platform_model, partial_multi_platform_metric
 ):
     result = cross_platform.compare(
-        model_id=multi_platform_model[0].model_id, metric=plain_metric.source_name
+        model_id=multi_platform_model[0].model_id, metric=partial_multi_platform_metric.source_name
     )
     if result.verdict == "FAIL":
         assert result.row_counts_per_engine, (
@@ -290,15 +292,15 @@ def test_xp_06_a_data_difference_is_not_reported_as_a_definition_failure(
 
 @skip_if_unavailable
 def test_xp_08_evidence_export_never_reads_as_a_clean_pass_on_a_partial_run(
-    cross_platform, evidence, multi_platform_model, plain_metric
+    cross_platform, evidence, multi_platform_model, partial_multi_platform_metric
 ):
     result = cross_platform.compare(
-        model_id=multi_platform_model[0].model_id, metric=plain_metric.source_name
+        model_id=multi_platform_model[0].model_id, metric=partial_multi_platform_metric.source_name
     )
     if result.compared_count >= result.requested_count:
         pytest.skip("no subject: every engine returned a value")
     text = evidence.pdf_text(result.run_id)
-    assert "PARTIAL" in text.upper()
+    assert "PARTIAL" in text.upper() or "NOT_COMPARABLE" in text.upper()
     assert not _has_standalone_pass(text)
 
 

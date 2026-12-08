@@ -566,6 +566,7 @@ class SMLModel(BaseModel):
     metrics: list[SMLMetric] = Field(default_factory=list, description="Metrics (measures)")
     relationships: list[SMLRelationship] = Field(default_factory=list, description="Relationships")
     verified_queries: list[dict[str, Any]] = Field(default_factory=list, description="Verified queries for AI accuracy")
+    security_roles: list[dict[str, Any]] = Field(default_factory=list, description="Extracted source RLS/OLS security roles")
     key_uniqueness: dict[str, Any] = Field(default_factory=dict, description="Persisted key-uniqueness results per table")
     profiling: dict[str, Any] = Field(default_factory=dict, description="Persisted table profiling data")
     

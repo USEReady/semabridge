@@ -1934,86 +1934,109 @@ def run_truth_suite(
                     err = err or "Missing DAX or SQL query for live parity check"
                 else:
                     try:
+                        dax_failed_err = None
                         if dax_executor:
                             dax_rows = dax_executor(dax_query)
                         else:
                             from semabridge.reconciliation.dax_executor import execute_dax
                             dax_res = execute_dax(dax_query, project_id=pid)
-                            dax_rows = dax_res.rows if hasattr(dax_res, "rows") else (dax_res.get("rows") if isinstance(dax_res, dict) else [])
+                            if hasattr(dax_res, "success"):
+                                if not dax_res.success:
+                                    dax_failed_err = dax_res.error or "DAX execution failed"
+                                dax_rows = dax_res.rows if dax_res.success else []
+                            elif isinstance(dax_res, dict):
+                                if dax_res.get("success") is False:
+                                    dax_failed_err = dax_res.get("error") or "DAX execution failed"
+                                dax_rows = dax_res.get("rows") or []
+                            else:
+                                dax_rows = []
 
-                        if sql_executor:
-                            sql_rows = sql_executor(sql_query)
-                        elif executor is not None:
-                            qres = executor.execute(sql_query)
-                            sql_rows = qres.rows if qres.executed and not qres.error else []
-                        else:
-                            sql_rows = []
-
-                        actual_val = sql_rows
-                        mname = c.get("metric_name") or "metric"
-                        from semabridge.ai.bi_truth_comparison import compare_metric_execution
-                        from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
-                        from semabridge.sync.parity_engines.base import (
-                            classify_executed_value,
-                            resolve_missing_required_dimensions,
-                        )
-
-                        raw_tgt = None
-                        if isinstance(sql_rows, list) and len(sql_rows) == 1:
-                            r0 = sql_rows[0]
-                            raw_tgt = r0.get(mname, next(iter(r0.values()), None)) if isinstance(r0, dict) else (r0[0] if r0 else None)
-                        norm_tgt = normalize_metric_value(raw_tgt)
-                        missing_dims = resolve_missing_required_dimensions(pid, mname) if (raw_tgt is None and not sql_rows) or (isinstance(sql_rows, list) and len(sql_rows) <= 1 and raw_tgt is None) else []
-                        tgt_cls = classify_executed_value(
-                            platform=platform_name,
-                            query_text=sql_query,
-                            rows=sql_rows if isinstance(sql_rows, list) else [],
-                            raw_value=raw_tgt,
-                            norm_value=norm_tgt,
-                            execution_ms=0.0,
-                            columns=[],
-                            view_is_empty=(isinstance(sql_rows, list) and len(sql_rows) == 0),
-                            empty_view_name=str(c.get("view_name") or resolved_view or ""),
-                            missing_required_dimensions=missing_dims or None,
-                            project_id=pid,
-                            view_name=c.get("view_name") or resolved_view,
-                            metric_name=mname,
-                        )
-                        if tgt_cls.status != "SUCCESS":
-                            cmp_obj = compare_metric_execution(
-                                source_val=None,
-                                target_val=tgt_cls.value,
-                                not_comparable=True,
-                                target_error=tgt_cls.error,
-                                source_executed=True,
-                                target_executed=True,
-                            )
+                        if dax_failed_err:
                             ok = False
                             is_comparable = False
-                            base_verdict = cmp_obj.verdict.value
-                            err = cmp_obj.reason
+                            base_verdict = "NOT_COMPARABLE"
+                            err = dax_failed_err
+                            actual_val = None
                             cmp_details = {
-                                "rule_applied": "deployed_null_placeholder" if "placeholder" in (tgt_cls.error or "").lower() else "classify_executed_value",
+                                "rule_applied": "dax_execution_failed",
                                 "comparable": False,
-                                "verdict": base_verdict,
-                                "reason": cmp_obj.reason,
+                                "verdict": "NOT_COMPARABLE",
+                                "reason": dax_failed_err,
                             }
                         else:
-                            from semabridge.reconciliation.golden_verifier import GoldenQueryVerifier
-                            verifier = GoldenQueryVerifier()
-                            v_res = verifier.reconcile_data(
-                                metric_name=mname,
-                                dax_rows=dax_rows,
-                                sql_rows=sql_rows,
-                                dimension_keys=[],
-                                dax_query=dax_query,
-                                sql_query=sql_query,
+                            if sql_executor:
+                                sql_rows = sql_executor(sql_query)
+                            elif executor is not None:
+                                qres = executor.execute(sql_query)
+                                sql_rows = qres.rows if qres.executed and not qres.error else []
+                            else:
+                                sql_rows = []
+
+                            actual_val = sql_rows
+                            mname = c.get("metric_name") or "metric"
+                            from semabridge.ai.bi_truth_comparison import compare_metric_execution
+                            from semabridge.ai.metric_execution.result_normalizer import normalize_metric_value
+                            from semabridge.sync.parity_engines.base import (
+                                classify_executed_value,
+                                resolve_missing_required_dimensions,
                             )
-                            ok = (v_res.status == "CERTIFIED")
-                            is_comparable = True
-                            base_verdict = "PASS" if ok else "FAIL"
-                            if not ok:
-                                err = f"Parity mismatch: {v_res.certification_badge}"
+
+                            raw_tgt = None
+                            if isinstance(sql_rows, list) and len(sql_rows) == 1:
+                                r0 = sql_rows[0]
+                                raw_tgt = r0.get(mname, next(iter(r0.values()), None)) if isinstance(r0, dict) else (r0[0] if r0 else None)
+                            norm_tgt = normalize_metric_value(raw_tgt)
+                            missing_dims = resolve_missing_required_dimensions(pid, mname) if (raw_tgt is None and not sql_rows) or (isinstance(sql_rows, list) and len(sql_rows) <= 1 and raw_tgt is None) else []
+                            tgt_cls = classify_executed_value(
+                                platform=platform_name,
+                                query_text=sql_query,
+                                rows=sql_rows if isinstance(sql_rows, list) else [],
+                                raw_value=raw_tgt,
+                                norm_value=norm_tgt,
+                                execution_ms=0.0,
+                                columns=[],
+                                view_is_empty=(isinstance(sql_rows, list) and len(sql_rows) == 0),
+                                empty_view_name=str(c.get("view_name") or resolved_view or ""),
+                                missing_required_dimensions=missing_dims or None,
+                                project_id=pid,
+                                view_name=c.get("view_name") or resolved_view,
+                                metric_name=mname,
+                            )
+                            if tgt_cls.status != "SUCCESS":
+                                cmp_obj = compare_metric_execution(
+                                    source_val=None,
+                                    target_val=tgt_cls.value,
+                                    not_comparable=True,
+                                    target_error=tgt_cls.error,
+                                    source_executed=True,
+                                    target_executed=True,
+                                )
+                                ok = False
+                                is_comparable = False
+                                base_verdict = cmp_obj.verdict.value
+                                err = cmp_obj.reason
+                                cmp_details = {
+                                    "rule_applied": "deployed_null_placeholder" if "placeholder" in (tgt_cls.error or "").lower() else "classify_executed_value",
+                                    "comparable": False,
+                                    "verdict": base_verdict,
+                                    "reason": cmp_obj.reason,
+                                }
+                            else:
+                                from semabridge.reconciliation.golden_verifier import GoldenQueryVerifier
+                                verifier = GoldenQueryVerifier()
+                                v_res = verifier.reconcile_data(
+                                    metric_name=mname,
+                                    dax_rows=dax_rows,
+                                    sql_rows=sql_rows,
+                                    dimension_keys=[],
+                                    dax_query=dax_query,
+                                    sql_query=sql_query,
+                                )
+                                ok = (v_res.status == "CERTIFIED")
+                                is_comparable = True
+                                base_verdict = "PASS" if ok else "FAIL"
+                                if not ok:
+                                    err = f"Parity mismatch: {v_res.certification_badge}"
                     except Exception as eval_exc:
                         ok = False
                         err = f"Live verification error: {eval_exc}"

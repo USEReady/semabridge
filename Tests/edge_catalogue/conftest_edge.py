@@ -336,6 +336,49 @@ def plain_metric(deployed_project: ProjectSubject) -> MetricSubject:
 
 
 @pytest.fixture(scope="session")
+def partial_multi_platform_metric(multi_platform_model: List[ProjectSubject]) -> MetricSubject:
+    """Select a metric from multi_platform_model present on some engines and missing on at least one."""
+    from semabridge.sync.cross_platform import _resolve_engine_targets
+
+    model_id = multi_platform_model[0].model_id
+    res = _resolve_engine_targets(
+        project_id=None,
+        project_ids=None,
+        target_engines=["snowflake", "databricks", "fabric"],
+        logical_model=model_id,
+    )
+    engines = res.get("engines") or {}
+    eng_subjects: List[ProjectSubject] = []
+    for eng, info in engines.items():
+        pid = info.get("project_id")
+        view = info.get("view")
+        if pid and view:
+            eng_subjects.append(ProjectSubject(project_id=pid, platform=eng.upper(), view=view, model_id=model_id))
+    if len(eng_subjects) < 2:
+        eng_subjects = list(multi_platform_model)
+
+    per_proj_metrics = {p.project_id: _project_metrics(p) for p in eng_subjects}
+    per_proj_names = {
+        pid: {m.source_name.upper(): m for m in mlist}
+        for pid, mlist in per_proj_metrics.items()
+    }
+    # Prefer a plain metric present in >=2 engines and missing in >=1 engine
+    for pid, name_map in per_proj_names.items():
+        for key, m in name_map.items():
+            if m.is_generated or m.is_placeholder or m.advisory_categories or m.required_dimensions:
+                continue
+            present_count = sum(1 for other_map in per_proj_names.values() if key in other_map)
+            if 2 <= present_count < len(per_proj_names):
+                return m
+    # Fallback: any plain metric on the multi-platform model
+    for pid, mlist in per_proj_metrics.items():
+        for m in mlist:
+            if not m.is_generated and not m.is_placeholder and not m.advisory_categories and not m.required_dimensions:
+                return m
+    _unavailable(f"no suitable metric found for multi-platform model {model_id}")
+
+
+@pytest.fixture(scope="session")
 def generated_metric(deployed_project: ProjectSubject) -> MetricSubject:
     for m in _project_metrics(deployed_project):
         if m.is_generated:
@@ -727,7 +770,41 @@ def cross_platform(live_warehouse_available: bool):
 def evidence():
     class _Ev:
         def pdf_text(self, run_id: str) -> str:
-            raise SubjectUnavailable("evidence.pdf_text requires live run_id")
+            import json
+            import re
+            from semabridge.repository.orm.ai_models import MetricComparisonRunRow
+            from semabridge.repository.orm.session_factory import db_manager
+            from semabridge.reconciliation.evidence_pack import build_evidence_pdf
+
+            with db_manager.get_session() as db:
+                row = db.query(MetricComparisonRunRow).filter(MetricComparisonRunRow.id == run_id).first()
+                if row is None:
+                    raise SubjectUnavailable(f"run_id {run_id} not found in metric_comparison_runs")
+                meta = {}
+                if row.execution_metadata:
+                    try:
+                        meta = json.loads(row.execution_metadata)
+                    except Exception:
+                        meta = {}
+                record = {
+                    "metric_name": row.metric_name,
+                    "verdict": row.verdict,
+                    "verdict_label": meta.get("verdict_label") or row.verdict,
+                    "partial": bool(meta.get("partial", "PARTIAL" in str(row.verdict or "").upper())),
+                    "status": row.verdict,
+                    "dax_row_count": 0,
+                    "sql_row_count": 0,
+                    "max_percentage_delta": row.variance_pct or 0.0,
+                    "certification_badge": meta.get("verdict_label") or row.verdict,
+                }
+                pdf_bytes = build_evidence_pdf([record], project_id=row.project_id, audit_trail_id=run_id)
+            chunks = re.findall(rb"\(([^()]*)\)\s*Tj", pdf_bytes)
+            decoded = []
+            for ch in chunks:
+                s = ch.decode("latin-1", errors="replace")
+                s = s.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+                decoded.append(s)
+            return "\n".join(decoded)
 
     return _Ev()
 

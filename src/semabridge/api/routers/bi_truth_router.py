@@ -758,6 +758,22 @@ def get_metric_comparison_readiness(
     if (fixtures_dir / f"{canonical_pid}_baseline.json").exists() or (fixtures_dir / f"{project_id}_baseline.json").exists() or (fixtures_dir / "baseline_snapshots.json").exists():
         mock_available = True
 
+    source_roles: List[Dict[str, Any]] = []
+    roles_available = False
+    if source_type in ("pbix", "fabric", "power_bi", "pbi_desktop", ""):
+        try:
+            from semabridge.repository.model_repository import _deserialize_sml_blob
+            snap = repo.get_last_deployed_snapshot(project_id=canonical_pid) or repo.get_head(canonical_pid)
+            if snap and getattr(snap, "sml_blob", None):
+                blob = _deserialize_sml_blob(snap.sml_blob)
+                if isinstance(blob, dict):
+                    roles_available = True
+                    raw_roles = blob.get("security_roles") or blob.get("roles") or []
+                    if isinstance(raw_roles, list):
+                        source_roles = [r for r in raw_roles if isinstance(r, dict) and r.get("name")]
+        except Exception as role_exc:
+            logger.debug("Could not read security_roles from snapshot for %s: %s", canonical_pid, role_exc)
+
     can_run_live = bool((source_is_deployed or pbi_desktop_active) and target_is_deployed and target_connected)
     source_status = "DEPLOYED" if source_is_deployed else ("LIVE_DESKTOP" if pbi_desktop_active else ("EXTRACTED_ONLY" if src_cfg.get("pbix_path") else "NOT_CONFIGURED"))
     if source_is_deployed:
@@ -790,6 +806,8 @@ def get_metric_comparison_readiness(
             "live_file_name": live_ports[0].get("file_name") if pbi_desktop_active else None,
             "workspace_id": workspace_id,
             "dataset_id": dataset_id,
+            "roles": source_roles,
+            "roles_available": roles_available,
             "status": source_status,
             "message": source_msg,
         },

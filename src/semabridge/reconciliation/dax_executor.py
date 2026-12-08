@@ -508,6 +508,8 @@ def execute_dax(
 def run_dax(query: str, **kwargs: Any) -> List[Dict[str, Any]]:
     """Run a DAX query against the configured backend and return normalized row dicts."""
     res = execute_dax(query, **kwargs)
+    if not res.success:
+        raise DaxExecutionError(res.error or "DAX execution failed")
     return res.rows
 
 

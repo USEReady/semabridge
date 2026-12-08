@@ -386,16 +386,23 @@ ALTER TABLE ${db}.${sch}.${tbl}
                 ))}
               </select>
             ) : (
-              <input
-                type="text"
-                value={roleName}
-                onChange={(e) => {
-                  setRoleName(e.target.value);
-                  setResult(null);
-                }}
-                placeholder="e.g. Regional_Manager or Executive"
-                style={INPUT_STYLE}
-              />
+              <>
+                <input
+                  type="text"
+                  value={roleName}
+                  onChange={(e) => {
+                    setRoleName(e.target.value);
+                    setResult(null);
+                  }}
+                  placeholder="e.g. Regional_Manager or Executive"
+                  style={INPUT_STYLE}
+                />
+                <div style={{ fontSize: 10, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  {readiness?.source?.roles_available === false
+                    ? `Roles not available from this source type (${readiness?.source?.source_type || 'unknown'} — no extracted TMSL snapshot). Enter a role name manually.`
+                    : 'No RLS roles defined in this model (0 roles found in extracted metadata). Enter a role name manually to test.'}
+                </div>
+              </>
             )}
           </div>
 

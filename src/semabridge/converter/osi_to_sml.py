@@ -151,7 +151,8 @@ class OSIToSMLConverter(BaseConverter):
                 description=osi_model.description or "",
                 source_system=osi_model.source_platform or "unknown",
                 source_platform=SourcePlatform.FABRIC if osi_model.source_platform == "fabric" else SourcePlatform.SNOWFLAKE,
-                version=osi_model.version
+                version=osi_model.version,
+                security_roles=list((osi_model.metadata or {}).get("security_roles") or []),
             )
 
             # 1. Convert Datasets (with deterministic, ledgered disambiguation
