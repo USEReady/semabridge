@@ -148,6 +148,81 @@ def test_time_window_reconciliation_endpoint(monkeypatch):
     assert "dax_query_executed" in data
 
 
+def test_time_window_reconciliation_non_mock_fixture_backed(monkeypatch):
+    """Exercise real non-mock time-window reconciliation with persisted source/target period rows."""
+    from semabridge.reconciliation import time_window_service
+    from semabridge.api.routers import bi_truth_router
+    from semabridge.ai.metric_execution.service import is_dimension_comparable_against_source
+
+    monkeypatch.setenv("SEMABRIDGE_DEMO_MODE", "false")
+    monkeypatch.setenv("SEMABRIDGE_MOCK_PARITY", "false")
+    monkeypatch.setattr(
+        "semabridge.ai.metric_execution.service.is_dimension_comparable_against_source",
+        lambda *a, **kw: (True, ""),
+    )
+    monkeypatch.setattr(
+        bi_truth_router,
+        "get_metric_comparison_readiness",
+        lambda **kwargs: {
+            "source": {"is_deployed": True, "source_connected": True},
+            "target": {"platform": "SNOWFLAKE", "is_deployed": True, "warehouse_connected": True, "semantic_view": "DB.SCH.SALES_SEMANTIC"},
+        },
+    )
+    monkeypatch.setattr(
+        "semabridge.ai.project_connection.resolve_project_warehouse_config",
+        lambda *a, **kw: {"account": "acct", "user": "usr"},
+    )
+    monkeypatch.setattr(
+        "semabridge.ai.project_connection.resolve_project_source_config",
+        lambda *a, **kw: {"dataset_id": "ds-1", "tenant_id": "t-1", "client_id": "c-1", "client_secret": "s-1"},
+    )
+
+    class _FakeExec:
+        def __init__(self, *a, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def execute(self, sql, timeout=20):
+            from types import SimpleNamespace
+            return SimpleNamespace(
+                error=None,
+                columns=["PERIOD", "VALUE"],
+                rows=[{"PERIOD": "2024-Q1", "VALUE": 1000.0}, {"PERIOD": "2024-Q2", "VALUE": 1200.0}],
+            )
+
+    monkeypatch.setattr("semabridge.ai.executors.snowflake_executor.SnowflakeTruthExecutor", _FakeExec)
+    monkeypatch.setattr(
+        "semabridge.reconciliation.dax_executor.execute_dax",
+        lambda *a, **kw: type("R", (), {
+            "success": True,
+            "error": None,
+            "rows": [{"[Period]": "2024-Q1", "[Value]": 1000.0}, {"[Period]": "2024-Q2", "[Value]": 1200.0}],
+        })(),
+    )
+
+    res = client.post(
+        "/api/reconciliation/time-window/reconcile",
+        json={
+            "project_id": "proj-sales",
+            "metric_name": "TOTAL_SALES",
+            "date_dimension": "DIM_DATE.DATE_KEY",
+            "granularity": "QUARTERLY",
+            "target_platform": "SNOWFLAKE",
+            "target_view": "DB.SCH.SALES_SEMANTIC",
+            "tolerance_pct": 0.01,
+            "null_policy": "STRICT_NULL",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["mock_mode"] is False
+    assert data["overall_verdict"] == "PASS"
+    assert data["matched_periods"] == 2
+
+
 def test_time_window_live_gate_when_mock_disabled():
     """Verify that when mock mode is disabled, disconnected endpoints return NOT_COMPARABLE."""
     from semabridge.reconciliation.time_window_service import reconcile_time_window_parity_end_to_end

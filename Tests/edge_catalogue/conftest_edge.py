@@ -678,7 +678,27 @@ def cross_platform(live_warehouse_available: bool):
             raise SubjectUnavailable("live cross-platform round-trip skipped")
 
         def resolve_targets(self, model_id: str):
-            raise SubjectUnavailable("cross_platform.resolve_targets not wired")
+            from types import SimpleNamespace
+            from semabridge.sync.cross_platform import _resolve_engine_targets
+            res = _resolve_engine_targets(
+                project_id=None,
+                project_ids=None,
+                target_engines=["snowflake", "databricks", "fabric"],
+                logical_model=model_id,
+            )
+            per_engine = res.get("per_engine") or {}
+            targets = [
+                SimpleNamespace(
+                    view=info["view"],
+                    platform=eng,
+                    resolved_from_platform=eng,
+                )
+                for eng, info in per_engine.items()
+                if info.get("view")
+            ]
+            if not targets:
+                raise SubjectUnavailable(f"no deployments resolved for logical model {model_id}")
+            return targets
 
     return _XP()
 
