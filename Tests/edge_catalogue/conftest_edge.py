@@ -675,7 +675,27 @@ def cross_platform(live_warehouse_available: bool):
         def compare(self, **kwargs):
             if not live_warehouse_available:
                 raise SubjectUnavailable("SEMABRIDGE_LIVE_TESTS not enabled")
-            raise SubjectUnavailable("live cross-platform round-trip skipped")
+            from types import SimpleNamespace
+            from semabridge.sync.cross_platform import check_cross_platform_parity
+
+            res = check_cross_platform_parity(
+                metric_name=kwargs.get("metric"),
+                logical_model=kwargs.get("model_id"),
+                mode="live",
+            )
+            row_counts = {
+                r.get("platform"): r.get("row_count")
+                for r in (res.get("results") or [])
+                if r.get("platform") and r.get("row_count") is not None
+            }
+            return SimpleNamespace(
+                verdict=res.get("verdict") or "",
+                compared_count=res.get("compared_count", 0),
+                requested_count=res.get("requested_count", 0),
+                row_counts_per_engine=row_counts,
+                run_id=res.get("run_id") or "",
+                raw=res,
+            )
 
         def resolve_targets(self, model_id: str):
             from types import SimpleNamespace
@@ -686,7 +706,7 @@ def cross_platform(live_warehouse_available: bool):
                 target_engines=["snowflake", "databricks", "fabric"],
                 logical_model=model_id,
             )
-            per_engine = res.get("per_engine") or {}
+            per_engine = res.get("engines") or res.get("per_engine") or {}
             targets = [
                 SimpleNamespace(
                     view=info["view"],

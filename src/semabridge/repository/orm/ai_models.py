@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from semabridge.repository.orm.base import Base
 from semabridge.repository.schema_compat import PROJECT_ID_LENGTH
@@ -193,6 +193,21 @@ class MetricComparisonConfigRow(Base):
         return f"<MetricComparisonConfigRow(project={self.project_id}, metric={self.metric_name}, tol={self.tolerance_pct})>"
 
 
+_CANONICAL_LOWERCASE_PLATFORMS = frozenset({"cross_platform", "golden_dataset"})
+
+
+def _normalize_run_platform(value: Optional[str]) -> str:
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low in _CANONICAL_LOWERCASE_PLATFORMS:
+        return low
+    if "," in cleaned:
+        return ",".join(part.strip().lower() for part in cleaned.split(",") if part.strip())
+    return cleaned.upper()
+
+
 class MetricComparisonRunRow(Base):
     """Historical run of real-time source-to-target metric comparison."""
 
@@ -228,6 +243,15 @@ class MetricComparisonRunRow(Base):
     execution_metadata: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     executed_at: Mapped[datetime] = mapped_column(_UTC_DT, server_default=func.now(), nullable=False)
     completed_at: Mapped[Optional[datetime]] = mapped_column(_UTC_DT, nullable=True)
+
+    @validates("source_platform", "target_platform")
+    def _validate_platform_casing(self, _key: str, value: Optional[str]) -> str:
+        return _normalize_run_platform(value)
+
+    @validates("execution_mode")
+    def _validate_execution_mode_casing(self, _key: str, value: Optional[str]) -> str:
+        cleaned = str(value or "").strip().upper()
+        return cleaned or "LIVE"
 
     @property
     def metric_id(self) -> str:

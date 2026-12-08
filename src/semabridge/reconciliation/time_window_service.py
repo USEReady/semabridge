@@ -5,10 +5,12 @@ Source BI DAX and Target Warehouse SQL (Snowflake & Databricks).
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -689,29 +691,43 @@ def reconcile_time_window_parity_end_to_end(
         from semabridge.repository.orm.session_factory import db_manager
         from semabridge.repository.orm.ai_models import MetricComparisonRunRow
 
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        exec_meta = json.dumps(
+            {
+                "execution_type": "time_window",
+                "granularity": granularity,
+                "total_periods": len(periods_result),
+                "matched_periods": matched_count,
+                "differing_periods": differing_count,
+                "one_sided_periods": one_sided_count,
+                "mismatched_periods": mismatched_count,
+            }
+        )
         with db_manager.get_session() as s:
             rec = MetricComparisonRunRow(
                 id=str(uuid.uuid4()),
                 project_id=project_id,
                 metric_name=f"{metric_name}::{granularity}",
                 source_platform="DAX",
-                target_platform=norm_plat,
+                target_platform=norm_plat.upper(),
                 target_view=clean_view,
+                execution_mode="MOCK" if mock_mode else "LIVE",
                 verdict=overall_verdict,
-                passed=bool(overall_verdict == "PASS"),
-                variance_pct=Decimal(str(round(max_pct_delta, 4))) if max_pct_delta is not None else None,
-                absolute_difference=Decimal(str(round(max_abs_delta, 4))) if max_abs_delta is not None else None,
-                tolerance_pct=Decimal(str(round(tolerance_pct, 4))),
+                variance_pct=float(round(max_pct_delta, 4)) if max_pct_delta is not None else None,
+                absolute_difference=float(round(max_abs_delta, 4)) if max_abs_delta is not None else None,
+                tolerance_pct=float(round(tolerance_pct, 4)),
                 source_query=dax_query,
                 target_query=sql_query,
+                execution_ms=elapsed_ms,
                 mock_mode=mock_mode,
-                created_at=time.time(),
-                execution_type="time_window",
+                execution_metadata=exec_meta,
+                completed_at=datetime.now(timezone.utc),
             )
             s.add(rec)
             s.commit()
     except Exception as persist_err:
-        logger.debug("Failed to persist time window run history: %s", persist_err)
+        logger.exception("Failed to persist time window run history: %s", persist_err)
+        raise
 
     return {
         "success": True,
