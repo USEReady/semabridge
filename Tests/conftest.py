@@ -301,26 +301,46 @@ def _guard_worker_database_not_leaked(request: pytest.FixtureRequest):
 # Compat store isolation — force a throwaway path for all tests
 # -----------------------------------------------------------------------------
 
-@pytest.fixture(autouse=True, scope="session")
-def _isolate_compat_store(tmp_path_factory):
-    """Redirect the legacy project/run compat-store JSON to a throwaway path.
-
-    ~/.semabridge/.semabridge_compat_store.json is real per-user runtime
-    state (project list, run history, mappings) — not a test fixture. A
-    project_shared.py-level PYTEST_CURRENT_TEST guard already refuses to
-    resolve to the real path under pytest, but this fixture sets the
-    explicit SEMABRIDGE_COMPAT_STORE_PATH override too, so the redirect is
-    visible/controllable from the test session itself rather than relying
-    solely on the implicit env-var check — belt and suspenders, mirroring
-    _set_test_database_env's isolation of SEMABRIDGE_DATABASE_URL above.
+@pytest.fixture(autouse=True)
+def _isolate_compat_store(tmp_path):
+    """Redirect the legacy project/run compat-store JSON to a per-test throwaway path
+    and reset in-memory compat state so project metadata never leaks across tests.
     """
-    fake_path = tmp_path_factory.mktemp("compat_store") / ".semabridge_compat_store.json"
+    import sys
+
+    def _reset_compat_memory():
+        ps = sys.modules.get("semabridge.api.services.project_shared")
+        if ps is None:
+            return
+        for attr in (
+            "_compat_projects",
+            "_compat_project_configs",
+            "_compat_project_runs",
+            "_compat_project_snapshots",
+            "_compat_snapshot_groups",
+            "_compat_run_snapshots",
+            "_compat_folders",
+            "_compat_mappings",
+            "_compat_project_schedules",
+            "_compat_deleted_project_ids",
+        ):
+            obj = getattr(ps, attr, None)
+            if hasattr(obj, "clear"):
+                obj.clear()
+        if hasattr(ps, "_compat_store_loaded"):
+            ps._compat_store_loaded = False
+        if hasattr(ps, "_compat_bootstrapped"):
+            ps._compat_bootstrapped = False
+
+    fake_path = tmp_path / ".semabridge_compat_store.json"
 
     _old = os.environ.get("SEMABRIDGE_COMPAT_STORE_PATH")
     os.environ["SEMABRIDGE_COMPAT_STORE_PATH"] = str(fake_path)
+    _reset_compat_memory()
 
     yield fake_path
 
+    _reset_compat_memory()
     if _old is not None:
         os.environ["SEMABRIDGE_COMPAT_STORE_PATH"] = _old
     else:
@@ -373,13 +393,17 @@ def _isolate_drift_introspection_cache():
             pass
         if LIVE_DB_ENABLED:
             return
+        from sqlalchemy import inspect as sa_inspect
         from semabridge.repository.orm.session_factory import db_manager
-        from semabridge.repository.orm.models import DriftEventRow, DriftBaselineRow, DriftLastCheckRow
+        from semabridge.repository.orm.base import Base
         with db_manager.get_session() as session:
+            if getattr(session, "bind", None) is None:
+                return
             _assert_test_database_session(session, "_isolate_drift_introspection_cache")
-            session.query(DriftEventRow).delete()
-            session.query(DriftBaselineRow).delete()
-            session.query(DriftLastCheckRow).delete()
+            existing_tables = set(sa_inspect(session.bind).get_table_names())
+            for tbl in reversed(Base.metadata.sorted_tables):
+                if tbl.name in existing_tables:
+                    session.execute(tbl.delete())
             session.commit()
 
     _clean()

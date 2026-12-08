@@ -341,8 +341,7 @@ def test_d6_no_physical_sql_when_view_unknown_and_draft_not_requested(engine):
         p = engine.resolve_query("cases by agent", dialect=dialect, offline_draft=False)
         assert not p.answerable
         assert not p.is_draft
-        assert "SELECT" not in p.generated_sql
-        assert "FROM FACT_CASES" not in p.generated_sql
+        assert p.generated_sql is None
         assert any("No deployed semantic view" in w for w in p.warnings), p.warnings
 
 

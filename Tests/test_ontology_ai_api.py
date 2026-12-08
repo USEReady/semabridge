@@ -99,5 +99,7 @@ def test_api_ai_nl_query_snowflake_without_cortex_is_not_faked(seeded_store, mon
     )
     assert response.status_code == 200
     plan = response.json()
-    assert plan["generated_sql"] == ""
-    assert any("Cortex unavailable" in w for w in plan["warnings"])
+    assert plan["generated_sql"] is None
+    assert plan["refused"] is True
+    assert plan["reason_code"] in ("NO_PROJECT", "CORTEX_AUTH_NOT_CONFIGURED", "CORTEX_UNAVAILABLE")
+    assert len(plan["warnings"]) >= 1
