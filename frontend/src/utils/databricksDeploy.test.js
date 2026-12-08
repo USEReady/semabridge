@@ -53,3 +53,41 @@ test('run counts line names only what happened', () => {
   assert.equal(countsLine({ verified: 0, unverified: 1, failed: 0, uncertain: 1, skipped: 1 }),
     '1 not verified · 1 unknown outcome · 1 skipped');
 });
+
+test('only filled SemaBridge placeholders can be confirmed as sources', async () => {
+  const { confirmableTables, confirmSourceText } = await import('./databricksDeploy.js');
+  const preview = { stub_tables: [
+    { name: 'Accounts', fqn: 'c.s.accounts', action: 'blocked', reasons: [{ code: 'stub_has_data', message: 'has data' }] },
+    { name: 'Owners', fqn: 'c.s.owners', action: 'exists_owned', reasons: [] },
+    { name: 'Cases', fqn: 'c.s.cases', action: 'blocked', reasons: [{ code: 'stub_schema_changed', message: 'x' }] },
+  ] };
+  assert.deepEqual(confirmableTables(preview), [{ dataset: 'Accounts', fqn: 'c.s.accounts', message: 'has data' }]);
+  assert.deepEqual(confirmableTables(null), []);
+  const text = confirmSourceText({ dataset: 'Accounts', fqn: 'c.s.accounts' }, 'AI_SAMPLE_2');
+  assert.match(text, /cannot verify/);
+  assert.match(text, /Accounts/);
+  assert.match(text, /undo/);
+});
+
+test('placeholders with data are summarised once, not repeated per view', async () => {
+  const { viewReasonLines, otherBlockedItems, tablesWithData } = await import('./databricksDeploy.js');
+  const long = 'c.s.accounts was created empty by SemaBridge but now contains data: review the binding';
+  const preview = { stub_tables: [
+    { name: 'Accounts', fqn: 'c.s.accounts', action: 'blocked', reasons: [{ code: 'stub_has_data', message: long }] },
+    { name: 'Owners', fqn: 'c.s.owners', action: 'blocked', reasons: [{ code: 'stub_has_data', message: 'o' }] },
+  ] };
+  assert.deepEqual([...tablesWithData(preview)], ['Accounts', 'Owners']);
+  const view = { reasons: [
+    { code: 'incomplete_not_selected', message: 'this view reads empty placeholder tables' },
+    { code: 'stub_table_blocked', message: `needs table Accounts: ${long}` },
+    { code: 'stub_table_blocked', message: 'needs table Owners: o' },
+    { code: 'stub_table_blocked', message: 'needs table Cases: c.s.cases lost its stub marker' },
+  ] };
+  assert.deepEqual(viewReasonLines(view, preview), [
+    'reads placeholder tables that now contain data: Accounts, Owners',
+    'this view reads empty placeholder tables',
+    'needs table Cases: c.s.cases lost its stub marker',
+  ]);
+  const items = [{ scope: 'Accounts', code: 'stub_has_data' }, { scope: 'Cases', code: 'stub_marker_missing' }];
+  assert.deepEqual(otherBlockedItems(preview, items), [{ scope: 'Cases', code: 'stub_marker_missing' }]);
+});

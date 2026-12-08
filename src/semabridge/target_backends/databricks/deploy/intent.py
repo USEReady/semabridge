@@ -61,7 +61,8 @@ def request_fields(req: DeployRequest) -> Dict[str, Any]:
             "allow_list": sorted(req.allow_list or []), "create_stubs": bool(req.create_stubs),
             "publish_incomplete": bool(req.publish_incomplete), "stub_form": req.stub_form,
             "staging": list(req.staging) if req.staging else None,
-            "deploy_principals": sorted(req.deploy_principals or [])}
+            "deploy_principals": sorted(req.deploy_principals or []),
+            "allow_confirmed_sources": bool(req.allow_confirmed_sources)}
 
 
 def new_ids() -> Dict[str, str]:
@@ -98,7 +99,7 @@ def create_intent(req: DeployRequest, live: Any, *, created_by: Optional[str], s
 def rebuild_request(intent: Dict[str, Any], *, plan: Dict[str, Any], lease_run_id: Optional[str],
                     overrides: Optional[Dict[str, Any]] = None) -> DeployRequest:
     """The preview's request, with the CURRENT project settings (``overrides``:
-    allow_list, staging, deploy_principals, stub_form) where given."""
+    allow_list, staging, deploy_principals, stub_form, allow_confirmed_sources) where given."""
     from pathlib import Path
 
     r = {**intent["intent"]["request"], **{k: v for k, v in (overrides or {}).items() if v is not None}}
@@ -108,4 +109,5 @@ def rebuild_request(intent: Dict[str, Any], *, plan: Dict[str, Any], lease_run_i
                          publish_incomplete=r["publish_incomplete"], stub_form=r["stub_form"],
                          staging=tuple(r["staging"]) if r.get("staging") else None,
                          deploy_principals=r["deploy_principals"], lease_run_id=lease_run_id,
+                         allow_confirmed_sources=bool(r.get("allow_confirmed_sources")),
                          run_id=intent["run_id"])

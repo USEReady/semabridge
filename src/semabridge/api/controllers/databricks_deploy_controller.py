@@ -226,7 +226,8 @@ async def preview_deploy(project_id: str, request: Request, body: PreviewRequest
             workspace_host=info.host, warehouse_id=warehouse_id, allow_list=_allow_list(),
             create_stubs=body.create_stubs, publish_incomplete=body.publish_incomplete,
             stub_form=stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
-            staging=_staging(target), deploy_principals=[str(p) for p in target.get("deploy_principals") or []])
+            staging=_staging(target), deploy_principals=[str(p) for p in target.get("deploy_principals") or []],
+            allow_confirmed_sources=_allows_confirmed(target))
         return create_intent(req, live, created_by=ctx["user_id"])
 
     return await asyncio.to_thread(work)
@@ -262,6 +263,7 @@ async def confirm_deploy(project_id: str, request: Request, body: ConfirmRequest
     overrides = {   # the CURRENT settings: a tightened one supersedes the preview
         "allow_list": _allow_list(), "staging": list(_staging(target)) if _staging(target) else None,
         "deploy_principals": [str(p) for p in target.get("deploy_principals") or []],
+        "allow_confirmed_sources": _allows_confirmed(target),
         "stub_form": stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
     }
     state: Dict[str, Any] = {}
@@ -445,3 +447,132 @@ async def deploy_run_status(project_id: str, run_id: str, request: Request):
         raise HTTPException(status_code=404, detail="no such deploy run for this project")
     run["journal"] = await asyncio.to_thread(store.journal, run_id)
     return run
+
+
+# --- source confirmations (a placeholder the user confirms as the real source) --------------------
+
+class SourceConfirmationRequest(BaseModel):
+    dataset: Optional[str] = None          # one table ...
+    datasets: Optional[List[str]] = None   # ... or several at once (one pass, a result per table)
+    model_subdir: Optional[str] = None
+    cache_project_id: Optional[str] = None
+
+
+def _allows_confirmed(target: Dict[str, Any]) -> bool:
+    from semabridge.target_backends.databricks.deploy import confirmations
+
+    return confirmations.allowed(target)
+
+
+def _plan_dirs(project_id: str, model_subdir: Optional[str], out_dir) -> List[Any]:
+    """Every place this model's recorded plan can live (the project's and the dry run's)."""
+    from semabridge.target_backends.databricks import replan
+
+    dirs = [out_dir, replan.output_dir(project_id, model_subdir)]
+    return [d for i, d in enumerate(dirs) if d not in dirs[:i]]
+
+
+def _confirmation_error(exc) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)})
+
+
+@router.get('/api/projects/{project_id}/databricks/source-confirmations')
+async def list_source_confirmations(project_id: str, request: Request, model_subdir: Optional[str] = None,
+                                    cache_project_id: Optional[str] = None):
+    """Whether confirming placeholders as sources is on, this model's confirmations
+    (active and undone, newest first) and, per confirmed table, the real table the last
+    check found (``real_tables``: where "Switch to real table" applies)."""
+    from semabridge.target_backends.databricks import replan
+    from semabridge.target_backends.databricks.deploy import confirmations
+
+    ctx = _project(project_id, request)
+    history = await asyncio.to_thread(confirmations.history_for, project_id, str(model_subdir or ""))
+    for h in history:
+        for k in ("confirmed_at", "revoked_at"):
+            h[k] = h[k].isoformat() if h.get(k) else None
+    active = [h for h in history if not h["revoked_at"]]
+    real: Dict[str, str] = {}
+    try:
+        out_dir, _, _ = _plan(project_id, model_subdir, cache_project_id, ctx["user_id"])
+        found = confirmations.real_tables_found(replan.read_cache(out_dir).get("table_plan"))
+        real = {h["dataset"]: found[h["dataset"]] for h in active if h["dataset"] in found}
+    except Exception:          # no plan / cache yet: nothing found (display only)
+        real = {}
+    return {"enabled": _allows_confirmed(ctx["target"]), "label": confirmations.LABEL,
+            "active": active, "history": history, "real_tables": real}
+
+
+@router.post('/api/projects/{project_id}/databricks/source-confirmations')
+async def confirm_source(project_id: str, request: Request, body: SourceConfirmationRequest):
+    """Confirm the empty table SemaBridge created for ``dataset`` -- which now holds
+    data -- as its real source. Read-only towards Databricks; needs the deploy lease."""
+    from semabridge.core.engine.targets.databricks import stub_form_for_run
+    from semabridge.target_backends.databricks.deploy import confirmations
+    from semabridge.target_backends.databricks.deploy.prepare import DeployRequest
+
+    ctx = _project(project_id, request)
+    target = ctx["target"]
+    if not _allows_confirmed(target):
+        raise HTTPException(status_code=403, detail={
+            "code": "feature_disabled",
+            "message": "Using filled placeholder tables as real sources is turned off for this project. "
+                       "Turn it on in the project Settings (Databricks)."})
+    out_dir, plan, _ = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
+    info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
+
+    def work():
+        live, _, warehouse_id = _clients(info)
+        req = DeployRequest(
+            project_id=project_id, model_key=str(body.model_subdir or ""), out_dir=out_dir, plan=plan,
+            workspace_host=info.host, warehouse_id=warehouse_id, allow_list=_allow_list(),
+            stub_form=stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
+            staging=_staging(target), deploy_principals=[str(p) for p in target.get("deploy_principals") or []],
+            allow_confirmed_sources=_allows_confirmed(target))
+        return confirmations.confirm(req=req, live=live, dataset=body.dataset, datasets=body.datasets,
+                                     user=ctx["user_id"], plan_dirs=_plan_dirs(project_id, body.model_subdir, out_dir))
+
+    try:
+        res = await asyncio.to_thread(work)
+    except confirmations.ConfirmationError as exc:
+        raise _confirmation_error(exc) from None
+    def dated(rec):
+        rec = dict(rec or {})
+        for k in ("confirmed_at", "revoked_at"):
+            rec[k] = rec[k].isoformat() if rec.get(k) else None
+        return rec
+
+    if "results" in res:
+        return {**res, "results": [{**r, **({"confirmation": dated(r["confirmation"])} if r.get("confirmation") else {})}
+                                   for r in res["results"]]}
+    return {**res, "confirmation": dated(res.get("confirmation"))}
+
+
+@router.post('/api/projects/{project_id}/databricks/source-confirmations/revoke')
+async def revoke_source(project_id: str, request: Request, body: SourceConfirmationRequest):
+    """Undo a confirmation. Deployed views and Genie spaces are not changed; the plan and
+    open previews become stale."""
+    from semabridge.target_backends.databricks import replan
+    from semabridge.target_backends.databricks.deploy import confirmations
+
+    ctx = _project(project_id, request)
+    model_key = str(body.model_subdir or "")
+    if not body.dataset and not body.datasets:
+        raise HTTPException(status_code=400, detail="undo needs a table (dataset) or tables (datasets)")
+    info = _connection(ctx["target"], project_id=project_id, user_id=ctx["user_id"])
+    try:                                       # validates a dry-run cache id like every deploy call
+        out_dir, _, _ = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        out_dir = replan.output_dir(project_id, body.model_subdir)   # no plan recorded: nothing else to mark
+
+    def work():
+        live, _, _ = _clients(info)
+        return confirmations.revoke(project_id=project_id, model_key=model_key, dataset=body.dataset,
+                                    datasets=body.datasets, user=ctx["user_id"], live=live,
+                                    plan_dirs=_plan_dirs(project_id, body.model_subdir, out_dir))
+
+    try:
+        return await asyncio.to_thread(work)
+    except confirmations.ConfirmationError as exc:
+        raise _confirmation_error(exc) from None

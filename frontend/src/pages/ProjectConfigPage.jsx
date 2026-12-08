@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { parseDocument as parseYamlDocument, stringify as stringifyYaml } from 'yaml';
 import { applyDatabricksTarget, databricksFields } from '../utils/projectTargetSettings';
+import PbixSourceFiles from '../components/project/PbixSourceFiles';
+import { showsPbixFileList } from '../utils/pbixSourceFiles';
 import CodeMirror from '@uiw/react-codemirror';
 import { yaml as yamlLang } from '@codemirror/lang-yaml';
 
@@ -228,7 +230,7 @@ const ToggleSwitch = ({ checked, onChange, label, description, showBorder = fals
   </div>
 );
 
-function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus }) {
+function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus, onConfigReplaced }) {
   const updateField = (field, value) => {
     setConfigForm({ ...configForm, [field]: value });
   };
@@ -336,6 +338,19 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
                   onChange={e => updateField('target_deployers', e.target.value)}
                   placeholder="optional; owners and admins can always deploy" />
               </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Placeholder tables with data</FormLabel>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
+                  <input type="checkbox" checked={configForm.target_allow_confirmed_sources === true}
+                    onChange={e => updateField('target_allow_confirmed_sources', e.target.checked)} />
+                  Allow using filled placeholder tables as real sources
+                </label>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Off by default. When on, the deploy preview offers "Use this table as the real source" on empty tables
+                  SemaBridge created that now hold data. Each use is recorded, labelled "source confirmed by user" (not
+                  verified) and can be undone. Turning this off makes deploys that rely on it stop until you re-plan.
+                </div>
+              </div>
               <div style={{ gridColumn: 'span 2', borderTop: '1px solid var(--border-main)', paddingTop: 12, marginTop: 4 }}>
                 <FormLabel>Ask AI (Genie)</FormLabel>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
@@ -402,7 +417,15 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
             })()}
           </div>
 
-          {String(configForm.source_type || '').toLowerCase() === 'pbix' && (
+          {showsPbixFileList(configForm) && (
+            <div style={{ gridColumn: 'span 2' }}>
+              <FormLabel>PBIX source files ({configForm.pbix_models.length})</FormLabel>
+              <PbixSourceFiles projectId={project?.id || project?.project_id || configForm?.project_id}
+                onReplaced={onConfigReplaced} />
+            </div>
+          )}
+
+          {String(configForm.source_type || '').toLowerCase() === 'pbix' && !showsPbixFileList(configForm) && (
             <div style={{ gridColumn: 'span 2' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                 <FormLabel>PBIX Source File</FormLabel>
@@ -2066,6 +2089,7 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
                 project={project}
                 configForm={configForm}
                 connectionStatus={connectionStatus}
+                onConfigReplaced={(yaml) => { setYamlText(yaml); hydrateFormFromYaml(yaml, project); }}
                 setConfigForm={(next) => {
                   setConfigForm(next);
                   try {

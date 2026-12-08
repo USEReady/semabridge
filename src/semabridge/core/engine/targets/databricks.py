@@ -235,6 +235,45 @@ def _semabridge_tables(client: Any, catalog_meta: Mapping[Any, Mapping[str, Any]
     return out
 
 
+def _apply_source_confirmations(context: RunContext, plan: Any, client: Any, host: Optional[str]) -> None:
+    """Placeholders the user confirmed as real sources (deploy/confirmations.py) are
+    bound to them, with fresh Unity Catalog metadata. Nothing happens when the
+    project's setting is off or the model has none. If the confirmations cannot be read the
+    run stops: a confirmed source must never silently become a placeholder."""
+    from semabridge.target_backends.databricks.deploy import confirmations
+    from semabridge.target_backends.databricks.tables import placeholder_columns
+
+    if not confirmed_sources_allowed(context):
+        return
+    try:
+        active = confirmations.confirmations_for_plan(owning_project_id(context),
+                                                      getattr(context, "physical_namespace", None), True)
+    except Exception as exc:
+        raise ConversionError(f"Databricks source confirmations could not be read: {type(exc).__name__}") from None
+    if not active and not any(b.matched_by == confirmations.USER_CONFIRMED for b in plan.bindings):
+        return
+    confirmations.apply(plan, active, confirmations.uc_reader(client), workspace_host=host,
+                        placeholder_for=lambda ds: placeholder_columns(context.sml_model, ds))
+
+
+def confirmed_sources_allowed(context: RunContext) -> bool:
+    """The project's "use filled placeholder tables as real sources" setting. The saved
+    project's settings decide (a dry run started from the setup wizard does not carry
+    Settings-only keys); a project not saved yet uses the run's own target block."""
+    from semabridge.target_backends.databricks.deploy import confirmations
+
+    try:
+        from semabridge.api.ai_wiring import project_target
+
+        saved = project_target(owning_project_id(context))
+    except Exception as exc:                      # unreadable settings: off (never guess "on")
+        logger.debug("project settings unreadable for confirmed sources: %s", type(exc).__name__)
+        return False
+    if saved:
+        return confirmations.allowed(saved)
+    return confirmations.allowed(getattr(getattr(context, "config", None), "target", None))
+
+
 def _step6b_databricks_tables(self, context: RunContext) -> None:
     """Match the model's tables to Unity Catalog (bind / stub / skip) and
     rewrite the measures' SQL to the real column names, BEFORE Step 7
@@ -301,6 +340,7 @@ def _step6b_databricks_tables(self, context: RunContext) -> None:
                            semabridge_tables=own_tables)
     except TableMatchingError as exc:
         raise ConversionError(str(exc)) from None
+    _apply_source_confirmations(context, plan, client, info.host)
 
     # 3.8: the Unity Catalog id of every bound table, recorded with the plan.
     bound = [b.table for b in plan.bindings if b.action == "bind" and b.table is not None]

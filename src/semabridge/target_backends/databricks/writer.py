@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import yaml
 
@@ -189,9 +189,11 @@ def _comment(*parts: Optional[str]) -> Optional[str]:
 class _ViewWriter:
     def __init__(self, view: Dict[str, Any], locations: Dict[str, Tuple[str, str, str]],
                  probe: Optional[ProbeSources], naming: Any,
-                 table_columns: Optional[Dict[str, List[str]]] = None) -> None:
+                 table_columns: Optional[Dict[str, List[str]]] = None,
+                 confirmed: Optional[Iterable[str]] = None) -> None:
         self.v, self.locations, self.probe, self.naming = view, locations, probe, naming
         self.table_columns = table_columns or {}
+        self.confirmed = set(confirmed or ())     # model tables bound to a placeholder the user confirmed
         self.warnings: List[str] = []
         self.name = str(view.get("name") or "")
 
@@ -300,6 +302,9 @@ class _ViewWriter:
         joins, paths, aliases = self.joins()
         doc: Dict[str, Any] = {}
         provenance = f"Created by SemaBridge from model {model_label}"
+        mine = sorted({t for t in tables if t in self.confirmed})
+        if mine:   # provenance only: a user's confirmation is never a verification
+            provenance += f". Source confirmed by user (not verified by SemaBridge): {', '.join(mine)}"
         incomplete = str(self.v.get("readiness") or "real") != "real" or any(
             str(j.get("readiness") or "real") != "real" for j in self.v.get("joins") or [])
         # 3.8: a view over empty placeholder tables says so in its approved definition
@@ -448,8 +453,9 @@ def render_plan_views(plan: Dict[str, Any], *, catalog: Optional[str], schema: O
     out: List[RenderedView] = []
     not_written: List[Dict[str, Any]] = []
     names = set()
+    confirmed = {str(t.get("dataset")) for t in plan.get("tables") or [] if t.get("origin") == "user_confirmed"}
     for v in plan.get("views") or []:
-        w = _ViewWriter(v, locations, probe, NAMING, table_columns)
+        w = _ViewWriter(v, locations, probe, NAMING, table_columns, confirmed)
         try:
             doc, tables = w.render(model_label)
             if w.name.lower() in names:

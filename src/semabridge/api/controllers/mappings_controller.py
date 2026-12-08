@@ -285,7 +285,54 @@ async def replan_databricks(project_id: str, request: Request, body: ReplanReque
         opts = _validated_planner_options(_target_block(cfg).get("planner") or {})
     out_dir = replan.output_dir(cache_pid, body.model_subdir)
     revision = int(body.revision or replan.now_revision())
-    return replan.replan(out_dir, rows, opts, revision, title=str(project_id))
+    adjust = _source_confirmation_adjuster(out_dir, body.model_subdir, require_request_user_id(request))
+    return replan.replan(out_dir, rows, opts, revision, title=str(project_id), adjust_table_plan=adjust)
+
+
+def _source_confirmation_adjuster(out_dir, model_subdir: Optional[str], user_id: Optional[str]):
+    """Re-plans normally never read Unity Catalog. A model with source confirmations
+    (deploy/confirmations.py) is the exception: the confirmed tables' metadata is read
+    fresh, read-only. Anything that fails makes the re-plan fail (the plan goes stale)
+    rather than reuse old metadata. None when there is nothing to apply or undo."""
+    from semabridge.target_backends.databricks import replan
+    from semabridge.target_backends.databricks.deploy import confirmations
+
+    try:
+        cache = replan.read_cache(out_dir)
+    except replan.ReplanError:
+        return None                                   # the re-plan reports it itself
+    ref = cache.get("cache_ref") or {}
+    owner = str(ref.get("binding_project_id") or ref.get("project_id") or "")
+    cached_confirmed = any((b or {}).get("matched_by") == confirmations.USER_CONFIRMED
+                           for b in (cache.get("table_plan") or {}).get("bindings") or [])
+    try:
+        allow = confirmations.allowed(_effective_target(_stored_config(owner))) if owner else False
+    except Exception:
+        allow = False
+    if not allow and not cached_confirmed:
+        return None
+
+    def adjust(table_plan) -> None:
+        active = confirmations.confirmations_for_plan(owner, model_subdir, allow)
+        if not active:
+            # nothing to apply: a binding that relied on a confirmation becomes a placeholder again
+            confirmations.apply(table_plan, {}, lambda fqns: {})
+            return
+        from semabridge.api.controllers.databricks_deploy_controller import _connection
+        from semabridge.target_backends.databricks.client import DatabricksSqlClient
+        from semabridge.target_backends.databricks.warehouses import resolve_warehouse
+
+        target = dict(_effective_target(_stored_config(owner)))
+        info = _connection(target, project_id=owner, user_id=user_id)
+        client = DatabricksSqlClient(info, deadline_seconds=120, query_tags={"step": "replan_confirmed_sources"})
+        if not client.warehouse_id:
+            choice = resolve_warehouse(client)
+            if choice["warehouse"] is None:
+                raise RuntimeError(str(choice["message"]))
+            client.warehouse_id = choice["warehouse"].id
+        confirmations.apply(table_plan, active, confirmations.uc_reader(client), workspace_host=info.host)
+
+    return adjust
 
 
 @router.get('/api/projects/{project_id}/databricks/plan')

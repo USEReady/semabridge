@@ -89,3 +89,53 @@ export function attention(run) {
     needsReconcile: run?.status === 'uncertain',
   };
 }
+
+/**
+ * Empty tables SemaBridge created that now hold data (blocked with stub_has_data):
+ * the ones a user may confirm as the real source. [{dataset, fqn, message}]
+ */
+export function confirmableTables(preview) {
+  return (preview?.stub_tables || [])
+    .filter((t) => t.action === 'blocked' && (t.reasons || []).slice(-1)[0]?.code === 'stub_has_data')
+    .map((t) => ({ dataset: t.name, fqn: t.fqn, message: (t.reasons || []).slice(-1)[0]?.message || '' }));
+}
+
+/** The text a user must confirm before a placeholder with data becomes a real source. */
+export function confirmSourceText(table, modelLabel) {
+  return `SemaBridge created ${table.fqn} empty. It now holds data that SemaBridge did not load and cannot verify.\n\n`
+    + `Use it as the real source for "${table.dataset}"${modelLabel ? ` in model ${modelLabel}` : ''}?\n\n`
+    + 'Its views will be labelled "source confirmed by user" (not verified). Every deploy re-checks the table; '
+    + 'you can undo this at any time.';
+}
+
+/** Model tables whose SemaBridge placeholder now holds data (stub_has_data). */
+export function tablesWithData(preview) {
+  return new Set((preview?.stub_tables || [])
+    .filter((t) => t.action === 'blocked' && (t.reasons || []).slice(-1)[0]?.code === 'stub_has_data')
+    .map((t) => t.name));
+}
+
+/**
+ * A view's reasons as short lines: the long "needs table X: ... now contains data ..." messages
+ * (one per table) become one line naming the tables; every other reason is kept as it is.
+ */
+export function viewReasonLines(view, preview) {
+  const withData = tablesWithData(preview);
+  const grouped = [];
+  const lines = [];
+  for (const r of view?.reasons || []) {
+    const hit = r.code === 'stub_table_blocked'
+      && [...withData].find((ds) => String(r.message || '').startsWith(`needs table ${ds}:`));
+    if (hit) grouped.push(hit); else lines.push(r.message);
+  }
+  if (grouped.length) {
+    lines.unshift(`reads placeholder table${grouped.length === 1 ? '' : 's'} that now contain data: ${grouped.join(', ')}`);
+  }
+  return lines;
+}
+
+/** Blocked items to list at the end: placeholders with data are shown in their own box instead. */
+export function otherBlockedItems(preview, items) {
+  const withData = tablesWithData(preview);
+  return (items || []).filter((b) => !(b.code === 'stub_has_data' && withData.has(b.scope)));
+}

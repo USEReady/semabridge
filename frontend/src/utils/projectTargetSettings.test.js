@@ -46,3 +46,20 @@ test('emptied fields are removed, not saved as empty strings', () => {
   assert.equal('staging_schema' in out.target, false);
   assert.equal('deployers' in out.target, false);
 });
+
+
+test('the "use filled placeholders as real sources" switch is read, saved and carried', async () => {
+  const { carrySettingsOwnedKeysInYaml } = await import('./projectTargetSettings.js');
+  assert.equal(databricksFields({ target: { type: 'databricks' } }).target_allow_confirmed_sources, false);
+  assert.equal(databricksFields({ target: { type: 'databricks', allow_confirmed_sources: true } })
+    .target_allow_confirmed_sources, true);
+  const on = applyDatabricksTarget({ target: { type: 'databricks' } }, { ...form, target_allow_confirmed_sources: true });
+  assert.equal(on.target.allow_confirmed_sources, true);
+  const off = applyDatabricksTarget(on, { ...form, target_allow_confirmed_sources: false });
+  assert.equal('allow_confirmed_sources' in off.target, false);                 // off = removed, never false
+  const untouched = applyDatabricksTarget(on, form);                            // a form without the field keeps it
+  assert.equal(untouched.target.allow_confirmed_sources, true);
+  const saved = 'target:\n  type: databricks\n  allow_confirmed_sources: true\n';
+  const wizard = 'target:\n  type: databricks\n  catalog: c\n';
+  assert.match(carrySettingsOwnedKeysInYaml(saved, wizard), /allow_confirmed_sources: true/);   // Edit keeps it
+});

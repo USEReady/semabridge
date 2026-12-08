@@ -64,7 +64,8 @@ def _ensure_tables() -> None:
             Base.metadata.create_all(bind=engine, checkfirst=True, tables=[
                 m.DatabricksDeployment.__table__, m.DatabricksDeployedObject.__table__,
                 m.DatabricksDeployedName.__table__, m.DatabricksDeployJournal.__table__,
-                m.DatabricksDeployLease.__table__, m.DatabricksDeployIntent.__table__])
+                m.DatabricksDeployLease.__table__, m.DatabricksDeployIntent.__table__,
+                m.DatabricksSourceConfirmation.__table__])
             _tables_ready.add(id(engine))
 
 
@@ -506,6 +507,20 @@ def set_intent_status(intent_id: str, status: str) -> None:
     _ensure_tables()
     with _db().get_session() as s:
         s.execute(update(I).where(I.intent_id == intent_id, I.status == "open").values(status=status))
+
+
+def invalidate_open_intents(project_id: str, model_key: str) -> int:
+    """Invalidate every open (previewed, not yet confirmed) intent of one model: the
+    previews no longer describe what would be deployed. Returns how many."""
+    from sqlalchemy import update
+
+    m = _models()
+    I = m.DatabricksDeployIntent
+    _ensure_tables()
+    with _db().get_session() as s:
+        res = s.execute(update(I).where(I.project_id == str(project_id), I.model_key == str(model_key or ""),
+                                        I.status == "open").values(status="invalidated"))
+        return int(res.rowcount or 0)
 
 
 def consume_intent(intent_id: str, *, used_by: Optional[str], run: Dict[str, Any],

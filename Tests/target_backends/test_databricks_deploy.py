@@ -436,7 +436,11 @@ def test_stubs_and_incomplete_views_are_two_separate_opt_ins(tmp_path, proof):
     pv = prepare(_req(tmp_path, plan, proof), live, token="abc12345")
     assert all(_view(pv, n).action == "blocked" for n in incomplete)
     codes = {r["code"] for n in incomplete for r in _view(pv, n).reasons}
-    assert {"incomplete_not_selected", "source_table_missing"} <= codes
+    assert {"incomplete_not_selected", "stub_table_blocked"} <= codes
+    # the missing empty table is assessed (not skipped): it would be created, the box was not ticked
+    store_item = next(t for t in pv.stub_tables if t.name == "Store")
+    assert store_item.action == "blocked" and store_item.reasons[-1]["code"] == "stub_creation_not_chosen"
+    assert "empty-table creation was not chosen" in store_item.reasons[-1]["message"]
     pv = prepare(_req(tmp_path, plan, proof, create_stubs=True), live, token="abc12345")
     assert all(_view(pv, n).action == "blocked" for n in incomplete)           # stub alone is not enough
     pv = prepare(_req(tmp_path, plan, proof, create_stubs=True, publish_incomplete=True), live, token="abc12345")

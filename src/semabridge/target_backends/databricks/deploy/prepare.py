@@ -57,6 +57,7 @@ class DeployRequest:
     staging: Optional[Tuple[str, str]] = None   # the project's restricted staging (catalog, schema)
     deploy_principals: Iterable[str] = ()       # principals allowed access to the staging schema
     lease_run_id: Optional[str] = None   # set when prepare runs inside a deploy (leases held)
+    allow_confirmed_sources: bool = False   # the project's setting: placeholders confirmed as real sources
     run_id: Optional[str] = None
 
 
@@ -275,14 +276,16 @@ def prepare(req: DeployRequest, live: Live, *, store: Any = None, now: Optional[
         else:
             ds = str(b.get("table") or "")
             t = tables.get(ds) or {}
-            if (b.get("code") == STUB_RESOLVABLE and req.create_stubs and stub_form == "empty_table"
+            if (b.get("code") == STUB_RESOLVABLE and stub_form == "empty_table"
                     and t.get("name") and t.get("columns")):
+                # Assessed against Databricks below WHATEVER the create choice: an empty
+                # table SemaBridge already created is reused (or its real problem shown);
+                # the choice only decides whether a MISSING one may be created.
                 resolvable[ds] = t
                 continue
             why = dict(reason)
             if b.get("code") == STUB_RESOLVABLE:
-                why["message"] += (" (empty-table creation was not chosen for this deploy)" if not req.create_stubs else
-                                   " (inline stubs are not deployable yet)" if stub_form != "empty_table" else
+                why["message"] += (" (inline stubs are not deployable yet)" if stub_form != "empty_table" else
                                    " (no approved column definition)")
             for v in b.get("views") or []:
                 blocked_views.setdefault(str(v), []).append(why)
@@ -310,7 +313,7 @@ def prepare(req: DeployRequest, live: Live, *, store: Any = None, now: Optional[
 
     # 10. source bindings ------------------------------------------------------------------------------------
     deps = _dataset_views(manifest)
-    _check_sources(pv, live, tables, deps, blocked_views)
+    _check_sources(pv, live, tables, deps, blocked_views, _confirmations(req, tables))
 
     # 11. destination objects ------------------------------------------------------------------------------
     try:
@@ -335,6 +338,10 @@ def prepare(req: DeployRequest, live: Live, *, store: Any = None, now: Optional[
             if item.action == "exists_owned":
                 pv.verified_objects.append({"kind": "stub_table", "fqn": fqn, "source": ds,
                                             "uc_object_id": item.details.get("uc_object_id")})
+        elif not req.create_stubs:
+            item.block("stub_creation_not_chosen",
+                       f"{fqn} does not exist yet and would be created empty: tick 'Create empty tables for "
+                       "missing sources' (empty-table creation was not chosen for this deploy)")
         else:
             try:
                 st = S.stub_table(catalog, schema, t["name"], [(c["name"], c["type"]) for c in t["columns"]],
@@ -515,8 +522,47 @@ def _check_proof(pv: DeployPreview, req: DeployRequest, manifest: Dict[str, Any]
                        "never silently downgraded)", capabilities=missing)
 
 
+def _confirmations(req: DeployRequest, tables: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Active source confirmations of this model when the plan binds a confirmed
+    placeholder; None when the plan has none. A store error -> {"error": ...} (fail closed)."""
+    if not any(t.get("origin") == "user_confirmed" for t in tables.values()):
+        return None
+    from semabridge.target_backends.databricks.deploy import confirmations
+
+    try:
+        return {"enabled": bool(req.allow_confirmed_sources),
+                "active": confirmations.active_for(req.project_id, req.model_key)}
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _check_confirmed(item: Item, t: Dict[str, Any], confirmed: Dict[str, Any]) -> None:
+    """A bound table that is a user-confirmed placeholder deploys only while that exact
+    confirmation (same table, same Unity Catalog id) is active and the feature is on."""
+    from semabridge.target_backends.databricks.guard import normalize_name
+
+    item.details["origin"] = "user_confirmed"
+    if confirmed.get("error"):
+        item.block("source_confirmation_unreadable", f"source confirmations could not be read: {confirmed['error']}")
+        return
+    if not confirmed.get("enabled"):
+        item.block("source_confirmation_disabled", f"{item.fqn} is a placeholder confirmed by a user, but using "
+                   "filled placeholders as real sources is turned off for this project (Settings): re-plan")
+        return
+    rec = (confirmed.get("active") or {}).get(item.name)
+    fqn = normalize_name(f"`{t['catalog']}`.`{t['schema']}`.`{t['name']}`")
+    if rec is None or rec.get("fqn") != fqn or str(rec.get("uc_object_id")) != str(t.get("uc_object_id") or ""):
+        item.block("source_confirmation_inactive", f"{item.fqn}: the user's source confirmation this plan relies on "
+                   "was undone or changed: run the check or re-plan")
+        return
+    item.details["confirmation"] = {"confirmed_by": rec.get("confirmed_by"),
+                                    "confirmed_at": str(rec.get("confirmed_at") or ""),
+                                    "row_count_seen": rec.get("row_count_seen")}
+
+
 def _check_sources(pv: DeployPreview, live: Live, tables: Dict[str, Dict[str, Any]], deps: Dict[str, List[str]],
-                   blocked_views: Dict[str, List[Dict[str, Any]]]) -> None:
+                   blocked_views: Dict[str, List[Dict[str, Any]]],
+                   confirmed: Optional[Dict[str, Any]] = None) -> None:
     bound = {ds: t for ds, t in tables.items() if t.get("status") == "bound" and ds in deps}
     if not bound:
         return
@@ -529,6 +575,8 @@ def _check_sources(pv: DeployPreview, live: Live, tables: Dict[str, Dict[str, An
         t = bound[ds]
         fqn = f"{t['catalog']}.{t['schema']}.{t['name']}"
         item = Item("source_table", ds, fqn=fqn, action="ok")
+        if t.get("origin") == "user_confirmed":
+            _check_confirmed(item, t, confirmed or {"error": "not read"})
         uc = (meta.get((t["catalog"], t["schema"])) or {}).get(str(t["name"]).upper())
         if uc is None:
             item.block("source_missing", f"{fqn} no longer exists: re-plan required")
@@ -683,7 +731,11 @@ def _report_history(pv: DeployPreview, req: DeployRequest, history: List[Dict[st
                                         "to": new_keys[key][1]})
     dest = pv.destination or {}
     prefix = f"{str(dest.get('catalog')).lower()}.{str(dest.get('schema')).lower()}."
-    needed_stubs = {i.fqn for i in pv.stub_tables}
+    from semabridge.target_backends.databricks.guard import normalize_name
+
+    # Needed: every placeholder the plan uses (reused, created OR blocked -- a blocked one is
+    # still required) and every bound source (a confirmed placeholder is one).
+    needed_stubs = {i.fqn for i in pv.stub_tables} | {normalize_name(s.fqn) for s in pv.sources if s.fqn}
     for fqn, rec in sorted(owned.items()):
         if not fqn.startswith(prefix) or fqn[len(prefix):] not in existing:
             continue

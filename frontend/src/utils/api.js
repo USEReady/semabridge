@@ -1530,6 +1530,22 @@ export const api = {
         return handleResponse(res);
     },
 
+    // Projects with several pbix files: one row per model, and replacing ONE file (same name)
+    async listProjectPbixFiles(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/pbix-files`);
+        return handleResponse(res);
+    },
+
+    async replaceProjectPbixFile(projectId, modelKey, file) {
+        const form = new FormData();
+        form.append('file', file);
+        const res = await authFetch(
+            `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/pbix-files/${encodeURIComponent(modelKey)}/replace`,
+            { method: 'POST', body: form },
+        );
+        return handleResponse(res);
+    },
+
     async uploadProjectPbix(projectId, file) {
         const form = new FormData();
         form.append('file', file);
@@ -1923,6 +1939,34 @@ export const api = {
 
     async getDatabricksDeployRun(projectId, runId) {
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/runs/${encodeURIComponent(runId)}`);
+        return handleResponse(res);
+    },
+
+    // Source confirmations: an empty table SemaBridge created that now holds data, confirmed as the real source
+    async listDatabricksSourceConfirmations(projectId, modelSubdir, cacheProjectId) {
+        const qs = new URLSearchParams();
+        if (modelSubdir) qs.set('model_subdir', modelSubdir);
+        if (cacheProjectId && cacheProjectId !== projectId) qs.set('cache_project_id', cacheProjectId);
+        const q = qs.toString() ? `?${qs}` : '';
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/source-confirmations${q}`);
+        return handleResponse(res);
+    },
+
+    async confirmDatabricksSource(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/source-confirmations`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return handleResponse(res);
+    },
+
+    async revokeDatabricksSource(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/source-confirmations/revoke`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
         return handleResponse(res);
     },
 

@@ -186,6 +186,14 @@ class DatabricksLive(Live):
         except Exception:
             return None
 
+    def row_count(self, fqn: str) -> Optional[int]:
+        """Rows in a table (recorded when a user confirms a placeholder as a source); None if unreadable."""
+        try:
+            rows = self.client.execute(f"SELECT COUNT(*) AS n FROM {_quoted(fqn)}").rows
+            return int((rows[0] or {}).get("n")) if rows else None
+        except Exception:
+            return None
+
     def grants(self, securable: str, full_name: str) -> Optional[List[Dict[str, Any]]]:
         """Direct grants on a catalog / schema: [{principal, privileges}] (UC permissions API)."""
         try:

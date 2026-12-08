@@ -88,6 +88,8 @@ def plan_locations(result: PlannerResult, bindings: Bindings, settings: PlannerS
             entries[ds] = {"dataset": ds, "status": BOUND, "catalog": c, "schema": s, "name": n,
                            "name_checked": True, "views": deps[ds], "columns": _bound_columns(bindings, ds),
                            "uc_object_id": getattr(getattr(bindings.binding(ds), "table", None), "table_id", None)}
+            if getattr(bindings.binding(ds), "matched_by", None) == "user_confirmed":
+                entries[ds]["origin"] = "user_confirmed"          # a placeholder the user confirmed as the source
             continue
         status = PROPOSED if action == STUB else UNCHECKED
         base = NAMING.normalize(ds, "table", ("table", ds))[0]
@@ -125,6 +127,15 @@ def plan_locations(result: PlannerResult, bindings: Bindings, settings: PlannerS
         if t["status"] != PROPOSED:
             continue
         where = f"{t['catalog']}.{t['schema']}.{t['name']}" if t["catalog"] and t["schema"] else "(no output location)"
+        problem = getattr(bindings.binding(t["dataset"]), "confirmation", None) or {}
+        if problem.get("problem"):
+            # A source the user confirmed is missing / replaced / changed: block. Never
+            # fall back to proposing (and later creating) an empty table in its place.
+            blockers.append(Blocker(
+                "confirmed_source_problem", str(problem.get("message") or "the confirmed source table has a problem"),
+                scope="table", table=t["dataset"], views=list(t["views"]),
+                details={"problem": problem.get("problem"), "fqn": problem.get("fqn")}))
+            continue
         blockers.append(Blocker(
             "source_table_missing",
             f"table {t['dataset']} does not exist in Unity Catalog (proposed location {where}, not created); "

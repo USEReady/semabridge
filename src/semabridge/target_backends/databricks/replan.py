@@ -254,9 +254,13 @@ def _settings(cache: Dict[str, Any], rows: List[Dict[str, Any]], planner_opts: O
 
 
 def replan(out_dir: Path, rows: List[Dict[str, Any]], planner_opts: Optional[Dict[str, Any]],
-           revision: int, title: str) -> Dict[str, Any]:
+           revision: int, title: str, adjust_table_plan: Optional[Any] = None) -> Dict[str, Any]:
     """Re-plan from the cache. Returns {status, plan, revision, superseded, stale, error}.
-    Never raises for a planning failure: the recorded plan is marked stale instead."""
+    Never raises for a planning failure: the recorded plan is marked stale instead.
+
+    ``adjust_table_plan(table_plan)``: applied to the cached table plan before planning
+    (source confirmations, with fresh Unity Catalog metadata); if it raises, the re-plan
+    fails and the recorded plan is marked stale."""
     from semabridge.sml.models import SMLModel
     from semabridge.target_backends.databricks.planner import plan_metric_views
 
@@ -264,7 +268,10 @@ def replan(out_dir: Path, rows: List[Dict[str, Any]], planner_opts: Optional[Dic
         cache = read_cache(out_dir)
         settings = _settings(cache, rows, planner_opts)
         model = SMLModel.model_validate(cache["sml_model"])
-        result = plan_metric_views(model, table_plan_from_dict(cache.get("table_plan")), settings).as_dict()
+        table_plan = table_plan_from_dict(cache.get("table_plan"))
+        if adjust_table_plan is not None:
+            adjust_table_plan(table_plan)
+        result = plan_metric_views(model, table_plan, settings).as_dict()
     except Exception as exc:  # planner self-check, bad options, unreadable cache
         state = mark_stale(out_dir, revision, f"{type(exc).__name__}: {exc}")
         return {"status": "failed", "plan": None, "revision": revision, "superseded": False,

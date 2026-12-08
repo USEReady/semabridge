@@ -384,3 +384,30 @@ class DatabricksDeployIntent(Base):
     expires_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False)
     used_at: Mapped[Optional[datetime]] = mapped_column(_UTC_DT, nullable=True)
     used_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+
+class DatabricksSourceConfirmation(Base):
+    """A user's explicit, audited confirmation that an empty table SemaBridge
+    created (a placeholder) which now holds data is the real source of one
+    model's Power BI table. Scoped to the target (workspace, metastore, table and
+    its Unity Catalog id); revoking keeps the row (revoked_at)."""
+
+    __tablename__ = "databricks_source_confirmations"
+    __table_args__ = (
+        Index("ix_dbx_source_conf", "project_id", "model_key", "dataset"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    model_key: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    dataset: Mapped[str] = mapped_column(String(512), nullable=False)       # the Power BI table
+    fqn: Mapped[str] = mapped_column(String(767), nullable=False)           # normalized catalog.schema.name
+    uc_object_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    workspace_host: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    metastore_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    row_count_seen: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    plan_revision: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    confirmed_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False)
+    revoked_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(_UTC_DT, nullable=True)

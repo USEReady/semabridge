@@ -200,6 +200,10 @@ class TableBinding:
     # for: usable, but unverified (the values may not match the DAX).
     unverified_calculated: List[str] = field(default_factory=list)
     note: str = ""
+    # A user's source confirmation (deploy/confirmations.py): applied -> bound with
+    # matched_by "user_confirmed"; a problem (missing / replaced / changed) -> stays a
+    # placeholder that the planner BLOCKS instead of proposing to create it.
+    confirmation: Optional[Dict[str, Any]] = None
 
     def as_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -224,6 +228,8 @@ class TableBinding:
             out["stub_columns"] = [{"name": n, "type": t} for n, t in self.stub_columns]
         if self.unverified_calculated:
             out["unverified_calculated_columns"] = list(self.unverified_calculated)
+        if self.confirmation:
+            out["confirmation"] = dict(self.confirmation)
         return out
 
 
@@ -612,6 +618,17 @@ def plan_tables(
         raise TableMatchingError(f"No Unity Catalog table found in {where} for: {', '.join(missing)} "
                                  "(on_missing_source=fail).")
     return plan
+
+
+def placeholder_columns(sml_model: Any, dataset_name: str) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:
+    """(columns, converter reference -> column) of the empty table a dataset would get
+    -- the same rule as ``plan_tables`` uses for a stub. Used when a user's source
+    confirmation wins over a real table matched later (deploy/confirmations.py)."""
+    metrics_sql = [getattr(m, "sql_expression", None) or "" for m in getattr(sml_model, "metrics", []) or []]
+    ds = next((d for d in getattr(sml_model, "datasets", []) or [] if d.unique_name == dataset_name), None)
+    if ds is None:
+        raise TableMatchingError(f"{dataset_name} is not a table of this model")
+    return _stub_columns(ds, to_alias(dataset_name), _aggregated_refs(metrics_sql))
 
 
 def _align_stub_key_types(sml_model: Any, plan: TablePlan) -> None:

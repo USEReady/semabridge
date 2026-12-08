@@ -3,12 +3,12 @@
  * and Re-verify. Everything is decided server-side: the preview is stored as an
  * intent, and Confirm executes exactly that intent (never statements from here).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, Info, Rocket, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
 import {
-  ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, countsLine, previewCounts,
-  runFinished,
+  ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, confirmSourceText,
+  confirmableTables, countsLine, otherBlockedItems, previewCounts, runFinished, viewReasonLines,
 } from '../utils/databricksDeploy';
 
 const ROW = { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '6px 14px', borderTop: '1px solid var(--border-subtle)' };
@@ -33,9 +33,24 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [steps, setSteps] = useState(null);         // {steps, can_override}: steps whose outcome is unknown
+  const [sources, setSources] = useState(null);     // {enabled, active, history}: user-confirmed placeholder sources
+  const [picked, setPicked] = useState(() => new Set());   // placeholder tables chosen to confirm together
+  const [undoPicked, setUndoPicked] = useState(() => new Set());   // confirmed tables chosen to undo together
   const poll = useRef(null);
 
   useEffect(() => () => clearTimeout(poll.current), []);
+
+  const loadSources = useCallback(async () => {
+    try {
+      setSources(await api.listDatabricksSourceConfirmations(projectId, modelSubdir, cacheProjectId));
+    } catch {
+      setSources(null);
+    }
+  }, [projectId, modelSubdir, cacheProjectId]);
+
+  // Loads the model's source confirmations when the section opens or the model changes (a fetch, not derived state).
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { loadSources(); }, [loadSources]);
 
   const scope = {
     ...(modelSubdir ? { model_subdir: modelSubdir } : {}),
@@ -44,7 +59,7 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
   };
 
   const doPreview = async () => {
-    setBusy('preview'); setError(''); setNote(''); setRun(null); setAck(false);
+    setBusy('preview'); setError(''); setNote(''); setRun(null); setAck(false); setPicked(new Set());
     try {
       setResult(await api.previewDatabricksDeploy(projectId, {
         create_stubs: createStubs, publish_incomplete: publishIncomplete, ...scope,
@@ -137,6 +152,124 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
     }
   };
 
+  // A placeholder that now holds data -> the real source (explicit, audited, undoable).
+  const doConfirmSource = async (table) => {
+    if (!window.confirm(confirmSourceText(table, modelSubdir))) return;
+    setBusy(`source-${table.dataset}`); setError('');
+    try {
+      await api.confirmDatabricksSource(projectId, { dataset: table.dataset, ...scope });
+      setResult((r) => (r ? { ...r, intent: null } : r));      // this preview can no longer be deployed
+      setNote(`${table.dataset}: source confirmed by user. Confirm any other tables below, then run the check `
+        + '(or re-plan) again and preview the deploy.');
+      await loadSources();
+    } catch (err) {
+      setError(err?.message || 'The table could not be confirmed as a source.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  // Several placeholders at once: one dialog, one server pass (one lease, one read of Databricks).
+  const doConfirmAll = async (tables) => {
+    if (!tables.length) return;
+    const list = tables.map((t) => `  • ${t.dataset} — ${t.fqn}`).join('\n');
+    if (!window.confirm(`Use these ${tables.length} tables as real sources?\n\n${list}\n\n`
+      + 'SemaBridge created them empty; they now hold data that SemaBridge did not load and cannot verify. Their views '
+      + 'will be labelled "source confirmed by user" (not verified). Every deploy re-checks them; each can be undone.')) return;
+    setBusy('source-all'); setError('');
+    try {
+      const res = await api.confirmDatabricksSource(projectId, { datasets: tables.map((t) => t.dataset), ...scope });
+      const results = res?.results || [];
+      const ok = results.filter((r) => r.status === 'confirmed' || r.status === 'already_confirmed').map((r) => r.dataset);
+      const refused = results.filter((r) => r.status === 'refused');
+      setResult((r) => (r ? { ...r, intent: null } : r));      // this preview can no longer be deployed
+      setPicked(new Set());
+      setNote(`Confirmed as real sources: ${ok.join(', ') || 'none'}.`
+        + (refused.length ? `\nNot confirmed:\n${refused.map((r) => `  • ${r.dataset}: ${r.message}`).join('\n')}` : '')
+        + '\nNext: run the check (or re-plan) in step 5, then preview the deploy.');
+      await loadSources();
+    } catch (err) {
+      setError(err?.message || 'The tables could not be confirmed as sources.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const doRevokeSource = async (c) => {
+    if (!window.confirm(`Undo the source confirmation of ${c.dataset} (${c.fqn})?
+
+Deployed views and the Genie `
+      + 'space are not changed now; the next deploy treats the table as an empty placeholder again (blocked while it holds data).')) return;
+    setBusy(`revoke-${c.dataset}`); setError('');
+    try {
+      await api.revokeDatabricksSource(projectId, { dataset: c.dataset, ...scope });
+      setResult(null);
+      setNote(`${c.dataset}: source confirmation undone. Run the check (or re-plan) again before deploying.`);
+      await loadSources();
+    } catch (err) {
+      setError(err?.message || 'The confirmation could not be undone.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  // Use the real table the check found instead of the confirmed placeholder: undo the
+  // confirmations (one pass); the next check binds the real tables by normal matching.
+  const doSwitchToReal = async (items) => {
+    if (!items.length) return;
+    const real = sources?.real_tables || {};
+    const list = items.map((c) => `  • ${c.dataset}: ${c.fqn}  →  ${real[c.dataset]}`).join('\n');
+    if (!window.confirm(`Switch ${items.length === 1 ? 'this table' : `these ${items.length} tables`} to the real `
+      + `table${items.length === 1 ? '' : 's'} the check found?\n\n${list}\n\nThe source confirmation is undone; `
+      + 'the next check (Run check in step 5) uses the real table. Deployed views and the Genie space change only '
+      + 'when you deploy again. The placeholder is then reported as not used (never deleted).')) return;
+    setBusy('switch'); setError('');
+    try {
+      const res = items.length === 1
+        ? { results: [{ dataset: items[0].dataset, ...(await api.revokeDatabricksSource(projectId, { dataset: items[0].dataset, ...scope })) }] }
+        : await api.revokeDatabricksSource(projectId, { datasets: items.map((c) => c.dataset), ...scope });
+      const results = res?.results || [];
+      const ok = results.filter((r) => r.status === 'revoked').map((r) => `${r.dataset} → ${real[r.dataset]}`);
+      const refused = results.filter((r) => r.status !== 'revoked');
+      setResult(null);
+      setUndoPicked(new Set());
+      setNote(`Switching to real tables: ${ok.join(', ') || 'none'}.`
+        + (refused.length ? `\nNot switched:\n${refused.map((r) => `  • ${r.dataset}: ${r.message}`).join('\n')}` : '')
+        + '\nNext: run the check in step 5 (it binds the real tables), then preview the deploy.');
+      await loadSources();
+    } catch (err) {
+      setError(err?.message || 'Could not switch to the real tables.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  // Several confirmations at once: one dialog, one server pass.
+  const doRevokeMany = async (items) => {
+    if (!items.length) return;
+    const list = items.map((c) => `  • ${c.dataset} — ${c.fqn}`).join('\n');
+    if (!window.confirm(`Undo the source confirmation of these ${items.length} tables?\n\n${list}\n\n`
+      + 'Deployed views and the Genie space are not changed now; the next deploy treats these tables as empty '
+      + 'placeholders again (blocked while they hold data).')) return;
+    setBusy('revoke-many'); setError('');
+    try {
+      const res = await api.revokeDatabricksSource(projectId, { datasets: items.map((c) => c.dataset), ...scope });
+      const results = res?.results || [];
+      const ok = results.filter((r) => r.status === 'revoked').map((r) => r.dataset);
+      const refused = results.filter((r) => r.status !== 'revoked');
+      setResult(null);
+      setUndoPicked(new Set());
+      setNote(`Confirmation undone: ${ok.join(', ') || 'none'}.`
+        + (refused.length ? `\nNot undone:\n${refused.map((r) => `  • ${r.dataset}: ${r.message}`).join('\n')}` : '')
+        + '\nNext: run the check (or re-plan) in step 5, then preview the deploy.');
+      await loadSources();
+    } catch (err) {
+      setError(err?.message || 'The confirmations could not be undone.');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const doReverify = async () => {
     setBusy('reverify'); setError('');
     try {
@@ -217,6 +350,73 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
       )}
       {note && <div style={{ ...ROW }}><pre style={{ ...PRE, margin: 0, flex: 1 }}>{note}</pre></div>}
 
+      {(sources?.active || []).length > 0 && (() => {
+        const active = sources.active;
+        const chosen = active.filter((c) => undoPicked.has(c.dataset));
+        const all = chosen.length === active.length;
+        const real = sources.real_tables || {};
+        const switchable = active.filter((c) => real[c.dataset]);
+        return (
+          <div style={{ ...ROW, flexDirection: 'column', gap: 4, borderLeft: '3px solid #34d399' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <CheckCircle size={13} color="#34d399" style={{ flexShrink: 0 }} />
+              <strong style={{ flex: 1 }}>Confirmed as real sources ({active.length})</strong>
+              <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                <input type="checkbox" checked={all} disabled={!!busy}
+                  onChange={() => setUndoPicked(all ? new Set() : new Set(active.map((c) => c.dataset)))} />
+                Select all
+              </label>
+              {switchable.length > 1 && (
+                <button type="button" style={PRIMARY} disabled={!!busy} onClick={() => doSwitchToReal(switchable)}>
+                  {busy === 'switch' ? 'Switching…' : `Switch all found (${switchable.length}) to real tables…`}
+                </button>
+              )}
+              <button type="button" style={{ ...BTN, opacity: chosen.length && !busy ? 1 : 0.5 }}
+                disabled={!chosen.length || !!busy} onClick={() => doRevokeMany(chosen)}>
+                {busy === 'revoke-many' ? 'Undoing…' : `Undo selected (${chosen.length})…`}
+              </button>
+            </span>
+            <span style={{ color: 'var(--text-tertiary)' }}>
+              Placeholder tables you confirmed as real sources (not verified by SemaBridge).
+            </span>
+            {active.map((c) => (
+              <div key={`src-${c.dataset}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input type="checkbox" aria-label={`select ${c.dataset}`} checked={undoPicked.has(c.dataset)}
+                  disabled={!!busy}
+                  onChange={() => setUndoPicked((cur) => {
+                    const next = new Set(cur);
+                    if (next.has(c.dataset)) next.delete(c.dataset); else next.add(c.dataset);
+                    return next;
+                  })} />
+                <strong style={{ flex: '0 0 160px' }}>{c.dataset}</strong>
+                <code style={{ flex: 1, overflowWrap: 'anywhere', color: 'var(--text-tertiary)' }}>{c.fqn}</code>
+                <span style={{ color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>
+                  {c.row_count_seen != null ? `${c.row_count_seen} rows · ` : ''}{c.confirmed_by || 'unknown user'}
+                  {c.confirmed_at ? ` · ${new Date(c.confirmed_at).toLocaleString()}` : ''}
+                </span>
+                {real[c.dataset] && (
+                  <button type="button" style={{ ...BTN, color: AMBER, borderColor: AMBER }} disabled={!!busy}
+                    title={`The last check found the real table ${real[c.dataset]}`}
+                    onClick={() => doSwitchToReal([c])}>
+                    Switch to real table…
+                  </button>
+                )}
+                <button type="button" style={BTN} disabled={!!busy} onClick={() => doRevokeSource(c)}>
+                  {busy === `revoke-${c.dataset}` ? 'Undoing…' : 'Undo'}
+                </button>
+              </div>
+            ))}
+            {switchable.length > 0 && (
+              <span style={{ color: AMBER }}>
+                Real tables found by the last check:{' '}
+                {switchable.map((c) => `${c.dataset} → ${real[c.dataset]}`).join(', ')}.
+                {' '}They are not used while the confirmation stands.
+              </span>
+            )}
+          </div>
+        );
+      })()}
+
       {preview && (
         <>
           <div style={ROW}>
@@ -243,12 +443,70 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
               <span style={{ flex: 1, color: v.action === 'blocked' ? AMBER : 'inherit' }}>
                 {ACTION_LABEL[v.action] || v.action}
                 {v.readiness === 'incomplete_unverified' && <strong style={{ color: AMBER }}> · INCOMPLETE — not verified for business use</strong>}
-                {(v.reasons || []).map((r) => <div key={r.code + r.message} style={{ color: 'var(--text-tertiary)' }}>{r.message}</div>)}
+                {viewReasonLines(v, preview).map((line) => <div key={line} style={{ color: 'var(--text-tertiary)' }}>{line}</div>)}
               </span>
             </div>
           ))}
 
-          {blocks.items.filter((b) => !(preview.views || []).some((v) => v.name === b.scope)).map((b) => (
+          {confirmableTables(preview).length > 0 && (
+            <div style={{ ...ROW, flexDirection: 'column', gap: 4, borderLeft: `3px solid ${AMBER}` }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <strong style={{ color: AMBER, flex: 1 }}>
+                  Placeholder tables that now contain data ({confirmableTables(preview).length})
+                </strong>
+                {sources?.enabled && (() => {
+                  const open = confirmableTables(preview)
+                    .filter((t) => !(sources.active || []).some((c) => c.dataset === t.dataset));
+                  const chosen = open.filter((t) => picked.has(t.dataset));
+                  const all = open.length > 0 && chosen.length === open.length;
+                  return open.length > 0 && (
+                    <>
+                      <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                        <input type="checkbox" checked={all} disabled={!!busy}
+                          onChange={() => setPicked(all ? new Set() : new Set(open.map((t) => t.dataset)))} />
+                        Select all
+                      </label>
+                      <button type="button" style={{ ...PRIMARY, opacity: chosen.length && !busy ? 1 : 0.5 }}
+                        disabled={!chosen.length || !!busy} onClick={() => doConfirmAll(chosen)}>
+                        {busy === 'source-all' ? 'Confirming…' : `Use selected (${chosen.length}) as real sources…`}
+                      </button>
+                    </>
+                  );
+                })()}
+              </span>
+              <span style={{ color: 'var(--text-tertiary)' }}>
+                SemaBridge created these empty; someone loaded data into them. They are never used as a source
+                automatically.{' '}
+                {sources?.enabled
+                  ? 'Use one as the real source (recorded, can be undone), or bind a real table through Source schemas.'
+                  : 'Bind real tables through Source schemas, or turn on "Allow using filled placeholder tables as real sources" in the project Settings.'}
+              </span>
+              {confirmableTables(preview).map((t) => {
+                const done = (sources?.active || []).some((c) => c.dataset === t.dataset);
+                return (
+                  <div key={`confirm-${t.dataset}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input type="checkbox" aria-label={`select ${t.dataset}`}
+                      style={{ visibility: sources?.enabled && !done ? 'visible' : 'hidden' }}
+                      checked={picked.has(t.dataset)} disabled={!sources?.enabled || done || !!busy}
+                      onChange={() => setPicked((cur) => {
+                        const next = new Set(cur);
+                        if (next.has(t.dataset)) next.delete(t.dataset); else next.add(t.dataset);
+                        return next;
+                      })} />
+                    <strong style={{ flex: '0 0 160px' }}>{t.dataset}</strong>
+                    <code style={{ flex: 1, overflowWrap: 'anywhere', color: 'var(--text-tertiary)' }}>{t.fqn}</code>
+                    {done ? <span style={{ color: '#34d399' }}>confirmed ✓</span> : sources?.enabled && (
+                      <button type="button" style={BTN} disabled={!!busy} onClick={() => doConfirmSource(t)}>
+                        {busy === `source-${t.dataset}` ? 'Confirming…' : 'Use as real source…'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {otherBlockedItems(preview, blocks.items).filter((b) => !(preview.views || []).some((v) => v.name === b.scope)).map((b) => (
             <div key={`${b.scope}-${b.code}`} style={{ ...ROW, color: AMBER }}>
               <span><strong>{b.scope}</strong>: {b.message}</span>
             </div>
