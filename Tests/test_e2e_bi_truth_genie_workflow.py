@@ -88,6 +88,34 @@ def test_01_metric_execution_platforms():
     assert data["mock_mode"] is True
 
 
+def test_01b_invalid_execution_mode_and_source_platform_return_422():
+    """Unrecognized execution_mode or source_platform must return 422 naming the field and accepted values."""
+    bad_mode = client.post(
+        "/api/bi-truth/metric-comparison/run",
+        json={
+            "project_id": "proj-e2e-test",
+            "metric_name": "Total_Sales",
+            "execution_mode": "simulated",
+        },
+    )
+    assert bad_mode.status_code == 422
+    assert "execution_mode" in bad_mode.text
+    assert "LIVE" in bad_mode.text and "MOCK" in bad_mode.text
+
+    bad_src = client.post(
+        "/api/bi-truth/metric-comparison/run",
+        json={
+            "project_id": "proj-e2e-test",
+            "metric_name": "Total_Sales",
+            "source_platform": "bigquery",
+            "execution_mode": "MOCK",
+        },
+    )
+    assert bad_src.status_code == 422
+    assert "source_platform" in bad_src.text
+    assert "fabric" in bad_src.text
+
+
 # ---------------------------------------------------------------------------
 # Activity 2: Dimension-based and Sliced Comparisons (Account Name)
 # ---------------------------------------------------------------------------

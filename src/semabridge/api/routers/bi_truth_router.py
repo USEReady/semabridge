@@ -964,6 +964,21 @@ async def run_metric_comparison_endpoint(
     if tol is not None:
         if tol < 0.0 or tol > 100.0:
             raise HTTPException(status_code=422, detail=f"Tolerance percentage must be between 0.0 and 100.0% (received {tol}).")
+    if req.execution_mode is not None and str(req.execution_mode).strip() != "":
+        em_norm = str(req.execution_mode).strip().upper()
+        if em_norm not in ("LIVE", "MOCK"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid execution_mode '{req.execution_mode}'. Accepted values: LIVE, MOCK.",
+            )
+    if req.source_platform is not None and str(req.source_platform).strip() != "":
+        sp_norm = str(req.source_platform).strip().lower()
+        if sp_norm not in ("fabric", "power_bi", "pbi_desktop", "mock"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid source_platform '{req.source_platform}'. Accepted values: fabric, power_bi, pbi_desktop, mock.",
+            )
+
     from semabridge.reconciliation.mock_parity import is_mock_parity_enabled
     # Server environment variable strictly controls mock mode in production.
     # Request-level mock_mode is only honored if SEMABRIDGE_MOCK_PARITY is enabled or in test environments.

@@ -33,7 +33,7 @@ def test_sml_sync_success_endpoint():
     assert "timestamp" in data
 
 
-def test_sml_sync_default_project():
+def test_sml_sync_rejects_missing_project_id():
     """Verify that SML sync rejects requests without an explicit project_id (422)."""
     res = client.post("/api/reconciliation/sync-sml", json={})
     assert res.status_code == 422
@@ -174,6 +174,53 @@ def test_golden_dataset_reconciliation_empty_rows_raises_400():
         "dimension_keys": ["Region"],
     })
     assert res.status_code == 400
+
+
+def test_golden_dataset_reconciliation_non_mock_fixture_backed(monkeypatch):
+    """Exercise real non-mock reconcile_golden_dataset_end_to_end with persisted warehouse fixture rows."""
+    from semabridge.reconciliation import golden_dataset_service
+    from semabridge.api.routers import bi_truth_router
+
+    monkeypatch.setenv("SEMABRIDGE_DEMO_MODE", "false")
+    monkeypatch.setenv("SEMABRIDGE_MOCK_PARITY", "false")
+    monkeypatch.setattr(
+        bi_truth_router,
+        "get_metric_comparison_readiness",
+        lambda **kwargs: {
+            "source": {"is_deployed": True},
+            "target": {"platform": "SNOWFLAKE", "is_deployed": True, "semantic_view": "DB.SCH.SV_SALES_METRICS"},
+        },
+    )
+    monkeypatch.setattr(
+        golden_dataset_service,
+        "execute_warehouse_target_for_golden_dataset",
+        lambda **kwargs: (
+            [
+                {"REGION": "Central", "TOTAL_REVENUE": 450000.0},
+                {"REGION": "East", "TOTAL_REVENUE": 780000.0},
+            ],
+            "SELECT * FROM SEMANTIC_VIEW(DB.SCH.SV_SALES_METRICS METRICS TOTAL_REVENUE DIMENSIONS REGION);",
+            None,
+        ),
+    )
+
+    res = client.post("/api/reconciliation/golden-dataset/reconcile", json={
+        "project_id": "proj-default",
+        "metric_name": "TOTAL_REVENUE",
+        "dimension_keys": ["Region"],
+        "golden_rows": [
+            {"Region": "Central", "TOTAL_REVENUE": 450000.0},
+            {"Region": "East", "TOTAL_REVENUE": 780000.0},
+        ],
+        "target_view": "DB.SCH.SV_SALES_METRICS",
+        "target_platform": "SNOWFLAKE",
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert not data.get("mock_mode", False)
+    assert data["verdict"] == "PASS"
+    assert data["matched_rows"] == 2
 
 
 def test_verify_route_backward_compatibility_with_golden_rows():
