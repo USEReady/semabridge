@@ -74,7 +74,7 @@ def test_fan_out_refusal_structured_response():
     idx = SemanticSearchIndex()
     idx.index_ontology(fed)
     engine = NLQueryEngine(idx, fed)
-    plan = engine.resolve_query("What is Count of BU by AgeGroup?")
+    plan = engine.resolve_query("What is Count of BU by AgeGroup?", dialect="SNOWFLAKE")
 
     assert plan.refused is True
     assert plan.reason_code == "FAN_OUT"
@@ -118,7 +118,7 @@ def test_hr_golden_bu_by_agegroup_refusal():
     idx.index_ontology(fed)
     engine = NLQueryEngine(idx, fed)
 
-    plan = engine.resolve_query("What is Count of BU by AgeGroup?")
+    plan = engine.resolve_query("What is Count of BU by AgeGroup?", dialect="SNOWFLAKE")
     assert plan.refused is True
     assert plan.sql is None
     assert plan.engine == "local"

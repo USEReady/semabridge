@@ -384,7 +384,13 @@ def _assert_test_database_session(session, fixture_name: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate_drift_introspection_cache():
-    """Clear the drift introspection cache and (on test DBs only) drift state before/after every test."""
+    """Clear the drift introspection cache and (on test DBs only) shared-DB rows before/after every test.
+
+    WARNING: This autouse fixture deletes rows from DriftEventRow, DriftBaselineRow,
+    DriftLastCheckRow, SnapshotRow, and Project on every test setup and teardown.
+    `_assert_test_database_session` is the ONLY thing standing between these
+    DELETEs and a live database — keep its guard tests tight and never bypass it.
+    """
     def _clean():
         try:
             from semabridge.governance.drift.introspection_cache import clear_cache
@@ -393,17 +399,23 @@ def _isolate_drift_introspection_cache():
             pass
         if LIVE_DB_ENABLED:
             return
-        from sqlalchemy import inspect as sa_inspect
         from semabridge.repository.orm.session_factory import db_manager
-        from semabridge.repository.orm.base import Base
+        from semabridge.repository.orm.models import (
+            DriftEventRow,
+            DriftBaselineRow,
+            DriftLastCheckRow,
+            SnapshotRow,
+            Project,
+        )
         with db_manager.get_session() as session:
             if getattr(session, "bind", None) is None:
                 return
             _assert_test_database_session(session, "_isolate_drift_introspection_cache")
-            existing_tables = set(sa_inspect(session.bind).get_table_names())
-            for tbl in reversed(Base.metadata.sorted_tables):
-                if tbl.name in existing_tables:
-                    session.execute(tbl.delete())
+            session.query(DriftEventRow).delete()
+            session.query(DriftBaselineRow).delete()
+            session.query(DriftLastCheckRow).delete()
+            session.query(SnapshotRow).delete()
+            session.query(Project).delete()
             session.commit()
 
     _clean()

@@ -70,7 +70,7 @@ def test_nl_query_generation():
     index.index_ontology(fed)
     engine = NLQueryEngine(index, fed)
 
-    plan = engine.resolve_query("What is the gross margin by SalesTransactions in 2024?")
+    plan = engine.resolve_query("What is the gross margin by SalesTransactions in 2024?", dialect="SNOWFLAKE", offline_draft=True)
     assert plan.confidence_score > 0.4
     assert "Gross Margin" in plan.detected_metrics
     assert "SELECT" in plan.generated_sql
