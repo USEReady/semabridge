@@ -28,6 +28,31 @@ class DatabricksParityEngine(ParityEngineAdapter):
     def __init__(self) -> None:
         self._builder = DatabricksMetricSQLBuilder()
 
+    @staticmethod
+    def _resolve_metric_name(project_id: Optional[str], metric: str) -> str:
+        raw = str(metric or "").strip()
+        if not raw or not project_id:
+            return raw
+        try:
+            import re
+            from semabridge.ontology.store import ontology_store
+
+            doms = ontology_store.get_project_domains(project_id) or []
+            names = [m.name for d in doms for m in (getattr(d, "metrics", []) or []) if getattr(m, "name", None)]
+            if raw in names:
+                return raw
+            low = raw.casefold()
+            for n in names:
+                if n.casefold() == low:
+                    return n
+            alnum = re.sub(r"[^a-z0-9]+", "", low)
+            for n in names:
+                if re.sub(r"[^a-z0-9]+", "", n.casefold()) == alnum:
+                    return n
+        except Exception:
+            pass
+        return raw
+
     def compile(
         self,
         view: str,
@@ -40,7 +65,8 @@ class DatabricksParityEngine(ParityEngineAdapter):
             clean_view = _resolve_platform_deployed_view(project_id, self.platform)
         if not clean_view:
             return ""
-        return self._builder.build_metric_query(clean_view, metric, slice_filters=filters)
+        resolved_metric = self._resolve_metric_name(project_id, metric)
+        return self._builder.build_metric_query(clean_view, resolved_metric, slice_filters=filters)
 
     def is_configured(
         self,

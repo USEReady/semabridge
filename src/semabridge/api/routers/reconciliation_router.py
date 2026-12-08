@@ -1731,6 +1731,13 @@ def _build_metrics_from_project_snapshots_or_view(project_id: str, dep_info: Dic
                     project_id=project_id,
                 )
             )
+            if not getattr(desc_resp, "success", True):
+                err_detail = getattr(desc_resp, "error", None) or getattr(desc_resp, "message", None) or "DESCRIBE SEMANTIC VIEW failed"
+                logger.warning("DESCRIBE SEMANTIC VIEW failed for %s: %s", view_name, err_detail)
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Failed to discover metrics from '{view_name}': {err_detail}",
+                )
             rows = desc_resp.rows or []
             cols = [str(c).upper() for c in (desc_resp.columns or [])]
             kind_idx = cols.index("KIND") if "KIND" in cols else -1
@@ -1765,8 +1772,14 @@ def _build_metrics_from_project_snapshots_or_view(project_id: str, dep_info: Dic
                         "concept": "",
                         "dimensions": dims,
                     })
+        except HTTPException:
+            raise
         except Exception as exc:
-            logger.debug("DESCRIBE SEMANTIC VIEW failed for %s: %s", view_name, exc)
+            logger.warning("DESCRIBE SEMANTIC VIEW failed for %s: %s", view_name, exc)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to discover metrics from '{view_name}': {exc}",
+            ) from exc
 
     return metrics_list
 

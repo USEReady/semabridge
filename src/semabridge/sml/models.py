@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 # Rule that turned column labels into deployed dimension/fact names when a
 # model was built. 1 = legacy (sanitize_column: 'Date' -> COL_DATE), 2 =
@@ -202,6 +202,14 @@ class SMLColumn(BaseModel):
         if not self.label:
             self.label = self.unique_name
 
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
+
 
 class SMLDataset(BaseModel):
     """
@@ -269,6 +277,14 @@ class SMLAttribute(BaseModel):
         if not self.label:
             self.label = self.unique_name
 
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
+
 
 class SMLLevel(BaseModel):
     """Level in a hierarchy."""
@@ -282,6 +298,14 @@ class SMLLevel(BaseModel):
         if not self.label:
             self.label = self.unique_name
 
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
+
 
 class SMLHierarchy(BaseModel):
     """Hierarchy defining drill-down paths."""
@@ -294,6 +318,14 @@ class SMLHierarchy(BaseModel):
         """Set label from unique_name if not provided."""
         if not self.label:
             self.label = self.unique_name
+
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
 
 
 class SMLDimension(BaseModel):
@@ -316,6 +348,14 @@ class SMLDimension(BaseModel):
         """Set label from unique_name if not provided."""
         if not self.label:
             self.label = self.unique_name
+
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
 
 
 class SMLMetric(BaseModel):
@@ -584,6 +624,14 @@ class SMLModel(BaseModel):
         """Set label from unique_name if not provided."""
         if not self.label:
             self.label = self.unique_name
+
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
     
     def get_dataset(self, name: str) -> Optional[SMLDataset]:
         """Get a dataset by name."""

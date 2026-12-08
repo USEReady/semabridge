@@ -357,18 +357,21 @@ def partial_multi_platform_metric(multi_platform_model: List[ProjectSubject]) ->
     if len(eng_subjects) < 2:
         eng_subjects = list(multi_platform_model)
 
+    def _norm_key(name: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]+", "", str(name or "")).upper()
+
     per_proj_metrics = {p.project_id: _project_metrics(p) for p in eng_subjects}
     per_proj_names = {
-        pid: {m.source_name.upper(): m for m in mlist}
+        pid: {_norm_key(m.source_name): m for m in mlist}
         for pid, mlist in per_proj_metrics.items()
     }
-    # Prefer a plain metric present in >=2 engines and missing in >=1 engine
+    # Prefer a plain metric present on some engines (>=1) and genuinely absent on at least one (even after casing/underscore normalization)
     for pid, name_map in per_proj_names.items():
         for key, m in name_map.items():
             if m.is_generated or m.is_placeholder or m.advisory_categories or m.required_dimensions:
                 continue
             present_count = sum(1 for other_map in per_proj_names.values() if key in other_map)
-            if 2 <= present_count < len(per_proj_names):
+            if 1 <= present_count < len(per_proj_names):
                 return m
     # Fallback: any plain metric on the multi-platform model
     for pid, mlist in per_proj_metrics.items():
