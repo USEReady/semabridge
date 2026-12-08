@@ -49,14 +49,34 @@ def test_model_filtering_snowflake_vs_databricks():
 # ---------------------------------------------------------------------------
 
 def test_databricks_readiness_resolution():
-    """Verify catalog, schema, and metric_view auto-resolution for Databricks."""
-    res = client.get("/api/bi-truth/metric-comparison/readiness?project_id=proj-default&platform=DATABRICKS")
+    """Verify catalog, schema, and metric_view auto-resolution for a deployed Databricks project."""
+    from datetime import datetime, timezone
+    from semabridge.repository.orm.session_factory import db_manager
+    from semabridge.repository.orm.models import Project, SnapshotRow
+
+    with db_manager.get_session() as session:
+        session.add(Project(project_id="proj-db-readiness", name="DB Readiness", adapter="databricks", database="cat_db", schema="sch_db"))
+        session.add(
+            SnapshotRow(
+                snapshot_id="snap-db-ready-1",
+                project_id="proj-db-readiness",
+                timestamp=datetime.now(timezone.utc),
+                status="success",
+                deployed_at=datetime.now(timezone.utc),
+                target_database="cat_db",
+                target_schema="sch_db",
+                view_name="cat_db.sch_db.mv_sales",
+            )
+        )
+        session.commit()
+
+    res = client.get("/api/bi-truth/metric-comparison/readiness?project_id=proj-db-readiness&platform=DATABRICKS")
     assert res.status_code == 200
     data = res.json()
     tgt = data.get("target", {})
     assert tgt.get("platform") == "DATABRICKS"
-    assert "catalog" in tgt
-    assert "schema" in tgt
+    assert tgt.get("catalog") == "cat_db"
+    assert tgt.get("schema") == "sch_db"
     assert "metric_view" in tgt
     assert tgt.get("semantic_view") is not None
     # Semantic view for Databricks should be three-part: catalog.schema.metric_view

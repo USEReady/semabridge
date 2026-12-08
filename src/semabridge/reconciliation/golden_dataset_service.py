@@ -433,7 +433,7 @@ def reconcile_golden_dataset_end_to_end(
     # 1. Deployment Gate check (if live mode)
     if not mock_mode:
         from semabridge.api.routers.bi_truth_router import get_metric_comparison_readiness
-        readiness = get_metric_comparison_readiness(project_id=project_id, view=clean_view)
+        readiness = get_metric_comparison_readiness(project_id=project_id, view=clean_view, platform=norm_plat)
         tgt_ready = readiness.get("target", {})
         if not tgt_ready.get("is_deployed"):
             return {

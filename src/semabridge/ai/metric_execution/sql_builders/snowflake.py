@@ -31,16 +31,8 @@ class SnowflakeMetricSQLBuilder(TargetSQLBuilder):
 
         where_clauses = []
         for col, val in slice_filters.items():
-            if "." in col:
-                parts = col.split(".", 1)
-                col_ident = f"{self._builder.quote_identifier(parts[0])}.{self._builder.quote_identifier(parts[1])}"
-            elif " -> " in col:
-                parts = col.split(" -> ", 1)
-                col_ident = f"{self._builder.quote_identifier(parts[0])}.{self._builder.quote_identifier(parts[1])}"
-            else:
-                raise ValueError(
-                    f"Snowflake SEMANTIC_VIEW filter requires table-qualified column 'TABLE.COLUMN', received unqualified '{col}'."
-                )
+            normalized_col = col.replace(" -> ", ".")
+            col_ident = self._builder.quote_identifier(normalized_col)
 
             if val is None:
                 where_clauses.append(f"{col_ident} IS NULL")

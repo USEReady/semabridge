@@ -8,7 +8,12 @@ from fastapi.testclient import TestClient
 # Ensure test DB and local auth bypass are set
 os.environ["SEMABRIDGE_ALLOW_LOCAL_DB"] = "true"
 os.environ["AUTH_ENABLED"] = "false"
-os.environ["SEMABRIDGE_MOCK_PARITY"] = "true"  # Unit tests execute in isolated mock fixture mode
+
+
+@pytest.fixture(autouse=True)
+def _arm_mock_parity_for_module(monkeypatch):
+    monkeypatch.setenv("SEMABRIDGE_DEMO_MODE", "true")
+    monkeypatch.setenv("SEMABRIDGE_MOCK_PARITY", "true")
 
 from semabridge.api.main import app
 
@@ -29,12 +34,9 @@ def test_sml_sync_success_endpoint():
 
 
 def test_sml_sync_default_project():
-    """Verify that SML sync works when no explicit project_id is passed."""
+    """Verify that SML sync rejects requests without an explicit project_id (422)."""
     res = client.post("/api/reconciliation/sync-sml", json={})
-    assert res.status_code == 200
-    data = res.json()
-    assert data["success"] is True
-    assert data["status"] == "SYNCHRONIZED"
+    assert res.status_code == 422
 
 
 # ─── 2. GOLDEN DATASET PARSING & UPLOAD TESTS ──────────────────────────────

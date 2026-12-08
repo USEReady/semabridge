@@ -4,8 +4,9 @@
  */
 
 export function formatCheckResultMessage(data = {}) {
-  if (data.status === 'BASELINE_CAPTURED') {
-    return `Baseline captured (${data.baseline_metrics || data.metrics_compared || 0} metrics) — next check compares.`;
+  if (data.status === 'IN_SYNC_SINCE_CAPTURE' || data.status === 'BASELINE_CAPTURED') {
+    const count = data.metrics_compared ?? data.baseline_metrics ?? 0;
+    return `Live baseline captured (${count} metric(s)) — next check compares against this snapshot.`;
   }
   if (data.status === 'NOT_CHECKED') {
     return `Check not run: ${data.not_checked_reason || 'Not checked'}`;

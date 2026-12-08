@@ -11,7 +11,12 @@ from fastapi.testclient import TestClient
 
 os.environ["SEMABRIDGE_ALLOW_LOCAL_DB"] = "true"
 os.environ["AUTH_ENABLED"] = "false"
-os.environ["SEMABRIDGE_MOCK_PARITY"] = "true"
+
+
+@pytest.fixture(autouse=True)
+def _arm_mock_parity_for_module(monkeypatch):
+    monkeypatch.setenv("SEMABRIDGE_DEMO_MODE", "true")
+    monkeypatch.setenv("SEMABRIDGE_MOCK_PARITY", "true")
 
 from semabridge.api.main import app
 from semabridge.reconciliation.time_window_service import (
@@ -99,8 +104,22 @@ def test_time_window_dax_generation():
 # 2. Time-Window Parity API Endpoint & End-to-End Execution
 # ---------------------------------------------------------------------------
 
-def test_time_window_reconciliation_endpoint():
+def test_time_window_reconciliation_endpoint(monkeypatch):
     """Verify POST /api/reconciliation/time-window/reconcile executes and returns aligned periods."""
+    from semabridge.ai.metric_execution.adapters.mock_source_adapter import MockSourceAdapter
+    from semabridge.ai.metric_execution.adapters.mock_target_adapter import MockTargetAdapter
+
+    fixture_periods = {
+        "TOTAL_SALES::time_window": {
+            "periods": [
+                {"PERIOD": "2024-Q1", "VALUE": 1000.0},
+                {"PERIOD": "2024-Q2", "VALUE": 1200.0},
+            ]
+        }
+    }
+    monkeypatch.setattr(MockSourceAdapter, "_load_fixtures", lambda self: fixture_periods)
+    monkeypatch.setattr(MockTargetAdapter, "_load_fixtures", lambda self: fixture_periods)
+
     payload = {
         "project_id": "proj-sales",
         "metric_name": "TOTAL_SALES",

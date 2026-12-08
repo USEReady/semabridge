@@ -968,7 +968,11 @@ async def run_metric_comparison_endpoint(
     # Server environment variable strictly controls mock mode in production.
     # Request-level mock_mode is only honored if SEMABRIDGE_MOCK_PARITY is enabled or in test environments.
     server_mock_enabled = is_mock_parity_enabled()
-    client_mock_req = bool(req.mock_mode or req.source_platform == "mock" or getattr(req, "execution_mode", None) == "MOCK")
+    client_mock_req = bool(
+        req.mock_mode
+        or str(req.source_platform or "").strip().lower() == "mock"
+        or str(getattr(req, "execution_mode", None) or "").strip().upper() == "MOCK"
+    )
     if client_mock_req and not server_mock_enabled:
         in_test = bool(os.getenv("PYTEST_CURRENT_TEST") or os.getenv("SEMABRIDGE_TESTING"))
         if in_test:
