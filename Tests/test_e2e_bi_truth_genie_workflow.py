@@ -124,12 +124,20 @@ def test_02_dimension_sliced_comparisons():
     sf_builder = get_target_sql_builder("SNOWFLAKE")
     db_builder = get_target_sql_builder("DATABRICKS")
 
-    # Slice by Account Name
-    slices = {"Account Name": "Acme Corp", "Region": "North America"}
+    # Slice by Account Name (Snowflake requires TABLE.COLUMN to avoid ambiguity)
+    slices = {"ACCOUNT.Account Name": "Acme Corp", "REGION.Region": "North America"}
     sf_sliced = sf_builder.build_metric_query("CORP.FINANCE.VIEW", "ARR", slices)
     assert "WHERE" in sf_sliced
     assert "Acme Corp" in sf_sliced
     assert "North America" in sf_sliced
+
+    with pytest.raises(ValueError, match="Account Name.*CUSTOMER, RESELLER"):
+        sf_builder.build_metric_query(
+            "CORP.FINANCE.VIEW",
+            "ARR",
+            {"Account Name": "Acme Corp"},
+            candidate_tables={"Account Name": ["CUSTOMER", "RESELLER"]},
+        )
 
     db_sliced = db_builder.build_metric_query("cat.sch.view", "ARR", {"Account Name": "Acme Corp"})
     assert "Acme Corp" in db_sliced

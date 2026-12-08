@@ -21,6 +21,7 @@ class SnowflakeMetricSQLBuilder(TargetSQLBuilder):
         view: str,
         metric: str,
         slice_filters: Optional[Dict[str, Any]] = None,
+        candidate_tables: Optional[Dict[str, Any]] = None,
     ) -> str:
         clean_view = self._builder.quote_identifier(view)
         clean_metric = self._builder.quote_identifier(metric)
@@ -31,8 +32,22 @@ class SnowflakeMetricSQLBuilder(TargetSQLBuilder):
 
         where_clauses = []
         for col, val in slice_filters.items():
-            normalized_col = col.replace(" -> ", ".")
-            col_ident = self._builder.quote_identifier(normalized_col)
+            if "." in col:
+                parts = col.split(".", 1)
+                col_ident = f"{self._builder.quote_identifier(parts[0])}.{self._builder.quote_identifier(parts[1])}"
+            elif " -> " in col:
+                parts = col.split(" -> ", 1)
+                col_ident = f"{self._builder.quote_identifier(parts[0])}.{self._builder.quote_identifier(parts[1])}"
+            else:
+                tables = (candidate_tables or {}).get(col)
+                cand_msg = (
+                    f" Candidate tables: {', '.join(str(t) for t in tables)}."
+                    if tables
+                    else " Specify the entity/table name (e.g. 'TABLE.COLUMN') to disambiguate."
+                )
+                raise ValueError(
+                    f"Snowflake SEMANTIC_VIEW filter requires table-qualified column 'TABLE.COLUMN', received unqualified '{col}'.{cand_msg}"
+                )
 
             if val is None:
                 where_clauses.append(f"{col_ident} IS NULL")
