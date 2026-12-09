@@ -44,7 +44,11 @@ def build_parity_preview(
     tgt = reg.get(proj["target_plugin"])
     src = reg.get(proj["source_plugin"])
     active_names = proj["active_names"] or {}
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
+    tcfg = proj.get("target_config") or {}
+    db_n, sch_n = str(tcfg.get("database") or "").strip(), str(tcfg.get("schema") or "").strip()
+    view_fqn = (proj.get("deployed_view_fqn") or "").strip() or (
+        f"{db_n}.{sch_n}.{model.model_id}_view" if db_n and sch_n else f"{model.model_id}_view"
+    )
 
     target_kind = (
         "metric_view"

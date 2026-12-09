@@ -211,6 +211,11 @@ def run_truth_suite(
 ) -> Dict[str, Any]:
     c = _container(request)
     proj = c.store.get_project_dict(require_project(c, actor, project_id, ProjectRole.EDITOR))
+    if not (proj.get("deployed_view_fqn") or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Project is not deployed yet (or deployment was demoted) — run Sync before running live BI-Truth evaluation.",
+        )
     tgt = c.registry.get(proj["target_plugin"])
     tgt_acc_cfg, tgt_acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
     tgt_cfg = {**tgt_acc_cfg, **proj["target_config"]}
