@@ -361,3 +361,46 @@ def test_advisor_suffix_table_matching_and_ambiguity() -> None:
     assert t_amb.status == "ambiguous"
     assert t_amb.match_rule == "ambiguous"
     assert t_amb.ambiguous_candidates == ["A_BUSINESS_UNIT", "B_BUSINESS_UNIT"]
+
+
+def test_advisor_get_and_export_assessment_endpoints(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from semabridge.api.deps import build_container
+    from semabridge.api.routers.advisor_router import router as advisor_router
+
+    container = build_container(f"sqlite:///{tmp_path / 'adv_ep.db'}")
+    sir = _sample_sir("ds-ep", "Export Model", "FACT_SALES", ["AMT"], 2)
+    assessment = analyze_sir_workspace(
+        assessment_id="adv-ep-1",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-s",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-t",
+        usage_window_days=90,
+        entries=[{"id": "ds-ep", "name": "Export Model", "sir_model": sir}],
+        target_schema_columns={"FACT_SALES": {"AMT"}},
+        target_objects=set(),
+        deployed_metrics_by_model={},
+        existing_projects={},
+    )
+    container.advisor.save(assessment)
+
+    app = FastAPI()
+    app.include_router(advisor_router)
+    app.state.container = container
+    client = TestClient(app)
+
+    g = client.get("/api/advisor/assessments/adv-ep-1")
+    assert g.status_code == 200
+    assert g.json()["assessment_id"] == "adv-ep-1"
+
+    exp = client.get("/api/advisor/assessments/adv-ep-1/export")
+    assert exp.status_code == 200
+    assert "Export Model" in exp.text
+    assert "`ds-ep`" in exp.text
