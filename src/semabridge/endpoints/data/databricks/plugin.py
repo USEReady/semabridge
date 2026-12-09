@@ -338,7 +338,8 @@ class DatabricksEndpointPlugin:
         import httpx
 
         host = str(config.get("host") or config.get("workspace_url") or "").strip().rstrip("/")
-        token = str((creds.secret if creds else "") or config.get("token") or "").strip()
+        secrets = getattr(creds, "secrets", {}) or {} if creds else {}
+        token = str(secrets.get("token") or secrets.get("pat") or config.get("token") or "").strip()
         if not host or not token or not view_fqn:
             return None
         if not host.startswith(("http://", "https://")):

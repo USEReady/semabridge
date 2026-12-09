@@ -39,8 +39,12 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_golden_proj_metric", "sb_golden_datasets", ["project_id", "metric_id", "version"])
+    op.create_index("ix_sb_golden_datasets_project_id", "sb_golden_datasets", ["project_id"])
+    op.create_index("ix_sb_golden_datasets_tenant_id", "sb_golden_datasets", ["tenant_id"])
 
 
 def downgrade() -> None:
+    op.drop_index("ix_sb_golden_datasets_tenant_id", table_name="sb_golden_datasets")
+    op.drop_index("ix_sb_golden_datasets_project_id", table_name="sb_golden_datasets")
     op.drop_index("ix_golden_proj_metric", table_name="sb_golden_datasets")
     op.drop_table("sb_golden_datasets")
