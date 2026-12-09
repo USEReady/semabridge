@@ -23,6 +23,7 @@ from semabridge.engine.post_deploy import (
     run_target_post_deploy_precheck,
 )
 from semabridge.engine.deploy_bookkeeping import record_deployment
+from semabridge.engine.model_build import build_comparable_model
 from semabridge.engine.readiness import (
     SyncReadinessGateError,
     assert_sync_ready,
@@ -215,12 +216,9 @@ class SyncEngine:
         guard.check()
 
         # Step 1: Extract into Typed 3-Layer SIR & Apply User Ontology / Field Overrides
-        sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
-        sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
-        sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
-        sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
-        sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin)
-        sir_model, calc_col_drops = demote_failing_calculated_columns(sir_model)
+        sir_model, calc_col_drops = build_comparable_model(
+            proj, src_plugin, src_cfg, src_creds, target_plugin_obj=tgt_plugin
+        )
         guard.check()
 
         # Step 2: AI lifting is never applied here; only human-approved resolutions (applied above) deploy.

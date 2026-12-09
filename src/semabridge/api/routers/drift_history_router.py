@@ -68,6 +68,7 @@ def list_drift_events(
 
 
 @router.post("/drift/events/{event_id}/resolve")
+@router.post("/drift/events/{event_id}/acknowledge")
 def resolve_drift_event(
     event_id: str,
     request: Request,
@@ -76,7 +77,7 @@ def resolve_drift_event(
     c = _container(request)
     require_project(c, actor, c.lifecycle.owning_project("drift_event", event_id, actor.tenant_id), ProjectRole.EDITOR)
     c.lifecycle.resolve_drift_event(event_id, tenant_id=actor.tenant_id)
-    return {"status": "resolved"}
+    return {"status": "acknowledged"}
 
 
 @router.post("/drift/check")
@@ -89,17 +90,32 @@ def trigger_drift_check(
     row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
     proj = c.store.get_project_dict(row)
 
-    # Re-extract live BI model (or compare against current source definition)
-    src_plugin = c.registry.get(proj["source_plugin"])
-    acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj["source_account_id"], actor.tenant_id)
-    watch_dirs = [f["folder_path"] for f in c.settings.list_local_folders(actor.tenant_id)]
-    merged_src_cfg = {**acc_cfg, **proj["source_config"], "_tenant_id": actor.tenant_id, "_watch_dirs": watch_dirs}
-    creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
+    # Re-extract live model via the exact same transform chain as Sync
+    tgt_plugin = c.registry.get(proj["target_plugin"])
     try:
-        from semabridge.engine.post_deploy import demote_for_target
-        live_model = demote_for_target(
-            src_plugin.extract_to_sir(merged_src_cfg, creds), proj["target_plugin"], c.registry.get(proj["target_plugin"])
-        )
+        from semabridge.engine.model_build import build_comparable_model
+
+        if payload.direction == "data_side":
+            acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
+            merged_cfg = {
+                **acc_cfg,
+                **proj["target_config"],
+                "project_id": payload.project_id,
+                "_tenant_id": actor.tenant_id,
+            }
+            creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
+            live_model, _ = build_comparable_model(
+                proj, tgt_plugin, merged_cfg, creds, target_plugin_obj=tgt_plugin
+            )
+        else:
+            src_plugin = c.registry.get(proj["source_plugin"])
+            acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj["source_account_id"], actor.tenant_id)
+            watch_dirs = [f["folder_path"] for f in c.settings.list_local_folders(actor.tenant_id)]
+            merged_cfg = {**acc_cfg, **proj["source_config"], "_tenant_id": actor.tenant_id, "_watch_dirs": watch_dirs}
+            creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
+            live_model, _ = build_comparable_model(
+                proj, src_plugin, merged_cfg, creds, target_plugin_obj=tgt_plugin
+            )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Live drift extraction failed: {exc}") from exc
 

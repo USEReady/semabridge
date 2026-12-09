@@ -334,7 +334,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
                     }}
                     className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] shrink-0"
                   >
-                    Mark Resolved
+                    Acknowledge
                   </button>
                 )}
               </div>

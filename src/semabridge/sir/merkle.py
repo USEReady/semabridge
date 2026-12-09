@@ -32,6 +32,7 @@ class SIRMerkleDiff:
     removed_joins: FrozenSet[str]
     dirty_metrics: FrozenSet[str]
     removed_metrics: FrozenSet[str]
+    has_baseline: bool = True
 
     @property
     def is_clean(self) -> bool:
@@ -107,6 +108,7 @@ def diff_sir_models(previous: Optional[SIRModel], current: SIRModel) -> SIRMerkl
             removed_joins=frozenset(),
             dirty_metrics=frozenset(curr_snap.metric_hashes),
             removed_metrics=frozenset(),
+            has_baseline=False,
         )
 
     prev_snap = compute_merkle_snapshot(previous)
