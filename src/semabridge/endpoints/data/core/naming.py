@@ -26,6 +26,8 @@ class CumulativeNamePlan:
 def to_snake_identifier(raw: str, max_len: int = 120) -> str:
     text = str(raw or "").strip()
     text = text.replace("%", "_pct_")
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)
     text = re.sub(r"[^A-Za-z0-9]+", "_", text)
     text = re.sub(r"_+", "_", text).strip("_").lower()
     if not text:

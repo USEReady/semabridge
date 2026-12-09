@@ -16,7 +16,7 @@ from semabridge.sir.scalar import (
     ScalarFunc, ScalarIn, ScalarNullCheck, ScalarOp, ScalarUnary,
 )
 from semabridge.sir.types import (
-    AggOp, DivideByZeroPolicy, MetricBinaryOperator, ScalarFuncName, StatOp,
+    AggOp, DivideByZeroPolicy, MetricBinaryOperator, SIRDataType, ScalarFuncName, StatOp,
 )
 from semabridge.sql_ast.dialect import (
     SqlDialect, quote_ident, render_data_type, render_date_binary_op,
@@ -182,8 +182,14 @@ class SqlAstRenderer:
             parts.append(f"ELSE {sub(expr.else_expr)} END")
             return " ".join(parts)
         if isinstance(expr, Ratio):
-            den = sub(expr.denominator)
-            raw = f"(CAST({sub(expr.numerator)} AS DOUBLE) / NULLIF(CAST({den} AS DOUBLE), 0))"
+            den_node = expr.denominator
+            den = sub(den_node)
+            num_sql = f"CAST({sub(expr.numerator)} AS DOUBLE)"
+            if isinstance(den_node, MetricConst) and den_node.value not in (None, 0, 0.0):
+                den_sql = str(float(den_node.value)) if isinstance(den_node.value, (int, float)) else f"CAST({den} AS DOUBLE)"
+                raw = f"({num_sql} / {den_sql})"
+            else:
+                raw = f"({num_sql} / NULLIF(CAST({den} AS DOUBLE), 0))"
             # DAX DIVIDE substitutes only when the denominator is 0 or BLANK; a BLANK numerator stays BLANK.
             if expr.on_zero == DivideByZeroPolicy.ZERO:
                 return f"(CASE WHEN COALESCE({den}, 0) = 0 THEN 0 ELSE {raw} END)"
@@ -258,6 +264,11 @@ class SqlAstRenderer:
             return f"(COUNT(DISTINCT {inner}) + MAX({blank_flag}))"
         if agg.op == AggOp.COUNT_DISTINCT_NO_BLANK:
             return f"COUNT(DISTINCT {inner})"
+        if agg.op in {AggOp.SUM, AggOp.AVG} and isinstance(agg.expr, ColumnRef) and self.model is not None:
+            tbl = self.model.table_map().get(agg.expr.table_id)
+            col = tbl.get_column(agg.expr.column_id) if tbl is not None else None
+            if col is not None and col.data_type == SIRDataType.BOOLEAN:
+                return f"{agg.op.value.upper()}(CAST({inner} AS INT))"
         return f"{agg.op.value.upper()}({inner})"
 
     def _render_stat_agg(self, agg: StatAgg, filters: Tuple[ScalarExpr, ...]) -> str:
@@ -289,6 +300,12 @@ class SqlAstRenderer:
         if op == MetricBinaryOperator.ABS:
             return f"ABS({left})"
         if op == MetricBinaryOperator.ROUND:
+            try:
+                fval = float(right)
+                if fval.is_integer():
+                    return f"ROUND({left}, {int(fval)})"
+            except (TypeError, ValueError):
+                pass
             return f"ROUND({left}, CAST({right} AS INT))"
         if op == MetricBinaryOperator.IS_NULL:
             return f"({left} IS NULL)"
