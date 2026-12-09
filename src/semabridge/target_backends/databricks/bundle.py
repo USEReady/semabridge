@@ -18,21 +18,25 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from semabridge.target_backends.databricks.writer import WRITER_REVISION, RenderedView
 
+logger = logging.getLogger(__name__)
+
 VIEWS_DIR = "views"
 PROBES_DIR = "probes"
 CURRENT = "current.json"
 MANIFEST = "manifest.json"
-KEEP = 5                      # revision folders kept (older ones are pruned)
+KEEP = 5                      # newest revision folders always kept; older ones only while unreferenced
 
 _lock = threading.Lock()
 
@@ -131,11 +135,41 @@ def read_current(out_dir: Path) -> Dict[str, Any]:
         return {}
 
 
+def bundle_lock(out_dir: Path):
+    """The one lock of a plan folder's bundles, shared across threads AND processes:
+    pruning and pinning a revision (a deploy preview) never interleave."""
+    from semabridge.ai.bi_truth.storage import lock_for
+
+    return lock_for(_views_dir(Path(out_dir), False) / "bundles")
+
+
+def revisions_in_use(out_dir: Path) -> Optional[set]:
+    """Revisions of this folder something still depends on (deployments, open previews),
+    or None when that cannot be read reliably -- then nothing is pruned."""
+    try:
+        from semabridge.target_backends.databricks.deploy import store
+
+        return set(store.bundle_revisions_in_use(out_dir))
+    except Exception as exc:  # unknown references: fail safe
+        logger.warning("Bundle references of %s unreadable; not pruning: %s", out_dir, type(exc).__name__)
+        return None
+
+
+@contextmanager
+def pinned(out_dir: Path, plan_revision: int):
+    """Hold the bundle lock while a revision is being pinned (a preview's intent is
+    saved): the revision still exists inside, and pruning waits until the pin is stored."""
+    with bundle_lock(out_dir):
+        if not (_views_dir(Path(out_dir), False) / str(int(plan_revision)) / MANIFEST).exists():
+            raise BundleError(f"bundle for plan revision {plan_revision} no longer exists: preview again")
+        yield
+
+
 def set_current(out_dir: Path, plan_revision: int, *, reset: bool = False) -> bool:
     """Make ``plan_revision`` the current bundle -- only if it exists and is newer
     than the current one (``reset``: a new dry run replaces whatever was current)."""
     base = _views_dir(out_dir, False)
-    with _lock:
+    with _lock, bundle_lock(out_dir):
         if not (base / str(int(plan_revision)) / MANIFEST).exists():
             return False
         cur = read_current(out_dir)
@@ -145,15 +179,23 @@ def set_current(out_dir: Path, plan_revision: int, *, reset: bool = False) -> bo
         tmp.write_bytes(json.dumps({"plan_revision": int(plan_revision),
                                     "writer_revision": WRITER_REVISION}).encode("utf-8"))
         os.replace(tmp, base / CURRENT)
-        _prune(base, keep_revision=int(plan_revision))
+        in_use = revisions_in_use(out_dir)
+        if in_use is not None:
+            _prune(base, keep_revision=int(plan_revision), in_use=in_use)
         return True
 
 
-def _prune(base: Path, keep_revision: int) -> None:
+def _prune(base: Path, keep_revision: int, in_use: set) -> List[int]:
+    """Remove revision folders nothing depends on: never the current one, never the
+    newest KEEP, never one in ``in_use`` -- age alone never removes a revision in use.
+    Returns the removed revisions."""
     revs = sorted((int(p.name) for p in base.iterdir() if p.is_dir() and p.name.isdigit()), reverse=True)
+    removed = []
     for rev in revs[KEEP:]:
-        if rev != keep_revision:
+        if rev != keep_revision and rev not in in_use:
             shutil.rmtree(base / str(rev), ignore_errors=True)
+            removed.append(rev)
+    return removed
 
 
 def deployable_bundle(out_dir: Path, plan_revision: int) -> Dict[str, Any]:

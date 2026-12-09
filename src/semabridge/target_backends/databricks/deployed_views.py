@@ -42,6 +42,8 @@ class DeployedView:
     #: measure names the plan marked approximate; None when the plan of this
     #: revision is no longer available (then nothing can be labelled)
     approximate: Optional[Tuple[str, ...]] = None
+    #: measures written by hand (custom expressions) or built on one
+    custom: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -80,8 +82,15 @@ def parse_view_yaml(text: str) -> Tuple[str, Tuple[DeployedItem, ...], Tuple[Dep
 
 
 def _plan_of_revision(out_dir: Path, revision: int) -> Optional[Dict[str, Any]]:
-    """The recorded plan in ``out_dir`` when it is exactly ``revision`` (only the
-    latest plan is kept on disk)."""
+    """The plan of exactly ``revision``: its write-once snapshot in the revision's
+    bundle (``views/<revision>/plan.json``) when kept, else the recorded plan in
+    ``out_dir`` when it is still that revision."""
+    try:
+        snap = json.loads((out_dir / "views" / str(int(revision)) / "plan.json").read_text(encoding="utf-8"))
+        if isinstance(snap, dict):
+            return snap
+    except Exception:
+        pass
     try:
         plan = json.loads((out_dir / "databricks_view_plan.json").read_text(encoding="utf-8"))
     except Exception:
@@ -149,13 +158,16 @@ def deployed_model(project_id: str, model_key: str, *, store: Any = None, base: 
             plans[int(revision)] = _plan_of_revision(Path(base) / folder, int(revision))
         plan = plans[int(revision)]
         approximate = None
+        custom: Tuple[str, ...] = ()
         if plan is not None:
             pv = next((v for v in plan.get("views") or [] if v.get("name") == view_name), None)
             approximate = tuple(sorted(str(m.get("name")) for m in (pv or {}).get("measures") or []
                                        if m.get("semantic_status") == "approximate"))
+            custom = tuple(sorted(str(m.get("name")) for m in (pv or {}).get("measures") or []
+                                  if m.get("semantic_status") == "custom"))
         result.views.append(DeployedView(view=view_name, fqn=fqn, readiness=str(item.get("readiness") or "real"),
                                          plan_revision=int(revision), comment=comment, fields=fields,
-                                         measures=measures, approximate=approximate))
+                                         measures=measures, approximate=approximate, custom=custom))
     return result
 
 

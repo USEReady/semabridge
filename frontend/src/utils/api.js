@@ -1902,6 +1902,37 @@ export const api = {
         return handleResponse(res);
     },
 
+    // Custom expressions (Databricks): template + saved ones, save, remove, acknowledge.
+    async getCustomExpressions(projectId, modelKey = '', measure = '') {
+        const q = new URLSearchParams({ model_key: modelKey || '', measure: measure || '' });
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/custom-expressions?${q}`);
+        return handleResponse(res);
+    },
+    async saveCustomExpression(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/custom-expressions`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        return handleResponse(res);
+    },
+    async deleteCustomExpression(projectId, modelKey, measure) {
+        const q = new URLSearchParams({ model_key: modelKey || '', measure });
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/custom-expressions?${q}`, { method: 'DELETE' });
+        return handleResponse(res);
+    },
+    async acknowledgeCustomExpression(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/custom-expressions/acknowledge`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        return handleResponse(res);
+    },
+
+    // Drift (read-only): deployed views changed in Databricks outside SemaBridge?
+    async getDatabricksDrift(projectId, modelKey = '') {
+        const q = new URLSearchParams({ model_subdir: modelKey || '' });
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/drift?${q}`);
+        return handleResponse(res);
+    },
+
     // F2 (display only): what a deploy would change, and what changed in the model.
     async getProjectCheckChanges(projectId, modelKey = '') {
         const q = new URLSearchParams({ model_key: modelKey || '' });

@@ -96,7 +96,8 @@ def table_plan_from_dict(data: Optional[Dict[str, Any]]) -> Any:
 
 def write_cache(out_dir: Path, *, sml_model: Any, table_plan: Any, security_roles: Optional[int],
                 defaults: Dict[str, Any], project_planner: Dict[str, Any], cache_ref: Dict[str, Any],
-                revision: int, output: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                revision: int, output: Optional[Dict[str, Any]] = None,
+                security_role_defs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Store the planner's inputs; returns the plan's ``meta`` block."""
     out_dir.mkdir(parents=True, exist_ok=True)
     checked_at = datetime.now(timezone.utc).isoformat()
@@ -112,6 +113,9 @@ def write_cache(out_dir: Path, *, sml_model: Any, table_plan: Any, security_role
         "project_planner": project_planner,
         "output": dict(output or {}),
     }
+    if security_role_defs:
+        # the Power BI roles as read from the pbix (for the RLS assessment; read-only)
+        payload["security_role_defs"] = [dict(r) for r in security_role_defs if isinstance(r, dict)]
     tmp = out_dir / (CACHE_FILE + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8")
     tmp.replace(out_dir / CACHE_FILE)
@@ -224,6 +228,14 @@ def _settings(cache: Dict[str, Any], rows: List[Dict[str, Any]], planner_opts: O
     for key in ("selected_tables", "excluded_measures"):
         if key in merged and merged[key] is not None:
             values[key] = tuple(str(x) for x in merged[key])
+    # Custom expressions: the CURRENT saved ones when options are given (one deleted since
+    # the check must not come back from the check-time snapshot); else the snapshot's.
+    overrides = ((planner_opts or {}).get("expression_overrides") if planner_opts is not None
+                 else (cache.get("project_planner") or {}).get("expression_overrides"))
+    if overrides:
+        from semabridge.target_backends.databricks.planner.custom_expressions import for_model
+
+        values["expression_overrides"] = for_model(overrides, (cache.get("cache_ref") or {}).get("model_subdir"))
     requests = collect_databricks_name_requests(None, {"mappings_overrides": list(rows or [])})
     values["requested_names"] = tuple((r["source_path"], r["target_name"], r["origin"]) for r in requests)
     values["security_roles"] = cache.get("security_roles")

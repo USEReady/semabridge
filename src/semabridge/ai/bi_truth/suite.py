@@ -516,6 +516,53 @@ def _ask_ai(kit: TruthKit, ctx: TruthContext, case: Dict[str, Any], sliced: bool
     return None, table
 
 
+class CertifyError(ValueError):
+    """A result that cannot be certified (with the reason)."""
+
+
+def certify(project_id: str, model_key: str, platform: str, run_id: str, case_id: str, *,
+            user: str = "") -> Dict[str, Any]:
+    """Certify ONE question from ONE run as a trusted example query (e.g. for Genie):
+    only SQL that actually ran and matched a Power BI reference (live, or values a
+    user entered from Power BI -- never a baseline or a target snapshot). The record
+    keeps the comparison method and its provenance; it is checked again against the
+    deployed definition whenever it is used (a changed measure holds it back)."""
+    run_rec = next((r for r in model_runs(project_id, model_key, platform) if r.get("id") == run_id), None)
+    if run_rec is None:
+        raise CertifyError("run not found for this model")
+    r = next((x for x in run_rec.get("results") or [] if x.get("case_id") == case_id), None)
+    if r is None:
+        raise CertifyError("this question was not in that run")
+    ref = run_rec.get("reference") or {}
+    if not ref.get("power_bi") or ref.get("kind") == "baseline":
+        raise CertifyError("only a comparison against Power BI can certify (this run used "
+                           f"{ref.get('engine') or 'another reference'})")
+    sem = r.get("semantic") or {}
+    if sem.get("outcome") != "pass":
+        raise CertifyError(f"the metric view's answer did not match Power BI ({sem.get('outcome') or 'not run'})")
+    sql = str(r.get("expected_sql") or "").strip()
+    if not sql or not str(r.get("question") or "").strip():
+        raise CertifyError("the result has no executed SQL or question")
+    record = {
+        "question": r.get("question"), "sql": sql, "view": r.get("view"), "measure": r.get("measure"),
+        "measure_label": r.get("measure_label"), "kind": r.get("kind"), "period": r.get("period"),
+        "method": "metric view SQL vs Power BI", "reference": r.get("reference_label") or ref.get("engine") or "",
+        "reference_kind": ref.get("kind"), "rows_compared": len(sem.get("rows") or []),
+        "approximate": bool(r.get("approximate")),
+        "run_id": run_id, "ran_at": run_rec.get("ran_at"),
+        "plan_revision": (run_rec.get("context") or {}).get("plan_revision"),
+        "certified_by": user, "certified_at": _now(),
+    }
+    case = _update_case(project_id, model_key, platform, case_id, lambda c: c.__setitem__("certified", record))
+    if case is None:
+        raise CertifyError("question not found for this model")
+    return record
+
+
+def uncertify(project_id: str, model_key: str, platform: str, case_id: str) -> bool:
+    return _update_case(project_id, model_key, platform, case_id, lambda c: c.pop("certified", None)) is not None
+
+
 def approve_baselines(project_id: str, model_key: str, platform: str, run_id: str, case_ids: List[str], *,
                       user: str = "", allow_target_snapshot: bool = False) -> Dict[str, Any]:
     """Freeze chosen results of a run as each question's new baseline version.

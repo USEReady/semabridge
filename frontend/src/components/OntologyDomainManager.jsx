@@ -331,6 +331,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
   const targetInfo = { target: currentTarget?.target || null, features: currentTarget?.features || null };
   const targetFacts = currentTarget?.facts || null;
   const targetGov = {
+    targetProjectId: currentTarget ? effectiveGovProjectId : '',
     targetFeatures: targetInfo.features,
     targetType: targetInfo.target,
     targetFacts,
@@ -1570,6 +1571,7 @@ export default function OntologyDomainManager({ projectId: propProjectId = null,
                   parity={drawerParity}
                   targetItem={targetFacts ? measureFacts(targetFacts, drawerMetricObj.name) : null}
                   targetSqlLabel={targetInfo.features ? sqlLabel(targetInfo.features, 'Target SQL') : null}
+                  targetFactsActive={Boolean(targetFacts)}
                   onClose={() => setDrawerMetric(null)}
                   onSelectMetric={handleSelectMetric}
                   onUpdateMeta={handleUpdateMetricMeta}

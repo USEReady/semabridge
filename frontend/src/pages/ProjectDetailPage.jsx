@@ -15,6 +15,7 @@ import ProjectRunsTab from '../components/project/ProjectRunsTab';
 import ProjectMappingsTab from '../components/project/ProjectMappingsTab';
 import ProjectDatabricksTab from '../components/project/ProjectDatabricksTab';
 import ProjectCheckTab from '../components/project/ProjectCheckTab';
+import DatabricksReverseSync from '../components/project/DatabricksReverseSync';
 import { useProjectPageData, runId, scheduleText } from '../components/project/projectData';
 import { Pill, Chip } from '../components/project/projectUi';
 import { btn, btnPrimary } from '../components/project/projectStyles';
@@ -267,7 +268,9 @@ export default function ProjectDetailPage() {
           <OntologyDomainManager projectId={id} />
         </div>
       )}
-      {tab === 'reverse-sync' && <ReverseSyncView projectId={id} />}
+      {tab === 'reverse-sync' && (projectTarget === 'databricks'
+        ? <DatabricksReverseSync projectId={id} />
+        : <ReverseSyncView projectId={id} />)}
       {tab === 'check' && <ProjectCheckTab projectId={id} project={project} initialModel={searchParams.get('model')} />}
       {tab === 'databricks' && (
         <ProjectDatabricksTab projectId={id} initialModel={searchParams.get('model')}

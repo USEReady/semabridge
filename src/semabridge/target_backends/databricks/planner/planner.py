@@ -20,6 +20,40 @@ from semabridge.target_backends.databricks.planner.model import (
 from semabridge.target_backends.databricks.planner.semantics import SemanticsReader
 
 
+def _custom_expressions(result: PlannerResult, decisions: Dict[str, Any], graph: ModelGraph, reader: Any,
+                        bindings: Bindings, settings: PlannerSettings) -> list:
+    """Record each custom expression's context fingerprint; one whose context changed
+    since the user acknowledged it blocks its view until acknowledged again."""
+    if not settings.expression_overrides:
+        return []
+    from semabridge.target_backends.databricks.planner.custom_expressions import context_fingerprint
+
+    view_of = {m.source_name: v.name for v in result.views for m in v.measures}
+    blockers = []
+    for name, record in sorted(settings.expression_overrides.items()):
+        d = decisions.get(name)
+        if name not in graph.measures or d is None:
+            result.custom_expressions.append({"measure": name, "status": "not_in_model",
+                                              "detail": "this measure is no longer in the Power BI model"})
+            continue
+        if d.left_out is not None:
+            result.custom_expressions.append({"measure": name, "status": "left_out",
+                                              "detail": d.left_out.detail, "reason": d.left_out.reason})
+            continue
+        fp = context_fingerprint(name, graph, reader, bindings, d.semantics)
+        stale = bool(record.get("fingerprint")) and record.get("fingerprint") != fp
+        entry = {"measure": name, "view": view_of.get(name), "status": "stale" if stale else "current",
+                 "fingerprint": fp, "set_by": record.get("set_by"), "set_at": record.get("set_at")}
+        result.custom_expressions.append(entry)
+        if stale:
+            blockers.append(Blocker(
+                "custom_expression_stale",
+                f"[{name}] was written by hand, and what it was written against changed since (its DAX, the "
+                "measures it uses, its tables' columns or relationships, or its view): review and acknowledge it",
+                view=view_of.get(name), scope="view", details={"measure": name}))
+    return blockers
+
+
 def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
                       settings: Optional[PlannerSettings] = None) -> PlannerResult:
     """Plan the metric views for `sml_model` (Step 6 measures, after 3.4's column
@@ -29,6 +63,11 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
     bindings = Bindings(table_plan)
     reader = SemanticsReader(graph)
     result = PlannerResult(settings=settings)
+    if settings.expression_overrides:
+        # the planner's own copy of the model uses the effective expressions
+        from semabridge.target_backends.databricks.planner.custom_expressions import apply_overrides
+
+        graph.custom_held, graph.custom_rewritten = apply_overrides(graph, reader, settings.expression_overrides)
 
     decisions = anchors.decide_all(graph, reader, bindings, settings)          # Stages 0-1
     grouped = views.group(decisions, graph, settings)                          # Stage 2
@@ -96,8 +135,9 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
             result.left_out.append(d.left_out)
     result.name_requests, name_blockers = requests.outcomes(name_requests, unresolved, events)
     result.tables, table_blockers = locations.plan_locations(result, bindings, settings)
+    custom_blockers = _custom_expressions(result, decisions, graph, reader, bindings, settings)
     result.blockers = (name_blockers + checks.naming_blockers(settings) + checks.security_blockers(settings)
-                       + table_blockers + alias_blockers)
+                       + table_blockers + alias_blockers + custom_blockers)
     result.notes = checks.result_notes(result, settings, graph.two_way_notes, graph.skipped_relationships)
     checks.self_check(result, decisions)
     return result

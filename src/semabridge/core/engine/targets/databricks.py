@@ -385,6 +385,11 @@ def databricks_planner_settings(context: RunContext):
     for key in ("selected_tables", "excluded_measures"):
         if project.get(key):
             values[key] = tuple(str(x) for x in project[key])
+    if project.get("expression_overrides"):
+        from semabridge.target_backends.databricks.planner.custom_expressions import for_model
+
+        values["expression_overrides"] = for_model(project["expression_overrides"],
+                                                   getattr(context, "physical_namespace", None))
     values["requested_names"] = tuple(
         (str(r.get("source_path")), str(r.get("target_name")), r.get("origin"))
         for r in (getattr(context, "databricks_name_requests", None) or [])
@@ -565,6 +570,8 @@ def _run_databricks_planner(self, context: RunContext, table_plan) -> None:
             out_dir, sml_model=context.sml_model, table_plan=table_plan, security_roles=settings.security_roles,
             defaults=_planner_defaults(context), project_planner=_project_planner_block(context),
             cache_ref=cache_ref, revision=revision,
+            security_role_defs=((getattr(getattr(context, "osi_model", None), "metadata", None) or {})
+                                .get("security_roles")),
             output={"catalog": settings.output_catalog, "schema": settings.output_schema,
                     "existing_objects": sorted(settings.existing_objects) if settings.existing_objects is not None else None,
                     "reserved_table_names": dict(settings.reserved_table_names or {}),

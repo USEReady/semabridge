@@ -202,6 +202,8 @@ def suggest_metric_description(name: str, expression: str = "", source: str = ""
 def analyze_source_metrics(
     metrics: Sequence[SourceMetric],
     fed: Optional[FederatedEnterpriseOntology] = None,
+    *,
+    compare_on: str = "sql",
 ) -> Dict[str, Any]:
     """Compare source measures with each other and with the existing ontology.
 
@@ -218,6 +220,10 @@ def analyze_source_metrics(
       (or the ontology entry has no formula and only annotates it);
     * glossary gap: a business metric with no description in the source and none
       inherited from the ontology.
+
+    ``compare_on``: which formula of an existing entry the incoming (DAX) measure is
+    compared with -- ``"sql"`` (default: unchanged behaviour) or ``"dax"`` (the
+    Databricks review, ``ontology.review_databricks``).
     """
     index = _index_ontology(fed)
 
@@ -286,7 +292,8 @@ def analyze_source_metrics(
         hit = _lookup(index, m)
         if hit is None:
             continue
-        existing_norm = normalize_expression(hit.metric.sql_expression)
+        existing_expr = hit.metric.dax_expression if compare_on == "dax" else hit.metric.sql_expression
+        existing_norm = normalize_expression(existing_expr)
         if not existing_norm or existing_norm == m.normalized:
             governed_keys.add(key)
             governed.append(
@@ -308,7 +315,7 @@ def analyze_source_metrics(
                         "domain": hit.domain,
                         "owner": hit.owner or hit.metric.data_steward,
                         "metric": hit.metric.name,
-                        "expression": hit.metric.sql_expression,
+                        "expression": existing_expr,
                         "description": hit.metric.description,
                     },
                     "incoming": m.to_dict(),

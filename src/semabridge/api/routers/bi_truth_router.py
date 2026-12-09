@@ -252,6 +252,33 @@ def _kit_context(project_id: str, request: Request):
     return kit, user_id
 
 
+class RunMeasureRequest(BaseModel):
+    model_key: str = ""
+    measure: str                                   # the Power BI measure name
+    occurrence_id: Optional[str] = None            # "<view>/<name>"; default: its first verified occurrence
+
+
+@router.post("/databricks/run-measure", response_model=Dict[str, Any])
+def databricks_run_measure(project_id: str, request: Request, body: RunMeasureRequest) -> Dict[str, Any]:
+    """Run one deployed, verified measure's total in Databricks (read-only): the query
+    is built from the verified occurrence (never from client text) and runs through
+    BI-Truth's SQL client with its READ guard."""
+    from semabridge.ontology.measure_health import run_measure_sql
+    from semabridge.ontology.targets import item_key
+    from semabridge.ontology.targets.databricks import DatabricksOntologyAdapter
+
+    kit, _user = _kit_context(project_id, request)
+    facts = DatabricksOntologyAdapter().facts(project_id, body.model_key)
+    item = facts.items.get(item_key("measure", "", body.measure))
+    sql = run_measure_sql(item, body.occurrence_id) if item is not None else None
+    if sql is None:
+        raise HTTPException(status_code=409, detail="This measure has no deployed, verified metric view to run.")
+    result = kit.runner.run_sql(sql)
+    return {"measure": body.measure, "query": sql, "columns": list(result.columns or []),
+            "rows": [dict(r) for r in (result.rows or [])][:100], "error": result.error or None,
+            "truncated": bool(result.truncated)}
+
+
 @router.get("/databricks/readiness", response_model=Dict[str, Any])
 def databricks_readiness(project_id: str, request: Request, model_key: str = "",
                          port: Optional[int] = None) -> Dict[str, Any]:
@@ -436,6 +463,42 @@ def databricks_approve_baselines(req: BaselineApprovalRequest, request: Request)
                                        user=str(user_id), allow_target_snapshot=req.allow_target_snapshot)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+class CertifyRequest(BaseModel):
+    project_id: str
+    model_key: str = ""
+    run_id: str
+    case_id: str
+    confirm: bool = False
+
+
+@router.post("/databricks/certify", response_model=Dict[str, Any])
+def databricks_certify(req: CertifyRequest, request: Request) -> Dict[str, Any]:
+    """Certify a question whose metric-view SQL matched Power BI as a trusted example
+    query (needs ``confirm``). It reaches Genie only through the space preview and
+    confirmation, and only while the measure's deployed definition is unchanged."""
+    from semabridge.ai.bi_truth import suite
+
+    if not req.confirm:
+        raise HTTPException(status_code=400, detail="Certifying needs an explicit confirmation.")
+    _, user_id = _kit_context(req.project_id, request)
+    try:
+        record = suite.certify(req.project_id, req.model_key, "databricks", req.run_id, req.case_id,
+                               user=str(user_id))
+    except suite.CertifyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"certified": record}
+
+
+@router.delete("/databricks/certify/{case_id}", response_model=Dict[str, Any])
+def databricks_uncertify(case_id: str, project_id: str, request: Request, model_key: str = "") -> Dict[str, Any]:
+    from semabridge.ai.bi_truth import suite
+
+    _kit_context(project_id, request)
+    if not suite.uncertify(project_id, model_key, "databricks", case_id):
+        raise HTTPException(status_code=404, detail="Question not found for this model.")
+    return {"certified": None}
 
 
 @router.get("/databricks/baselines", response_model=Dict[str, Any])

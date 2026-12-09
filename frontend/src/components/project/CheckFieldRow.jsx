@@ -9,6 +9,7 @@ import { btnGhost, faint, muted } from './projectStyles';
 const DOT = {
   in_view: { color: 'var(--color-success)', title: 'In view' },
   approximate: { color: 'var(--accent-blue)', title: 'Approximate' },
+  custom: { color: 'var(--accent-purple)', title: 'Written by you' },
   left_out: { color: 'var(--color-warning)', title: 'Left out' },
   not_field: { color: 'var(--text-tertiary)', title: 'Not a field' },
   not_checked: { color: 'var(--text-tertiary)', title: 'Not checked' },
@@ -21,7 +22,7 @@ function Dot({ status }) {
 
 const mono = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5 };
 
-export default function CheckFieldRow({ row, onReset, resetting = false }) {
+export default function CheckFieldRow({ row, onReset, resetting = false, onWrite, customStatus = null }) {
   const [open, setOpen] = useState(false);
   const many = row.occurrences.length > 1;
   const expandable = many || row.synonyms.length > 0;
@@ -40,6 +41,13 @@ export default function CheckFieldRow({ row, onReset, resetting = false }) {
         <span style={{ flex: 1 }} />
         {first && !many && <span style={mono}>{first.name}</span>}
         {many && <span style={faint}>{row.occurrences.length} views</span>}
+        {customStatus === 'stale' && <span style={{ fontSize: 11, color: 'var(--color-warning)' }}>review needed</span>}
+        {row.kind === 'measure' && onWrite && (
+          <button type="button" style={btnGhost} onClick={() => onWrite(row)}
+            title="Write this measure's expression yourself">
+            {row.status === 'custom' || customStatus ? 'Your expression…' : 'Write it yourself…'}
+          </button>
+        )}
         {row.saved && (
           <button type="button" style={btnGhost} disabled={resetting} onClick={() => onReset?.(row)}
             title={`Your saved name: ${row.saved.target_name}. Reset to the automatic name.`}>

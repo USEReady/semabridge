@@ -351,6 +351,20 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
                   verified) and can be undone. Turning this off makes deploys that rely on it stop until you re-plan.
                 </div>
               </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Genie and the ontology</FormLabel>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
+                  <input type="checkbox" checked={configForm.target_genie_dictionary === true}
+                    onChange={e => updateField('target_genie_dictionary', e.target.checked)} />
+                  Send the model's dictionary and certified queries to its Genie space
+                </label>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Off by default. When on, the Genie space preview adds the glossary's business notes (advice, not
+                  rules) and BI-Truth questions you certified. Notes that look like filters the deployed measure lacks,
+                  and queries whose measure changed since certification, are held back and listed. Nothing changes in
+                  Genie until you confirm the preview.
+                </div>
+              </div>
               <div style={{ gridColumn: 'span 2', borderTop: '1px solid var(--border-main)', paddingTop: 12, marginTop: 4 }}>
                 <FormLabel>Ask AI (Genie)</FormLabel>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>

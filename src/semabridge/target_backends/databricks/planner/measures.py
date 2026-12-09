@@ -145,11 +145,20 @@ def build_measures(source: str, decisions: List[Decision], where: Dict[str, str]
             warnings.append(f"unverified: reads calculated column(s) matched by name only: {', '.join(calc_cols)}")
         depends = [r for r in (sem.measure_refs if sem else ()) if r in graph.measures]
         status = "approximate" if d.approximate or constant_note else "converted"
+        custom_from = getattr(graph, "custom_rewritten", {}).get(d.measure)
+        if d.measure in settings.expression_overrides:
+            status = "custom"
+        elif custom_from:
+            status = "custom"
+            warnings.append("custom: built on " + ", ".join(f"[{m}]" for m in custom_from)
+                            + ", written by hand; not verified")
         for r in depends:  # carry the worst state of every dependency
             dep = placed.get(r)
             if dep is None:
                 continue
-            if dep.semantic_status == "approximate":
+            if dep.semantic_status == "custom":
+                status = "custom"
+            elif dep.semantic_status == "approximate" and status != "custom":
                 status = "approximate"
             if dep.source_verification == "unverified" and verification != "unverified":
                 verification = "unverified"
@@ -158,7 +167,7 @@ def build_measures(source: str, decisions: List[Decision], where: Dict[str, str]
                 readiness = dep.readiness
         if readiness == "structure_only":
             warnings.append("structure only: reads stub (empty) tables until real data arrives")
-        comment = "; ".join(w for w in warnings if w.startswith(("approximate", "unverified"))) or None
+        comment = "; ".join(w for w in warnings if w.startswith(("approximate", "unverified", "custom"))) or None
         sid, base = measure_identity(metric)
         display, synonyms, label_notes = label_metadata(str(getattr(metric, "label", "") or d.measure),
                                                         list(getattr(metric, "synonyms", None) or []))
@@ -210,7 +219,10 @@ def propagate(placed: Dict[str, MeasurePlan], order: List[str]) -> None:
             dep = placed.get(r)
             if dep is None:
                 continue
-            if dep.semantic_status == "approximate" and plan.semantic_status != "approximate":
+            if dep.semantic_status == "custom" and plan.semantic_status != "custom":
+                plan.semantic_status = "custom"
+                plan.warnings.append(f"custom: built on [{r}], which was written by hand; not verified")
+            elif dep.semantic_status == "approximate" and plan.semantic_status not in ("approximate", "custom"):
                 plan.semantic_status = "approximate"
                 plan.warnings.append(f"approximate: built on [{r}], which is approximate")
             if dep.source_verification == "unverified" and plan.source_verification != "unverified":
@@ -218,4 +230,5 @@ def propagate(placed: Dict[str, MeasurePlan], order: List[str]) -> None:
                 plan.warnings.append(f"unverified: built on [{r}], which reads unverified columns")
             if READINESS_ORDER.get(dep.readiness, 0) > READINESS_ORDER.get(plan.readiness, 0):
                 plan.readiness = dep.readiness
-        plan.comment = "; ".join(w for w in plan.warnings if w.startswith(("approximate", "unverified"))) or None
+        plan.comment = "; ".join(w for w in plan.warnings
+                                 if w.startswith(("approximate", "unverified", "custom"))) or None

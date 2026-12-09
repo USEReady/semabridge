@@ -314,3 +314,99 @@ def test_rls_refused_only_with_a_databricks_project_id(monkeypatch) -> None:
     with pytest.raises(HTTPException) as e:   # no project id: old behaviour (400 for missing roles)
         sr.convert_tmdl_role_to_snowflake(sr.TMDLToSnowflakeRequest())
     assert e.value.status_code == 400
+
+
+# --- active plan, several models, column reasons, deploy folders (ontology plan v5, part 2) -----------
+
+from semabridge.target_backends.databricks import active_plans  # noqa: E402
+
+MULTI_CFG = {"source": {"type": "pbix", "mode": "multiple", "models": ["C:/f/Sales.pbix", "C:/f/HR.pbix"],
+                        "model_views": {"C:/f/Sales.pbix": "SALES", "C:/f/HR.pbix": "HR"}},
+             "target": {"type": "databricks", "catalog": "workspace", "schema": "sb"}}
+
+
+def _activate(root, project, model, folder, cfg):
+    fps = active_plans.fingerprints(cfg, model)
+    active_plans.activate(project, model, cache_project_id=folder, model_subdir=model or None, started_at=1,
+                          check_fp=fps["check_fingerprint"], plan_fp=fps["plan_fingerprint"],
+                          reason="project_check", root=root)
+
+
+def test_active_plan_wins_over_a_newer_unsaved_wizard_plan(tmp_path, monkeypatch) -> None:
+    cfg = {"source": {"type": "pbix", "models": ["C:/f/One.pbix"]}, "target": {"catalog": "workspace", "schema": "sb"}}
+    monkeypatch.setattr(active_plans, "saved_config", lambda pid: cfg)
+    _write_plan(tmp_path, "preview-checked", _plan(5))
+    _write_plan(tmp_path, "preview-wizard", _plan(9, expr="SUM(wizard)"))
+    _activate(tmp_path, "proj-1", "", "preview-checked", cfg)
+    _states(monkeypatch, {})
+    f = DatabricksOntologyAdapter(tmp_path).facts("proj-1")
+    assert f.plan_revision == 5
+    assert f.items[item_key("measure", "", "Total Sales")].occurrences[0].planned.expression != "SUM(wizard)"
+
+
+def test_a_model_without_an_active_plan_has_none_once_the_project_has_active_plans(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(active_plans, "saved_config", lambda pid: MULTI_CFG)
+    _write_plan(tmp_path, "preview-s", _plan(5, subdir="SALES"), subdir="SALES")
+    _write_plan(tmp_path, "preview-h", _plan(9, subdir="HR"), subdir="HR")          # unsaved wizard check
+    _activate(tmp_path, "proj-1", "SALES", "preview-s", MULTI_CFG)
+    _states(monkeypatch, {})
+    h = DatabricksOntologyAdapter(tmp_path).facts("proj-1", "HR")
+    assert h.plan_revision is None and any("run the check" in n for n in h.notes)
+
+
+def test_stale_active_plan_is_reported_stale(tmp_path, monkeypatch) -> None:
+    cfg = {"source": {"type": "pbix", "models": ["C:/f/One.pbix"]}, "target": {"catalog": "workspace", "schema": "sb"}}
+    monkeypatch.setattr(active_plans, "saved_config", lambda pid: cfg)
+    _write_plan(tmp_path, "preview-checked", _plan(5))
+    _activate(tmp_path, "proj-1", "", "preview-checked", cfg)
+    changed = json.loads(json.dumps(cfg))
+    changed["target"]["schema"] = "elsewhere"
+    monkeypatch.setattr(active_plans, "saved_config", lambda pid: changed)
+    _states(monkeypatch, {})
+    f = DatabricksOntologyAdapter(tmp_path).facts("proj-1")
+    assert f.plan_status == "stale" and any("settings changed" in n for n in f.notes)
+
+
+def test_no_model_given_on_a_multi_model_project_gives_every_model(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(active_plans, "saved_config", lambda pid: MULTI_CFG)
+    sales = _plan(5, subdir="SALES")
+    hr = _plan(7, subdir="HR")
+    hr["views"] = [{"name": "people_metrics", "fields": [], "measures": [
+        {"name": "headcount", "source_name": "Headcount", "expr": "COUNT(1)",
+         "source_id": {"kind": "measure", "table": "", "name": "Headcount"}}]}]
+    hr["left_out"] = []
+    _write_plan(tmp_path, "preview-s", sales, subdir="SALES")
+    _write_plan(tmp_path, "preview-h", hr, subdir="HR")
+    _activate(tmp_path, "proj-1", "SALES", "preview-s", MULTI_CFG)
+    _activate(tmp_path, "proj-1", "HR", "preview-h", MULTI_CFG)
+    _states(monkeypatch, {})
+    f = DatabricksOntologyAdapter(tmp_path).facts("proj-1")
+    assert f.available
+    assert item_key("measure", "", "Total Sales") in f.items and item_key("measure", "", "Headcount") in f.items
+
+
+def test_columns_that_are_no_field_get_their_reason(tmp_path, monkeypatch) -> None:
+    d = _write_plan(tmp_path, "preview-x", _plan(11))
+    from semabridge.target_backends.databricks.replan import CACHE_FILE, CACHE_VERSION
+
+    (d / CACHE_FILE).write_text(json.dumps({"version": CACHE_VERSION, "sml_model": {"datasets": [
+        {"unique_name": "Store", "columns": [{"unique_name": "Store Name"}, {"unique_name": "Secret", "is_hidden": True}]},
+        {"unique_name": "Buckets", "columns": [{"unique_name": "Bucket"}]}]}, "table_plan": None}), encoding="utf-8")
+    _states(monkeypatch, {})
+    f = DatabricksOntologyAdapter(tmp_path).facts("proj-1")
+    assert f.items[item_key("field", "Store", "Secret")].left_out["reason"] == "hidden"
+    assert f.items[item_key("field", "Buckets", "Bucket")].left_out["reason"] == "table_has_no_view"
+    assert f.items[item_key("field", "Store", "Store Name")].left_out is None          # a field: no reason
+
+
+def test_deployed_definition_is_read_from_the_folder_the_deploy_used(tmp_path, monkeypatch) -> None:
+    from semabridge.target_backends.databricks.deploy import store
+
+    _write_plan(tmp_path, "preview-now", _plan(20))
+    deployed_dir = tmp_path / "databricks" / "preview-then"                         # an older check's folder
+    text = _bundle(deployed_dir, 3, "sales_metrics", {"total_sales": "SUM(old)"})
+    _states(monkeypatch, {f"{DEST}.sales_metrics": {"latest": _verified(3, text), "verified": _verified(3, text)}})
+    monkeypatch.setattr(store, "bundle_dirs", lambda p, m: {3: str(deployed_dir)})
+    f = DatabricksOntologyAdapter(tmp_path).facts("proj-1")
+    occ = next(o for o in f.items[item_key("measure", "", "Total Sales")].occurrences if o.view.endswith("sales_metrics"))
+    assert occ.verified.status == "verified" and occ.verified.expression == "SUM(old)"

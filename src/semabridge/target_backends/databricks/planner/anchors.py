@@ -39,6 +39,7 @@ TIME_FLAG = "time_intelligence_anchored_to_current_date"
 INHERITED = {
     "conversion_failed", "unrecognised_pattern", "analysis_mismatch",
     "filter_removal_unsupported", "filter_semantics_differ", CYCLE, "depends_on", "user_excluded",
+    "custom_invalid", "custom_dependency",
 }
 
 
@@ -150,7 +151,7 @@ def decide_all(graph: ModelGraph, reader: SemanticsReader, bindings: Bindings,
     decisions: Dict[str, Decision] = {}
     loops = _cycles(graph, reader)
     for name in _order(graph, reader):
-        if name in loops and converted(graph.measures[name]):
+        if name in loops and name not in settings.expression_overrides and converted(graph.measures[name]):
             decisions[name] = _out(name, CYCLE, loops[name], sem=reader.read(name))
             continue
         decisions[name] = _decide(name, graph, reader, bindings, settings, decisions)
@@ -166,10 +167,41 @@ def _components(sem: MeasureSemantics) -> List[str]:
     return [f"{a.function}({a.grain})" + (f" via [{a.via_measure}]" if a.via_measure else "") for a in sem.aggregates]
 
 
+def _decide_custom(name: str, graph: ModelGraph, bindings: Bindings, settings: PlannerSettings) -> Decision:
+    """A user-written expression: validated, then placed by the same reachability rules
+    (one grain every read table is reachable from, unique many-to-one paths)."""
+    from semabridge.target_backends.databricks.planner import custom_expressions as ce
+
+    metric = graph.measures[name]
+    sql = str(metric.sql_expression or "")
+    problem = ce.validate(sql, graph)
+    if problem is not None:
+        return _out(name, "custom_invalid", f"your expression cannot be used: {problem}")
+    bad = _reference_problem(sql, graph, bindings)
+    if bad is not None:
+        return _out(name, "custom_invalid", f"your expression cannot be used: {bad[1]}")
+    sem = ce.semantics_for(name, sql, graph, graph.table(getattr(metric, "dataset", "")))
+    if sem.issue is not None:
+        return _out(name, sem.issue[0], sem.issue[1], sem=sem)
+    skipped = sorted(t for t in sem.tables if bindings.action(t) == SKIP)
+    if skipped:
+        return _out(name, "table_skipped", f"needs skipped table(s) {skipped}", sem=sem)
+    record = settings.expression_overrides.get(name) or {}
+    note = f"custom: written by {record.get('set_by') or 'a user'}; not translated by SemaBridge and not verified"
+    return Decision(name, "A", next(iter(sem.grains)), sem, warnings=[note])
+
+
 def _decide(name: str, graph: ModelGraph, reader: SemanticsReader, bindings: Bindings,
             settings: PlannerSettings, done: Dict[str, Decision]) -> Decision:
     metric = graph.measures[name]
     excluded = {m.lower() for m in settings.excluded_measures}
+    if name.lower() in excluded and name in settings.expression_overrides:
+        return _out(name, "user_excluded", "unticked by the user")
+    if name in settings.expression_overrides:
+        return _decide_custom(name, graph, bindings, settings)
+    held = getattr(graph, "custom_held", {}).get(name)
+    if held:
+        return _out(name, "custom_dependency", held)
 
     # 1. conversion failed
     if not converted(metric):
@@ -189,7 +221,10 @@ def _decide(name: str, graph: ModelGraph, reader: SemanticsReader, bindings: Bin
     # 2. unrecognised pattern / mismatch / cycle
     if sem.issue is not None:
         return _out(name, sem.issue[0], sem.issue[1], sem=sem)
-    mismatch = cross_check(sem, metric.sql_expression, graph)
+    # a measure rewritten around a custom expression no longer matches its DAX by design:
+    # its tables were checked when it was rewritten (custom_expressions.apply_overrides)
+    rewritten = name in getattr(graph, "custom_rewritten", {})
+    mismatch = None if rewritten else cross_check(sem, metric.sql_expression, graph)
     if mismatch is not None:
         return _out(name, mismatch[0], mismatch[1], sem=sem)
 

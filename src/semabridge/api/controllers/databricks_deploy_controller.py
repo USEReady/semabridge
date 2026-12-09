@@ -460,6 +460,97 @@ async def reverify_deploy(project_id: str, request: Request, body: ScopeRequest)
     return await asyncio.to_thread(work)
 
 
+class RlsAssessmentRequest(BaseModel):
+    model_subdir: Optional[str] = None
+    group_mapping: Dict[str, str] = {}             # Power BI role -> Databricks group (not stored)
+
+
+@router.post('/api/projects/{project_id}/databricks/rls-assessment')
+async def rls_assessment(project_id: str, request: Request, body: RlsAssessmentRequest):
+    """Read-only RLS migration assessment of the model's Power BI roles: per source table
+    a SQL preview only when complete, else candidate predicates and what is unresolved.
+    Nothing is created or altered. Deployers only (it describes security)."""
+    from semabridge.api.controllers.mappings_controller import _active_plan_dir
+    from semabridge.sml.models import SMLModel
+    from semabridge.target_backends.databricks import replan
+    from semabridge.target_backends.databricks.planner.bindings import Bindings
+    from semabridge.target_backends.databricks.planner.graph import ModelGraph
+    from semabridge.target_backends.databricks.rls_assessment import assess
+
+    ctx = _project(project_id, request)
+    key = str(body.model_subdir or "")
+    out_dir = _active_plan_dir(project_id, key)
+    if out_dir is None:
+        raise HTTPException(status_code=409, detail="No current plan for this model: run the check first.")
+    try:
+        cache = replan.read_cache(out_dir)
+    except replan.ReplanError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    roles = cache.get("security_role_defs") or []
+    if not roles:
+        known = cache.get("security_roles")
+        return {"tables": [], "roles": [], "summary": {}, "note": (
+            "This model has no Power BI roles." if known == 0 else
+            "No role definitions are recorded for this plan: run the check again to read them.")}
+    graph = ModelGraph(SMLModel.model_validate(cache["sml_model"]))
+    bindings = Bindings(replan.table_plan_from_dict(cache.get("table_plan")))
+    try:
+        info = _connection(ctx["target"], project_id=project_id, user_id=ctx["user_id"])
+        live = _clients(info)[0]
+    except Exception:                       # no connection: existing filters "could not be checked"
+        live = None
+
+    def existing(fqn: str):
+        if live is None:
+            return None
+        try:
+            t = live.table_info(fqn)
+        except Exception:
+            return None
+        return (t or {}).get("row_filter") or {}
+
+    return await asyncio.to_thread(lambda: assess(roles, graph, bindings, group_mapping=body.group_mapping,
+                                                  existing_filter=existing))
+
+
+class ReverseSyncRequest(BaseModel):
+    model_subdir: Optional[str] = None
+    pbip_path: Optional[str] = None
+
+
+@router.post('/api/projects/{project_id}/databricks/reverse-sync/preview')
+async def databricks_reverse_sync_preview(project_id: str, request: Request, body: ReverseSyncRequest):
+    """Read-only: changes made to the deployed metric views in Databricks, proposed back to
+    Power BI upgrade-only (same shape as the Snowflake reverse sync; applying uses the
+    existing PBIP apply)."""
+    from semabridge.target_backends.databricks.reverse_sync import preview
+
+    ctx = _project(project_id, request)
+    info = _connection(ctx["target"], project_id=project_id, user_id=ctx["user_id"])
+
+    def work():
+        live, _, _ = _clients(info)
+        return preview(project_id, str(body.model_subdir or ""), live, pbip_path=(body.pbip_path or "").strip() or None)
+
+    return await asyncio.to_thread(work)
+
+
+@router.get('/api/projects/{project_id}/databricks/drift')
+async def deploy_drift(project_id: str, request: Request, model_subdir: Optional[str] = None):
+    """Read-only: were the deployed metric views changed outside SemaBridge (re-created,
+    definition changed, missing, or could not be checked)? Nothing is written."""
+    from semabridge.target_backends.databricks.deploy.drift import detect_drift
+
+    ctx = _project(project_id, request)
+    info = _connection(ctx["target"], project_id=project_id, user_id=ctx["user_id"])
+
+    def work():
+        live, _, _ = _clients(info)
+        return detect_drift(project_id, str(model_subdir or ""), live)
+
+    return await asyncio.to_thread(work)
+
+
 @router.get('/api/projects/{project_id}/databricks/deploy/runs/{run_id}')
 async def deploy_run_status(project_id: str, run_id: str, request: Request):
     from semabridge.target_backends.databricks.deploy import store

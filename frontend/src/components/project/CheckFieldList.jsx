@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react';
 import { api } from '../../utils/api';
 import { FILTERS, buildFieldRows, filterRows, groupNotPlaced, statusCounts } from '../../utils/checkFields';
 import CheckFieldRow from './CheckFieldRow';
+import CustomExpressionEditor from './CustomExpressionEditor';
 import { btn, btnPrimary, btnSmall, card, faint, lbl, muted } from './projectStyles';
 
 function ResetAllDialog({ renames, busy, onCancel, onConfirm }) {
@@ -40,6 +41,9 @@ export default function CheckFieldList({ projectId, plan, result, model, columnR
   const [error, setError] = useState('');
   const [confirmAll, setConfirmAll] = useState(false);
   const [notice, setNotice] = useState('');
+  const [writing, setWriting] = useState(null);           // the measure whose expression is being written
+  const customStatus = useMemo(() => Object.fromEntries((plan?.custom_expressions || []).map((c) => [c.measure, c.status])),
+    [plan]);
 
   const rows = useMemo(() => buildFieldRows({ plan, result, columnReasons, renames }), [plan, result, columnReasons, renames]);
   const counts = useMemo(() => statusCounts(rows), [rows]);
@@ -81,6 +85,18 @@ export default function CheckFieldList({ projectId, plan, result, model, columnR
     }
   };
 
+  const renderRow = (r) => (
+    <div key={r.path}>
+      <CheckFieldRow row={r} onReset={resetOne} resetting={busy} customStatus={customStatus[r.name] || null}
+        onWrite={(row) => setWriting(writing === row.name ? null : row.name)} />
+      {writing === r.name && (
+        <CustomExpressionEditor projectId={projectId} modelKey={model?.model_key || ''} measure={r.name}
+          status={customStatus[r.name] || null} onClose={() => setWriting(null)}
+          onSaved={(text) => { setWriting(null); done(text); }} />
+      )}
+    </div>
+  );
+
   return (
     <div style={{ ...card, gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -109,7 +125,7 @@ export default function CheckFieldList({ projectId, plan, result, model, columnR
 
       {placed.length > 0 && (
         <div style={{ border: '1px solid var(--border-light)', borderRadius: 8 }}>
-          {placed.map((r) => <CheckFieldRow key={r.path} row={r} onReset={resetOne} resetting={busy} />)}
+          {placed.map((r) => renderRow(r))}
         </div>
       )}
       {groups.map((g) => (
@@ -120,7 +136,7 @@ export default function CheckFieldList({ projectId, plan, result, model, columnR
               <summary style={{ padding: '7px 12px', cursor: 'pointer', fontSize: 12 }}>
                 {reason.text} <span style={faint}>({reason.rows.length} {reason.kind === 'measure' ? 'measure' : 'column'}{reason.rows.length === 1 ? '' : 's'})</span>
               </summary>
-              {reason.rows.map((r) => <CheckFieldRow key={r.path} row={r} onReset={resetOne} resetting={busy} />)}
+              {reason.rows.map((r) => renderRow(r))}
             </details>
           ))}
         </div>

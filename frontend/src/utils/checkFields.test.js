@@ -86,3 +86,15 @@ test('a measure left out by Strict mode is your choice', () => {
   assert.equal(classifyLeftOut({ reason: 'constant_zero_row', detail: 'MAX(c) returns NULL … (strict mode)' }).cls, 'choice');
   assert.equal(classifyLeftOut({ reason: 'filter_semantics_differ', detail: 'other' }).cls, 'databricks');
 });
+
+test('custom expressions have their own status and filter', () => {
+  const plan = { views: [{ name: 'v', fields: [], measures: [
+    { source_name: 'Mine', name: 'mine', semantic_status: 'custom' },
+    { source_name: 'Theirs', name: 'theirs', semantic_status: 'approximate' }] }],
+  left_out: [{ measure: 'Held', reason: 'custom_dependency', detail: 'built on [Mine], which you rewrote' }] };
+  const rows = buildFieldRows({ plan });
+  assert.equal(rows.find((r) => r.name === 'Mine').status, 'custom');
+  assert.deepEqual(filterRows(rows, 'custom').map((r) => r.name), ['Mine']);
+  assert.equal(statusCounts(rows).custom, 1);
+  assert.equal(rows.find((r) => r.name === 'Held').reason.cls, 'depends');
+});

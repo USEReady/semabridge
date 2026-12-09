@@ -106,6 +106,7 @@ class DatabricksLive(Live):
             "id": data.get("table_id"), "owner": data.get("owner"), "table_type": data.get("table_type"),
             "properties": dict(data.get("properties") or {}), "comment": data.get("comment"),
             "view_definition": data.get("view_definition"), "created_at": data.get("created_at"),
+            "row_filter": data.get("row_filter"),
             "columns": [{"name": c.get("name"), "type": c.get("type_text") or c.get("type_name")}
                         for c in data.get("columns") or []],
         }

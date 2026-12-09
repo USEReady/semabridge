@@ -836,6 +836,22 @@ async def get_project_target_features(project_id: str, request: Request) -> Dict
     return target_features_for(project_id)
 
 
+@project_router.get("/{project_id}/measure-health", response_model=Dict[str, Any])
+async def get_project_measure_health(project_id: str, request: Request, model_key: str = "") -> Dict[str, Any]:
+    """Read-only, Databricks: per measure three independent answers -- conversion,
+    deployment (planned / deployed / verified) and numbers (BI-Truth, direct SQL and
+    Genie kept apart, stale when the deployed definition changed since the run)."""
+    import asyncio
+
+    from semabridge.api.services.target_features import stored_target_type
+    from semabridge.ontology.measure_health import measure_health
+
+    _review_access(request, project_id)
+    if stored_target_type(project_id) != "databricks":
+        raise HTTPException(status_code=409, detail="Measure health is for Databricks projects.")
+    return await asyncio.to_thread(measure_health, project_id, str(model_key or ""))
+
+
 @project_router.get("/{project_id}/target-facts", response_model=Dict[str, Any])
 async def get_project_target_facts(project_id: str, request: Request, model_key: str = "") -> Dict[str, Any]:
     """Read-only: where each source item lives on the project's target -- every
@@ -960,6 +976,9 @@ class ReviewAnalyzeRequest(BaseModel):
     source_config: Dict[str, Any]
     selected_sources: List[str] = []
     project_id: Optional[str] = None
+    # The wizard's chosen target (a project not created yet); a saved project's stored
+    # target always wins. Only "databricks" changes the analysis.
+    target_type: Optional[str] = None
 
 
 class ReviewMerge(BaseModel):
@@ -1011,6 +1030,17 @@ def _review_access(request: Any, project_id: Optional[str]) -> None:
         raise HTTPException(status_code=403, detail="Forbidden: project access denied")
 
 
+def _review_target(project_id: Optional[str], requested: Optional[str]) -> Optional[str]:
+    """The target whose review rules apply: a saved project's STORED target, else the
+    wizard's choice for a project not created yet."""
+    pid = str(project_id or "").strip()
+    if pid and pid != "preview":
+        from semabridge.api.services.target_features import stored_target_type
+
+        return stored_target_type(pid)
+    return str(requested or "").strip().lower() or None
+
+
 @review_router.post("/analyze", response_model=Dict[str, Any])
 async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request) -> Dict[str, Any]:
     """Read the selected source models and report duplicates, conflicts and glossary gaps."""
@@ -1018,7 +1048,8 @@ async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request
 
     _review_access(request, req.project_id)
     try:
-        result = await run_analysis(req.source_config, req.selected_sources, req.project_id)
+        result = await run_analysis(req.source_config, req.selected_sources, req.project_id,
+                                    target_type=_review_target(req.project_id, req.target_type))
     except UnsupportedSourceError as exc:
         return {"supported": False, "message": str(exc)}
     if result.get("summary") is None:

@@ -2333,6 +2333,7 @@ export default function CreateProjectPage({ editMode = false, initialData = null
                 buildRequest={buildOntologyReviewRequest}
                 projectName={name}
                 projectId={editMode ? initialData?.id : undefined}
+                targetType={[...targetConnectors][0] || ''}
               />
             </ErrorBoundary>
           )}

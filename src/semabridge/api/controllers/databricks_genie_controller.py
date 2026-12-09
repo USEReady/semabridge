@@ -37,7 +37,15 @@ def _context(project_id: str, request: Request) -> Dict[str, Any]:
     return _project(project_id, request)
 
 
-def _spec(project_id: str, model_key: str, include_incomplete: bool):
+DICTIONARY_SETTING = "genie_dictionary"          # project target setting; off by default
+
+
+def dictionary_on(target: Optional[Dict[str, Any]]) -> bool:
+    value = (target or {}).get(DICTIONARY_SETTING)
+    return value is True or str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _spec(project_id: str, model_key: str, include_incomplete: bool, target: Optional[Dict[str, Any]] = None):
     from semabridge.target_backends.databricks.deploy import store
     from semabridge.target_backends.databricks.deployed_views import deployed_model
     from semabridge.target_backends.databricks.genie.space_builder import BuildOptions, build_space
@@ -46,10 +54,58 @@ def _spec(project_id: str, model_key: str, include_incomplete: bool):
         model = deployed_model(project_id, model_key, store=store)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"the deploy history cannot be read: {exc}") from None
-    spec = build_space(model, BuildOptions(model_label=_label(project_id, model_key, model),
-                                           location=_location(model), include_incomplete=include_incomplete))
+    opts = BuildOptions(model_label=_label(project_id, model_key, model),
+                        location=_location(model), include_incomplete=include_incomplete)
+    spec = build_space(model, opts)
+    if dictionary_on(target):
+        # The model's ontology, behind the project's switch: built from the views that are
+        # actually in the space; the preview shows what was sent and what was held.
+        d = _dictionary(project_id, model_key, list(spec.included))
+        opts.extra_instruction = d.instruction or None
+        opts.example_sqls = [{"question": e["question"], "sql": e["sql"]} for e in d.examples]
+        opts.dictionary_report = d.report()
+        opts.business_questions = True
+        spec = build_space(model, opts)
     revision = max((v.plan_revision for v in model.views), default=0)
     return model, spec, revision
+
+
+def _source_entry(project_id: str, model_key: str):
+    """The model's pbix as the saved settings name it (None when unknown or unreadable:
+    the space then gets no dictionary rather than another model's)."""
+    from semabridge.target_backends.databricks import active_plans
+
+    try:
+        slots = active_plans.model_slots(active_plans.saved_config(project_id))
+    except Exception:
+        return None
+    slot = next((s for s in slots if str(s["model_key"]).upper() == str(model_key or "").upper()), None)
+    return (slot or {}).get("source_entry")
+
+
+def _dictionary(project_id: str, model_key: str, views_in_space: list):
+    """Inputs of the Genie dictionary: the model's glossary, its verified deployed
+    measures, its certified BI-Truth questions, and the deployed bundles to check them."""
+    from semabridge.ai.bi_truth.suite import model_cases
+    from semabridge.ontology.measure_health import _DefinitionReader
+    from semabridge.ontology.targets.databricks import DatabricksOntologyAdapter
+    from semabridge.target_backends.databricks.deploy import store
+    from semabridge.target_backends.databricks.genie.dictionary import build_dictionary, own_domains
+
+    domains = own_domains(project_id, _source_entry(project_id, model_key))   # this model's own only
+    facts = DatabricksOntologyAdapter().facts(project_id, model_key)
+    deployed = {}
+    for item in facts.items.values():
+        if item.kind != "measure":
+            continue
+        for o in item.occurrences:
+            if o.verified is not None and o.verified.status == "verified":
+                deployed.setdefault(item.name.casefold(), (o.view.rsplit(".", 1)[-1], o.name, o.verified.expression))
+    certified = [dict(c["certified"]) for c in model_cases(project_id, model_key, "databricks")
+                 if isinstance(c.get("certified"), dict) and c.get("status") != "retired"]
+    reader = _DefinitionReader({int(k): v for k, v in store.bundle_dirs(project_id, model_key).items()})
+    return build_dictionary(domains, deployed, certified, views_in_space=views_in_space,
+                            expression_at=reader.expression)
 
 
 def _label(project_id: str, model_key: str, model) -> str:
@@ -198,7 +254,7 @@ def list_genie_spaces(project_id: str, request: Request, include_incomplete: boo
         raise HTTPException(status_code=500, detail=f"the deploy history cannot be read: {exc}") from None
     models = []
     for mk in model_keys:
-        model, spec, _rev = _spec(project_id, mk, include_incomplete)
+        model, spec, _rev = _spec(project_id, mk, include_incomplete, ctx["target"])
         sync, problem = _sync_for(project_id, mk, ctx["target"])
         models.append(_summary(model, spec, _status(sync, spec, problem)))
     settings = ask_ai_settings_from_target(ctx["target"])
@@ -210,7 +266,7 @@ def list_genie_spaces(project_id: str, request: Request, include_incomplete: boo
 @router.post('/api/projects/{project_id}/databricks/genie/spaces/preview')
 def preview_genie_space(project_id: str, body: SpaceRequest, request: Request) -> Dict[str, Any]:
     ctx = _context(project_id, request)
-    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete)
+    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete, ctx["target"])
     sync, problem = _sync_for(project_id, body.model_key, ctx["target"])
     out = _summary(model, spec, _status(sync, spec, problem))
     out["definition"] = spec.as_dict()
@@ -225,7 +281,7 @@ def sync_genie_space(project_id: str, body: SyncRequest, request: Request) -> Di
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Creating or updating a Genie space needs an explicit confirmation.")
     ctx = _context(project_id, request)
-    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete)
+    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete, ctx["target"])
     if spec.checksum != body.expected_checksum:
         raise HTTPException(status_code=409, detail={
             "code": "preview_outdated",

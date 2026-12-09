@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -52,6 +53,7 @@ class SpaceSpec:
     approximate: Tuple[str, ...]                   # "view.measure"
     labels_unknown: Tuple[str, ...] = ()           # views whose approximate measures cannot be labelled
     label: str = ""                                # the model's name part of the title (kept once created)
+    dictionary: Optional[Dict[str, Any]] = None    # the ontology report (sent / held) when the switch is on
 
     @property
     def checksum(self) -> str:
@@ -62,7 +64,7 @@ class SpaceSpec:
         return {"title": self.title, "description": self.description, "serialized_space": self.serialized_space,
                 "included": list(self.included), "left_out": [dict(x) for x in self.left_out],
                 "approximate": list(self.approximate), "labels_unknown": list(self.labels_unknown),
-                "checksum": self.checksum}
+                "dictionary": self.dictionary, "checksum": self.checksum}
 
 
 @dataclass
@@ -75,6 +77,11 @@ class BuildOptions:
     # "<catalog>.<schema>" the model's views live in: part of the title, so models that
     # share a name but are deployed to different places get different spaces' titles
     location: str = ""
+    # Ontology (behind the project's switch): certified example queries [{"question", "sql"}]
+    # and the report shown in the preview. Empty: the space is exactly as before.
+    example_sqls: List[Dict[str, str]] = field(default_factory=list)
+    dictionary_report: Optional[Dict[str, Any]] = None
+    business_questions: bool = False     # sample questions from business measures and fields (switch on)
 
 
 def _view_line(v: DeployedView) -> str:
@@ -86,13 +93,28 @@ def _view_line(v: DeployedView) -> str:
     return line
 
 
-def _sample_questions(views: List[DeployedView]) -> List[str]:
+_GENERATED = re.compile(r"^(sum|avg|average|min|max|count|distinct_count)_of_", re.IGNORECASE)
+_TECHNICAL = re.compile(r"(^|[\s_])(id|key|seq|sk|guid|uuid)$", re.IGNORECASE)
+
+
+def _business(items, technical) -> list:
+    """Items people ask about first: not generated aggregates / technical keys."""
+    good = [i for i in items if not technical(i)]
+    return good or list(items)
+
+
+def _sample_questions(views: List[DeployedView], business: bool = False) -> List[str]:
     out: List[str] = []
     for v in views:
         if not v.measures:
             continue
-        m = v.measures[0].display_name
-        f = v.fields[0].display_name if v.fields else None
+        measures, fields_ = list(v.measures), list(v.fields)
+        if business:
+            approx = set(v.approximate or ())
+            measures = _business(measures, lambda i: bool(_GENERATED.match(i.name)) or i.name in approx)
+            fields_ = _business(fields_, lambda i: bool(_TECHNICAL.search(i.name)))
+        m = measures[0].display_name
+        f = fields_[0].display_name if fields_ else None
         out.append(f"What is {m} by {f}?" if f else f"What is {m}?")
         if len(out) >= MAX_SAMPLE_QUESTIONS:
             break
@@ -131,18 +153,27 @@ def build_space(model: DeployedModel, opts: BuildOptions) -> SpaceSpec:
     if approximate:
         lines.append("Approximate measures (close to, but not exactly, the Power BI definition): "
                      + ", ".join(sorted(approximate)) + ". Mention this when you use them.")
+    custom = sorted(f"{v.view}.{m}" for v in chosen for m in (v.custom or ()))
+    if custom:
+        lines.append("Measures written by hand (not translated by SemaBridge; not verified against Power BI): "
+                     + ", ".join(custom) + ". Mention this when you use them.")
     if opts.extra_instruction and opts.extra_instruction.strip():
         lines.append(opts.extra_instruction.strip())
     instruction = "\n".join(lines)
 
     space: Dict[str, Any] = {"version": SPACE_VERSION}
-    questions = _sample_questions(chosen)
+    questions = _sample_questions(chosen, business=opts.business_questions)
     if questions:
         space["config"] = {"sample_questions": sorted(
             ({"id": stable_id("question", q), "question": [q]} for q in questions), key=lambda x: x["id"])}
     space["data_sources"] = {"tables": [{"identifier": v.fqn} for v in sorted(chosen, key=lambda x: x.fqn)]}
     space["instructions"] = {"text_instructions": [
         {"id": stable_id("instruction", model.project_id, model.model_key), "content": [instruction]}]}
+    if opts.example_sqls:
+        # UNCONFIRMED field shape until the Genie probe (behind the project's switch).
+        space["instructions"]["example_question_sqls"] = sorted(
+            ({"id": stable_id("example", e["question"]), "question": [e["question"]], "sql": [e["sql"]]}
+             for e in opts.example_sqls), key=lambda x: x["id"])
 
     label = opts.model_label.strip() or "Model"
     location = (opts.location or "").strip()
@@ -151,4 +182,5 @@ def build_space(model: DeployedModel, opts: BuildOptions) -> SpaceSpec:
         description=(f"Metric views of the Power BI model '{label}' (project {model.project_id}), kept in sync by "
                      "SemaBridge. Edits made here are detected and not overwritten.")[:1000],
         serialized_space=space, included=tuple(v.fqn for v in chosen), left_out=tuple(left_out),
-        approximate=tuple(sorted(approximate)), labels_unknown=tuple(unknown), label=label)
+        approximate=tuple(sorted(approximate)), labels_unknown=tuple(unknown), label=label,
+        dictionary=opts.dictionary_report)

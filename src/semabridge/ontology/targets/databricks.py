@@ -1,11 +1,13 @@
 """Databricks facts for the ontology screens, read from existing artifacts only.
 
-* CURRENT PLAN -- ``databricks_view_plan.json`` of this project/model: every
+* CURRENT PLAN -- the model's ACTIVE plan (``active_plans``: the latest valid plan
+  made from the SAVED settings; never an unsaved wizard check). Projects that have
+  no active-plan registry yet keep the previous rule: the newest plan this project
+  owns (``meta.cache_ref.binding_project_id``), never another project's. Every
   occurrence (view + name) with its final expression, plan revision,
-  approximation and readiness; ``left_out[]`` with the reason. Dry runs run as a
-  preview project (``preview-<hash>``); such a plan is used only when it records
-  THIS project as its owner (``meta.cache_ref.binding_project_id``) and the same
-  model -- never another project's or model's artifacts.
+  approximation and readiness; ``left_out[]`` with the reason; and, for columns
+  that are no field, why (``column_reasons``, read-only).
+* No model given on a project with several models: the facts of every model.
 * LAST VERIFIED DEPLOYMENT -- the deploy records' newest VERIFIED state per view
   (an applied_unverified or failed write never replaces it), and the exact
   definition from that run's revision bundle (``views/<revision>/<view>.yaml``),
@@ -97,9 +99,63 @@ class DatabricksOntologyAdapter(OntologyTargetAdapter):
     # --- the read model -------------------------------------------------------------------------
 
     def facts(self, project_id: str, model_key: str = "") -> TargetFacts:
+        keys = self._model_keys(project_id, model_key)
+        if len(keys) == 1:
+            return self._facts_of(project_id, keys[0])
+        merged = TargetFacts(target=self.target, available=False)
+        for key in keys:
+            one = self._facts_of(project_id, key)
+            merged.available = merged.available or one.available
+            merged.destination = merged.destination or one.destination
+            merged.notes += [f"{key}: {n}" for n in one.notes]
+            for k, item in one.items.items():
+                have = merged.items.get(k)
+                if have is None:
+                    merged.items[k] = item
+                else:                              # same name in two models: keep every occurrence
+                    have.occurrences += item.occurrences
+                    have.left_out = have.left_out or item.left_out
+        return merged
+
+    def _model_keys(self, project_id: str, model_key: str) -> List[str]:
+        """The given model, or -- when none is given -- every model of the saved project."""
+        if model_key:
+            return [model_key]
+        try:
+            from semabridge.target_backends.databricks import active_plans
+
+            keys = [s["model_key"] for s in active_plans.model_slots(active_plans.saved_config(project_id))]
+            return keys or [""]
+        except Exception as exc:  # unreadable settings: the single-model behaviour
+            logger.debug("Model list of %s unreadable: %s", project_id, type(exc).__name__)
+            return [""]
+
+    def _current_plan(self, project_id: str, model_key: str, facts: TargetFacts,
+                      candidates: List[Tuple[Path, Dict[str, Any]]]) -> Optional[Tuple[Path, Dict[str, Any]]]:
+        """The model's active plan; legacy projects (no registry): the newest owned plan."""
+        from semabridge.target_backends.databricks import active_plans
+        from semabridge.target_backends.databricks.replan import _safe
+
+        active = active_plans.active_location(project_id, model_key, self.output_root)
+        if active is None:
+            if active_plans.has_registry(project_id, self.output_root):
+                return None                                  # this model has no current plan
+            return max(candidates, key=lambda c: int((c[1].get("meta") or {}).get("revision") or 0), default=None)
+        out_dir = self.output_root / "databricks" / _safe(active["cache_project_id"])
+        if active.get("model_subdir"):
+            out_dir = out_dir / _safe(active["model_subdir"])
+        plan = self._read_json(out_dir / PLAN_JSON)
+        if plan is None:
+            return None
+        if active.get("freshness"):
+            plan.setdefault("meta", {})["status"] = "stale"
+            facts.notes.append(active_plans.FRESHNESS_MESSAGES[active["freshness"]])
+        return out_dir, plan
+
+    def _facts_of(self, project_id: str, model_key: str) -> TargetFacts:
         facts = TargetFacts(target=self.target, available=False)
         candidates = self._candidate_dirs(project_id, model_key)
-        current = max(candidates, key=lambda c: int((c[1].get("meta") or {}).get("revision") or 0), default=None)
+        current = self._current_plan(project_id, model_key, facts, candidates)
         destination = None
         if current is not None:
             out_dir, plan = current
@@ -110,21 +166,40 @@ class DatabricksOntologyAdapter(OntologyTargetAdapter):
             destination = str((plan.get("settings") or {}).get("output_location") or "") or None
             facts.destination = destination
             self._add_planned(facts, plan, destination)
+            self._add_column_reasons(facts, out_dir, plan)
         else:
-            facts.notes.append("No Databricks plan for this project yet: run the dry run (step 5).")
+            facts.notes.append("No current Databricks plan for this model: run the check (Check & plan).")
 
         try:
             from semabridge.target_backends.databricks.deploy import store
 
             states = store.deploy_states(project_id, model_key)
+            deploy_dirs = [Path(d) for d in store.bundle_dirs(project_id, model_key).values()]
         except Exception as exc:
             logger.warning("Databricks deploy records unreadable for ontology facts: %s", type(exc).__name__)
             facts.notes.append("Deployment records could not be read; deployed state is unavailable.")
-            states = {}
+            states, deploy_dirs = {}, []
         if states:
             facts.available = True
-            self._add_verified(facts, states, [d for d, _p in candidates])
+            dirs = deploy_dirs + ([current[0]] if current else []) + [d for d, _p in candidates]
+            self._add_verified(facts, states, list(dict.fromkeys(dirs)))
         return facts
+
+    def _add_column_reasons(self, facts: TargetFacts, out_dir: Path, plan: Dict[str, Any]) -> None:
+        """Why each model column is not a field (read-only, from the planner's cached inputs)."""
+        from semabridge.target_backends.databricks import replan
+        from semabridge.target_backends.databricks.column_reasons import column_reasons
+
+        try:
+            cache = replan.read_cache(out_dir)
+            reasons = column_reasons(plan, cache.get("sml_model") or {}, cache.get("table_plan"))
+        except Exception as exc:
+            logger.debug("Column reasons unavailable for %s: %s", out_dir, type(exc).__name__)
+            return
+        for r in reasons:
+            item = self._occurrence(facts, "field", r["dataset"], r["column"])
+            if not item.occurrences:
+                item.left_out = {"reason": r["reason"], "detail": r["text"], "root_cause": None}
 
     def _occurrence(self, facts: TargetFacts, kind: str, table: str, name: str) -> ItemFacts:
         key = item_key(kind, table, name)

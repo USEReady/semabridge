@@ -135,6 +135,7 @@ const LEGEND = [
   { group: 'Field dots', items: [
     ['var(--color-success)', 'In a view', ''],
     ['var(--accent-blue)', 'In a view, approximate', 'May differ from Power BI under some slicers'],
+    ['var(--accent-purple)', 'Written by you', 'Your own expression: checked for safety, staged before publishing, not verified until BI-Truth matches'],
     ['var(--color-warning)', 'Left out', 'Measure not in any view; the reason is shown'],
     ['var(--text-tertiary)', 'Not a field / not checked', 'Column in no view (reason shown), or not in the last check'],
   ] },

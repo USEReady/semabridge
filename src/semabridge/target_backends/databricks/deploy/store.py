@@ -13,6 +13,7 @@ deployed names, the operation journal and the per-schema lease.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -521,6 +522,38 @@ def invalidate_open_intents(project_id: str, model_key: str) -> int:
         res = s.execute(update(I).where(I.project_id == str(project_id), I.model_key == str(model_key or ""),
                                         I.status == "open").values(status="invalidated"))
         return int(res.rowcount or 0)
+
+
+def _norm_dir(path: Any) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def bundle_revisions_in_use(out_dir: Any, *, now: Optional[datetime] = None) -> List[int]:
+    """Bundle revisions of the plan folder ``out_dir`` something still depends on:
+    every USED intent (a deployment ran from it: history, re-verify, BI-Truth, Genie
+    and drift read its files) and every OPEN, unexpired intent (a preview that can
+    still be confirmed). Raises when the store cannot be read -- the caller then
+    prunes nothing."""
+    from sqlalchemy import select
+
+    m = _models()
+    I = m.DatabricksDeployIntent
+    _ensure_tables()
+    target = _norm_dir(out_dir)
+    now = _aware(now) or _now()
+    out = set()
+    with _db().get_session() as s:
+        rows = s.execute(select(I.plan_revision, I.intent_json, I.status, I.expires_at)
+                         .where(I.status.in_(("used", "open")))).all()
+    for revision, body, status, expires_at in rows:
+        if revision is None:
+            continue
+        if status == "open" and expires_at is not None and _aware(expires_at) <= now:
+            continue
+        folder = (json.loads(body or "{}").get("request") or {}).get("out_dir")
+        if folder and _norm_dir(folder) == target:
+            out.add(int(revision))
+    return sorted(out)
 
 
 def running_runs(project_id: str) -> List[Dict[str, Any]]:

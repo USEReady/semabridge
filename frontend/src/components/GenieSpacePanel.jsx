@@ -33,6 +33,30 @@ const STATE_LABEL = {
 
 const WRITABLE = new Set(['not_created', 'needs_update', 'missing_in_genie']);
 
+/** The model's dictionary in this preview (project switch on): what is sent, what is
+ *  held back and why. Business notes are advice for Genie, never rules. */
+function DictionaryReport({ report }) {
+  const held = [...(report.rules_held || []).map((r) => `${r.item}: "${r.rule}" (${r.reason})`),
+    ...(report.examples_held || []).map((e) => `${e.question} (${e.reason})`)];
+  return (
+    <div style={{ ...ROW, flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+      <span style={{ fontWeight: 600 }}>From the ontology</span>
+      <span style={{ color: 'var(--text-secondary)' }}>
+        {(report.rules_sent || []).length} business note{(report.rules_sent || []).length === 1 ? '' : 's'} (advice, not rules)
+        {' · '}{(report.terms_sent || []).length} term{(report.terms_sent || []).length === 1 ? '' : 's'}
+        {' · '}{(report.examples || []).length} certified quer{(report.examples || []).length === 1 ? 'y' : 'ies'}
+        {report.truncated ? ' · notes shortened to fit' : ''}
+      </span>
+      {held.length > 0 && (
+        <details>
+          <summary style={{ cursor: 'pointer', color: 'var(--color-warning)' }}>Held back ({held.length})</summary>
+          {held.map((h) => <div key={h} style={{ color: 'var(--text-secondary)' }}>{h}</div>)}
+        </details>
+      )}
+    </div>
+  );
+}
+
 export default function GenieSpacePanel({ projectId, modelKey = '' }) {
   const [includeIncomplete, setIncludeIncomplete] = useState(false);
   const [row, setRow] = useState(null);
@@ -168,6 +192,7 @@ export default function GenieSpacePanel({ projectId, modelKey = '' }) {
               <pre style={PRE}>{JSON.stringify(preview.definition?.serialized_space, null, 2)}</pre>
             </details>
           </div>
+          {preview.definition?.dictionary && <DictionaryReport report={preview.definition.dictionary} />}
           {canWrite && (
             <div style={{ ...ROW, alignItems: 'center' }}>
               {!confirming ? (

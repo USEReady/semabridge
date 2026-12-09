@@ -63,3 +63,15 @@ test('the "use filled placeholders as real sources" switch is read, saved and ca
   const wizard = 'target:\n  type: databricks\n  catalog: c\n';
   assert.match(carrySettingsOwnedKeysInYaml(saved, wizard), /allow_confirmed_sources: true/);   // Edit keeps it
 });
+
+test('the Genie dictionary switch is off by default, saved only when on, and kept by the wizard', async () => {
+  const { carrySettingsOwnedKeysInYaml } = await import('./projectTargetSettings.js');
+  const f = databricksFields({ target: { type: 'databricks' } });
+  assert.equal(f.target_genie_dictionary, false);
+  const on = applyDatabricksTarget({ target: { type: 'databricks' } }, { ...f, target_genie_dictionary: true });
+  assert.equal(on.target.genie_dictionary, true);
+  const off = applyDatabricksTarget(on, { ...f, target_genie_dictionary: false });
+  assert.equal('genie_dictionary' in off.target, false);
+  const saved = 'target:\n  type: databricks\n  genie_dictionary: true\n';
+  assert.match(carrySettingsOwnedKeysInYaml(saved, 'target:\n  type: databricks\n'), /genie_dictionary: true/);
+});

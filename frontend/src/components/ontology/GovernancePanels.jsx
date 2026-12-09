@@ -21,6 +21,8 @@ import {
 import { BTN_SM, BTN_PRIMARY, INPUT_STYLE, SELECT_STYLE, MONO, plural } from './styles';
 import { Pill } from './ui';
 import TargetFactsPanel from './TargetFactsPanel';
+import MeasureHealthPanel from './MeasureHealthPanel';
+import RlsAssessmentPanel from './RlsAssessmentPanel';
 import { featureUnsupported, targetDisplayName } from '../../utils/targetFeatures.js';
 
 const PANEL = {
@@ -334,13 +336,16 @@ export function ParityPanel(props) {
   const gov = props.gov || {};
   if (featureUnsupported(gov.targetFeatures, 'parity_check')) {
     return (
-      <TargetFactsPanel
-        facts={gov.targetFacts}
-        features={gov.targetFeatures}
-        target={gov.targetType}
-        loading={gov.targetFactsLoading}
-        error={gov.targetFactsError}
-      />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {gov.targetType === 'databricks' && <MeasureHealthPanel projectId={gov.targetProjectId} />}
+        <TargetFactsPanel
+          facts={gov.targetFacts}
+          features={gov.targetFeatures}
+          target={gov.targetType}
+          loading={gov.targetFactsLoading}
+          error={gov.targetFactsError}
+        />
+      </div>
     );
   }
   return <SnowflakeParityPanel {...props} />;
@@ -1427,6 +1432,9 @@ function SnowflakeParityPanel({ gov = {}, onOpenMetric, metricOptions = [], dime
 }
 
 export function AccessPanel({ gov }) {
+  if (gov?.targetType === 'databricks' && gov?.targetProjectId) {
+    return <RlsAssessmentPanel projectId={gov.targetProjectId} />;
+  }
   if (featureUnsupported(gov?.targetFeatures, 'row_level_security')) {
     return (
       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>

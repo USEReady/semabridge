@@ -3,6 +3,7 @@ import { X, Sparkles, Code2, GitBranch, Pencil, Check } from 'lucide-react';
 import { BTN, BTN_SM, BTN_PRIMARY, INPUT_STYLE, LABEL, MONO, plural } from './styles';
 import { Pill } from './ui';
 import { verifiedText } from '../../utils/targetFeatures.js';
+import { CLASSES, classifyLeftOut } from '../../utils/checkFields.js';
 
 function QuickAction({ name, text, children }) {
   return (
@@ -19,6 +20,61 @@ function QuickAction({ name, text, children }) {
       <b style={{ fontSize: 12, minWidth: 42 }}>{name}</b>
       <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }}>{text}</span>
       {children}
+    </div>
+  );
+}
+
+const FORMULA_BOX = {
+  margin: 0, padding: '8px 10px', borderRadius: 8, background: 'var(--bg-app)', border: '1px solid var(--border-main)',
+  fontFamily: MONO, fontSize: 11.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+};
+
+/** Databricks: the Power BI DAX, then per metric view the planned and the deployed
+ *  expression (kept apart), why it is left out, and the converted SQL folded away. */
+function TargetFormulas({ metric, item, sqlLabel }) {
+  const occurrences = item?.occurrences || [];
+  const leftOut = item?.left_out ? classifyLeftOut(item.left_out) : null;
+  const label = sqlLabel || 'Databricks SQL';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>Power BI (DAX)</span>
+      <pre style={{ ...FORMULA_BOX, color: metric.dax_expression ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
+        {metric.dax_expression || 'No DAX recorded'}
+      </pre>
+      {leftOut && (
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+          <b>Left out</b> ({(CLASSES[leftOut.cls] || CLASSES.other).label}): {leftOut.text}
+        </div>
+      )}
+      {!leftOut && occurrences.length === 0 && (
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+          Not in the current plan: run the check in Check &amp; plan.
+        </div>
+      )}
+      {occurrences.length > 0 && (
+        <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+          {label} in {occurrences.length === 1 ? 'its metric view' : `${occurrences.length} metric views`}
+        </span>
+      )}
+      {occurrences.map((occ) => (
+        <div key={occ.occurrence_id} style={{ fontSize: 11.5, border: '1px solid var(--border-main)', borderRadius: 8, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ color: 'var(--text-secondary)', fontFamily: MONO }}>{occ.view} → {occ.name}</div>
+          <div>
+            <span style={{ color: 'var(--text-tertiary)' }}>Planned{occ.planned?.approximate ? ' (approximate)' : ''}: </span>
+            <span style={{ fontFamily: MONO }}>{occ.planned ? occ.planned.expression : 'not in the current plan'}</span>
+          </div>
+          <div>
+            <span style={{ color: 'var(--text-tertiary)' }}>Deployed ({verifiedText(occ.verified)}): </span>
+            <span style={{ fontFamily: MONO }}>{occ.verified && occ.verified.status === 'verified' ? occ.verified.expression : '—'}</span>
+          </div>
+        </div>
+      ))}
+      {metric.sql_expression && (
+        <details style={{ fontSize: 11.5 }}>
+          <summary style={{ cursor: 'pointer', color: 'var(--text-tertiary)' }}>Intermediate SQL (converted; not what is deployed)</summary>
+          <pre style={{ ...FORMULA_BOX, marginTop: 4, color: 'var(--text-secondary)' }}>{metric.sql_expression}</pre>
+        </details>
+      )}
     </div>
   );
 }
@@ -73,6 +129,9 @@ export default function MetricDrawer({
   // Databricks (target-facts read model): this metric's occurrences; null elsewhere.
   targetItem = null,
   targetSqlLabel = null,
+  // True when the project's target is read from target facts (Databricks): the drawer
+  // shows DAX, then planned and deployed per view; the converted SQL is folded away.
+  targetFactsActive = false,
 }) {
   const [editingMeta, setEditingMeta] = useState(false);
   const [descDraft, setDescDraft] = useState('');
@@ -202,6 +261,9 @@ export default function MetricDrawer({
         </span>
       )}
 
+      {targetFactsActive ? (
+        <TargetFormulas metric={metric} item={targetItem} sqlLabel={targetSqlLabel} />
+      ) : (
       <pre
         style={{
           margin: 0,
@@ -218,7 +280,8 @@ export default function MetricDrawer({
       >
         {metric.sql_expression || 'No formula defined'}
       </pre>
-      {targetItem && (
+      )}
+      {!targetFactsActive && targetItem && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
             Above: converted SQL (intermediate). {targetSqlLabel || 'Target SQL'} per metric view:

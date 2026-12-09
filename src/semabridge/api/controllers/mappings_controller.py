@@ -208,7 +208,9 @@ def _target_block(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
-def _validated_planner_options(opts: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _validated_planner_options(opts: Optional[Dict[str, Any]], *, saved: bool = False) -> Optional[Dict[str, Any]]:
+    """Planner options. Custom expressions are taken only from the SAVED settings
+    (``saved``), where they were validated when written -- never from a request body."""
     if opts is None:
         return None
     out: Dict[str, Any] = {}
@@ -221,6 +223,12 @@ def _validated_planner_options(opts: Optional[Dict[str, Any]]) -> Optional[Dict[
         if not isinstance(opts["excluded_measures"], list):
             raise HTTPException(status_code=400, detail="excluded_measures must be a list of measure names")
         out["excluded_measures"] = sorted({str(x) for x in opts["excluded_measures"] if str(x).strip()})
+    if saved and opts.get("expression_overrides") is not None:
+        # saved custom expressions travel with the saved planner options (validated when saved)
+        rows = opts["expression_overrides"]
+        if not isinstance(rows, list):
+            raise HTTPException(status_code=400, detail="expression_overrides must be a list")
+        out["expression_overrides"] = [dict(r) for r in rows if isinstance(r, dict)]
     return out
 
 
@@ -280,9 +288,12 @@ async def replan_databricks(project_id: str, request: Request, body: ReplanReque
     rows = body.mappings_overrides
     if rows is None:
         rows = [r for r in cfg.get("mappings_overrides") or [] if isinstance(r, dict)]
-    opts = _validated_planner_options(body.planner)
+    opts = _validated_planner_options(body.planner)                       # never custom expressions
+    saved_opts = _validated_planner_options(_target_block(cfg).get("planner") or {}, saved=True)
     if opts is None:
-        opts = _validated_planner_options(_target_block(cfg).get("planner") or {})
+        opts = saved_opts
+    elif saved_opts and saved_opts.get("expression_overrides"):
+        opts["expression_overrides"] = saved_opts["expression_overrides"]
     out_dir = replan.output_dir(cache_pid, body.model_subdir)
     revision = int(body.revision or replan.now_revision())
     adjust = _source_confirmation_adjuster(out_dir, body.model_subdir, require_request_user_id(request))
@@ -424,6 +435,174 @@ async def project_check_status(project_id: str, request: Request):
     return {"project_id": project_id, "single": len(slots) == 1, "models": models,
             "destination": f"{catalog}.{schema}" if catalog and schema else None,
             "config_version": getattr(row, "version", None), "deploy_running": running}
+
+
+# --- custom expressions (a measure's SQL written by the user; planned like any measure) ---------
+
+class CustomExpressionRequest(BaseModel):
+    model_key: str = ""
+    measure: str
+    expression: Optional[str] = None
+
+
+def _active_plan_dir(project_id: str, model_key: str):
+    """The model's active plan folder (legacy projects: the newest owned plan), or None."""
+    from semabridge.target_backends.databricks import active_plans, replan
+    from semabridge.target_backends.databricks.project_plans import find_plans
+
+    active = active_plans.active_location(project_id, model_key)
+    if active is None:
+        if active_plans.has_registry(project_id):
+            return None
+        summary = find_plans(project_id).get(model_key)
+        if not summary:
+            return None
+        active = {"cache_project_id": summary["cache_project_id"], "model_subdir": summary.get("model_subdir")}
+    return replan.output_dir(active["cache_project_id"], active.get("model_subdir"))
+
+
+def _planner_context(project_id: str, model_key: str):
+    """(graph, bindings, reader) of the model as its active plan read it."""
+    from semabridge.sml.models import SMLModel
+    from semabridge.target_backends.databricks import replan
+    from semabridge.target_backends.databricks.planner.bindings import Bindings
+    from semabridge.target_backends.databricks.planner.graph import ModelGraph
+    from semabridge.target_backends.databricks.planner.semantics import SemanticsReader
+
+    out_dir = _active_plan_dir(project_id, model_key)
+    if out_dir is None:
+        raise HTTPException(status_code=409, detail="No current plan for this model: run the check first.")
+    try:
+        cache = replan.read_cache(out_dir)
+    except replan.ReplanError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    graph = ModelGraph(SMLModel.model_validate(cache["sml_model"]))
+    return graph, Bindings(replan.table_plan_from_dict(cache.get("table_plan"))), SemanticsReader(graph)
+
+
+def _check_custom(project_id: str, model_key: str, measure: str, expression: str) -> str:
+    """Validate a custom expression against the model (structure, references, where it
+    can live); returns its context fingerprint. 400 with the reason when unusable."""
+    from semabridge.target_backends.databricks.planner import custom_expressions as ce
+    from semabridge.target_backends.databricks.planner.anchors import _reference_problem
+
+    graph, bindings, reader = _planner_context(project_id, model_key)
+    if measure not in graph.measures:
+        raise HTTPException(status_code=404, detail=f"[{measure}] is not a measure of this model")
+    problem = ce.validate(expression, graph)
+    if problem is None:
+        bad = _reference_problem(expression, graph, bindings)
+        problem = bad[1] if bad else None
+    sem = None
+    if problem is None:
+        sem = ce.semantics_for(measure, expression, graph, graph.table(getattr(graph.measures[measure], "dataset", "")))
+        problem = sem.issue[1] if sem.issue else None
+    if problem is not None:
+        raise HTTPException(status_code=400, detail={"code": "custom_expression_invalid", "message": problem})
+    return ce.context_fingerprint(measure, graph, reader, bindings, sem)
+
+
+def _save_custom_records(project_id: str, user_id: str, change, reason: str) -> List[Dict[str, Any]]:
+    from semabridge.api.services.project_config_store import save_project_config
+    from semabridge.target_backends.databricks import active_plans
+
+    cfg = _stored_config(project_id)
+    target = _target_block(cfg)
+    planner = dict(target.get("planner") or {})
+    rows = [dict(r) for r in planner.get("expression_overrides") or [] if isinstance(r, dict)]
+    rows = change(rows)
+    if rows:
+        planner["expression_overrides"] = rows
+    else:
+        planner.pop("expression_overrides", None)
+    target["planner"] = planner
+    save_project_config(project_id, yaml.safe_dump(cfg, sort_keys=False, allow_unicode=False),
+                        reason=reason, user_id=user_id)
+    active_plans.invalidate_previews(project_id)        # the plan is stale by its fingerprint
+    return rows
+
+
+def _same(r: Dict[str, Any], model_key: str, measure: str) -> bool:
+    return (str(r.get("model") or "").upper() == str(model_key or "").upper()
+            and str(r.get("measure") or "") == measure)
+
+
+@router.get('/api/projects/{project_id}/databricks/custom-expressions')
+async def list_custom_expressions(project_id: str, request: Request, model_key: str = "", measure: str = ""):
+    """The model's saved custom expressions and, for one ``measure``, the starting point
+    for writing one: its DAX and SemaBridge's converted SQL (the same form you write)."""
+    import asyncio
+
+    from semabridge.target_backends.databricks.planner.custom_expressions import for_model
+
+    _user, cfg = _check_scope(project_id, request)
+    saved = for_model((_target_block(cfg).get("planner") or {}).get("expression_overrides"), model_key)
+    out: Dict[str, Any] = {"model_key": model_key, "saved": list(saved.values())}
+    if measure:
+        graph, _b, _r = await asyncio.to_thread(_planner_context, project_id, model_key)
+        metric = graph.measures.get(measure)
+        if metric is None:
+            raise HTTPException(status_code=404, detail=f"[{measure}] is not a measure of this model")
+        out["template"] = {"measure": measure, "dax": str(getattr(metric, "expression", "") or ""),
+                           "converted_sql": str(getattr(metric, "sql_expression", "") or ""),
+                           "tables": {t: info.alias for t, info in sorted(graph.tables.items())},
+                           "saved": saved.get(measure)}
+    return out
+
+
+@router.put('/api/projects/{project_id}/databricks/custom-expressions')
+async def save_custom_expression(project_id: str, request: Request, body: CustomExpressionRequest):
+    """Save a custom expression for one measure (validated first). The plan goes stale
+    until re-planned; open deploy previews are invalidated."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    user_id, _cfg = _check_scope(project_id, request)
+    expression = str(body.expression or "").strip()
+    measure = str(body.measure or "").strip()
+    fp = await asyncio.to_thread(_check_custom, project_id, body.model_key, measure, expression)
+    record = {"model": body.model_key or "", "measure": measure, "expression": expression, "set_by": str(user_id),
+              "set_at": datetime.now(timezone.utc).isoformat(), "fingerprint": fp}
+    await asyncio.to_thread(_save_custom_records, project_id, str(user_id),
+                            lambda rows: [r for r in rows if not _same(r, body.model_key, measure)] + [record],
+                            "custom_expression")
+    return {"saved": record}
+
+
+@router.delete('/api/projects/{project_id}/databricks/custom-expressions')
+async def delete_custom_expression(project_id: str, request: Request, model_key: str = "", measure: str = ""):
+    """Use SemaBridge's translation again (removes the custom expression)."""
+    import asyncio
+
+    user_id, cfg = _check_scope(project_id, request)
+    rows = (_target_block(cfg).get("planner") or {}).get("expression_overrides") or []
+    if not any(isinstance(r, dict) and _same(r, model_key, measure) for r in rows):
+        raise HTTPException(status_code=404, detail="No custom expression for this measure.")
+    await asyncio.to_thread(_save_custom_records, project_id, str(user_id),
+                            lambda rs: [r for r in rs if not _same(r, model_key, measure)], "custom_expression_removed")
+    return {"removed": measure}
+
+
+@router.post('/api/projects/{project_id}/databricks/custom-expressions/acknowledge')
+async def acknowledge_custom_expression(project_id: str, request: Request, body: CustomExpressionRequest):
+    """Keep a custom expression whose context changed: it is validated again against the
+    model as it is now and its fingerprint updated (explicit acknowledgement)."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    user_id, cfg = _check_scope(project_id, request)
+    rows = [dict(r) for r in (_target_block(cfg).get("planner") or {}).get("expression_overrides") or []
+            if isinstance(r, dict)]
+    current = next((r for r in rows if _same(r, body.model_key, body.measure)), None)
+    if current is None:
+        raise HTTPException(status_code=404, detail="No custom expression for this measure.")
+    fp = await asyncio.to_thread(_check_custom, project_id, body.model_key, body.measure, current["expression"])
+    current.update({"fingerprint": fp, "acknowledged_by": str(user_id),
+                    "acknowledged_at": datetime.now(timezone.utc).isoformat()})
+    await asyncio.to_thread(_save_custom_records, project_id, str(user_id),
+                            lambda rs: [current if _same(r, body.model_key, body.measure) else r for r in rs],
+                            "custom_expression_acknowledged")
+    return {"saved": current}
 
 
 @router.get('/api/projects/{project_id}/databricks/check/model')

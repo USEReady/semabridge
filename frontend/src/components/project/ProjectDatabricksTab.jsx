@@ -16,6 +16,7 @@ import { api } from '../../utils/api';
 import DatabricksDeploySection from '../DatabricksDeploySection';
 import GenieSpacePanel from '../GenieSpacePanel';
 import ChangeSummary from './ChangeSummary';
+import DriftCheck from './DriftCheck';
 import { Pill } from './projectUi';
 import { btnSmall, card, faint, lbl, muted } from './projectStyles';
 
@@ -73,6 +74,7 @@ function ModelStatus({ projectId, model }) {
         </div>
       )}
       {plan && <ChangeSummary projectId={projectId} modelKey={model.model_key || ''} refreshKey={plan.plan_revision || 0} />}
+      {dep && <DriftCheck projectId={projectId} modelKey={model.model_key || ''} />}
       {plan?.plan_status === 'stale' && (
         <div style={{ ...muted, display: 'flex', gap: 6, alignItems: 'center', color: 'var(--color-warning)' }}>
           <AlertTriangle size={13} /> The plan is out of date{plan.plan_error ? `: ${plan.plan_error}` : ''}. Re-plan or run the check in Check & plan.

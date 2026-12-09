@@ -82,6 +82,7 @@ export function databricksFields(tree) {
     target_genie_space_ids: spaceIdsText(t.genie_space_ids),
     // Deploy: an empty table SemaBridge created that now holds data may be confirmed as the real source.
     target_allow_confirmed_sources: asBool(t.allow_confirmed_sources),
+    target_genie_dictionary: asBool(t.genie_dictionary),
   };
 }
 
@@ -117,6 +118,10 @@ function applyFields(entry, form) {
   if ('target_allow_confirmed_sources' in form) {
     if (form.target_allow_confirmed_sources === true) next.allow_confirmed_sources = true;
     else delete next.allow_confirmed_sources;
+  }
+  if ('target_genie_dictionary' in form) {
+    if (form.target_genie_dictionary === true) next.genie_dictionary = true;
+    else delete next.genie_dictionary;
   }
   if ('target_genie_space_ids' in form) {
     const ids = parseSpaceIds(form.target_genie_space_ids);
@@ -154,7 +159,8 @@ export function applyDatabricksTarget(tree, form) {
 // Databricks only: they mean nothing on another target.
 // ---------------------------------------------------------------------------
 
-export const SETTINGS_OWNED_TARGET_KEYS = ['ask_ai_enabled', 'ask_ai_users', 'genie_space_ids', 'allow_confirmed_sources'];
+export const SETTINGS_OWNED_TARGET_KEYS = ['ask_ai_enabled', 'ask_ai_users', 'genie_space_ids', 'allow_confirmed_sources',
+  'genie_dictionary'];
 
 function targetType(tree) {
   return String(effectiveTarget(tree).type || '').trim().toLowerCase();

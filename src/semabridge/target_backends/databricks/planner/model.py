@@ -81,6 +81,9 @@ class PlannerSettings:
     # ``naming`` is the decision behind it ({policy, prefix, decided_by}); deploy records it.
     name_prefix: Optional[str] = None
     naming: Mapping[str, Any] = field(default_factory=dict)
+    # Custom expressions of THIS model: {Power BI measure name: {"expression",
+    # "fingerprint" (the context it was acknowledged against), "set_by", "set_at"}}.
+    expression_overrides: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.calculate_mode not in CALCULATE_MODES:
@@ -115,6 +118,8 @@ class PlannerSettings:
             "evidence": dict(self.evidence or {}),
             # only for multi-pbix models, so single-model plans stay exactly as before
             **({"naming": dict(self.naming)} if self.naming else {}),
+            # only when the model has custom expressions, so other plans stay exactly as before
+            **({"custom_expressions": sorted(self.expression_overrides)} if self.expression_overrides else {}),
         }
 
 
@@ -299,6 +304,9 @@ class PlannerResult:
     name_requests: List[NameRequestOutcome] = field(default_factory=list)
     blockers: List[Blocker] = field(default_factory=list)
     tables: List[Dict[str, Any]] = field(default_factory=list)   # where each table the views read lives
+    # Custom expressions (only when the model has any): per measure its view, the
+    # context fingerprint now, whether it is acknowledged, and who set it.
+    custom_expressions: List[Dict[str, Any]] = field(default_factory=list)
 
     def view(self, name: str) -> Optional[ViewPlan]:
         return next((v for v in self.views if v.name == name), None)
@@ -333,6 +341,8 @@ class PlannerResult:
                 "approximate": sum(1 for v in self.views for m in v.measures if m.semantic_status == "approximate"),
                 "composed": sum(1 for v in self.views for m in v.measures if m.placement == "B"),
                 "publication_blocked": bool(self.blockers),
+                **({"custom": custom} if (custom := sum(1 for v in self.views for m in v.measures
+                                                         if m.semantic_status == "custom")) else {}),
             },
             "views": [view_dict(v) for v in self.views],
             "left_out": [asdict(x) for x in self.left_out],
@@ -341,4 +351,5 @@ class PlannerResult:
             "name_requests": [asdict(x) for x in self.name_requests],
             "blockers": [asdict(x) for x in self.blockers],
             "tables": [dict(t) for t in self.tables],
+            **({"custom_expressions": [dict(c) for c in self.custom_expressions]} if self.custom_expressions else {}),
         }

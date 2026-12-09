@@ -30,6 +30,8 @@ export function classifyLeftOut(lo) {
   const d = detail.toLowerCase();
   const dep = detail.match(/depends on \[([^\]]+)\]/i);
   if (reason === 'user_excluded') return { cls: 'choice', key: 'excluded', text: 'Excluded by you (tick it again to include).' };
+  if (reason === 'custom_invalid') return { cls: 'choice', key: 'custom_invalid', text: detail || 'Your expression cannot be used.' };
+  if (reason === 'custom_dependency') return { cls: 'depends', key: 'custom_dependency', text: detail || 'Built on a measure you rewrote.' };
   if (/strict mode/i.test(detail)) {
     return { cls: 'choice', key: 'strict_mode', text: 'Left out by Strict mode (switch to Approximate and re-plan to include it).' };
   }
@@ -130,7 +132,8 @@ export function buildFieldRows({ plan, result = null, columnReasons = [], rename
     (v.measures || []).forEach((m) => {
       const path = measurePath(m.source_name);
       row(path, 'measure', m.source_name, '').occurrences.push({
-        view: v.name, name: m.name, status: approximate(m) ? 'approximate' : 'in_view', note: noteFor(path, v.name),
+        view: v.name, name: m.name, note: noteFor(path, v.name),
+        status: m.semantic_status === 'custom' ? 'custom' : approximate(m) ? 'approximate' : 'in_view',
       });
     });
   });
@@ -155,7 +158,8 @@ export function buildFieldRows({ plan, result = null, columnReasons = [], rename
   for (const r of rows.values()) {
     if (saved.has(r.path)) r.saved = saved.get(r.path);
     if (r.occurrences.length) {
-      r.status = r.occurrences.some((o) => o.status === 'approximate') ? 'approximate' : 'in_view';
+      r.status = r.occurrences.some((o) => o.status === 'custom') ? 'custom'
+        : r.occurrences.some((o) => o.status === 'approximate') ? 'approximate' : 'in_view';
     } else if (r.reason) {
       r.status = r.kind === 'measure' ? 'left_out' : 'not_field';
     } else {
@@ -170,6 +174,7 @@ export const FILTERS = [
   { key: 'all', label: 'All' },
   { key: 'in_view', label: 'In views' },
   { key: 'approximate', label: 'Approximate' },
+  { key: 'custom', label: 'Written by you' },
   { key: 'left_out', label: 'Left out' },
   { key: 'columns', label: 'Columns' },
   { key: 'measures', label: 'Measures' },
@@ -178,8 +183,9 @@ export const FILTERS = [
 export function filterRows(rows, filter = 'all', query = '') {
   const q = String(query || '').trim().toLowerCase();
   return (rows || []).filter((r) => {
-    if (filter === 'in_view' && r.status !== 'in_view' && r.status !== 'approximate') return false;
+    if (filter === 'in_view' && !['in_view', 'approximate', 'custom'].includes(r.status)) return false;
     if (filter === 'approximate' && r.status !== 'approximate') return false;
+    if (filter === 'custom' && r.status !== 'custom') return false;
     if (filter === 'left_out' && r.status !== 'left_out' && r.status !== 'not_field') return false;
     if (filter === 'columns' && r.kind !== 'column') return false;
     if (filter === 'measures' && r.kind !== 'measure') return false;
@@ -207,11 +213,12 @@ export function groupNotPlaced(rows) {
 
 /** Counts for the filter chips. */
 export function statusCounts(rows) {
-  const c = { all: 0, in_view: 0, approximate: 0, left_out: 0, columns: 0, measures: 0 };
+  const c = { all: 0, in_view: 0, approximate: 0, custom: 0, left_out: 0, columns: 0, measures: 0 };
   (rows || []).forEach((r) => {
     c.all += 1;
-    if (r.status === 'in_view' || r.status === 'approximate') c.in_view += 1;
+    if (['in_view', 'approximate', 'custom'].includes(r.status)) c.in_view += 1;
     if (r.status === 'approximate') c.approximate += 1;
+    if (r.status === 'custom') c.custom += 1;
     if (r.status === 'left_out' || r.status === 'not_field') c.left_out += 1;
     if (r.kind === 'column') c.columns += 1; else c.measures += 1;
   });

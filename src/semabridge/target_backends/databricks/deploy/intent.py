@@ -88,9 +88,14 @@ def create_intent(req: DeployRequest, live: Any, *, created_by: Optional[str], s
         return out
     body = {"request": request_fields(req), "token": ids["token"], "preview": pv.as_dict(),
             "requires_access_acknowledgement": bool(pv.destination_access)}
-    saved = store.save_intent(intent_id=ids["intent_id"], run_id=ids["run_id"], project_id=req.project_id,
-                              model_key=req.model_key, plan_revision=int(pv.plan_revision or 0), fingerprint=fp,
-                              intent=body, created_by=created_by, now=now)
+    from semabridge.target_backends.databricks import bundle
+
+    # Pinned under the bundle lock: the revision exists, and pruning (same lock)
+    # waits until this intent -- which keeps the revision -- is stored.
+    with bundle.pinned(req.out_dir, int(pv.plan_revision or 0)):
+        saved = store.save_intent(intent_id=ids["intent_id"], run_id=ids["run_id"], project_id=req.project_id,
+                                  model_key=req.model_key, plan_revision=int(pv.plan_revision or 0), fingerprint=fp,
+                                  intent=body, created_by=created_by, now=now)
     out["intent"] = {**saved, "fingerprint": fp,
                      "requires_access_acknowledgement": body["requires_access_acknowledgement"]}
     return out

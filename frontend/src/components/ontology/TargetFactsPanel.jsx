@@ -4,6 +4,7 @@
 // out. Shown instead of the Snowflake-only parity tools when the target has no parity
 // check (e.g. Databricks). Never runs anything.
 import React, { useMemo, useState } from 'react';
+import { classifyLeftOut } from '../../utils/checkFields.js';
 import { MONO, INPUT_STYLE } from './styles';
 import { Pill } from './ui';
 import { sqlLabel, targetDisplayName, verifiedText } from '../../utils/targetFeatures.js';
@@ -99,7 +100,7 @@ export default function TargetFactsPanel({ facts, features, target, loading, err
               </div>
               {m.left_out && (
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-                  {m.left_out.detail || m.left_out.reason}
+                  {classifyLeftOut(m.left_out).text}
                 </div>
               )}
               {(m.occurrences || []).map((occ) => <OccurrenceRow key={occ.occurrence_id} occ={occ} />)}

@@ -253,6 +253,24 @@ export default function DatabricksTruthView({ projectId }) {
     await getJson(`/api/bi-truth/databricks/cases/${encodeURIComponent(editing.c.id)}/manual?${qs}`, { method: 'DELETE' });
     setEditing(null);
   });
+  // Certify one passed question as a trusted example query (reaches Genie only through
+  // the space preview and confirmation, and only while its measure is unchanged).
+  const certify = (runId, r) => {
+    if (!window.confirm(`Certify "${r.question}" as a trusted query? Its SQL matched Power BI in this run.`)) return;
+    act('certify', async () => {
+      await getJson('/api/bi-truth/databricks/certify', JSON_POST({ ...base(), run_id: runId, case_id: r.case_id, confirm: true }));
+      setInfo('Certified. It is offered to Genie in the next space preview while the measure is unchanged.');
+      await refresh();
+    });
+  };
+  const uncertify = (caseId) => act('certify', async () => {
+    await getJson(`/api/bi-truth/databricks/certify/${encodeURIComponent(caseId)}?${qs}`, { method: 'DELETE' });
+    await refresh();
+  });
+  const certifiedOf = (caseId) => (cases.find((c) => c.id === caseId) || {}).certified || null;
+  // Only a direct-SQL match against a real Power BI reference (not a baseline) can certify.
+  const canCertify = (run, r) => r.semantic?.outcome === 'pass' && run?.reference?.power_bi === true
+    && run?.reference?.kind !== 'baseline';
   const approveBaselines = (runId) => act('baseline', async () => {
     const ids = Object.keys(forBaseline).filter((k) => forBaseline[k]);
     const d = await getJson('/api/bi-truth/databricks/baselines', JSON_POST({ ...base(), run_id: runId, case_ids: ids, allow_target_snapshot: snapshot }));
@@ -371,6 +389,9 @@ export default function DatabricksTruthView({ projectId }) {
                 <span style={MUTED}>Consistency</span><Outcome value={r.consistency} />
                 <span style={MUTED}>Baseline</span><Outcome value={r.regression} labels={REGRESSION_LABEL} />
                 <span style={MUTED}>SQL {r.ai_sql_produced ? '✓' : '—'}</span>
+                {certifiedOf(r.case_id)
+                  ? <span title={`Certified ${certifiedOf(r.case_id).certified_at || ''}`}><Pill tone="ok">certified</Pill> <button type="button" style={BTN_SMALL} disabled={!!busy} onClick={() => uncertify(r.case_id)}>Undo</button></span>
+                  : (canCertify(latest, r) && <button type="button" style={BTN_SMALL} disabled={!!busy} onClick={() => certify(latest.id, r)}>Certify…</button>)}
               </div>
               {open[`r-${r.case_id}`] && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 30 }}>
