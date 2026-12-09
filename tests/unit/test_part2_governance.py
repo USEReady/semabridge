@@ -449,3 +449,73 @@ def test_deployed_status_clears_on_dropped_view_and_target_change(tmp_path, monk
     assert updated["readiness_status"] == "draft"
     assert updated["deployed_view_fqn"] == ""
     _ = clear_deployed_state
+
+
+def test_drift_schedule_runner_executes_without_human_action(tmp_path, monkeypatch) -> None:
+    import time
+    from semabridge.api.background import background_lifespan
+
+    container = build_container(f"sqlite:///{tmp_path / 'drift_bg.db'}")
+    proj = container.store.create_project(
+        name="AutoDrift",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_config={"pbix_path": "Examples/powerbi/Employee Hiring and History.pbix"},
+        target_config={"database": "DB", "schema": "SCH"},
+        owner_id="u1",
+    )
+    sir = SIRModel(
+        model_id="m1",
+        name="M1",
+        tables=(
+            SIRTable(
+                table_id="ds",
+                source_name="ds",
+                is_fact=True,
+                columns=(SIRColumn(column_id="col", source_name="col", data_type=SIRDataType.FLOAT),),
+            ),
+        ),
+        metrics=(
+            SIRMetric(
+                metric_id="m_one",
+                source_name="One",
+                home_table_id="ds",
+                expr=MeasureAgg(op=AggOp.SUM, table_id="ds", expr=ColumnRef(table_id="ds", column_id="col")),
+            ),
+        ),
+    )
+    container.store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h_bg",
+        drop_ledger={"entries": []},
+        artifacts={"v": "1"},
+        actor="u1",
+    )
+    container.lifecycle.save_drift_schedule(
+        project_id=proj["project_id"],
+        cron_expr="* * * * *",
+        direction="bi_side",
+        tenant_id="default",
+    )
+
+    monkeypatch.setenv("SEMABRIDGE_SWEEP_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("SEMABRIDGE_DRIFT_INTERVAL_SECONDS", "0.1")
+
+    app = FastAPI(lifespan=background_lifespan)
+    app.include_router(drift_router)
+    app.state.container = container
+    app.dependency_overrides[get_actor] = lambda: RequestActor(
+        user_id="u1", display_name="u1", provider="local", creds=RunCredentials(), tenant_id="default"
+    )
+    with TestClient(app) as client:
+        # Wait briefly with NO manual /run-due call
+        for _ in range(25):
+            scheds = client.get(f"/api/drift/schedules?project_id={proj['project_id']}").json()
+            if scheds and scheds[0]["last_run_at"] is not None:
+                break
+            time.sleep(0.1)
+        scheds = client.get(f"/api/drift/schedules?project_id={proj['project_id']}").json()
+        events = client.get(f"/api/drift/events?project_id={proj['project_id']}").json()
+        assert scheds[0]["last_run_at"] is not None
+        assert len(events) >= 1

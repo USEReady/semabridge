@@ -24,12 +24,14 @@ from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from semabridge.engine.worker import run_worker_loop, sweep_stale_runs
+from semabridge.governance.drift.scheduler import run_due_drift_schedules
 from semabridge.store import ControlPlaneStore
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SWEEP_INTERVAL_SECONDS = 60.0
 DEFAULT_STALE_RUN_SECONDS = 600
+DEFAULT_DRIFT_INTERVAL_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -37,14 +39,18 @@ class BackgroundSettings:
     sweep_interval_seconds: float
     stale_run_seconds: int
     embedded_worker: bool
+    drift_interval_seconds: float
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "BackgroundSettings":
         src = env if env is not None else os.environ
+        raw_drift = src.get("SEMABRIDGE_DRIFT_INTERVAL_SECONDS")
+        drift_iv = float(raw_drift) if raw_drift is not None and raw_drift != "" else DEFAULT_DRIFT_INTERVAL_SECONDS
         return cls(
             sweep_interval_seconds=float(src.get("SEMABRIDGE_SWEEP_INTERVAL_SECONDS") or DEFAULT_SWEEP_INTERVAL_SECONDS),
             stale_run_seconds=int(src.get("SEMABRIDGE_STALE_RUN_SECONDS") or DEFAULT_STALE_RUN_SECONDS),
             embedded_worker=str(src.get("SEMABRIDGE_EMBEDDED_WORKER") or "").strip().lower() in {"1", "true", "yes"},
+            drift_interval_seconds=drift_iv,
         )
 
 
@@ -78,15 +84,53 @@ class StaleRunSweeper:
             self.sweep_once()
 
 
+class DriftScheduleRunner:
+    """Periodically executes enabled drift schedules via ``run_due_drift_schedules``.
+
+    Note: multi-replica deployments should set ``SEMABRIDGE_DRIFT_INTERVAL_SECONDS=0``
+    and drive ``POST /api/drift/schedules/run-due`` from an external CronJob.
+    """
+
+    def __init__(self, container: object, interval_seconds: float) -> None:
+        self._container = container
+        self._interval = interval_seconds
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="drift-schedule-runner", daemon=True)
+
+    def tick_once(self) -> int:
+        try:
+            res = run_due_drift_schedules(self._container.store, self._container.settings, self._container.registry)
+            return int(res.get("executed_count", 0))
+        except Exception as exc:
+            logger.warning("Scheduled drift tick failed (will retry): %s", exc)
+            return 0
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5.0)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            self.tick_once()
+
+
 @asynccontextmanager
 async def background_lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = BackgroundSettings.from_env()
     container = app.state.container
     sweeper: Optional[StaleRunSweeper] = None
+    drift_runner: Optional[DriftScheduleRunner] = None
     if settings.sweep_interval_seconds > 0:
         sweeper = StaleRunSweeper(container.store, settings.sweep_interval_seconds, settings.stale_run_seconds)
         sweeper.start()
         logger.info("In-API stale-run sweeper every %.0fs (stale after %ss)", settings.sweep_interval_seconds, settings.stale_run_seconds)
+    if settings.drift_interval_seconds > 0:
+        drift_runner = DriftScheduleRunner(container, settings.drift_interval_seconds)
+        drift_runner.start()
+        logger.info("In-API drift scheduler every %.1fs", settings.drift_interval_seconds)
     if settings.embedded_worker:
         # Daemon thread: the worker loop has no stop signal and ends with the process.
         worker = threading.Thread(
@@ -100,5 +144,7 @@ async def background_lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if drift_runner is not None:
+            drift_runner.stop()
         if sweeper is not None:
             sweeper.stop()
