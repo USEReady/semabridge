@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from semabridge.advisor.models import AdvisorScanRequest, WorkspaceAssessment
 from semabridge.advisor.readiness import analyze_sir_workspace, normalize_identifier
-from semabridge.sir.graph import SIRModel
+from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.spi import RunCredentials
 
 logger = logging.getLogger(__name__)
@@ -74,9 +74,11 @@ def _load_existing_projects_and_snapshots(
             snap = container.store.get_latest_snapshot(pid, tenant_id=tenant_id)
             if snap is not None and getattr(snap, "sir_json", None):
                 sir = SIRModel.model_validate_json(snap.sir_json)
+                unresolved = unresolved_metric_ids(getattr(snap, "drop_ledger_json", None))
                 m_map = {
                     normalize_identifier(m.source_name): (m.source_formula or m.source_name)
                     for m in sir.metrics
+                    if m.metric_id not in unresolved
                 }
                 for key in (pname, ds_id, model_key, sir.name.strip().lower()):
                     if key:

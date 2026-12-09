@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 import httpx
 from sqlalchemy import select
 
-from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models
+from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models, unresolved_metric_ids
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, NotFoundError, ProjectRole, ProjectRow
 
 
@@ -36,8 +36,18 @@ def detect_and_alert_drift(
         }
 
     baseline = SIRModel.model_validate_json(latest.sir_json)
+    unresolved = unresolved_metric_ids(getattr(latest, "drop_ledger_json", None))
     diff = diff_sir_models(baseline, live_model)
-    if diff.is_clean:
+    dirty_metrics = sorted(m for m in diff.dirty_metrics if m not in unresolved)
+    removed_metrics = sorted(m for m in diff.removed_metrics if m not in unresolved)
+    is_clean = (
+        not diff.changed_tables
+        and not diff.removed_tables
+        and not diff.changed_joins
+        and not dirty_metrics
+        and not removed_metrics
+    )
+    if is_clean:
         eid = f"drift-{uuid.uuid4().hex[:10]}"
         clean_summary = f"Zero drift ({direction}) — live model matches deployed SIR snapshot v{latest.version_tag}."
         with store.session(tenant_id) as sess:
@@ -66,13 +76,13 @@ def detect_and_alert_drift(
         "changed_tables": sorted(diff.changed_tables),
         "removed_tables": sorted(diff.removed_tables),
         "changed_joins": sorted(diff.changed_joins),
-        "dirty_metrics": sorted(diff.dirty_metrics),
-        "removed_metrics": sorted(diff.removed_metrics),
+        "dirty_metrics": dirty_metrics,
+        "removed_metrics": removed_metrics,
     }
-    severity = "critical" if (diff.removed_tables or diff.removed_metrics) else "warning"
+    severity = "critical" if (diff.removed_tables or removed_metrics) else "warning"
     summary = (
-        f"Drift detected ({direction}): {len(diff.dirty_metrics)} changed metric(s), "
-        f"{len(diff.removed_metrics)} removed metric(s), {len(diff.changed_tables)} changed table(s)."
+        f"Drift detected ({direction}): {len(dirty_metrics)} changed metric(s), "
+        f"{len(removed_metrics)} removed metric(s), {len(diff.changed_tables)} changed table(s)."
     )
 
     alert_dispatched = False

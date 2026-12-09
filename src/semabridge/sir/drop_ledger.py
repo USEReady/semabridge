@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+import json
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -270,4 +271,32 @@ class DropLedger(BaseModel):
         if target_platform:
             advisories = (*advisories, *physical_location_advisories(model, target_platform))
         return cls(entries=tuple(collected), advisories=advisories)
+
+
+def _iter_unresolved_metric_entries(drop_ledger: Union[str, Mapping[str, Any], "DropLedger", None]) -> Iterator[Mapping[str, Any]]:
+    if not drop_ledger:
+        return
+    data: Any = drop_ledger
+    if isinstance(drop_ledger, str):
+        try:
+            data = json.loads(drop_ledger)
+        except Exception:
+            return
+    elif isinstance(drop_ledger, DropLedger):
+        data = drop_ledger.model_dump(mode="json")
+    if not isinstance(data, Mapping):
+        return
+    for entry in data.get("entries") or ():
+        if isinstance(entry, Mapping) and entry.get("object_type") == "metric" and entry.get("disposition") == "unresolved":
+            yield entry
+
+
+def unresolved_metric_ids(drop_ledger: Union[str, Mapping[str, Any], "DropLedger", None]) -> Set[str]:
+    """Return metric object_ids whose DropLedger disposition is 'unresolved'."""
+    return {str(e["object_id"]) for e in _iter_unresolved_metric_entries(drop_ledger) if e.get("object_id")}
+
+
+def unresolved_metric_names(drop_ledger: Union[str, Mapping[str, Any], "DropLedger", None]) -> Set[str]:
+    """Return metric source_names whose DropLedger disposition is 'unresolved'."""
+    return {str(e["source_name"]) for e in _iter_unresolved_metric_entries(drop_ledger) if e.get("source_name")}
 

@@ -17,6 +17,7 @@ from semabridge.advisor.models import (
     WorkspaceAssessment,
     WorkspaceSummary,
 )
+from semabridge.sir.drop_ledger import unresolved_metric_ids, unresolved_metric_names
 from semabridge.sir.graph import SIRModel
 
 _DAX_COL_REF_RE = re.compile(r"(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))\[([^\]]+)\]")
@@ -87,6 +88,7 @@ def _extract_sir_parts(
 
     for msr in sir_model.metrics:
         metrics.append({
+            "metric_id": msr.metric_id,
             "name": msr.source_name,
             "table": id_to_name.get(msr.home_table_id, msr.home_table_id),
             "expression": msr.source_formula or "",
@@ -262,10 +264,18 @@ def analyze_sir_workspace(
         all_measures: List[MeasureReadiness] = []
         deployed_count = 0
 
+        drop_ledger = raw.get("drop_ledger")
+        unresolved_ids = unresolved_metric_ids(drop_ledger)
+        unresolved_names = unresolved_metric_names(drop_ledger)
         for msr in metrics_list:
             m_norm = normalize_identifier(msr["name"])
             tgt_expr = deployed_map.get(m_norm)
-            is_synced = tgt_expr is not None
+            is_unresolved = (
+                msr.get("metric_id") in unresolved_ids
+                or msr["name"] in unresolved_names
+                or not bool(msr.get("is_deployable", True))
+            )
+            is_synced = (tgt_expr is not None) and not is_unresolved
             if is_synced:
                 deployed_count += 1
 

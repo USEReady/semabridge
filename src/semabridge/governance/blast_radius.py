@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from semabridge.sir import SIRModel, collect_lineage
 
@@ -32,6 +32,7 @@ class BlastRadiusResult:
     change_type: str  # "drop" | "modify" | "rename"
     severity: str  # "safe" | "moderate" | "high" | "critical"
     impacted_consumers: Tuple[ConsumerImpact, ...] = field(default_factory=tuple)
+    unresolved_consumers: Tuple[ConsumerImpact, ...] = field(default_factory=tuple)
     edges: Tuple[Dict[str, str], ...] = field(default_factory=tuple)
 
 
@@ -46,6 +47,7 @@ def simulate_blast_radius(
     target_config: Optional[Mapping[str, Any]] = None,
     deployed_view_fqn: str = "",
     truth_cases: Sequence[Mapping[str, Any]] = (),
+    unresolved_metric_ids: AbstractSet[str] = (),
 ) -> BlastRadiusResult:
     otype = object_type.strip().lower()
     tid_norm = target_id.strip().lower()
@@ -77,11 +79,25 @@ def simulate_blast_radius(
                 direct_metrics.add(m.metric_id)
                 edges.append({"from": target_id, "to": m.metric_id, "kind": "column_feeds_metric"})
 
-    all_impacted_metrics: Set[str] = set(direct_metrics)
+    unresolved_set = set(unresolved_metric_ids)
+    all_impacted_metrics: Set[str] = set()
+    seen_metrics: Set[str] = set(direct_metrics)
+    unresolved_impacts: List[ConsumerImpact] = []
     queue: deque[str] = deque(sorted(direct_metrics))
     while queue:
         cur = queue.popleft()
         m_obj = metric_map.get(cur)
+        if cur in unresolved_set or (m_obj is not None and not m_obj.is_deployable):
+            unresolved_impacts.append(
+                ConsumerImpact(
+                    name=m_obj.source_name if m_obj else cur,
+                    consumer_type="metric",
+                    impact_level="unresolved",
+                    detail=f"Not deployed (unresolved in drop ledger: {cur}).",
+                )
+            )
+            continue
+        all_impacted_metrics.add(cur)
         lvl = "direct" if cur in direct_metrics else "transitive"
         impacts.append(
             ConsumerImpact(
@@ -92,8 +108,8 @@ def simulate_blast_radius(
             )
         )
         for child_id in downstream_adj.get(cur, ()):
-            if child_id not in all_impacted_metrics:
-                all_impacted_metrics.add(child_id)
+            if child_id not in seen_metrics:
+                seen_metrics.add(child_id)
                 edges.append({"from": cur, "to": child_id, "kind": "metric_derives_metric"})
                 queue.append(child_id)
 
@@ -175,6 +191,7 @@ def simulate_blast_radius(
         change_type=change_type,
         severity=severity,
         impacted_consumers=tuple(impacts),
+        unresolved_consumers=tuple(unresolved_impacts),
         edges=tuple(edges),
     )
 

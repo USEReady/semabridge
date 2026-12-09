@@ -16,7 +16,7 @@ from semabridge.governance import (
     export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
     list_evidence_approvals, promote_canonical_metric, simulate_blast_radius, suggest_merging_views,
 )
-from semabridge.sir import SIRModel
+from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.store import ProjectRole
 
 router = APIRouter(prefix="/api", tags=["operations_and_governance"])
@@ -201,6 +201,7 @@ def run_blast_radius(
         project_target_plugin=proj["target_plugin"],
         target_config=proj["target_config"],
         deployed_view_fqn=proj["deployed_view_fqn"],
+        unresolved_metric_ids=unresolved_metric_ids(getattr(snap, "drop_ledger_json", None)),
     )
     return {
         "target_object": res.target_object,
@@ -208,6 +209,7 @@ def run_blast_radius(
         "change_type": res.change_type,
         "severity": res.severity,
         "impacted_consumers": [i.__dict__ for i in res.impacted_consumers],
+        "unresolved_consumers": [i.__dict__ for i in res.unresolved_consumers],
         "edges": list(res.edges),
     }
 

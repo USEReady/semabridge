@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
-from semabridge.sir import SIRModel, compute_merkle_snapshot
+from semabridge.sir import SIRModel, compute_merkle_snapshot, unresolved_metric_ids
 from semabridge.spi import EndpointRegistry, SqlExecutorFn, endpoint_registry
 from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole, TruthCaseRow
 from semabridge.verifier import verify_model_symbolically
@@ -148,10 +148,11 @@ def generate_bi_truth_cases(
     view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
     active_names = proj["active_names"] or {}
 
+    unresolved = unresolved_metric_ids(getattr(snap, "drop_ledger_json", None))
     created: List[Dict[str, Any]] = []
     with store.session(tenant_id) as sess:
         for m in model.metrics:
-            if not m.is_deployable:
+            if not m.is_deployable or m.metric_id in unresolved:
                 continue
             cid = f"tc-{uuid.uuid4().hex[:10]}"
             deployed_m = active_names.get(m.metric_id, m.metric_id)
