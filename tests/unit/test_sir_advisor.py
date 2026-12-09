@@ -404,3 +404,116 @@ def test_advisor_get_and_export_assessment_endpoints(tmp_path: Path) -> None:
     assert exp.status_code == 200
     assert "Export Model" in exp.text
     assert "`ds-ep`" in exp.text
+
+
+def test_advisor_formula_drift_uses_sir_ast_not_token_overlap() -> None:
+    from semabridge.sir.metrics import (
+        ColumnRef,
+        MeasureAgg,
+        MetricCase,
+        MetricOp,
+        MetricWhenBranch,
+        Ratio,
+    )
+    from semabridge.sir.types import AggOp, MetricBinaryOperator
+
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="FACT",
+        columns=(
+            SIRColumn(column_id="a", source_name="A"),
+            SIRColumn(column_id="b", source_name="B"),
+        ),
+    )
+    sum_a = MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="a"))
+    sum_b = MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="b"))
+
+    # 1. A/B vs B/A -> conflict
+    src_ab = SIRMetric(
+        metric_id="m_ab", source_name="M_AB", home_table_id="fact",
+        expr=Ratio(numerator=sum_a, denominator=sum_b),
+        source_formula="DIVIDE(SUM(FACT[A]), SUM(FACT[B]))",
+    )
+    tgt_ba = SIRMetric(
+        metric_id="m_ab", source_name="M_AB", home_table_id="FACT",
+        expr=Ratio(
+            numerator=MeasureAgg(op=AggOp.SUM, table_id="FACT", expr=ColumnRef(table_id="FACT", column_id="B")),
+            denominator=MeasureAgg(op=AggOp.SUM, table_id="FACT", expr=ColumnRef(table_id="FACT", column_id="A")),
+        ),
+        source_formula="SUM(FACT.B) / NULLIF(SUM(FACT.A), 0)",
+    )
+
+    # 2. SUM(x)-SUM(y) vs SUM(x)+SUM(y) -> conflict
+    src_sub = SIRMetric(
+        metric_id="m_diff", source_name="M_DIFF", home_table_id="fact",
+        expr=MetricOp(op=MetricBinaryOperator.SUB, left=sum_a, right=sum_b),
+        source_formula="SUM(FACT[A]) - SUM(FACT[B])",
+    )
+    tgt_add = SIRMetric(
+        metric_id="m_diff", source_name="M_DIFF", home_table_id="FACT",
+        expr=MetricOp(op=MetricBinaryOperator.ADD, left=sum_a, right=sum_b),
+        source_formula="SUM(FACT.A) + SUM(FACT.B)",
+    )
+
+    # 3. IF(a>b) vs IF(a<b) -> conflict
+    src_gt = SIRMetric(
+        metric_id="m_if", source_name="M_IF", home_table_id="fact",
+        expr=MetricCase(
+            branches=(MetricWhenBranch(condition=MetricOp(op=MetricBinaryOperator.GT, left=sum_a, right=sum_b), result=MetricConst(value=1.0)),),
+            else_expr=MetricConst(value=0.0),
+        ),
+        source_formula="IF(SUM(FACT[A]) > SUM(FACT[B]), 1, 0)",
+    )
+    tgt_lt = SIRMetric(
+        metric_id="m_if", source_name="M_IF", home_table_id="FACT",
+        expr=MetricCase(
+            branches=(MetricWhenBranch(condition=MetricOp(op=MetricBinaryOperator.LT, left=sum_a, right=sum_b), result=MetricConst(value=1.0)),),
+            else_expr=MetricConst(value=0.0),
+        ),
+        source_formula="CASE WHEN SUM(FACT.A) < SUM(FACT.B) THEN 1 ELSE 0 END",
+    )
+
+    # 4. DIVIDE(a, b) vs a / NULLIF(b, 0) -> same SIR Ratio AST -> NO conflict
+    src_eq = SIRMetric(
+        metric_id="m_eq", source_name="M_EQ", home_table_id="fact",
+        expr=Ratio(numerator=sum_a, denominator=sum_b),
+        source_formula="DIVIDE(SUM(FACT[A]), SUM(FACT[B]))",
+    )
+    tgt_eq = SIRMetric(
+        metric_id="m_eq", source_name="M_EQ", home_table_id="FACT",
+        expr=Ratio(
+            numerator=MeasureAgg(op=AggOp.SUM, table_id="FACT", expr=ColumnRef(table_id="FACT", column_id="A")),
+            denominator=MeasureAgg(op=AggOp.SUM, table_id="FACT", expr=ColumnRef(table_id="FACT", column_id="B")),
+        ),
+        source_formula="SUM(FACT.A) / NULLIF(SUM(FACT.B), 0)",
+    )
+
+    sir = SIRModel(model_id="ds-fd", name="FormulaDrift", tables=(tbl,), metrics=(src_ab, src_sub, src_gt, src_eq))
+    assessment = analyze_sir_workspace(
+        assessment_id="adv-fd-1",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-s",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-t",
+        usage_window_days=90,
+        entries=[{"id": "ds-fd", "name": "FormulaDrift", "sir_model": sir}],
+        target_schema_columns={"FACT": {"A", "B"}},
+        target_objects={"FORMULADRIFT_SEMANTIC_VIEW"},
+        deployed_metrics_by_model={
+            "formuladrift": {
+                "M_AB": {"formula": tgt_ba.source_formula, "sir_metric": tgt_ba},
+                "M_DIFF": {"formula": tgt_add.source_formula, "sir_metric": tgt_add},
+                "M_IF": {"formula": tgt_lt.source_formula, "sir_metric": tgt_lt},
+                "M_EQ": {"formula": tgt_eq.source_formula, "sir_metric": tgt_eq},
+            }
+        },
+        existing_projects={},
+    )
+    m = assessment.models[0]
+    conflict_items = {c.item for c in m.conflicts if c.type == "Formula Drift"}
+    assert conflict_items == {"M_AB", "M_DIFF", "M_IF"}

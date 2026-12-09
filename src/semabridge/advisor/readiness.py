@@ -8,6 +8,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from semabridge.advisor.formula_check import extract_target_metric_entry, has_sir_formula_drift
 from semabridge.advisor.models import (
     ConflictItem,
     MeasureReadiness,
@@ -100,6 +101,7 @@ def _extract_sir_parts(
             "name": msr.source_name,
             "table": id_to_name.get(msr.home_table_id, msr.home_table_id),
             "expression": msr.source_formula or "",
+            "sir_metric": msr,
             "is_deployable": msr.is_deployable,
         })
 
@@ -282,33 +284,31 @@ def analyze_sir_workspace(
         unresolved_names = unresolved_metric_names(drop_ledger)
         for msr in metrics_list:
             m_norm = normalize_identifier(msr["name"])
-            tgt_expr = deployed_map.get(m_norm)
+            tgt_entry = deployed_map.get(m_norm)
+            tgt_expr, tgt_sir_metric = extract_target_metric_entry(tgt_entry)
             is_deployable = bool(msr.get("is_deployable", True))
             is_unresolved = (
                 msr.get("metric_id") in unresolved_ids
                 or msr["name"] in unresolved_names
                 or not is_deployable
             )
-            is_synced = (tgt_expr is not None) and not is_unresolved
+            is_synced = (tgt_entry is not None) and not is_unresolved
             if is_synced:
                 deployed_count += 1
 
             has_conflict = False
-            if is_synced and tgt_expr and msr["expression"]:
-                if normalize_expression(msr["expression"]) != normalize_expression(tgt_expr):
-                    src_tok = set(re.findall(r"[A-Z0-9_]+", normalize_expression(msr["expression"])))
-                    tgt_tok = set(re.findall(r"[A-Z0-9_]+", normalize_expression(tgt_expr)))
-                    overlap = len(src_tok & tgt_tok) / max(len(src_tok | tgt_tok), 1)
-                    if overlap < 0.45:
-                        has_conflict = True
-                        conflicts.append(ConflictItem(
-                            id=_make_conflict_id(m_id, "Formula Drift", msr["name"]),
-                            type="Formula Drift",
-                            item=msr["name"],
-                            detail="Deployed target metric formula diverges from source SIR definition.",
-                            source_expression=msr["expression"],
-                            target_expression=tgt_expr,
-                        ))
+            if is_synced and has_sir_formula_drift(
+                msr.get("sir_metric"), tgt_sir_metric, msr["expression"], tgt_expr, normalize_expression
+            ):
+                has_conflict = True
+                conflicts.append(ConflictItem(
+                    id=_make_conflict_id(m_id, "Formula Drift", msr["name"]),
+                    type="Formula Drift",
+                    item=msr["name"],
+                    detail="Deployed target metric SIR expression diverges from source SIR definition.",
+                    source_expression=msr["expression"],
+                    target_expression=tgt_expr,
+                ))
 
             peers = [
                 (pid, pname, pexpr)
