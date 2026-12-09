@@ -52,3 +52,70 @@ def test_live_results_preserves_row_counts_and_uses_compare_values() -> None:
     assert verdict["status"] == "rows_differ"
     assert verdict["verdict"] == "ROWS_DIFFER"
     assert "row counts differ" in verdict["reason"]
+
+
+def test_bi_truth_zero_cases_and_live_executor(tmp_path) -> None:
+    from semabridge.endpoints.data.snowflake.plugin import SnowflakeEndpointPlugin
+    from semabridge.governance.parity_and_truth import evaluate_bi_truth_suite, generate_bi_truth_cases
+    from semabridge.sir import ColumnRef, MeasureAgg, SIRColumn, SIRDataType, SIRMetric, SIRModel, SIRTable
+    from semabridge.sir.types import AggOp
+    from semabridge.spi import EndpointRegistry
+    from semabridge.store import ControlPlaneStore
+
+    store = ControlPlaneStore(f"sqlite:///{tmp_path / 'truth.db'}")
+    proj = store.create_project(
+        name="Truth Model",
+        source_plugin="powerbi_fabric",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={},
+        owner_id="u1",
+    )
+    empty_res = evaluate_bi_truth_suite(store, project_id=proj["project_id"], actor="u1")
+    assert empty_res["total_cases"] == 0
+    assert empty_res["accuracy_pct"] is None
+    assert empty_res["status"] == "no_cases"
+
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="FACT",
+        is_fact=True,
+        columns=(SIRColumn(column_id="amt", source_name="AMT", data_type=SIRDataType.FLOAT),),
+    )
+    m1 = SIRMetric(
+        metric_id="m_sum",
+        source_name="M Sum",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+    )
+    sir = SIRModel(model_id="m", name="Truth Model", source_kind="powerbi_fabric", tables=(tbl,), metrics=(m1,))
+    store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h1",
+        drop_ledger={"entries": []},
+        artifacts={"semantic_view.sql": "SELECT 1"},
+        actor="u1",
+    )
+    reg = EndpointRegistry()
+    reg.register(SnowflakeEndpointPlugin())
+    cases = generate_bi_truth_cases(
+        store,
+        project_id=proj["project_id"],
+        actor="u1",
+        source_values={"m_sum": 250.0},
+        registry=reg,
+    )
+    assert cases[0]["expected_source_value"] == 250.0
+
+    # Target executor returns a differing value -> fails honestly (not DuckDB-vs-DuckDB)
+    ev = evaluate_bi_truth_suite(
+        store,
+        project_id=proj["project_id"],
+        actor="u1",
+        target_executor=lambda _sql: [{"M_SUM": 200.0}],
+    )
+    assert ev["total_cases"] == 1
+    assert ev["passed_cases"] == 0
+    assert ev["accuracy_pct"] == 0.0
+    assert ev["results"][0]["verdict"] == "FAIL"

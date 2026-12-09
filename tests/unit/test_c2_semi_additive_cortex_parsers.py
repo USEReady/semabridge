@@ -300,3 +300,49 @@ tables:
     m_sf = parsed_sf.metric_map()["multi_non_add"]
     assert not m_sf.is_deployable
     assert m_sf.expr.reason_code == "multi_non_additive_dimensions"
+
+
+def test_handwritten_max_date_semi_additive_shapes_and_ddl() -> None:
+    base = _inventory_model()
+    compiler = FormulaToSirCompiler(
+        base.table_map(),
+        base.joins,
+        {m.source_name: m.metric_id for m in base.metrics},
+    )
+    shapes = (
+        "CALCULATE(SUM(Inventory[OnHand]), Inventory[WarehouseCode] = \"WEST\", FILTER(ALL(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate])))",
+        "CALCULATE(SUM(Inventory[OnHand]), FILTER(ALLSELECTED(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate])))",
+        "CALCULATE(SUM(Inventory[OnHand]), KEEPFILTERS(FILTER(ALL(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate]))))",
+        "IF(HASONEVALUE(Inventory[AsOfDate]), CALCULATE(SUM(Inventory[OnHand]), FILTER(ALL(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate]))), BLANK())",
+    )
+    for formula in shapes:
+        expr = compiler.compile_measure(formula, "inventory")
+        assert isinstance(expr, SemiAdditive), f"Expected SemiAdditive for {formula}, got {expr}"
+        assert expr.mode == SemiAdditiveMode.LAST_VALUE
+        assert expr.time_column == ColumnRef(table_id="inventory", column_id="as_of_date")
+
+    snap_expr = compiler.compile_measure(shapes[0], "inventory")
+    dep_compiler = FormulaToSirCompiler(
+        base.table_map(),
+        base.joins,
+        {**{m.source_name: m.metric_id for m in base.metrics}, "West Snapshot": "west_snapshot"},
+    )
+    dep_expr = dep_compiler.compile_measure("DIVIDE([West Snapshot], [Total On Hand])", "inventory")
+    assert dep_expr.kind != "unresolved_expr"
+
+    extended = base.model_copy(
+        update={
+            "metrics": (
+                *base.metrics,
+                SIRMetric(
+                    metric_id="west_snapshot",
+                    source_name="West Snapshot",
+                    home_table_id="inventory",
+                    expr=snap_expr,
+                ),
+            )
+        }
+    )
+    plan = compile_snowflake_plan(extended, {"database": "ANALYTICS", "schema": "CORE"})
+    ddl = plan.artifacts["semantic_view.sql"]
+    assert 'INVENTORY."WEST_SNAPSHOT" NON ADDITIVE BY (INVENTORY."ASOFDATE" ASC NULLS FIRST)' in ddl

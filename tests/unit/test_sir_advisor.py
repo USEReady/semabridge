@@ -64,7 +64,9 @@ def test_sir_advisor_full_measures_gaps_and_conflicts(tmp_path: Path) -> None:
         existing_projects={"executive deposits": "proj-1"},
     )
 
-    assert assessment.summary.all_total == 2
+    assert assessment.summary.all_total == 23
+    assert assessment.summary.all_synced == 2
+    assert assessment.summary.all_pending == 21
     assert assessment.summary.blocked_models == 1
     assert assessment.summary.missing_columns_total == 1
 
@@ -90,3 +92,223 @@ def test_sir_advisor_full_measures_gaps_and_conflicts(tmp_path: Path) -> None:
     updated = store.update_conflict_decision("adv-sir-1", cf_id, resolved=True)
     assert updated is not None
     assert updated.summary.open_conflicts == assessment.summary.open_conflicts - 1
+
+
+def test_drop_ledger_unresolved_metrics_excluded_across_advisor_and_governance(tmp_path: Path) -> None:
+    from semabridge.governance import detect_and_alert_drift, generate_bi_truth_cases, simulate_blast_radius
+    from semabridge.sir import ColumnRef, DropLedger, MeasureAgg, SIRDataType, UnresolvedExpr
+    from semabridge.sir.types import AggOp
+
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="FACT",
+        is_fact=True,
+        columns=(SIRColumn(column_id="amt", source_name="AMT", data_type=SIRDataType.FLOAT),),
+    )
+    m_ok = SIRMetric(
+        metric_id="m_ok",
+        source_name="Metric OK",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+        source_formula="SUM(FACT[AMT])",
+    )
+    m_bad = SIRMetric(
+        metric_id="m_bad",
+        source_name="Metric Bad",
+        home_table_id="fact",
+        expr=UnresolvedExpr(
+            source_dialect="dax",
+            raw_formula="BAD()",
+            reason_code="unsupported_dax_shape",
+            referenced_columns=(ColumnRef(table_id="fact", column_id="amt"),),
+        ),
+        source_formula="BAD()",
+    )
+    sir = SIRModel(model_id="ds-dl", name="Ledger Model", source_kind="powerbi_fabric", tables=(tbl,), metrics=(m_ok, m_bad))
+    ledger = DropLedger.from_model(sir).model_dump(mode="json")
+    deployed = {"ledger model": {"METRIC_OK": "SUM(FACT.AMT)", "METRIC_BAD": "SUM(FACT.AMT)"}}
+
+    before = analyze_sir_workspace(
+        assessment_id="adv-before",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-src",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-tgt",
+        usage_window_days=90,
+        entries=[{"id": "ds-dl", "name": "Ledger Model", "sir_model": sir.model_copy(update={"metrics": (m_ok, m_bad.model_copy(update={"expr": m_ok.expr}))})}],
+        target_schema_columns={"FACT": {"AMT"}},
+        target_objects={"LEDGER_MODEL_SEMANTIC_VIEW"},
+        deployed_metrics_by_model=deployed,
+        existing_projects={"ledger model": "proj-dl"},
+    )
+    after = analyze_sir_workspace(
+        assessment_id="adv-after",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-src",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-tgt",
+        usage_window_days=90,
+        entries=[{"id": "ds-dl", "name": "Ledger Model", "sir_model": sir, "drop_ledger": ledger}],
+        target_schema_columns={"FACT": {"AMT"}},
+        target_objects={"LEDGER_MODEL_SEMANTIC_VIEW"},
+        deployed_metrics_by_model=deployed,
+        existing_projects={"ledger model": "proj-dl"},
+    )
+    assert before.models[0].deployed_measures == 2
+    assert after.models[0].deployed_measures == 1
+    assert next(m for m in after.models[0].all_measures if m.name == "Metric Bad").status == "pending"
+
+    br = simulate_blast_radius(sir, object_type="column", target_id="amt", table_id="fact", unresolved_metric_ids={"m_bad"})
+    assert len(br.impacted_consumers) == 1
+    assert len(br.unresolved_consumers) == 1
+    assert br.unresolved_consumers[0].impact_level == "unresolved"
+
+    store = ControlPlaneStore(f"sqlite:///{tmp_path / 'gov.db'}")
+    proj = store.create_project(
+        name="Ledger Model",
+        source_plugin="powerbi_fabric",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={},
+        owner_id="u1",
+    )
+    store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h1",
+        drop_ledger=ledger,
+        artifacts={"semantic_view.sql": "SELECT 1"},
+        actor="u1",
+    )
+    from semabridge.endpoints.data.snowflake.plugin import SnowflakeEndpointPlugin
+    from semabridge.spi import EndpointRegistry
+
+    reg = EndpointRegistry()
+    reg.register(SnowflakeEndpointPlugin())
+    cases = generate_bi_truth_cases(store, project_id=proj["project_id"], actor="u1", registry=reg)
+    assert [c["metric_id"] for c in cases] == ["m_ok"]
+
+    # Mutating only the unresolved metric must not report drift
+    live_mutated = sir.model_copy(update={"metrics": (m_ok, m_bad.model_copy(update={"source_formula": "BAD2()"}))})
+    drift = detect_and_alert_drift(store, project_id=proj["project_id"], live_model=live_mutated)
+    assert drift["drifted"] is False
+
+
+def test_advisor_scanner_reads_target_plugin_and_warns_when_unsupported(tmp_path: Path) -> None:
+    from semabridge.advisor.models import AdvisorScanRequest
+    from semabridge.advisor.scanner import scan_workspace_sir
+    from semabridge.api.deps import build_container
+    from semabridge.sir import ColumnRef, MeasureAgg, SIRDataType
+    from semabridge.sir.types import AggOp
+    from semabridge.spi import EndpointCapabilities, EndpointRole
+
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="FACT",
+        is_fact=True,
+        columns=(SIRColumn(column_id="amt", source_name="AMT", data_type=SIRDataType.FLOAT),),
+    )
+    m_sql = SIRMetric(
+        metric_id="m_1",
+        source_name="Metric One",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+        source_formula="SUM(FACT[AMT])",
+    )
+    m_missing = SIRMetric(
+        metric_id="m_2",
+        source_name="Metric Two",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.COUNT, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+        source_formula="COUNT(FACT[AMT])",
+    )
+    src_sir = SIRModel(model_id="m-src", name="Target Test", source_kind="stub_bi", tables=(tbl,), metrics=(m_sql, m_missing))
+    tgt_sir = SIRModel(
+        model_id="m-tgt",
+        name="Target Test",
+        source_kind="stub_dw",
+        tables=(tbl,),
+        metrics=(m_sql.model_copy(update={"source_formula": "SUM(FACT.AMT)"}),),
+    )
+
+    class _Src:
+        plugin_id = "stub_bi"
+        display_name = "Stub BI"
+        role = EndpointRole.BI
+
+        def capabilities(self):
+            return EndpointCapabilities(supports_extract=True)
+
+        def discover_resources(self, cfg, creds):
+            return [{"id": "m-src", "name": "Target Test", "config": {}}]
+
+        def extract_to_sir(self, cfg, creds):
+            return src_sir
+
+    class _TgtWithExtract:
+        plugin_id = "stub_dw_ext"
+        display_name = "Stub DW"
+        role = EndpointRole.DATA
+
+        def capabilities(self):
+            return EndpointCapabilities(supports_extract=True)
+
+        def list_target_table_columns(self, cfg, creds):
+            return {"FACT": {"AMT"}}
+
+        def list_target_objects(self, cfg, creds):
+            return {"TARGET_TEST_SEMANTIC_VIEW"}
+
+        def extract_to_sir(self, cfg, creds):
+            return tgt_sir
+
+    class _TgtNoIntrospect:
+        plugin_id = "stub_dw_none"
+        display_name = "Stub No Introspect"
+        role = EndpointRole.DATA
+
+        def capabilities(self):
+            return EndpointCapabilities(supports_extract=False)
+
+    container = build_container(f"sqlite:///{tmp_path / 'adv_scan.db'}")
+    container.registry.register(_Src())
+    container.registry.register(_TgtWithExtract())
+    container.registry.register(_TgtNoIntrospect())
+
+    res = scan_workspace_sir(
+        container,
+        AdvisorScanRequest(
+            source_platform="stub_bi",
+            target_platform="stub_dw_ext",
+            target_database="DB",
+            target_schema="SCH",
+        ),
+        user_id="u1",
+    )
+    by_name = {m.name: m for m in res.models[0].all_measures}
+    assert by_name["Metric One"].status == "synced"
+    assert by_name["Metric One"].target_expression == "SUM(FACT.AMT)"
+    assert by_name["Metric Two"].status == "pending"
+    assert by_name["Metric Two"].target_expression is None
+
+    res_warn = scan_workspace_sir(
+        container,
+        AdvisorScanRequest(
+            source_platform="stub_bi",
+            target_platform="stub_dw_none",
+            target_database="DB",
+            target_schema="SCH",
+        ),
+        user_id="u1",
+    )
+    assert any("neither list_target_table_columns nor list_target_objects" in w for w in res_warn.warnings)
