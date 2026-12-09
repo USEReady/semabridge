@@ -7,21 +7,47 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
-from semabridge.sir import SIRMetric, SIRModel, SIRPresentation, TableKind, compute_merkle_snapshot
+from semabridge.sir import (
+    SIRColumn,
+    SIRMetric,
+    SIRModel,
+    SIRPresentation,
+    SIRTable,
+    TableKind,
+    collect_lineage,
+    compute_merkle_snapshot,
+)
 from semabridge.spi import EndpointRegistry, RunCredentials
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, SettingsService
 
 
-def apply_ontology_overrides(model: SIRModel, overrides: Optional[Mapping[str, Any]]) -> SIRModel:
-    """Apply user Ontology Review decisions (merged duplicate synonyms & custom descriptions)."""
-    if not overrides:
-        return model
-    merged_into: Mapping[str, str] = overrides.get("merge_into") or {}  # dup_metric_id -> primary_metric_id
-    descriptions: Mapping[str, str] = overrides.get("descriptions") or {}
+def _column_rule_hidden(
+    tbl: SIRTable,
+    col: SIRColumn,
+    fk_cols: set[tuple[str, str]],
+    join_cols: set[tuple[str, str]],
+    metric_cols: set[tuple[str, str]],
+    hierarchy_cols: set[tuple[str, str]],
+) -> bool:
+    key = (tbl.table_id, col.column_id)
+    if not tbl.is_fact and (col.is_key or key in fk_cols):
+        return True
+    upper = col.source_name.strip().upper()
+    if upper.endswith(("_ID", "_KEY", "_SK", "_SORT", "_SEQ", "_ORDER")):
+        return True
+    if key in join_cols and key not in metric_cols and key not in hierarchy_cols:
+        return True
+    return False
 
-    if not merged_into and not descriptions:
-        return model
+
+def apply_ontology_overrides(model: SIRModel, overrides: Optional[Mapping[str, Any]]) -> SIRModel:
+    """Apply user Ontology Review decisions (merged duplicate synonyms, plain synonyms, descriptions & PRIVATE rules)."""
+    ov = overrides or {}
+    merged_into: Mapping[str, str] = ov.get("merge_into") or {}  # dup_metric_id -> primary_metric_id
+    descriptions: Mapping[str, str] = ov.get("descriptions") or {}
+    plain_synonyms: Mapping[str, Any] = ov.get("synonyms") or {}
+    visibility: Mapping[str, str] = ov.get("visibility") or ov.get("column_visibility") or {}
 
     extra_syns: Dict[str, List[str]] = {}
     by_id = model.metric_map()
@@ -29,13 +55,16 @@ def apply_ontology_overrides(model: SIRModel, overrides: Optional[Mapping[str, A
         dup_m = by_id.get(dup_id)
         if dup_m and primary_id in by_id and dup_id != primary_id:
             extra_syns.setdefault(primary_id, []).extend([dup_m.source_name, *dup_m.presentation.synonyms])
+    for key, syns in plain_synonyms.items():
+        if isinstance(syns, (list, tuple)):
+            extra_syns.setdefault(str(key), []).extend(str(s) for s in syns if s)
 
     updated_metrics: List[SIRMetric] = []
     for m in model.metrics:
         if m.metric_id in merged_into and merged_into[m.metric_id] != m.metric_id:
             continue  # Folded into primary metric as synonym
-        new_desc = descriptions.get(m.metric_id, m.presentation.description)
-        added_syns = tuple(extra_syns.get(m.metric_id, ()))
+        new_desc = descriptions.get(m.metric_id, descriptions.get(f"metric::{m.metric_id}", m.presentation.description))
+        added_syns = (*extra_syns.get(m.metric_id, ()), *extra_syns.get(f"metric::{m.metric_id}", ()))
         if added_syns or new_desc != m.presentation.description:
             pres = SIRPresentation(
                 label=m.presentation.label,
@@ -50,7 +79,48 @@ def apply_ontology_overrides(model: SIRModel, overrides: Optional[Mapping[str, A
         else:
             updated_metrics.append(m)
 
-    return model.model_copy(update={"metrics": tuple(updated_metrics)}).with_propagated_deployability()
+    fk_cols = {(j.from_table_id, k.from_column_id) for j in model.joins for k in j.keys}
+    join_cols = fk_cols | {(j.to_table_id, k.to_column_id) for j in model.joins for k in j.keys}
+    metric_cols: set[tuple[str, str]] = set()
+    for m in updated_metrics:
+        _, cols, _, _ = collect_lineage(m.expr)
+        metric_cols.update(cols)
+    hierarchy_cols = {(h.table_id, lvl.column_id) for h in model.hierarchies for lvl in h.levels}
+
+    updated_tables: List[SIRTable] = []
+    for tbl in model.tables:
+        new_cols: List[SIRColumn] = []
+        for col in tbl.columns:
+            ckey = f"{tbl.table_id}.{col.column_id}"
+            vis_ov = str(visibility.get(ckey, visibility.get(f"col::{ckey}", ""))).strip().lower()
+            if vis_ov == "public":
+                hidden = False
+            elif vis_ov == "private":
+                hidden = True
+            else:
+                hidden = col.presentation.is_hidden or _column_rule_hidden(
+                    tbl, col, fk_cols, join_cols, metric_cols, hierarchy_cols
+                )
+            cdesc = descriptions.get(ckey, descriptions.get(f"col::{ckey}", col.presentation.description))
+            csyns = (*extra_syns.get(ckey, ()), *extra_syns.get(f"col::{ckey}", ()))
+            if hidden != col.presentation.is_hidden or cdesc != col.presentation.description or csyns:
+                cpres = SIRPresentation(
+                    label=col.presentation.label,
+                    description=cdesc,
+                    display_folder=col.presentation.display_folder,
+                    format_string=col.presentation.format_string,
+                    is_hidden=hidden,
+                    synonyms=col.presentation.merged_synonyms(csyns),
+                    synonym_origins=dict(col.presentation.synonym_origins),
+                )
+                new_cols.append(col.model_copy(update={"presentation": cpres}))
+            else:
+                new_cols.append(col)
+        tdesc = descriptions.get(tbl.table_id, descriptions.get(f"table::{tbl.table_id}", tbl.presentation.description))
+        tpres = tbl.presentation if tdesc == tbl.presentation.description else tbl.presentation.model_copy(update={"description": tdesc})
+        updated_tables.append(tbl.model_copy(update={"columns": tuple(new_cols), "presentation": tpres}))
+
+    return model.model_copy(update={"tables": tuple(updated_tables), "metrics": tuple(updated_metrics)}).with_propagated_deployability()
 
 
 def build_preflight_review(
