@@ -49,7 +49,8 @@ class TableReadiness(BaseModel):
 
     name: str
     target_table: Optional[str] = None
-    status: Literal["present", "missing", "ambiguous"] = "present"
+    table_kind: str = "physical"
+    status: Literal["present", "missing", "ambiguous", "non_physical"] = "present"
     match_rule: Optional[Literal["exact", "normalised", "suffix", "ambiguous"]] = None
     ambiguous_candidates: List[str] = Field(default_factory=list)
     column_count: int = 0
@@ -80,6 +81,7 @@ class ModelAssessment(BaseModel):
     priority_score: float = 0.0
     views_window: Optional[int] = None  # None = usage not tracked for this source
     users_window: Optional[int] = None
+    usage_tracked: bool = False
     last_viewed: str = "Unknown"
     usage_source: str = "sir_metadata"
     total_measures: int = 0
@@ -113,6 +115,7 @@ class WorkspaceSummary(BaseModel):
     missing_tables_total: int = 0
     missing_columns_total: int = 0
     open_conflicts: int = 0
+    usage_tracked: bool = False
 
 
 class WorkspaceAssessment(BaseModel):
@@ -130,6 +133,7 @@ class WorkspaceAssessment(BaseModel):
     target_warehouse: Optional[str] = None
     target_account_id: str = ""
     usage_window_days: int = 90
+    usage_tracked: bool = False
     target_tables_discovered: int = 0
     target_views_discovered: int = 0
     warnings: List[str] = Field(default_factory=list)

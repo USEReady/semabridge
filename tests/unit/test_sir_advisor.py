@@ -551,3 +551,53 @@ def test_advisor_scanner_deployed_view_fqn_priority_and_missing_warning() -> Non
     assert len(warnings) == 1
     assert "Unmatched Model" in warnings[0]
     assert "UNMATCHED_MODEL_SEMANTIC_VIEW" in warnings[0]
+
+
+def test_advisor_skips_non_physical_table_kinds_and_sets_usage_tracked_false() -> None:
+    from semabridge.sir.types import TableKind
+
+    t_phys = SIRTable(
+        table_id="t_phys", source_name="FACT_SALES", kind=TableKind.PHYSICAL,
+        columns=(SIRColumn(column_id="amt", source_name="AMT"),),
+    )
+    t_calc = SIRTable(
+        table_id="t_calc", source_name="Analysis DAX", kind=TableKind.CALCULATED,
+        columns=(SIRColumn(column_id="c1", source_name="C1"),),
+    )
+    t_fp = SIRTable(
+        table_id="t_fp", source_name="Segmented by", kind=TableKind.FIELD_PARAMETER,
+        columns=(SIRColumn(column_id="p1", source_name="P1"),),
+    )
+    sir = SIRModel(
+        model_id="ds-tk", name="Sales Sample", source_kind="powerbi_fabric",
+        tables=(t_phys, t_calc, t_fp),
+        metrics=(SIRMetric(metric_id="m1", source_name="M1", home_table_id="t_phys", expr=MetricConst(value=1.0)),),
+    )
+    assessment = analyze_sir_workspace(
+        assessment_id="adv-tk-1",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-s",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-t",
+        usage_window_days=90,
+        entries=[{"id": "ds-tk", "name": "Sales Sample", "sir_model": sir}],
+        target_schema_columns={"FACT_SALES": {"AMT"}},
+        target_objects={"SALES_SAMPLE_SEMANTIC"},
+        deployed_metrics_by_model={"sales sample": {"M1": "SUM(FACT_SALES.AMT)"}},
+        existing_projects={},
+    )
+    assert assessment.usage_tracked is False
+    assert assessment.summary.usage_tracked is False
+    m = assessment.models[0]
+    assert m.usage_tracked is False
+    assert m.missing_tables == []
+    assert m.ready_to_sync is True
+    assert m.deployed_measures == 1
+    assert m.target_view_name == "DB.SCH.SALES_SAMPLE_SEMANTIC"
+    statuses = {t.name: t.status for t in m.tables}
+    assert statuses == {"Analysis DAX": "non_physical", "FACT_SALES": "present", "Segmented by": "non_physical"}

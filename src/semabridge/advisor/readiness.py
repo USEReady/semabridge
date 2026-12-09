@@ -9,6 +9,12 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from semabridge.advisor.formula_check import extract_target_metric_entry, has_sir_formula_drift
+from semabridge.advisor.sir_parts import (
+    extract_sir_parts as _extract_sir_parts,
+    match_column as _match_column,
+    normalize_identifier,
+    resolve_target_table as _resolve_target_table,
+)
 from semabridge.advisor.models import (
     ConflictItem,
     MeasureReadiness,
@@ -20,13 +26,9 @@ from semabridge.advisor.models import (
 )
 from semabridge.sir.drop_ledger import unresolved_metric_ids, unresolved_metric_names
 from semabridge.sir.graph import SIRModel
+from semabridge.sir.types import TableKind
 
 _DAX_COL_REF_RE = re.compile(r"(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))\[([^\]]+)\]")
-
-
-def normalize_identifier(name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", str(name or "").strip())
-    return cleaned.strip("_").upper()
 
 
 def normalize_expression(expr: str) -> str:
@@ -54,65 +56,6 @@ def _extract_dax_refs(expression: str) -> List[Tuple[str, str]]:
 def _make_conflict_id(model_id: str, conflict_type: str, item: str) -> str:
     raw = f"{model_id}:{conflict_type}:{item}".encode("utf-8")
     return "cf-" + hashlib.sha1(raw).hexdigest()[:10]
-
-
-def _resolve_target_table(
-    table_name: str,
-    target_columns: Dict[str, Set[str]],
-    norm_table_map: Dict[str, str],
-) -> Tuple[Optional[str], str, List[str]]:
-    upper = table_name.upper()
-    if upper in target_columns:
-        return upper, "exact", []
-    norm = normalize_identifier(table_name)
-    if norm in norm_table_map:
-        return norm_table_map[norm], "normalised", []
-    suffix_matches = sorted(t for t in target_columns if normalize_identifier(t).endswith(f"_{norm}"))
-    if len(suffix_matches) == 1:
-        return suffix_matches[0], "suffix", []
-    if len(suffix_matches) > 1:
-        return None, "ambiguous", suffix_matches
-    return None, "missing", []
-
-
-def _match_column(col_name: str, target_cols: Set[str], norm_cols: Set[str]) -> bool:
-    return col_name.upper() in target_cols or normalize_identifier(col_name) in norm_cols
-
-
-def _extract_sir_parts(
-    sir_model: Optional[SIRModel],
-) -> Tuple[Dict[str, List[str]], List[Dict[str, Any]], Dict[Tuple[str, str], List[str]]]:
-    """Extract (tables->cols, metrics, visual_col_requirers) from a canonical SIRModel."""
-    tables: Dict[str, List[str]] = {}
-    metrics: List[Dict[str, Any]] = []
-    visual_reqs: Dict[Tuple[str, str], List[str]] = defaultdict(list)
-
-    if sir_model is None:
-        return tables, metrics, visual_reqs
-
-    id_to_name = {t.table_id: t.source_name for t in sir_model.tables}
-    for tbl in sir_model.tables:
-        cols = [c.source_name for c in tbl.columns if c.source_name]
-        tables[tbl.source_name] = cols
-
-    for msr in sir_model.metrics:
-        metrics.append({
-            "metric_id": msr.metric_id,
-            "name": msr.source_name,
-            "table": id_to_name.get(msr.home_table_id, msr.home_table_id),
-            "expression": msr.source_formula or "",
-            "sir_metric": msr,
-            "is_deployable": msr.is_deployable,
-        })
-
-    for vb in sir_model.visual_bindings:
-        v_label = f"Report visual: {vb.page_name or vb.visual_id}"
-        for vf in vb.fields:
-            if vf.table_id and vf.column_id:
-                t_name = id_to_name.get(vf.table_id, vf.table_id)
-                visual_reqs[(t_name.lower(), vf.column_id.lower())].append(v_label)
-
-    return tables, metrics, visual_reqs
 
 
 def _optional_count(value: Any) -> Optional[int]:
@@ -148,6 +91,7 @@ def _build_summary(models: List[ModelAssessment]) -> WorkspaceSummary:
         missing_tables_total=sum(len(m.missing_tables) for m in models),
         missing_columns_total=sum(len(m.missing_columns) for m in models),
         open_conflicts=sum(1 for m in models for c in m.conflicts if not c.resolved),
+        usage_tracked=any(m.usage_tracked for m in models),
     )
 
 
@@ -169,6 +113,7 @@ def analyze_sir_workspace(
     target_objects: Set[str],
     deployed_metrics_by_model: Dict[str, Dict[str, str]],
     existing_projects: Dict[str, str],
+    existing_deployed_fqns: Optional[Dict[str, str]] = None,
     warnings: Optional[List[str]] = None,
 ) -> WorkspaceAssessment:
     """Analyze extracted SIRModels against live target schema and deployed state."""
@@ -184,16 +129,12 @@ def analyze_sir_workspace(
 
     for raw in entries:
         sir_model: Optional[SIRModel] = raw.get("sir_model")
-        tables_map, metrics_list, visual_reqs = _extract_sir_parts(sir_model)
+        tables_map, table_kinds, metrics_list, visual_reqs = _extract_sir_parts(sir_model)
         m_id = str(raw.get("id") or (sir_model.model_id if sir_model else ""))
         m_name = str(raw.get("name") or (sir_model.name if sir_model else "Unnamed Model"))
         parsed.append({
-            "raw": raw,
-            "id": m_id,
-            "name": m_name,
-            "tables": tables_map,
-            "metrics": metrics_list,
-            "visual_reqs": visual_reqs,
+            "raw": raw, "id": m_id, "name": m_name,
+            "tables": tables_map, "table_kinds": table_kinds, "metrics": metrics_list, "visual_reqs": visual_reqs,
         })
         for msr in metrics_list:
             k = normalize_identifier(msr["name"])
@@ -207,6 +148,7 @@ def analyze_sir_workspace(
         m_id = item["id"]
         m_name = item["name"]
         tables_map: Dict[str, List[str]] = item["tables"]
+        table_kinds: Dict[str, str] = item.get("table_kinds", {})
         metrics_list: List[Dict[str, Any]] = item["metrics"]
         col_reqs: Dict[Tuple[str, str], List[str]] = defaultdict(list, item["visual_reqs"])
 
@@ -222,11 +164,18 @@ def analyze_sir_workspace(
         missing_columns: List[MissingColumnDetail] = []
 
         for tbl_name, cols in sorted(tables_map.items(), key=lambda x: x[0].lower()):
+            t_kind = table_kinds.get(tbl_name, TableKind.PHYSICAL.value)
+            if t_kind not in (TableKind.PHYSICAL.value, TableKind.SQL_QUERY.value):
+                table_results.append(TableReadiness(
+                    name=tbl_name, status="non_physical", table_kind=t_kind, column_count=len(cols),
+                ))
+                continue
             resolved_tgt, match_rule, ambig_cands = _resolve_target_table(tbl_name, target_schema_columns, norm_table_map)
             if not resolved_tgt:
                 missing_tables.append(tbl_name)
                 table_results.append(TableReadiness(
                     name=tbl_name,
+                    table_kind=t_kind,
                     status="ambiguous" if match_rule == "ambiguous" else "missing",
                     match_rule="ambiguous" if match_rule == "ambiguous" else None,
                     ambiguous_candidates=ambig_cands,
@@ -254,6 +203,7 @@ def analyze_sir_workspace(
             table_results.append(TableReadiness(
                 name=tbl_name,
                 target_table=resolved_tgt,
+                table_kind=t_kind,
                 status="present",
                 match_rule=match_rule,  # type: ignore[arg-type]
                 column_count=len(cols),
@@ -262,17 +212,27 @@ def analyze_sir_workspace(
             ))
 
         norm_m = normalize_identifier(m_name)
-        matched_obj = norm_target_objs.get(f"{norm_m}_SEMANTIC_VIEW") or norm_target_objs.get(norm_m)
+        fqn_map = existing_deployed_fqns or {}
+        recorded_fqn = fqn_map.get(m_name.lower()) or fqn_map.get(m_id.lower()) or ""
+        matched_obj = (
+            norm_target_objs.get(f"{norm_m}_SEMANTIC_VIEW")
+            or norm_target_objs.get(f"{norm_m}_SEMANTIC")
+            or norm_target_objs.get(f"{norm_m}_METRIC_VIEW")
+            or norm_target_objs.get(norm_m)
+        )
         deployed_map = (
             deployed_metrics_by_model.get(m_name.lower())
             or deployed_metrics_by_model.get(m_id.lower())
             or {}
         )
-        target_exists = bool(matched_obj or deployed_map)
+        target_exists = bool(recorded_fqn or matched_obj or deployed_map)
         fqn = (
-            f"{target_database.upper()}.{target_schema.upper()}.{matched_obj}"
-            if matched_obj and target_database and target_schema
-            else expected_target_view_name(m_name, target_database, target_schema)
+            recorded_fqn
+            or (
+                f"{target_database.upper()}.{target_schema.upper()}.{matched_obj}"
+                if matched_obj and target_database and target_schema
+                else expected_target_view_name(m_name, target_database, target_schema)
+            )
         )
 
         conflicts: List[ConflictItem] = []
@@ -352,6 +312,7 @@ def analyze_sir_workspace(
             priority_score=priority_score,
             views_window=views,
             users_window=users,
+            usage_tracked=(views is not None or users is not None),
             last_viewed=str(raw.get("last_viewed") or "Unknown"),
             usage_source=str(raw.get("usage_source") or "sir_metadata"),
             total_measures=total_m,
@@ -391,6 +352,7 @@ def analyze_sir_workspace(
         target_tables_discovered=len(target_schema_columns),
         target_views_discovered=len(target_objects),
         warnings=list(warnings or []),
+        usage_tracked=any(m.usage_tracked for m in assessments),
         summary=_build_summary(assessments),
         models=assessments,
     )

@@ -69,6 +69,11 @@ def _load_existing_projects(
                 project_index[key] = pid
                 if fqn:
                     deployed_fqns[key] = fqn
+        tgt_cfg = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
+        for sk in ("schema", "source_schema", "base_schema"):
+            sv = str(tgt_cfg.get(sk) or "").strip()
+            if sv:
+                deployed_fqns[f"__schema__:{pid}:{sk}"] = sv
     return project_index, deployed_fqns
 
 
@@ -103,6 +108,7 @@ def _extract_target_deployed_metrics(
             norm_model = normalize_identifier(m_name)
             candidates = (
                 f"{norm_model}_SEMANTIC_VIEW",
+                f"{norm_model}_SEMANTIC",
                 f"{norm_model}_METRIC_VIEW",
                 norm_model,
             )
@@ -125,6 +131,10 @@ def _extract_target_deployed_metrics(
                 if m.is_deployable
             }
             deployed_metrics[m_name.lower()] = m_map
+            for tbl in tgt_sir.tables:
+                psch = str(getattr(tbl, "physical_schema", "") or "").strip()
+                if psch:
+                    fqn_map[f"__extra_schema__:{psch.upper()}"] = psch
         except Exception as exc:
             warnings.append(f"Target metric introspection failed for '{matched_obj}': {exc}")
     return deployed_metrics
@@ -280,6 +290,26 @@ def scan_workspace_sir(
         tgt_plugin, tgt_cfg, tgt_creds, target_objects, extracted_entries, warnings,
         existing_deployed_fqns=existing_deployed_fqns,
     )
+    if has_cols:
+        extra_schemas = {
+            v for k, v in existing_deployed_fqns.items()
+            if (k.startswith("__schema__:") or k.startswith("__extra_schema__:")) and v and v.upper() != req.target_schema.upper()
+        }
+        for ent in extracted_entries:
+            sm = ent.get("sir_model")
+            if sm is not None:
+                for tbl in getattr(sm, "tables", ()):
+                    psch = str(getattr(tbl, "physical_schema", "") or "").strip()
+                    if psch and psch.upper() != req.target_schema.upper():
+                        extra_schemas.add(psch)
+        for sch_name in sorted(extra_schemas):
+            try:
+                more_cols = tgt_plugin.list_target_table_columns({**tgt_cfg, "schema": sch_name}, tgt_creds)
+                if isinstance(more_cols, dict):
+                    for tbl_k, col_v in more_cols.items():
+                        target_schema_columns.setdefault(tbl_k.upper(), set()).update(c.upper() for c in col_v)
+            except Exception as exc:
+                warnings.append(f"Target column introspection failed for schema '{sch_name}': {exc}")
 
     assessment = analyze_sir_workspace(
         assessment_id=f"adv-{uuid.uuid4().hex[:10]}",
@@ -298,6 +328,7 @@ def scan_workspace_sir(
         target_objects=target_objects,
         deployed_metrics_by_model=deployed_metrics,
         existing_projects=existing_projects,
+        existing_deployed_fqns=existing_deployed_fqns,
         warnings=warnings,
     )
     return container.advisor.save(assessment, tenant_id=tenant_id)

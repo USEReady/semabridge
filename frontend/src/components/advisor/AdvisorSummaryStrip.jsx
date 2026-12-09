@@ -151,12 +151,12 @@ export function AdvisorSummaryStrip({
         <button type="button" style={cardBase} onClick={() => onSetFilter("suggested")} className="text-left flex items-center gap-4">
           <RingGauge pct={s.suggested_pct} strokeColor="var(--color-info)" />
           <div className="min-w-0 space-y-0.5">
-            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>Priority Suggested</div>
+            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>Priority Suggested Measures</div>
             <div className="text-base font-bold" style={{ color: "var(--text-primary)" }}>
               {s.suggested_synced ?? 0} of {s.suggested_total ?? 0} synced
             </div>
             <div style={{ color: "var(--text-tertiary)" }}>
-              {usageTracked ? `${s.suggested_pending} high-usage pending` : `Usage ${NOT_TRACKED.toLowerCase()}`}
+              {usageTracked ? `${s.suggested_pending} high-usage pending` : `${s.suggested_pending ?? 0} pending · Usage ${NOT_TRACKED.toLowerCase()}`}
             </div>
           </div>
         </button>
@@ -164,11 +164,13 @@ export function AdvisorSummaryStrip({
         <button type="button" style={cardBase} onClick={() => onSetFilter("all")} className="text-left flex items-center gap-4">
           <RingGauge pct={s.all_pct} strokeColor="var(--color-success)" />
           <div className="min-w-0 space-y-0.5">
-            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>All Workspace Models</div>
+            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>All Workspace Measures</div>
             <div className="text-base font-bold" style={{ color: "var(--text-primary)" }}>
               {s.all_synced ?? 0} of {s.all_total ?? 0} synced
             </div>
-            <div style={{ color: "var(--text-tertiary)" }}>{s.all_pending ?? 0} pending{usageTracked ? ` · ${s.all_unused ?? 0} low usage` : ""}</div>
+            <div style={{ color: "var(--text-tertiary)" }}>
+              {s.all_pending ?? 0} pending · {(assessment?.models || []).length} models{usageTracked ? ` · ${s.all_unused ?? 0} low usage` : ""}
+            </div>
           </div>
         </button>
 
