@@ -10,6 +10,7 @@ from semabridge.governance.ai_resolve import (
 )
 from semabridge.governance.ask_ai import execute_semantic_ai_question
 from semabridge.governance.blast_radius import BlastRadiusResult, ConsumerImpact, simulate_blast_radius
+from semabridge.governance.compare_values import Comparison, Verdict, compare_values
 from semabridge.governance.drift_and_ontology import (
     check_enterprise_metric_conformance,
     detect_and_alert_drift,
@@ -37,7 +38,10 @@ from semabridge.governance.preflight_review import (
 
 __all__ = [
     "BlastRadiusResult",
+    "Comparison",
     "ConsumerImpact",
+    "Verdict",
+    "compare_values",
     "apply_field_overrides_to_sir",
     "apply_ontology_overrides",
     "approve_evidence_pack",

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
+from semabridge.governance.compare_values import DEFAULT_FLOOR, DEFAULT_TOLERANCE_PCT, compare_values
 from semabridge.sir import SIRModel, compute_merkle_snapshot, unresolved_metric_ids
 from semabridge.spi import EndpointRegistry, SqlExecutorFn, endpoint_registry
 from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole, TruthCaseRow
@@ -190,7 +191,9 @@ def evaluate_bi_truth_suite(
     project_id: str,
     actor: str,
     target_executor: Optional[SqlExecutorFn] = None,
-    tolerance: float = 1e-4,
+    tolerance: Optional[float] = None,
+    tolerance_pct: float = DEFAULT_TOLERANCE_PCT,
+    floor: float = DEFAULT_FLOOR,
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
     """Compare stored BI baseline numbers against target warehouse numbers (persists results: EDITOR)."""
@@ -210,21 +213,29 @@ def evaluate_bi_truth_suite(
                 TruthCaseRow.status == "approved",
             )
         ).all()
+        eff_floor = tolerance if tolerance is not None else floor
         for c in cases:
             actual: Optional[float] = None
+            actual_rc: Optional[int] = None
             if target_executor is not None:
                 rows = target_executor(c.expected_sql)
+                actual_rc = len(rows)
                 if rows:
                     first_val = next(iter(rows[0].values()))
                     actual = float(first_val) if first_val is not None else None
             else:
                 actual = sym_map.get(c.metric_id)
+                actual_rc = 1 if actual is not None else None
 
-            passed = (
-                c.expected_source_value is not None
-                and actual is not None
-                and abs(c.expected_source_value - actual) <= tolerance
+            comp = compare_values(
+                c.expected_source_value,
+                actual,
+                tolerance_pct=tolerance_pct,
+                floor=eff_floor,
+                expected_row_count=1 if c.expected_source_value is not None else None,
+                actual_row_count=actual_rc,
             )
+            passed = comp.passed
             c.last_target_value = actual
             c.last_passed = passed
             results.append(
@@ -235,6 +246,9 @@ def evaluate_bi_truth_suite(
                     "expected_source_value": c.expected_source_value,
                     "target_value": actual,
                     "passed": passed,
+                    "verdict": comp.verdict.value,
+                    "reason": comp.reason,
+                    "used_absolute_rule": comp.used_absolute_rule,
                 }
             )
     passed_cnt = sum(1 for r in results if r["passed"])
@@ -242,7 +256,8 @@ def evaluate_bi_truth_suite(
         "project_id": project_id,
         "total_cases": len(results),
         "passed_cases": passed_cnt,
-        "accuracy_pct": round((passed_cnt / len(results)) * 100.0, 2) if results else 100.0,
+        "accuracy_pct": round((passed_cnt / len(results)) * 100.0, 2) if results else None,
+        "status": "no_cases" if not results else ("passed" if passed_cnt == len(results) else "failed"),
         "results": results,
     }
 

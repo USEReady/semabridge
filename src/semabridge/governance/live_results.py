@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from semabridge.governance.compare_values import Verdict, compare_values
 from semabridge.sir import SIRModel
 from semabridge.spi import EndpointRegistry, RunCredentials
 from semabridge.store import ControlPlaneStore, SettingsService
@@ -54,10 +55,20 @@ def invalidate_project_results(project_id: str) -> None:
 
 
 _TOTAL = "__total__"
-_VERDICT_SEVERITY = {"match": 0, "empty_both": 1, "unverified": 2, "empty_source": 3, "empty_target": 3, "diff": 4}
+_VERDICT_SEVERITY = {
+    "match": 0,
+    "empty_both": 1,
+    "unverified": 2,
+    "not_comparable": 2,
+    "rows_differ": 3,
+    "empty_source": 3,
+    "empty_target": 3,
+    "diff": 4,
+}
 
 MetricSpec = Tuple[str, str, str]
 GroupedValues = Dict[str, Dict[str, Any]]
+GroupedRowCounts = Dict[str, Dict[str, int]]
 
 
 def _normalise_key(name: str) -> str:
@@ -78,36 +89,67 @@ def _pick_value(row: Mapping[str, Any], name: str) -> Any:
     return None
 
 
-def _compute_verdict(src_val: Any, tgt_val: Any, has_src: bool, has_tgt: bool) -> Dict[str, Any]:
+def _compute_verdict(
+    src_val: Any,
+    tgt_val: Any,
+    has_src: bool,
+    has_tgt: bool,
+    src_rows: Optional[int] = None,
+    tgt_rows: Optional[int] = None,
+) -> Dict[str, Any]:
     if not has_src or not has_tgt:
-        return {"status": "unverified"}
-    if src_val is None and tgt_val is None:
-        return {"status": "empty_both"}
-    if tgt_val is None:
-        return {"status": "empty_target"}
-    if src_val is None:
-        return {"status": "empty_source"}
-    try:
-        sf = float(src_val)
-        tf = float(tgt_val)
-        delta = tf - sf
-        denom = abs(sf) if abs(sf) > 1e-12 else 1.0
-        pct = abs(delta) / denom * 100.0
-        if abs(delta) <= 1e-6 or pct <= 0.01:
-            return {"status": "match", "delta": round(delta, 6), "pct_diff": round(pct, 4)}
-        return {"status": "diff", "delta": round(delta, 6), "pct_diff": round(pct, 4)}
-    except (TypeError, ValueError):
-        return {"status": "match" if str(src_val) == str(tgt_val) else "diff"}
+        return {"status": "unverified", "reason": "One or both sides did not execute."}
+    comp = compare_values(
+        src_val,
+        tgt_val,
+        expected_row_count=src_rows,
+        actual_row_count=tgt_rows,
+    )
+    if comp.verdict is Verdict.NOT_COMPARABLE:
+        status = "not_comparable"
+    elif comp.verdict is Verdict.ROWS_DIFFER:
+        status = "rows_differ"
+    elif comp.verdict is Verdict.PASS:
+        status = "empty_both" if (src_val is None and tgt_val is None) else "match"
+    else:
+        if tgt_val is None:
+            status = "empty_target"
+        elif src_val is None:
+            status = "empty_source"
+        else:
+            status = "diff"
+    out: Dict[str, Any] = {
+        "status": status,
+        "verdict": comp.verdict.value,
+        "reason": comp.reason,
+        "used_absolute_rule": comp.used_absolute_rule,
+    }
+    if comp.absolute_difference is not None:
+        out["delta"] = round(comp.absolute_difference, 6)
+    if comp.variance_pct is not None:
+        out["pct_diff"] = round(comp.variance_pct, 4)
+    return out
 
 
-def _rows_to_values(rows: List[Mapping[str, Any]], specs: List[MetricSpec], dim_pick: Optional[str]) -> GroupedValues:
-    """Map query rows to {metric_id: {group_key: value}}; grand totals use a single '__total__' group."""
+def _rows_to_values(
+    rows: List[Mapping[str, Any]], specs: List[MetricSpec], dim_pick: Optional[str]
+) -> Tuple[GroupedValues, GroupedRowCounts]:
+    """Map query rows to ({metric_id: {group_key: value}}, {metric_id: {group_key: row_count}})."""
     values: GroupedValues = {mid: {} for mid, _, _ in specs}
-    for row in rows if dim_pick else rows[:1]:
-        group = _TOTAL if dim_pick is None else str(_pick_value(row, dim_pick))
+    row_counts: GroupedRowCounts = {mid: {} for mid, _, _ in specs}
+    if dim_pick is None:
+        rc = len(rows)
+        for row in rows[:1]:
+            for mid, pick_name, _ in specs:
+                values[mid][_TOTAL] = _pick_value(row, pick_name)
+                row_counts[mid][_TOTAL] = rc
+        return values, row_counts
+    for row in rows:
+        group = str(_pick_value(row, dim_pick))
         for mid, pick_name, _ in specs:
             values[mid][group] = _pick_value(row, pick_name)
-    return values
+            row_counts[mid][group] = row_counts[mid].get(group, 0) + 1
+    return values, row_counts
 
 
 def _fetch_side(
@@ -119,18 +161,19 @@ def _fetch_side(
     scope: Tuple[str, str],
     refresh: bool,
     dimension: Optional[str] = None,
-) -> Tuple[str, GroupedValues, Dict[str, str], bool, int, float]:
-    """Run batched query with per-metric fallback; returns (status, values, errors, from_cache, q_count, ts).
+) -> Tuple[str, GroupedValues, GroupedRowCounts, Dict[str, str], bool, int, float]:
+    """Run batched query with per-metric fallback; returns (status, values, row_counts, errors, from_cache, q_count, ts).
 
     ``dimension`` is the endpoint's qualified dimension ref; when given, values are grouped per member.
     """
     if not hasattr(plugin, "execute_query"):
-        return "unsupported", {}, {}, True, 0, time.time()
+        return "unsupported", {}, {}, {}, True, 0, time.time()
     if not metric_specs:
-        return "succeeded", {}, {}, True, 0, time.time()
+        return "succeeded", {}, {}, {}, True, 0, time.time()
 
     dims = [dimension] if dimension else []
     values: GroupedValues = {}
+    row_counts: GroupedRowCounts = {}
     errors: Dict[str, str] = {}
     from_cache = True
     queries_run = 0
@@ -140,45 +183,55 @@ def _fetch_side(
     try:
         rows, hit, fetched_at = cached_execute(plugin, batch_sql, cfg, creds, cache_scope=scope, refresh=refresh)
         if rows is None:
-            return "offline", {}, {}, True, 0, fetched_at
+            return "offline", {}, {}, {}, True, 0, fetched_at
         from_cache = hit
         queries_run += 0 if hit else 1
-        values = _rows_to_values(rows, metric_specs, dimension)
+        values, row_counts = _rows_to_values(rows, metric_specs, dimension)
     except Exception as batch_exc:
         for spec in metric_specs:
             sql = plugin.build_metric_query(view_ref, [spec[2]], dimensions=dims)
             try:
                 rows, hit, fetched_at = cached_execute(plugin, sql, cfg, creds, cache_scope=scope, refresh=refresh)
                 if rows is None:
-                    return "offline", {}, {}, True, 0, fetched_at
+                    return "offline", {}, {}, {}, True, 0, fetched_at
                 from_cache = from_cache and hit
                 queries_run += 0 if hit else 1
-                values.update(_rows_to_values(rows, [spec], dimension))
+                v_one, rc_one = _rows_to_values(rows, [spec], dimension)
+                values.update(v_one)
+                row_counts.update(rc_one)
             except Exception as exc:
                 errors[spec[0]] = str(exc)[:300]
         if not values and errors:
             errors["_batch"] = str(batch_exc)[:300]
 
     status = "succeeded" if not errors else ("partial" if values else "error")
-    return status, values, errors, from_cache, queries_run, fetched_at
+    return status, values, row_counts, errors, from_cache, queries_run, fetched_at
 
 
 def _worst(verdicts: List[Dict[str, Any]]) -> Dict[str, Any]:
     return max(verdicts, key=lambda v: _VERDICT_SEVERITY.get(v["status"], 2)) if verdicts else {"status": "empty_both"}
 
 
-def _grouped_verdicts(src_vals: GroupedValues, tgt_vals: GroupedValues, metric_ids: List[str]) -> Dict[str, Any]:
+def _grouped_verdicts(
+    src_vals: GroupedValues,
+    tgt_vals: GroupedValues,
+    metric_ids: List[str],
+    src_counts: Optional[GroupedRowCounts] = None,
+    tgt_counts: Optional[GroupedRowCounts] = None,
+) -> Dict[str, Any]:
     """Per-dimension-member parity; a member present on only one side compares against BLANK."""
     groups: Dict[str, List[Dict[str, Any]]] = {}
     verdicts: Dict[str, Dict[str, Any]] = {}
     for mid in metric_ids:
         if mid not in src_vals or mid not in tgt_vals:
-            verdicts[mid] = {"status": "unverified"}
+            verdicts[mid] = {"status": "unverified", "reason": "One or both sides did not return metric."}
             continue
         src_g, tgt_g = src_vals[mid], tgt_vals[mid]
+        src_rc = (src_counts or {}).get(mid, {})
+        tgt_rc = (tgt_counts or {}).get(mid, {})
         rows = []
         for key in sorted(set(src_g) | set(tgt_g)):
-            v = _compute_verdict(src_g.get(key), tgt_g.get(key), True, True)
+            v = _compute_verdict(src_g.get(key), tgt_g.get(key), True, True, src_rc.get(key), tgt_rc.get(key))
             rows.append({"member": key, "source": src_g.get(key), "target": tgt_g.get(key), **v})
         groups[mid] = rows
         verdicts[mid] = _worst(rows)
@@ -251,16 +304,23 @@ def fetch_live_metric_values(
     metric_ids = [mid for mid, _, _ in tgt_specs]
 
     t0 = time.perf_counter()
-    tgt_status, tgt_vals, tgt_errs, tgt_hit, tgt_q, tgt_ts = _fetch_side(
+    tgt_status, tgt_vals, tgt_rcs, tgt_errs, tgt_hit, tgt_q, tgt_ts = _fetch_side(
         tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh
     )
-    src_status, src_vals, src_errs, src_hit, src_q, _ = _fetch_side(
+    src_status, src_vals, src_rcs, src_errs, src_hit, src_q, _ = _fetch_side(
         src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh
     )
     tgt_totals = {mid: g.get(_TOTAL) for mid, g in tgt_vals.items()}
     src_totals = {mid: g.get(_TOTAL) for mid, g in src_vals.items()}
     total_verdicts = {
-        mid: _compute_verdict(src_totals.get(mid), tgt_totals.get(mid), mid in src_totals, mid in tgt_totals)
+        mid: _compute_verdict(
+            src_totals.get(mid),
+            tgt_totals.get(mid),
+            mid in src_totals,
+            mid in tgt_totals,
+            src_rcs.get(mid, {}).get(_TOTAL),
+            tgt_rcs.get(mid, {}).get(_TOTAL),
+        )
         for mid in metric_ids
     }
 
@@ -270,14 +330,14 @@ def fetch_live_metric_values(
         dim_error, src_dim, tgt_dim = _resolve_dimension(model, src, tgt, parity_dimension)
         dimension_parity = {"dimension": parity_dimension, "status": "unsupported", "message": dim_error or ""}
         if dim_error is None:
-            _, tgt_grouped, _, _, tq, _ = _fetch_side(
+            _, tgt_grouped, tgt_grcs, _, _, tq, _ = _fetch_side(
                 tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh, tgt_dim
             )
-            _, src_grouped, _, _, sq, _ = _fetch_side(
+            _, src_grouped, src_grcs, _, _, sq, _ = _fetch_side(
                 src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh, src_dim
             )
             tgt_q, src_q = tgt_q + tq, src_q + sq
-            grouped = _grouped_verdicts(src_grouped, tgt_grouped, metric_ids)
+            grouped = _grouped_verdicts(src_grouped, tgt_grouped, metric_ids, src_grcs, tgt_grcs)
             dimension_parity.update(status="succeeded", groups=grouped["groups"])
             verdicts = grouped["verdicts"]
 
