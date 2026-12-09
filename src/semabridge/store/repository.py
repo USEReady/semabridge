@@ -145,6 +145,7 @@ class ControlPlaneStore:
                 owner_id=owner_id,
             )
             sess.add(row)
+            sess.flush()
             sess.add(
                 ProjectMemberRow(
                     tenant_id=tenant_id,
