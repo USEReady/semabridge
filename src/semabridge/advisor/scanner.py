@@ -42,20 +42,18 @@ def resolve_plugin_account(
         return aid, {}, RunCredentials()
 
 
-def _load_existing_projects_and_snapshots(
+def _load_existing_projects(
     container: Any,
     user_id: str,
     tenant_id: str,
-) -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
-    """Index existing SIR projects and their latest deployed SIR metric formulas."""
+) -> Dict[str, str]:
+    """Index existing SIR projects by lowercase name / dataset_id / model_key."""
     project_index: Dict[str, str] = {}
-    deployed_metrics: Dict[str, Dict[str, str]] = {}
-
     try:
         projects = container.store.list_projects(user_id=user_id, tenant_id=tenant_id)
     except Exception as exc:
         logger.debug("Could not list SIR projects: %s", exc)
-        return project_index, deployed_metrics
+        return project_index
 
     for proj in projects:
         pid = str(proj.get("project_id") or "")
@@ -67,26 +65,51 @@ def _load_existing_projects_and_snapshots(
         for key in (pname, ds_id, model_key):
             if key and pid:
                 project_index[key] = pid
+    return project_index
 
-        if not pid:
+
+def _extract_target_deployed_metrics(
+    tgt_plugin: Any,
+    tgt_cfg: Dict[str, Any],
+    tgt_creds: RunCredentials,
+    target_objects: Set[str],
+    entries: List[Dict[str, Any]],
+    warnings: List[str],
+) -> Dict[str, Dict[str, Optional[str]]]:
+    """Build {model_key: {NORM_METRIC_NAME: target_sql_or_None}} from the target plugin."""
+    deployed_metrics: Dict[str, Dict[str, Optional[str]]] = {}
+    caps = tgt_plugin.capabilities() if hasattr(tgt_plugin, "capabilities") else None
+    if not (getattr(caps, "supports_extract", False) and hasattr(tgt_plugin, "extract_to_sir")):
+        return deployed_metrics
+
+    db = str(tgt_cfg.get("database") or tgt_cfg.get("catalog") or "").strip()
+    sch = str(tgt_cfg.get("schema") or "").strip()
+    for entry in entries:
+        m_name = str(entry.get("name") or "").strip()
+        if not m_name:
             continue
+        norm_model = normalize_identifier(m_name)
+        candidates = (
+            f"{norm_model}_SEMANTIC_VIEW",
+            f"{norm_model}_METRIC_VIEW",
+            norm_model,
+        )
+        matched_obj = next((c for c in candidates if c in target_objects), None)
+        if not matched_obj:
+            continue
+        fqn = ".".join(p for p in (db, sch, matched_obj) if p)
+        obj_cfg = {**tgt_cfg, "view_name": matched_obj, "semantic_view": fqn, "metric_view": fqn}
         try:
-            snap = container.store.get_latest_snapshot(pid, tenant_id=tenant_id)
-            if snap is not None and getattr(snap, "sir_json", None):
-                sir = SIRModel.model_validate_json(snap.sir_json)
-                unresolved = unresolved_metric_ids(getattr(snap, "drop_ledger_json", None))
-                m_map = {
-                    normalize_identifier(m.source_name): (m.source_formula or m.source_name)
-                    for m in sir.metrics
-                    if m.metric_id not in unresolved
-                }
-                for key in (pname, ds_id, model_key, sir.name.strip().lower()):
-                    if key:
-                        deployed_metrics[key] = m_map
+            tgt_sir = tgt_plugin.extract_to_sir(obj_cfg, tgt_creds)
+            m_map: Dict[str, Optional[str]] = {
+                normalize_identifier(m.source_name): (m.source_formula or None)
+                for m in tgt_sir.metrics
+                if m.is_deployable
+            }
+            deployed_metrics[m_name.lower()] = m_map
         except Exception as exc:
-            logger.debug("Skipping snapshot for project %s: %s", pid, exc)
-
-    return project_index, deployed_metrics
+            warnings.append(f"Target metric introspection failed for '{matched_obj}': {exc}")
+    return deployed_metrics
 
 
 def _discover_source_items(
@@ -210,7 +233,15 @@ def scan_workspace_sir(
     target_schema_columns: Dict[str, Set[str]] = {}
     target_objects: Set[str] = set()
 
-    if hasattr(tgt_plugin, "list_target_table_columns"):
+    has_cols = hasattr(tgt_plugin, "list_target_table_columns")
+    has_objs = hasattr(tgt_plugin, "list_target_objects")
+    if not has_cols and not has_objs:
+        warnings.append(
+            f"Target plugin '{req.target_platform}' implements neither list_target_table_columns nor "
+            "list_target_objects; target schema and deployed objects cannot be verified."
+        )
+
+    if has_cols:
         try:
             cols = tgt_plugin.list_target_table_columns(tgt_cfg, tgt_creds)
             if isinstance(cols, dict):
@@ -218,7 +249,7 @@ def scan_workspace_sir(
         except Exception as exc:
             warnings.append(f"Target column introspection failed: {exc}")
 
-    if hasattr(tgt_plugin, "list_target_objects"):
+    if has_objs:
         try:
             objs = tgt_plugin.list_target_objects(tgt_cfg, tgt_creds)
             if isinstance(objs, set):
@@ -226,8 +257,9 @@ def scan_workspace_sir(
         except Exception as exc:
             warnings.append(f"Target object introspection failed: {exc}")
 
-    existing_projects, deployed_metrics = _load_existing_projects_and_snapshots(
-        container, user_id=user_id, tenant_id=tenant_id
+    existing_projects = _load_existing_projects(container, user_id=user_id, tenant_id=tenant_id)
+    deployed_metrics = _extract_target_deployed_metrics(
+        tgt_plugin, tgt_cfg, tgt_creds, target_objects, extracted_entries, warnings
     )
 
     assessment = analyze_sir_workspace(

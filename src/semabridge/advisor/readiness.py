@@ -117,21 +117,23 @@ def _usage_score(views: Optional[int], users: Optional[int]) -> float:
 
 def _build_summary(models: List[ModelAssessment]) -> WorkspaceSummary:
     suggested = [m for m in models if m.suggested]
-    sug_synced = [m for m in suggested if m.sync_pct > 0 or m.target_exists]
-    all_synced = [m for m in models if m.sync_pct > 0 or m.target_exists]
+    sug_total = sum(m.total_measures for m in suggested)
+    sug_synced = sum(m.deployed_measures for m in suggested)
+    all_total = sum(m.total_measures for m in models)
+    all_synced = sum(m.deployed_measures for m in models)
     blocked = [m for m in models if m.missing_tables or m.missing_columns]
     unused = [m for m in models if not m.suggested and m.views_window == 0]  # unknown (None) usage is never "unused"
 
     return WorkspaceSummary(
-        suggested_total=len(suggested),
-        suggested_synced=len(sug_synced),
-        suggested_pending=len(suggested) - len(sug_synced),
-        suggested_pct=round((len(sug_synced) / len(suggested)) * 100) if suggested else 0,
-        all_total=len(models),
-        all_synced=len(all_synced),
-        all_pending=len(models) - len(all_synced),
+        suggested_total=sug_total,
+        suggested_synced=sug_synced,
+        suggested_pending=sug_total - sug_synced,
+        suggested_pct=round((sug_synced / sug_total) * 100) if sug_total else 0,
+        all_total=all_total,
+        all_synced=all_synced,
+        all_pending=all_total - all_synced,
         all_unused=len(unused),
-        all_pct=round((len(all_synced) / len(models)) * 100) if models else 0,
+        all_pct=round((all_synced / all_total) * 100) if all_total else 0,
         blocked_models=len(blocked),
         missing_tables_total=sum(len(m.missing_tables) for m in models),
         missing_columns_total=sum(len(m.missing_columns) for m in models),
@@ -270,10 +272,11 @@ def analyze_sir_workspace(
         for msr in metrics_list:
             m_norm = normalize_identifier(msr["name"])
             tgt_expr = deployed_map.get(m_norm)
+            is_deployable = bool(msr.get("is_deployable", True))
             is_unresolved = (
                 msr.get("metric_id") in unresolved_ids
                 or msr["name"] in unresolved_names
-                or not bool(msr.get("is_deployable", True))
+                or not is_deployable
             )
             is_synced = (tgt_expr is not None) and not is_unresolved
             if is_synced:
@@ -317,10 +320,10 @@ def analyze_sir_workspace(
                 name=msr["name"],
                 table=msr["table"],
                 expression=msr["expression"],
-                status="synced" if is_synced else "pending",
+                status="synced" if (is_synced and is_deployable) else "pending",
                 target_expression=tgt_expr,
                 has_conflict=has_conflict,
-                is_deployable=bool(msr.get("is_deployable", True)),
+                is_deployable=is_deployable,
                 referenced_columns=refs_by_metric.get(msr["name"], []),
             ))
 
