@@ -120,6 +120,20 @@ def test_bi_truth_zero_cases_and_live_executor(tmp_path) -> None:
     assert ev["accuracy_pct"] == 0.0
     assert ev["results"][0]["verdict"] == "FAIL"
 
+    # F3 & F4: Without live source_values, no symbolic DuckDB value reaches expected_source_value;
+    # repeated generate updates in place preserving case_id (no duplicate rows).
+    no_src = generate_bi_truth_cases(
+        store,
+        project_id=proj["project_id"],
+        actor="u1",
+        source_values=None,
+        registry=reg,
+    )
+    assert len(no_src) == 1
+    assert no_src[0]["case_id"] == cases[0]["case_id"]
+    assert no_src[0]["expected_source_value"] is None
+    assert no_src[0]["status"] == "awaiting_source"
+
 
 def test_decimal_zero_target_severity_none_none_and_error_isolation(tmp_path) -> None:
     from decimal import Decimal
@@ -168,8 +182,9 @@ def test_decimal_zero_target_severity_none_none_and_error_isolation(tmp_path) ->
     ev = evaluate_bi_truth_suite(store, project_id=proj["project_id"], actor="u1", target_executor=_exec)
     assert ev["total_cases"] == 2
     assert ev["passed_cases"] == 1
-    assert ev["results"][0]["verdict"] == "ERROR"
-    assert ev["results"][0]["passed"] is False
-    assert "000904" in ev["results"][0]["reason"]
-    assert ev["results"][1]["verdict"] == "PASS"
-    assert ev["results"][1]["passed"] is True
+    by_id = {r["case_id"]: r for r in ev["results"]}
+    assert by_id["tc-1"]["verdict"] == "ERROR"
+    assert by_id["tc-1"]["passed"] is False
+    assert "000904" in by_id["tc-1"]["reason"]
+    assert by_id["tc-2"]["verdict"] == "PASS"
+    assert by_id["tc-2"]["passed"] is True

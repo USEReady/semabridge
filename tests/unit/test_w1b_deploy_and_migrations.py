@@ -16,7 +16,7 @@ from semabridge.store import ControlPlaneStore, DbLeaseJournalStore
 from semabridge.store.migrate import alembic_config, current_revision
 from semabridge.store.models import Base
 
-HEAD = "0006_drift_findings"
+HEAD = "0007_truth_case_unique_key"
 
 
 def _plan(statements: List[PlannedStatement]) -> DeploymentPlan:

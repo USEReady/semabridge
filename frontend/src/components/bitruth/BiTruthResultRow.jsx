@@ -39,7 +39,7 @@ export default function BiTruthResultRow({ result, earlierRuns = [] }) {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] shrink-0">
-          <span className="text-slate-400">BI: <strong className="text-slate-200">{fmt(result.expected_source_value)}</strong></span>
+          <span className="text-slate-400">BI: <strong className={result.case_status === "awaiting_source" ? "text-amber-300" : "text-slate-200"}>{result.case_status === "awaiting_source" && result.expected_source_value == null ? "awaiting" : fmt(result.expected_source_value)}</strong></span>
           <span className="text-slate-400">WH: <strong className="text-slate-200">{fmt(result.target_value)}</strong></span>
           <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${badge}`}>{verdict}</span>
         </div>

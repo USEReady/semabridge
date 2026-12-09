@@ -171,6 +171,9 @@ class RunJobRow(Base):
 
 class TruthCaseRow(Base):
     __tablename__ = "sb_truth_cases"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "project_id", "metric_id", name="uq_truth_case_metric"),
+    )
 
     case_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
