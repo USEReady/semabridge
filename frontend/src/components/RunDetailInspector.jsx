@@ -186,6 +186,24 @@ export function RunDetailInspector({ selected, projectName, routeLabel, onRunRef
               </button>
             )}
           </div>
+          <div className="flex flex-wrap gap-1.5">
+            {Object.entries(
+              activeSummary.drop_ledger.entries.reduce((acc, d) => {
+                const rc = d.reason_code || "unknown";
+                acc[rc] = (acc[rc] || 0) + 1;
+                return acc;
+              }, {})
+            )
+              .sort((a, b) => b[1] - a[1])
+              .map(([code, cnt]) => (
+                <span
+                  key={code}
+                  className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-300"
+                >
+                  {code}: <strong className="text-cyan-300">{cnt}</strong>
+                </span>
+              ))}
+          </div>
           {activeSummary.drop_ledger.entries.map((d) => {
             const isUnresolved = d.disposition === "unresolved";
             const isRowBusy = resolvingId === d.object_id || resolvingId === "__all__";

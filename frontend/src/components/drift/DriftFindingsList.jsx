@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import DriftFindingDetail from "./DriftFindingDetail";
 
-export default function DriftFindingsList({ events = [], onResolve }) {
+export default function DriftFindingsList({ events = [], onResolve, onAcknowledge }) {
   const [expandedId, setExpandedId] = useState(null);
 
   if (events.length === 0) {
@@ -30,14 +30,31 @@ export default function DriftFindingsList({ events = [], onResolve }) {
                 <span className="text-[11px] text-slate-500">
                   {ev.created_at ? new Date(ev.created_at).toLocaleString() : ""}
                 </span>
-                {!ev.resolved && onResolve && (
-                  <button
-                    type="button"
-                    onClick={() => onResolve(ev.event_id)}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200"
-                  >
-                    Mark Resolved
-                  </button>
+                {ev.resolved ? (
+                  <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/50 text-[11px] text-emerald-300">
+                    Acknowledged
+                  </span>
+                ) : (
+                  <>
+                    {onAcknowledge && (
+                      <button
+                        type="button"
+                        onClick={() => onAcknowledge(ev.event_id)}
+                        className="px-2 py-0.5 rounded bg-cyan-900/50 hover:bg-cyan-800/60 border border-cyan-700/50 text-[11px] text-cyan-200"
+                      >
+                        Acknowledge
+                      </button>
+                    )}
+                    {onResolve && (
+                      <button
+                        type="button"
+                        onClick={() => onResolve(ev.event_id)}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200"
+                      >
+                        Mark Resolved
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>

@@ -96,6 +96,8 @@ export const api = {
     get(withProjectFilter("/api/drift/events", projectId), options),
   resolveDriftEvent: (eventId, options) =>
     send("POST", `/api/drift/events/${enc(eventId)}/resolve`, undefined, options),
+  acknowledgeDriftEvent: (eventId, options) =>
+    send("POST", `/api/drift/events/${enc(eventId)}/acknowledge`, undefined, options),
   triggerDriftCheck: (payload, options) => send("POST", "/api/drift/check", payload, options),
   listDriftSchedules: (projectId = "", options) =>
     get(withProjectFilter("/api/drift/schedules", projectId), options),

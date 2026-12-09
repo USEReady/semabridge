@@ -203,6 +203,10 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
         ) : (
           <DriftFindingsList
             events={events}
+            onAcknowledge={async (id) => {
+              await api.acknowledgeDriftEvent(id);
+              await refresh();
+            }}
             onResolve={async (id) => {
               await api.resolveDriftEvent(id);
               await refresh();

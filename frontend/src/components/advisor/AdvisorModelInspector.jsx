@@ -320,6 +320,7 @@ export function AdvisorModelInspector({
                   <button
                     type="button"
                     onClick={() => onToggleConflict(cf.id, !cf.resolved)}
+                    title="Records review acknowledgment in this assessment only; does not alter SyncEngine compilation."
                     className="px-3 py-1.5 rounded-lg font-semibold text-[11px]"
                     style={{
                       background: cf.resolved ? "var(--color-success-bg)" : "var(--bg-surface)",
@@ -327,7 +328,7 @@ export function AdvisorModelInspector({
                       border: `1px solid ${cf.resolved ? "var(--color-success)" : "var(--border-main)"}`,
                     }}
                   >
-                    {cf.resolved ? "✓ Acknowledged" : "Acknowledge"}
+                    {cf.resolved ? "✓ Acknowledged (Note Only)" : "Acknowledge"}
                   </button>
                 </div>
                 <div style={{ color: "var(--text-secondary)" }}>{cf.detail}</div>
