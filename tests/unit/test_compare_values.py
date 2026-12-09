@@ -119,3 +119,57 @@ def test_bi_truth_zero_cases_and_live_executor(tmp_path) -> None:
     assert ev["passed_cases"] == 0
     assert ev["accuracy_pct"] == 0.0
     assert ev["results"][0]["verdict"] == "FAIL"
+
+
+def test_decimal_zero_target_severity_none_none_and_error_isolation(tmp_path) -> None:
+    from decimal import Decimal
+    from semabridge.governance.live_results import _worst
+    from semabridge.governance.parity_and_truth import evaluate_bi_truth_suite
+    from semabridge.store import ControlPlaneStore
+
+    # 1. None vs None is NOT_COMPARABLE (unproven)
+    none_res = compare_values(None, None)
+    assert none_res.verdict is Verdict.NOT_COMPARABLE
+    assert "unproven" in none_res.reason.lower()
+
+    # 2. Snowflake Decimal(30) vs Decimal(0) produces zero_target
+    v_dec = _compute_verdict(Decimal("30"), Decimal("0"), True, True, 1, 1)
+    assert v_dec["status"] == "zero_target"
+
+    # 3. zero_target outranks diff in _worst
+    assert _worst([{"status": "diff"}, {"status": "zero_target"}])["status"] == "zero_target"
+    assert _worst([{"status": "empty_target"}, {"status": "zero_target"}])["status"] == "zero_target"
+
+    # 4. Single failing query in evaluate_bi_truth_suite records ERROR and continues
+    from semabridge.store.models import TruthCaseRow
+
+    store = ControlPlaneStore(f"sqlite:///{tmp_path / 'err_iso.db'}")
+    proj = store.create_project(
+        name="ErrIso", source_plugin="powerbi", target_plugin="snowflake",
+        source_config={}, target_config={}, owner_id="u1",
+    )
+    with store.session() as sess:
+        sess.add(TruthCaseRow(
+            case_id="tc-1", tenant_id="default", project_id=proj["project_id"],
+            metric_id="m_bad", question="Q1", expected_sql="SELECT BAD",
+            expected_source_value=10.0, status="approved",
+        ))
+        sess.add(TruthCaseRow(
+            case_id="tc-2", tenant_id="default", project_id=proj["project_id"],
+            metric_id="m_ok", question="Q2", expected_sql="SELECT OK",
+            expected_source_value=42.0, status="approved",
+        ))
+
+    def _exec(sql: str):
+        if "BAD" in sql:
+            raise RuntimeError("000904 invalid identifier")
+        return [{"VAL": Decimal("42.0")}]
+
+    ev = evaluate_bi_truth_suite(store, project_id=proj["project_id"], actor="u1", target_executor=_exec)
+    assert ev["total_cases"] == 2
+    assert ev["passed_cases"] == 1
+    assert ev["results"][0]["verdict"] == "ERROR"
+    assert ev["results"][0]["passed"] is False
+    assert "000904" in ev["results"][0]["reason"]
+    assert ev["results"][1]["verdict"] == "PASS"
+    assert ev["results"][1]["passed"] is True

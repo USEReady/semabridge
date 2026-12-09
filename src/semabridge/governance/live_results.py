@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from semabridge.governance.compare_values import Verdict, compare_values
+from semabridge.governance.compare_values import Verdict, _as_number, compare_values
 from semabridge.sir import SIRModel
 from semabridge.spi import EndpointRegistry, RunCredentials
 from semabridge.store import ControlPlaneStore, SettingsService
@@ -64,6 +64,7 @@ _VERDICT_SEVERITY = {
     "empty_source": 3,
     "empty_target": 3,
     "diff": 4,
+    "zero_target": 5,
 }
 
 MetricSpec = Tuple[str, str, str]
@@ -112,11 +113,13 @@ def _compute_verdict(
     elif comp.verdict is Verdict.PASS:
         status = "empty_both" if (src_val is None and tgt_val is None) else "match"
     else:
+        src_num = _as_number(src_val)
+        tgt_num = _as_number(tgt_val)
         if tgt_val is None:
             status = "empty_target"
         elif src_val is None:
             status = "empty_source"
-        elif isinstance(src_val, (int, float)) and isinstance(tgt_val, (int, float)) and src_val > 0 and tgt_val == 0:
+        elif src_num is not None and tgt_num is not None and src_num > 0 and tgt_num == 0:
             status = "zero_target"
         else:
             status = "diff"

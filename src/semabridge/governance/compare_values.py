@@ -17,12 +17,14 @@ class Verdict(str, Enum):
     FAIL = "FAIL"
     ROWS_DIFFER = "ROWS_DIFFER"
     NOT_COMPARABLE = "NOT_COMPARABLE"
+    ERROR = "ERROR"
 
 
 PASS = Verdict.PASS
 FAIL = Verdict.FAIL
 ROWS_DIFFER = Verdict.ROWS_DIFFER
 NOT_COMPARABLE = Verdict.NOT_COMPARABLE
+ERROR = Verdict.ERROR
 
 DEFAULT_TOLERANCE_PCT = 0.01  # percent (0.01% relative)
 DEFAULT_FLOOR = 0.01          # in the measure's own units
@@ -96,7 +98,7 @@ def compare_values(
     )
 
     if expected is None and actual is None:
-        return _row_check(Comparison(Verdict.PASS, reason="both sides have no value", **base))
+        return _row_check(Comparison(Verdict.NOT_COMPARABLE, reason="both sides have no value (unproven)", **base))
     if expected is None:
         return Comparison(Verdict.FAIL, reason="expected is null and actual is not", **base)
     if actual is None:
