@@ -144,11 +144,11 @@ def test_dax_semi_additive_compilation_and_calendar_refusals() -> None:
     assert last_date_fact.mode == SemiAdditiveMode.LAST_VALUE
     assert native_window_spec(model, last_date_fact, SqlDialect.SNOWFLAKE) is not None
 
-    # LASTDATE over a separate calendar table is NOT equivalent to target semi-additive -> refused by native_window_spec
+    # LASTDATE over a joined calendar table is resolved through SIRModel.joins -> eligible for native_window_spec
     last_date_cal = compiler.compile_measure("CALCULATE(SUM(Inventory[OnHand]), LASTDATE(DimDate[Date]))", "inventory")
     assert isinstance(last_date_cal, SemiAdditive)
-    assert native_window_spec(model, last_date_cal, SqlDialect.SNOWFLAKE) is None
-    assert native_window_spec(model, last_date_cal, SqlDialect.DATABRICKS) is None
+    assert native_window_spec(model, last_date_cal, SqlDialect.SNOWFLAKE) is not None
+    assert native_window_spec(model, last_date_cal, SqlDialect.DATABRICKS) is not None
 
     # Calendar period boundaries and mismatched LASTNONBLANK are refused at compile time
     for formula, expected_code in (

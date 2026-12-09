@@ -36,7 +36,7 @@ def target_dialect(target_plugin: str) -> SqlDialect:
 
 def _render_issue(renderer: SqlAstRenderer, model: SIRModel, expr: MetricExpr, dialect: SqlDialect) -> Optional[Tuple[str, str]]:
     """Return (reason_code, detail) when the metric cannot be deployed faithfully on this dialect."""
-    window = native_window_spec(model, expr) if dialect in _NATIVE_WINDOW_DIALECTS else None
+    window = native_window_spec(model, expr, dialect)
     try:
         renderer.render_metric(window.inner if window else expr)
     except SIRWindowRenderError as exc:

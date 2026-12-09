@@ -15,7 +15,7 @@ from semabridge.endpoints.data.snowflake.cortex import CortexTable, build_cortex
 from semabridge.endpoints.data.snowflake.metrics import SemanticNames, compile_metrics, escape_comment, sql_str
 from semabridge.endpoints.data.snowflake.topology import build_table_aliases_and_joins, safe_snowflake_ident
 from semabridge.sir import SIRDataType, SIRModel, TableKind, UnresolvedExpr, compute_merkle_snapshot
-from semabridge.sql_ast import SqlAstRenderer, SqlDialect, qualify_table, quote_ident, render_data_type
+from semabridge.sql_ast import SqlAstRenderer, SqlDialect, native_window_spec, qualify_table, quote_ident, render_data_type
 
 
 def compile_snowflake_plan(
@@ -155,6 +155,13 @@ def compile_snowflake_plan(
     sem_names = SemanticNames(table_aliases=tbl_aliases, sem_col_names=sem_col_names)
     calendar_tables = {c.table_id for c in model.calendars}
     hierarchy_cols = {(h.table_id, lvl.column_id) for h in model.hierarchies for lvl in h.levels}
+    semi_order_cols = {
+        (spec.order_column.table_id, spec.order_column.column_id)
+        for m in included_metrics
+        if m.is_deployable
+        for spec in (native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE),)
+        if spec is not None
+    }
 
     for tbl in physical_tables:
         alias = tbl_aliases[tbl.table_id]
@@ -183,6 +190,7 @@ def compile_snowflake_plan(
                 tbl.is_fact
                 and tbl.table_id not in calendar_tables
                 and (tbl.table_id, col.column_id) not in hierarchy_cols
+                and (tbl.table_id, col.column_id) not in semi_order_cols
                 and col.data_type in {SIRDataType.INTEGER, SIRDataType.DECIMAL, SIRDataType.FLOAT}
                 and phys_c not in tbl_pks_set
                 and col.column_id not in tbl_fks_set
