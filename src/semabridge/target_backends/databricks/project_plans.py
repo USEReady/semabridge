@@ -34,7 +34,97 @@ def _owner(meta: Dict[str, Any]) -> str:
 
 
 def find_plans(project_id: str, *, root: Path = Path("output")) -> Dict[str, Dict[str, Any]]:
-    """{model_key: newest plan summary} for plans owned by ``project_id``."""
+    """{model_key: plan summary} for ``project_id``: per model the ACTIVE plan
+    (active_plans: the latest valid plan made from the saved settings) when the project
+    has one; otherwise -- projects that never ran a project-page check or saved a
+    wizard edit since the registry exists -- the newest plan it owns, as before."""
+    legacy = _newest_owned_plans(project_id, root=root)
+    try:
+        from semabridge.target_backends.databricks import active_plans
+
+        registry = (active_plans.read_registry(project_id, root).get("models") or {})
+    except Exception as exc:
+        logger.warning("Active-plan registry of %s unreadable: %s", project_id, type(exc).__name__)
+        registry = {}
+    if not registry:
+        return legacy
+    # The project has active plans: a model without one has no current plan ("run the
+    # check") -- never the newest plan on disk, which may be an unsaved wizard check.
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        cfg = active_plans.saved_config(project_id)
+    except Exception:
+        cfg = None
+    for model_key, entry in registry.items():
+        summary = _summary_of(root / "databricks" / _safe_folder(entry["cache_project_id"], entry.get("model_subdir")),
+                              model_key, entry["cache_project_id"])
+        if summary is None:
+            out.pop(model_key, None)
+            continue
+        reason = active_plans.freshness(entry, cfg, model_key) if cfg is not None else active_plans.SETTINGS_CHANGED
+        if reason:
+            summary["plan_status"] = "stale"
+            summary["plan_error"] = active_plans.FRESHNESS_MESSAGES[reason]
+            summary["freshness"] = reason
+        summary["active"] = True
+        out[model_key] = summary
+    return out
+
+
+MISSING_SOURCE = "source_table_missing"      # resolvable at deploy with empty placeholder tables
+
+
+def _blocker_facts(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Read-only: the plan's blocker codes and the tables that only lack a source (a
+    deploy can create them as empty placeholders) -- so a page can tell "uses empty
+    placeholders" apart from a real blocker."""
+    blockers = [b for b in plan.get("blockers") or [] if isinstance(b, dict)]
+    return {
+        "blocker_codes": sorted({str(b.get("code") or "") for b in blockers if b.get("code")}),
+        "placeholder_tables": sorted({str(b.get("table")) for b in blockers
+                                      if b.get("code") == MISSING_SOURCE and b.get("table")}),
+    }
+
+
+def _safe_folder(cache_project_id: str, model_subdir: Any) -> Path:
+    from semabridge.target_backends.databricks.replan import _safe
+
+    path = Path(_safe(cache_project_id))
+    return path / _safe(model_subdir) if model_subdir else path
+
+
+def _summary_of(folder: Path, model_key: str, cache_project_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        plan = json.loads((folder / PLAN_JSON).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    state = {}
+    try:
+        state = json.loads((folder / "databricks_view_plan_state.json").read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    meta = plan.get("meta") or {}
+    ref = meta.get("cache_ref") or {}
+    summary = plan.get("summary") or {}
+    return {
+        "model_key": model_key,
+        "cache_project_id": str(ref.get("project_id") or cache_project_id),
+        "model_subdir": ref.get("model_subdir") or None,
+        "plan_revision": int(meta.get("revision") or 0),
+        "plan_status": "stale" if state.get("status") == "stale" else str(meta.get("status") or "valid"),
+        "plan_error": state.get("error") if state.get("status") == "stale" else None,
+        "planned_at_source": meta.get("source"),
+        "views": int(summary.get("views") or len(plan.get("views") or [])),
+        "measures_placed": int(summary.get("measures_placed") or 0),
+        "measures_left_out": int(summary.get("measures_left_out") or 0),
+        "publication_blocked": bool(summary.get("publication_blocked")),
+        **_blocker_facts(plan),
+    }
+
+
+def _newest_owned_plans(project_id: str, *, root: Path = Path("output")) -> Dict[str, Dict[str, Any]]:
+    """{model_key: newest plan summary} for plans owned by ``project_id`` (the rule
+    used before the active-plan registry; kept for projects without one)."""
     from semabridge.target_backends.databricks.replan import _safe
 
     out: Dict[str, Dict[str, Any]] = {}
@@ -73,6 +163,7 @@ def find_plans(project_id: str, *, root: Path = Path("output")) -> Dict[str, Dic
             "measures_placed": int(summary.get("measures_placed") or 0),
             "measures_left_out": int(summary.get("measures_left_out") or 0),
             "publication_blocked": bool(summary.get("publication_blocked")),
+            **_blocker_facts(plan),
         }
     return out
 

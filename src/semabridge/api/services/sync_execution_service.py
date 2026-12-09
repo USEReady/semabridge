@@ -1561,6 +1561,10 @@ def execute_sync_request(payload: Dict[str, Any], normalize_yaml_windows_path_fi
     # must diff against the real project's last deployed snapshot.
     if payload.get("binding_project_id") and isinstance(config, dict):
         config["binding_project_id"] = str(payload["binding_project_id"])
+    if isinstance(config, dict):
+        for key in ("databricks_check_stamp", "databricks_source_ref"):
+            if payload.get(key):
+                config[key] = payload[key]
     if payload.get("delta_baseline_project_id") and isinstance(config, dict):
         config["delta_baseline_project_id"] = str(payload["delta_baseline_project_id"])
         if isinstance(payload.get("delta_preview_overrides"), dict):

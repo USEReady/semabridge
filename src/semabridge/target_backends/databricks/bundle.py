@@ -90,6 +90,8 @@ def write_bundle(out_dir: Path, plan: Dict[str, Any], rendered: List[RenderedVie
         for r in rendered:
             (tmp / f"{r.view}.yaml").write_bytes(r.yaml.encode("utf-8"))
         (tmp / MANIFEST).write_bytes(json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"))
+        if not probe:
+            _write_snapshots(tmp, out_dir, plan)
         with _lock:
             if final.exists():
                 raise BundleError(f"a bundle for plan revision {plan_revision} already exists")
@@ -98,6 +100,28 @@ def write_bundle(out_dir: Path, plan: Dict[str, Any], rendered: List[RenderedVie
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return manifest
+
+
+PLAN_SNAPSHOT = "plan.json"
+MODEL_SNAPSHOT = "model.json"
+
+
+def _write_snapshots(tmp: Path, out_dir: Path, plan: Dict[str, Any]) -> None:
+    """F2: the plan and the Power BI model this revision was made from, written into
+    the bundle's temp folder so they share its atomic, write-once rename. Read only for
+    display (what changed since the last deploy); deploy never reads them. A model that
+    cannot be read is simply not snapshotted (the summary then falls back)."""
+    snap = {k: v for k, v in plan.items() if k != "definitions"}
+    (tmp / PLAN_SNAPSHOT).write_bytes(json.dumps(snap, ensure_ascii=False, default=str).encode("utf-8"))
+    try:
+        from semabridge.target_backends.databricks.replan import CACHE_FILE
+
+        cache = json.loads((out_dir / CACHE_FILE).read_text(encoding="utf-8"))
+        model = cache.get("sml_model")
+    except Exception:
+        model = None
+    if isinstance(model, dict):
+        (tmp / MODEL_SNAPSHOT).write_bytes(json.dumps(model, ensure_ascii=False, default=str).encode("utf-8"))
 
 
 def read_current(out_dir: Path) -> Dict[str, Any]:

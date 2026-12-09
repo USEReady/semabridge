@@ -27,8 +27,9 @@ _DATABRICKS_DECISIONS = {
     ReasonCode.MISSING_COLUMNS: DecisionRule(
         keep=False,
         text=(
-            "not applicable: the Power BI measure refers to column(s) missing from the "
-            "source model, so it is broken in Power BI too: {detail}"
+            "not applicable: the Power BI measure refers to column(s) SemaBridge did not find "
+            "in the model: {detail}. They may be renamed or removed in Power BI, or read "
+            "differently; check the measure"
         ),
     ),
     ReasonCode.EMPTY_EXPRESSION: DecisionRule(keep=False, text="not applicable: no expression"),

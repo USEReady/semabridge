@@ -15,6 +15,7 @@ import { AlertTriangle, ArrowRight, Info } from 'lucide-react';
 import { api } from '../../utils/api';
 import DatabricksDeploySection from '../DatabricksDeploySection';
 import GenieSpacePanel from '../GenieSpacePanel';
+import ChangeSummary from './ChangeSummary';
 import { Pill } from './projectUi';
 import { btnSmall, card, faint, lbl, muted } from './projectStyles';
 
@@ -71,13 +72,14 @@ function ModelStatus({ projectId, model }) {
           <Info size={13} /> The latest plan differs from what is deployed. Deploy to bring Databricks up to date.
         </div>
       )}
+      {plan && <ChangeSummary projectId={projectId} modelKey={model.model_key || ''} refreshKey={plan.plan_revision || 0} />}
       {plan?.plan_status === 'stale' && (
         <div style={{ ...muted, display: 'flex', gap: 6, alignItems: 'center', color: 'var(--color-warning)' }}>
-          <AlertTriangle size={13} /> The plan is out of date{plan.plan_error ? `: ${plan.plan_error}` : ''}. Re-plan in step 5.
+          <AlertTriangle size={13} /> The plan is out of date{plan.plan_error ? `: ${plan.plan_error}` : ''}. Re-plan or run the check in Check & plan.
         </div>
       )}
-      <Link to={`/projects/${projectId}/edit`} style={{ fontSize: 12, color: 'var(--accent-blue)', textDecoration: 'none', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-        Review or change the plan in step 5 <ArrowRight size={12} />
+      <Link to={`/projects/${projectId}?tab=check${model.model_key ? `&model=${encodeURIComponent(model.model_key)}` : ''}`} style={{ fontSize: 12, color: 'var(--accent-blue)', textDecoration: 'none', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+        Review or change the plan in Check & plan <ArrowRight size={12} />
       </Link>
     </div>
   );

@@ -505,6 +505,30 @@ def _project_planner_block(context: RunContext) -> Dict[str, Any]:
     return dict(project)
 
 
+def _activate_checked_plan(context: RunContext, stamp: Dict[str, Any], subdir: Optional[str]) -> None:
+    """A check started from the project page: its plan becomes the model's active plan,
+    unless the saved settings changed while it ran (then it stays history) or a check
+    that started later is already active. Never raises."""
+    from semabridge.target_backends.databricks import active_plans
+
+    project = owning_project_id(context)
+    try:
+        from semabridge.api.services.project_config_store import latest_config_row
+
+        current = getattr(latest_config_row(project), "version", None)
+        if stamp.get("config_version") is not None and current != stamp.get("config_version"):
+            logger.info("Databricks check of %s/%s not activated: the settings changed while it ran", project, subdir)
+            return
+        fps = active_plans.fingerprints(active_plans.saved_config(project), subdir or "")
+        active_plans.activate(project, subdir or "", cache_project_id=str(context.project_id), model_subdir=subdir,
+                              check_fp=fps["check_fingerprint"], plan_fp=fps["plan_fingerprint"],
+                              started_at=float(stamp.get("started_at") or 0), reason="project_check",
+                              user=stamp.get("requested_by"))
+        active_plans.invalidate_previews(project)
+    except Exception as exc:
+        logger.warning("Could not activate the Databricks plan of %s/%s: %s", project, subdir, type(exc).__name__)
+
+
 def _run_databricks_planner(self, context: RunContext, table_plan) -> None:
     """Plan the metric views (offline, read-only) so Step 7 saves the plan and the
     dry run shows it. Settings errors and self-check failures stop the run.
@@ -573,10 +597,37 @@ def _run_databricks_planner(self, context: RunContext, table_plan) -> None:
         plan["definitions"] = []
         plan.setdefault("meta", {})["definitions"] = {"status": "unavailable", "error": str(exc),
                                                       "error_code": "bundle_error", "revision": revision, "views": []}
+    payload = getattr(context, "config_payload", None) or {}
+    stamp = payload.get("databricks_check_stamp") if isinstance(payload.get("databricks_check_stamp"), dict) else {}
+    basis = plan.setdefault("meta", {}).setdefault("basis", {})
+    basis["started_at"] = float(stamp.get("started_at") or time.time())
+    if payload.get("databricks_source_ref"):
+        basis["source_entry"] = str(payload["databricks_source_ref"]).replace("\\", "/")
     context.databricks_view_plan = plan
+    if stamp.get("activate"):
+        from semabridge.target_backends.databricks import active_plans
+
+        with active_plans.record_lock():
+            if active_plans.newer_check_active(owning_project_id(context), subdir or "", basis["started_at"]):
+                basis["superseded"] = True        # an older check finishing last: history only
+                logger.info("Databricks check of %s/%s superseded by a newer check: not recorded",
+                            owning_project_id(context), subdir)
+                return
+            if _record_plan_files(context, plan, out_dir, revision):
+                _activate_checked_plan(context, stamp, subdir)
+        return
+    _record_plan_files(context, plan, out_dir, revision)
+
+
+def _record_plan_files(context: RunContext, plan: Dict[str, Any], out_dir, revision: int) -> bool:
+    from semabridge.target_backends.databricks import bundle, replan
+
+    recorded = False
     try:
-        if replan.record_plan(out_dir, plan, str(context.project_id), reset=True):
+        recorded = replan.record_plan(out_dir, plan, str(context.project_id), reset=True)
+        if recorded:
             bundle.set_current(out_dir, revision, reset=True)
         logger.info("Databricks view plan written to %s", out_dir / replan.PLAN_MD)
     except Exception as exc:  # non-fatal: the plan is in the run summary either way
         logger.warning("Could not write the Databricks view plan file: %s", exc)
+    return recorded

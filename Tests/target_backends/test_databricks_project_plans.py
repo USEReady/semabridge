@@ -79,3 +79,15 @@ def test_deployed_model_without_a_plan_on_disk_is_still_listed(tmp_path):
 
 def test_nothing_yet(tmp_path):
     assert project_models("proj-a", store=Store(), root=tmp_path) == []
+
+
+def test_summary_tells_missing_sources_apart_from_real_blockers(tmp_path):
+    d = tmp_path / "databricks" / "preview-x"
+    d.mkdir(parents=True)
+    (d / "databricks_view_plan.json").write_text(json.dumps({
+        "meta": {"revision": 3, "status": "valid", "cache_ref": {"project_id": "preview-x", "binding_project_id": "proj-a"}},
+        "summary": {"views": 3, "publication_blocked": True}, "views": [],
+        "blockers": [{"code": "source_table_missing", "table": "Store"}, {"code": "source_table_missing", "table": "District"},
+                     {"code": "source_table_missing", "table": "Store"}]}))
+    p = find_plans("proj-a", root=tmp_path)[""]
+    assert p["blocker_codes"] == ["source_table_missing"] and p["placeholder_tables"] == ["District", "Store"]

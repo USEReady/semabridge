@@ -748,7 +748,24 @@ def refresh_project_config(project_id: str, *, export: bool = True) -> str:
         ps._compat_project_configs[pid] = rendered
     if export:
         _export_yaml(pid, rendered)
+    _after_override_change(pid)
     return rendered
+
+
+def _after_override_change(project_id: str) -> None:
+    """Databricks only: a saved rename / reset changes what a deploy would create, so
+    open deploy previews are invalidated (the active plan turns stale by its
+    fingerprint). Nothing for other targets. Never raises."""
+    try:
+        from semabridge.api.services.project_shared import _compat_stored_target_type
+
+        if _compat_stored_target_type(project_id) != "databricks":
+            return
+        from semabridge.target_backends.databricks import active_plans
+
+        active_plans.invalidate_previews(project_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Deploy previews of %s not invalidated: %s", project_id, type(exc).__name__)
 
 
 def get_project_config_text(project_id: str, *, use_cache: bool = True) -> str:

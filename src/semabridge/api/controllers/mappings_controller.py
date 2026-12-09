@@ -286,7 +286,21 @@ async def replan_databricks(project_id: str, request: Request, body: ReplanReque
     out_dir = replan.output_dir(cache_pid, body.model_subdir)
     revision = int(body.revision or replan.now_revision())
     adjust = _source_confirmation_adjuster(out_dir, body.model_subdir, require_request_user_id(request))
-    return replan.replan(out_dir, rows, opts, revision, title=str(project_id), adjust_table_plan=adjust)
+    result = replan.replan(out_dir, rows, opts, revision, title=str(project_id), adjust_table_plan=adjust)
+    if (result.get("status") == "valid" and project_id != "preview" and body.mappings_overrides is None
+            and body.planner is None):
+        # Re-planned from the SAVED renames and planner options: if this is the model's
+        # active plan, it is current again for them (a check-level change still needs a check).
+        try:
+            from semabridge.target_backends.databricks import active_plans
+
+            active_plans.refresh_plan_fingerprint(
+                project_id, body.model_subdir or "", cache_pid,
+                active_plans.plan_fingerprint(active_plans.saved_config(project_id), body.model_subdir or ""))
+            active_plans.invalidate_previews(project_id)
+        except Exception as exc:
+            logger.warning("Could not refresh the active plan of %s: %s", project_id, type(exc).__name__)
+    return result
 
 
 def _source_confirmation_adjuster(out_dir, model_subdir: Optional[str], user_id: Optional[str]):
@@ -354,6 +368,219 @@ async def get_databricks_plan(project_id: str, request: Request, cache_project_i
     return {"plan": plan, "state": state}
 
 
+class ProjectCheckRequest(BaseModel):
+    # None: every model. Otherwise the model keys (the per-model prefix; "" for one pbix).
+    model_keys: Optional[List[str]] = None
+
+
+def _check_scope(project_id: str, request: Request) -> Tuple[str, Dict[str, Any]]:
+    if _is_preview_project_id(project_id):
+        raise HTTPException(status_code=400, detail="check a saved project")
+    user_id = require_request_user_id(request)
+    _assert_project_access(project_id, user_id)
+    cfg = _stored_config(project_id)
+    if not cfg:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' has no stored configuration")
+    _require_databricks(project_id, cfg)
+    return user_id, cfg
+
+
+@router.get('/api/projects/{project_id}/databricks/check')
+async def project_check_status(project_id: str, request: Request):
+    """Check & plan tab (Databricks): per model its saved file, its ACTIVE plan (latest
+    valid plan from the saved settings) and whether that plan is still current, plus
+    running deploys and the destination. Read-only."""
+    import asyncio
+
+    from semabridge.api.services.project_config_store import latest_config_row
+    from semabridge.target_backends.databricks import active_plans
+    from semabridge.target_backends.databricks.deploy import store
+    from semabridge.target_backends.databricks.project_plans import find_plans
+
+    _user, cfg = _check_scope(project_id, request)
+    slots = active_plans.model_slots(cfg)
+    plans = await asyncio.to_thread(find_plans, project_id)
+    registry = (active_plans.read_registry(project_id).get("models") or {})
+    try:
+        running = await asyncio.to_thread(store.running_runs, project_id)
+    except Exception as exc:
+        logger.warning("Running deploys of %s unreadable: %s", project_id, type(exc).__name__)
+        running = []
+    target = _effective_target(cfg)
+    catalog = str(target.get("catalog") or "").strip()
+    schema = str(target.get("schema") or target.get("schema_name") or "").strip()
+    models = []
+    for slot in slots:
+        key = slot["model_key"]
+        entry = registry.get(key) or {}
+        plan = plans.get(key)
+        if registry and not entry:
+            plan = None                       # the project has active plans; this model has none yet
+        models.append({**{k: v for k, v in slot.items() if k != "entries"}, "files": slot["entries"],
+                       "plan": plan, "checked_at": entry.get("activated_at"), "check_reason": entry.get("reason"),
+                       "freshness": (plan or {}).get("freshness"),
+                       "deploy_running": [r for r in running if str(r["model_key"] or "") == key]})
+    row = await asyncio.to_thread(latest_config_row, project_id)
+    return {"project_id": project_id, "single": len(slots) == 1, "models": models,
+            "destination": f"{catalog}.{schema}" if catalog and schema else None,
+            "config_version": getattr(row, "version", None), "deploy_running": running}
+
+
+@router.get('/api/projects/{project_id}/databricks/check/model')
+async def project_check_model(project_id: str, request: Request, model_key: str = ""):
+    """One model of the Check & plan tab: its ACTIVE plan as recorded now (re-plans
+    included) and the dry-run job file of the check that made it (field rows, table
+    matches), read through the existing job endpoints. Read-only."""
+    import asyncio
+
+    from semabridge.api.services.dry_run_job_service import latest_job_file_for_folder
+    from semabridge.target_backends.databricks import active_plans, replan
+    from semabridge.target_backends.databricks.project_plans import find_plans
+
+    _check_scope(project_id, request)
+    key = str(model_key or "")
+    active = active_plans.active_location(project_id, key)
+    if active is None:
+        summary = (await asyncio.to_thread(find_plans, project_id)).get(key)
+        if active_plans.has_registry(project_id) or not summary:
+            return {"model_key": key, "plan": None, "job_file": None, "freshness": None}
+        active = {"cache_project_id": summary["cache_project_id"], "model_subdir": summary.get("model_subdir"),
+                  "freshness": None, "legacy": True}
+    out_dir = replan.output_dir(active["cache_project_id"], active.get("model_subdir"))
+    plan, state = replan.recorded_plan(out_dir)
+    if plan is not None and (active.get("freshness") or state.get("status") == "stale"):
+        meta = plan.setdefault("meta", {})
+        meta["status"] = "stale"
+        meta["error"] = (active_plans.FRESHNESS_MESSAGES.get(active.get("freshness"))
+                         or state.get("error") or "the plan is stale")
+    job_file = await asyncio.to_thread(latest_job_file_for_folder, project_id, active["cache_project_id"])
+    return {"model_key": key, "cache_project_id": active["cache_project_id"], "plan": plan, "job_file": job_file,
+            "freshness": active.get("freshness"), "legacy": bool(active.get("legacy")),
+            "column_reasons": _column_reasons(out_dir, plan),
+            "renames": await asyncio.to_thread(_model_user_renames, project_id, key)}
+
+
+@router.get('/api/projects/{project_id}/databricks/check/changes')
+async def project_check_changes(project_id: str, request: Request, model_key: str = ""):
+    """F2, display only: what a deploy of the model's ACTIVE plan would change (per view,
+    against each view's last verified deployment) and, separately, what changed in the
+    Power BI model since then. Nothing here is used by deploy."""
+    import asyncio
+
+    from semabridge.target_backends.databricks import active_plans, replan
+    from semabridge.target_backends.databricks.change_summary import change_summary
+    from semabridge.target_backends.databricks.project_plans import find_plans
+
+    _check_scope(project_id, request)
+    key = str(model_key or "")
+    active = active_plans.active_location(project_id, key)
+    if active is None:
+        summary = (await asyncio.to_thread(find_plans, project_id)).get(key)
+        if active_plans.has_registry(project_id) or not summary:
+            return {"model_key": key, "status": "no_plan"}
+        active = {"cache_project_id": summary["cache_project_id"], "model_subdir": summary.get("model_subdir")}
+    out_dir = replan.output_dir(active["cache_project_id"], active.get("model_subdir"))
+    plan, _state = replan.recorded_plan(out_dir)
+    if plan is None:
+        return {"model_key": key, "status": "no_plan"}
+    revision = int((plan.get("meta") or {}).get("revision") or 0)
+    try:
+        result = await asyncio.to_thread(change_summary, project_id, key, out_dir, revision)
+    except Exception as exc:
+        logger.warning("Change summary of %s/%s unavailable: %s", project_id, key, type(exc).__name__)
+        return {"model_key": key, "status": "unavailable", "message": "Deploy history unreadable."}
+    return {"model_key": key, "status": "ok", **result}
+
+
+def _column_reasons(out_dir, plan) -> List[Dict[str, str]]:
+    """Why each model column is not a field (read-only, from the planner's cached inputs)."""
+    from semabridge.target_backends.databricks import replan
+    from semabridge.target_backends.databricks.column_reasons import column_reasons
+
+    if not plan:
+        return []
+    try:
+        cache = replan.read_cache(out_dir)
+        return column_reasons(plan, cache.get("sml_model") or {}, cache.get("table_plan"))
+    except Exception as exc:
+        logger.info("Column reasons unavailable for %s: %s", out_dir, type(exc).__name__)
+        return []
+
+
+def _model_user_renames(project_id: str, model_key: str) -> List[Dict[str, Any]]:
+    from semabridge.api.services.project_config_store import list_overrides
+    from semabridge.target_backends.databricks import active_plans
+
+    return active_plans.user_renames(list_overrides(project_id), _stored_config(project_id), model_key)
+
+
+class ResetAllRequest(BaseModel):
+    model_key: str = ""
+    # Exactly the renames the dialog listed: each is checked again on the server.
+    source_paths: List[str]
+
+
+@router.post('/api/projects/{project_id}/databricks/check/reset-renames')
+async def reset_model_renames(project_id: str, request: Request, body: ResetAllRequest):
+    """Reset all, explicitly scoped: only renames YOU made (origin user), only for this
+    model, only the ones listed in the dialog. Everything else is untouched. Open deploy
+    previews are invalidated and the active plan turns stale (re-plan or check)."""
+    import asyncio
+
+    from semabridge.api.services.project_config_store import delete_override, refresh_project_config
+
+    _check_scope(project_id, request)
+    allowed = {r["source_path"]: r for r in await asyncio.to_thread(_model_user_renames, project_id, body.model_key)}
+    wanted = [p for p in dict.fromkeys(str(x or "").strip() for x in body.source_paths) if p]
+    refused = [p for p in wanted if p not in allowed]
+    if refused:
+        raise HTTPException(status_code=409, detail={
+            "code": "renames_changed", "refused": refused,
+            "message": "Some listed renames are no longer yours for this model (changed meanwhile): reload."})
+    removed = []
+    for path in wanted:
+        n = await asyncio.to_thread(lambda: delete_override(project_id, path, model=allowed[path]["model"], refresh=False))
+        if n:
+            removed.append(path)
+        with project_shared_store_lock():
+            _drop_cached_manual_mapping(project_id, path, allowed[path]["model"])
+    if removed:
+        await asyncio.to_thread(refresh_project_config, project_id)
+    return {"success": True, "removed": removed}
+
+
+@router.post('/api/projects/{project_id}/databricks/check')
+async def start_project_check(project_id: str, request: Request, body: ProjectCheckRequest,
+                              background_tasks: BackgroundTasks):
+    """Run the check from the SAVED settings through the existing dry-run job service,
+    under the real project id. Each model's plan becomes active when its check completes
+    (unless the settings changed meanwhile or a newer check is already active)."""
+    import asyncio
+
+    from semabridge.api.controllers.dry_run_jobs_controller import _check_stamp
+    from semabridge.api.services.dry_run_job_service import create_dry_run_job, run_dry_run_job
+    from semabridge.target_backends.databricks import active_plans
+
+    user_id, cfg = _check_scope(project_id, request)
+    slots = active_plans.model_slots(cfg)
+    wanted = None if body.model_keys is None else {str(k or "").strip().upper() for k in body.model_keys}
+    chosen = [s for s in slots if wanted is None or str(s["model_key"]).upper() in wanted]
+    if not chosen:
+        raise HTTPException(status_code=400, detail="no such model in this project")
+    sources = [e for s in chosen for e in s["entries"]]
+    if not sources:
+        raise HTTPException(status_code=400, detail="the project has no saved source file or model")
+    source_config = {k: v for k, v in (cfg.get("source") or {}).items() if k not in ("pbix_path", "models")}
+    source_config["_semabridge_check"] = await asyncio.to_thread(_check_stamp, project_id, user_id)
+    job = await asyncio.to_thread(lambda: create_dry_run_job(
+        project_id=project_id, source_config=source_config, target_config=dict(_effective_target(cfg)),
+        selected_sources=sources, requested_by_user_id=user_id))
+    background_tasks.add_task(run_dry_run_job, job["job_id"])
+    job["status"] = "running"
+    job["model_keys"] = [s["model_key"] for s in chosen]
+    return job
+
+
 @router.get('/api/projects/{project_id}/databricks/plans')
 async def list_databricks_plans(project_id: str, request: Request):
     """Read-only, per Power BI model: the newest plan owned by this project
@@ -394,6 +621,9 @@ async def save_planner_options(project_id: str, request: Request, body: PlannerO
     target["planner"] = planner
     saved = save_project_config(project_id, yaml.safe_dump(cfg, sort_keys=False, allow_unicode=False),
                                 reason="planner_options", user_id=user_id)
+    from semabridge.target_backends.databricks import active_plans
+
+    active_plans.invalidate_previews(project_id)     # the plan is stale by its fingerprint
     return {"success": True, "planner": planner, "config_version": saved.get("version")}
 
 
@@ -587,6 +817,12 @@ def _dry_run_preview_project_id(
         if identity:
             seed += f"-identity:{identity}"
     return f"preview-{uuid.uuid5(uuid.NAMESPACE_DNS, seed).hex[:12]}"
+
+
+def _project_check_folder_id(project_id: str, base_preview_id: str) -> str:
+    """Folder id of a project-page check: stable per project + model scope, distinct
+    from every wizard preview id."""
+    return f"preview-{uuid.uuid5(uuid.NAMESPACE_DNS, f'check|{project_id}|{base_preview_id}').hex[:12]}"
 
 
 def _dry_run_source_label(
@@ -1078,7 +1314,15 @@ async def _run_dry_run_pipeline(
     # ── 1. Resolve or create a stable preview project in the compat store ──
     # Use a deterministic project id based on source+models so repeated dry
     # runs for the same wizard session reuse the same project slot.
+    # A project-page check's stamp (dry_run_jobs_controller._check_stamp): never part of the
+    # source config the connectors see; handed to the run so its plan can become active.
+    source_config = dict(source_config or {})
+    check_stamp = source_config.pop("_semabridge_check", None)
     preview_project_id = _dry_run_preview_project_id(request_user_id, source_config, selected_sources)
+    if isinstance(check_stamp, dict):
+        # Its own folder per project + model: a wizard check of the same file (same
+        # user) never writes over the project's checked plan.
+        preview_project_id = _project_check_folder_id(project_id, preview_project_id)
     source_type = str(source_config.get("type") or "").strip().lower()
 
     project_shared._compat_ensure_loaded()
@@ -1166,6 +1410,8 @@ async def _run_dry_run_pipeline(
         "delta_preview_overrides": delta_preview_overrides,
         # Table-binding preview reads the real project's saved bindings.
         "binding_project_id": project_id,
+        "databricks_check_stamp": check_stamp,
+        "databricks_source_ref": selected_sources[0] if len(selected_sources or []) == 1 else None,
         # Run only the dry-run model; naming is computed over every model.
         "scope_source_refs": scope_source_refs,
         # Pass account_id and user_id so credential scoping works for the

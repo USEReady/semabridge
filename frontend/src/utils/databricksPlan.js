@@ -84,8 +84,12 @@ export function planStatus(plan) {
 }
 
 /** Body for POST /projects/{id}/databricks/replan. */
-export function buildReplanBody({ plan, rows = [], sections = null, planner = null, revision = Date.now() }) {
+export function buildReplanBody({ plan, rows = [], sections = null, planner = null, revision = Date.now(), savedOnly = false }) {
   const ref = plan?.meta?.cache_ref || {};
+  if (savedOnly) {
+    // Project page: the server re-plans from the SAVED renames and planner options.
+    return { cache_project_id: ref.project_id || undefined, model_subdir: ref.model_subdir || undefined, revision };
+  }
   return {
     cache_project_id: ref.project_id || undefined,
     model_subdir: ref.model_subdir || undefined,
@@ -163,4 +167,25 @@ export function mergedTableRows(plan, bindingPlan = null) {
     byDataset.set(t.dataset, row);
   });
   return [...byDataset.values()].sort((a, b) => a.dataset.localeCompare(b.dataset));
+}
+
+/** Where the metric views go ("catalog.schema"): the plan's output location, else the
+ *  first model plan that has one (multi-model check). Never a field name. */
+export function databricksDestination(plan, sections = []) {
+  const fromPlan = plan?.settings?.output_location;
+  if (fromPlan) return fromPlan;
+  for (const section of sections || []) {
+    const location = section?.result?.databricks_view_plan?.settings?.output_location;
+    if (location) return location;
+  }
+  return '<catalog>.<schema>';
+}
+
+/** Measures the plan left out only because of Strict mode (their reason says so). */
+export function strictModeLeftOut(plan) {
+  return (plan?.left_out || [])
+    .filter((lo) => /strict mode/i.test(String(lo?.detail || '')))
+    .map((lo) => lo.measure)
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
 }

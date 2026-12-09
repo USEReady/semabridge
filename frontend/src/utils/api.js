@@ -1889,6 +1889,37 @@ export const api = {
 
     // Read-only: every model's newest plan (wherever the wizard stored it) and
     // its last verified deployment, so the project page needs no wizard state.
+    // Check & plan tab: per model the saved file, the ACTIVE plan and whether it is current.
+    async getProjectCheck(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/check`);
+        return handleResponse(res);
+    },
+
+    // One model: its active plan as recorded now, and the job file of the check that made it.
+    async getProjectCheckModel(projectId, modelKey = '') {
+        const q = new URLSearchParams({ model_key: modelKey || '' });
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/check/model?${q}`);
+        return handleResponse(res);
+    },
+
+    // F2 (display only): what a deploy would change, and what changed in the model.
+    async getProjectCheckChanges(projectId, modelKey = '') {
+        const q = new URLSearchParams({ model_key: modelKey || '' });
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/check/changes?${q}`);
+        return handleResponse(res);
+    },
+
+    // Runs the check from the saved settings (modelKeys null = every model); poll the
+    // returned job with getDryRunJobStatus / getDryRunJobFile.
+    async startProjectCheck(projectId, modelKeys = null) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/check`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model_keys: modelKeys }),
+        });
+        return handleResponse(res);
+    },
+
     async listDatabricksPlans(projectId) {
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/plans`);
         return handleResponse(res);
@@ -2037,6 +2068,17 @@ export const api = {
         return handleResponse(res);
     },
 
+    // Reset all, scoped: only the listed renames YOU made for this model (checked again
+    // on the server; 409 renames_changed when one is no longer yours).
+    async resetModelRenames(projectId, modelKey, sourcePaths) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/check/reset-renames`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model_key: modelKey || '', source_paths: sourcePaths }),
+        });
+        return handleResponse(res);
+    },
+
     // Reset one field to automatic naming (removes its saved name).
     async resetMappingOverride(projectId, sourcePath, model = '') {
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/mapping-overrides/reset`, {
@@ -2103,11 +2145,15 @@ export const api = {
         return handleResponse(res);
     },
 
-    async saveProjectConfig(projectId, configYaml) {
+    // options.baseVersion: the saved version the caller loaded; the server refuses (409
+    // config_changed) when someone saved since. Omitted: saved as before.
+    async saveProjectConfig(projectId, configYaml, options = {}) {
+        const body = { config_yaml: configYaml };
+        if (options?.baseVersion !== undefined && options?.baseVersion !== null) body.base_version = options.baseVersion;
         const res = await authFetch(`${API_BASE_URL}/projects/${projectId}/config`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ config_yaml: configYaml }),
+            body: JSON.stringify(body),
         });
         return handleResponse(res);
     },

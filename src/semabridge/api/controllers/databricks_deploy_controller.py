@@ -173,7 +173,24 @@ def _plan(project_id: str, model_subdir: Optional[str], cache_project_id: Option
     under that preview id; such a plan is accepted only when it records THIS
     project as its owner (cache_ref.binding_project_id)."""
     from semabridge.api.controllers.mappings_controller import _is_preview_project_id
-    from semabridge.target_backends.databricks import bundle, replan
+    from semabridge.target_backends.databricks import active_plans, bundle, replan
+
+    active = active_plans.active_location(project_id, model_subdir)
+    if active is None and active_plans.has_registry(project_id):
+        raise HTTPException(status_code=404, detail="No current plan for this model: run the check in Check & plan.")
+    if active is not None:
+        # The project's ACTIVE plan (latest valid plan from the saved settings) -- never a
+        # wizard plan that was not saved, whatever cache id the page passed.
+        out_dir = replan.output_dir(active["cache_project_id"], active.get("model_subdir"))
+        plan, _state = replan.recorded_plan(out_dir)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="The active Databricks plan is missing: run the check.")
+        if active.get("freshness"):
+            meta = plan.setdefault("meta", {})
+            meta["status"] = "stale"
+            meta["error"] = active_plans.FRESHNESS_MESSAGES[active["freshness"]]
+        current = bundle.read_current(out_dir).get("plan_revision")
+        return out_dir, plan, (int(current) if current is not None else None)
 
     cache = str(cache_project_id or project_id).strip()
     if cache != project_id and (not _is_preview_project_id(cache) or cache == "preview"):
@@ -254,6 +271,12 @@ async def confirm_deploy(project_id: str, request: Request, body: ConfirmRequest
         raise HTTPException(status_code=404, detail="no such deployment intent for this project")
     if intent["status"] == "used":
         return {"run_id": intent["run_id"], "status": "existing"}
+    plan_revision = int(((plan or {}).get("meta") or {}).get("revision") or 0)
+    if int(intent.get("plan_revision") or 0) != plan_revision or ((plan or {}).get("meta") or {}).get("status") == "stale":
+        # Pinned: a preview deploys exactly the revision it showed; the plan changed since.
+        raise HTTPException(status_code=409, detail={
+            "code": "plan_changed", "message": "The plan changed since this preview (a new check, re-plan or "
+                                               "settings change): preview the deploy again."})
     target = ctx["target"]
     info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
     live, write_client, _ = await asyncio.to_thread(lambda: _clients(info, run_id=intent["run_id"]))

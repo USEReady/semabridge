@@ -81,3 +81,13 @@ test('plan requests go to the real project, or to the wizard preview', () => {
   assert.equal(planRequestProjectId('preview-abc'), 'preview');
   assert.equal(planRequestProjectId(''), 'preview');
 });
+
+test('strict mode left-outs are listed from their reason', async () => {
+  const { strictModeLeftOut } = await import('./databricksPlan.js');
+  const plan = { left_out: [
+    { measure: 'TotalSalesTY', reason: 'filter_semantics_differ', detail: 'CALCULATE filters … (strict mode)' },
+    { measure: 'Rank', reason: 'conversion_failed', detail: 'needs window metric' },
+    { measure: 'Target', reason: 'constant_zero_row', detail: 'MAX(c) … (strict mode)' }] };
+  assert.deepEqual(strictModeLeftOut(plan), ['Target', 'TotalSalesTY']);
+  assert.deepEqual(strictModeLeftOut({}), []);
+});

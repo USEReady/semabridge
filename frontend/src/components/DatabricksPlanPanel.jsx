@@ -33,6 +33,7 @@ import {
   excludedDependents,
   mergedTableRows,
   planRequestProjectId,
+  strictModeLeftOut,
   planStatus,
 } from '../utils/databricksPlan.js';
 
@@ -278,6 +279,9 @@ export default function DatabricksPlanPanel({
   onPlannerOptionsChange,
   saveOptions = false,
   deployProjectId = '',
+  // Project page (Check & plan): options are saved, then the server re-plans from the
+  // saved names and options -- on-screen rows are never sent.
+  savedChoicesOnly = false,
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -304,6 +308,12 @@ export default function DatabricksPlanPanel({
     || [...excluded].sort().join('|') !== [...(settings.excluded_measures || [])].sort().join('|');
   const { blockers, decisions, info } = findings;
   const choices = decisions.approximate;
+  const planMode = settings.calculate_mode || 'approximate';
+  // The radio changed but the plan was not re-planned yet: the ticks would not show what
+  // the chosen mode does, so they are greyed out until "Apply and re-plan".
+  const modePending = mode !== planMode;
+  const strictLeftOut = strictModeLeftOut(plan);
+  const showModeBox = choices.length > 0 || planMode === 'strict' || modePending;
 
   const replan = async () => {
     const options = { calculate_mode: mode, excluded_measures: [...excluded].sort() };
@@ -313,11 +323,13 @@ export default function DatabricksPlanPanel({
     setError('');
     try {
       onPlannerOptionsChange?.(options);
-      const target = planRequestProjectId(projectId);
-      if (saveOptions && target !== 'preview') {
+      const target = savedChoicesOnly ? planRequestProjectId(deployProjectId) : planRequestProjectId(projectId);
+      if ((saveOptions || savedChoicesOnly) && target !== 'preview') {
         await api.saveDatabricksPlannerOptions(target, options);
       }
-      const res = await api.replanDatabricks(target, buildReplanBody({ plan, rows, sections, planner: options, revision: revisionSent }));
+      const res = await api.replanDatabricks(target, buildReplanBody({
+        plan, rows, sections, planner: savedChoicesOnly ? null : options, revision: revisionSent, savedOnly: savedChoicesOnly,
+      }));
       if (revisionSent !== latestSent.current) return;          // a newer request is in flight
       if (res?.status === 'valid' && res.plan) {
         if (!res.superseded) onPlanChange?.(res.plan);
@@ -411,9 +423,13 @@ export default function DatabricksPlanPanel({
         </div>
       )}
 
-      {choices.length > 0 && (
+      {showModeBox && (
         <div style={{ ...ROW, flexDirection: 'column', borderLeft: `3px solid ${AMBER}` }}>
-          <span style={{ ...GROUP_TITLE, color: AMBER }}>Decision: {choices.length} approximate measure{choices.length === 1 ? '' : 's'} — keep or leave out</span>
+          <span style={{ ...GROUP_TITLE, color: AMBER }}>
+            {choices.length > 0
+              ? `Decision: ${choices.length} approximate measure${choices.length === 1 ? '' : 's'} — keep or leave out`
+              : 'Decision: approximate measures'}
+          </span>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>CALCULATE mode:</span>
             {['approximate', 'strict'].map((m) => (
@@ -423,9 +439,21 @@ export default function DatabricksPlanPanel({
               </label>
             ))}
           </div>
+          {modePending && (
+            <span style={{ color: AMBER }}>
+              {mode === 'strict'
+                ? 'Apply and re-plan to see what Strict leaves out: measures with CALCULATE filters, constants that would return NULL on empty data, and measures built on them. Time-intelligence-only measures stay (approximate) and can still be unticked.'
+                : 'Apply and re-plan to bring back the measures Strict left out; then tick or untick them one by one.'}
+            </span>
+          )}
+          {!modePending && planMode === 'strict' && strictLeftOut.length > 0 && (
+            <span style={{ color: 'var(--text-tertiary)' }}>
+              Left out by Strict mode ({strictLeftOut.length}): {strictLeftOut.join(', ')}
+            </span>
+          )}
           {choices.map((c) => (
-            <label key={c.source_name} style={{ display: 'flex', gap: 8, cursor: 'pointer' }}>
-              <input type="checkbox" checked={!excluded.has(c.source_name)} onChange={() => toggle(c.source_name)} />
+            <label key={c.source_name} style={{ display: 'flex', gap: 8, cursor: modePending ? 'not-allowed' : 'pointer', opacity: modePending ? 0.5 : 1 }}>
+              <input type="checkbox" disabled={modePending} checked={!excluded.has(c.source_name)} onChange={() => toggle(c.source_name)} />
               <span style={{ overflowWrap: 'anywhere' }}>
                 <strong style={{ color: 'var(--text-primary)' }}>{c.source_name}</strong>
                 {c.name ? <> → <code>{c.name}</code> ({c.view})</> : ' (unticked)'}

@@ -963,6 +963,26 @@ def _plan_blockers(result: Dict[str, Any], overrides: List[Dict[str, Any]], targ
     return issues
 
 
+def latest_job_file_for_folder(project_id: str, preview_project_id: str) -> Optional[Dict[str, Any]]:
+    """{job_id, file_id, completed_at} of the newest successful dry-run file of this
+    project that ran in ``preview_project_id`` (the folder of an active plan), or None."""
+    from semabridge.repository.orm.session_factory import db_manager
+
+    with db_manager.get_session() as session:
+        row = (
+            session.query(DryRunJobFile, DryRunJob)
+            .join(DryRunJob, DryRunJobFile.job_id == DryRunJob.job_id)
+            .filter(DryRunJob.project_id == project_id, DryRunJobFile.preview_project_id == preview_project_id,
+                    DryRunJobFile.status == "success")
+            .order_by(DryRunJobFile.completed_at.desc())
+            .first()
+        )
+        if row is None:
+            return None
+        f, _job = row
+        return {"job_id": f.job_id, "file_id": f.file_id, "completed_at": _iso(f.completed_at)}
+
+
 def _load_gate_files(project_id: str) -> List[Dict[str, Any]]:
     """This project's dry-run files, newest first (the job's creation, then
     the file's own completion) -- what the sync gate chooses from."""

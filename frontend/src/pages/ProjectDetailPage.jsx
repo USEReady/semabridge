@@ -14,6 +14,7 @@ import ProjectOverviewTab from '../components/project/ProjectOverviewTab';
 import ProjectRunsTab from '../components/project/ProjectRunsTab';
 import ProjectMappingsTab from '../components/project/ProjectMappingsTab';
 import ProjectDatabricksTab from '../components/project/ProjectDatabricksTab';
+import ProjectCheckTab from '../components/project/ProjectCheckTab';
 import { useProjectPageData, runId, scheduleText } from '../components/project/projectData';
 import { Pill, Chip } from '../components/project/projectUi';
 import { btn, btnPrimary } from '../components/project/projectStyles';
@@ -25,6 +26,7 @@ const TABS = [
   { key: 'mappings', label: 'Mappings' },
   { key: 'ontology', label: 'Ontology' },
   { key: 'reverse-sync', label: 'Reverse Sync' },
+  { key: 'check', label: 'Check & plan', only: 'databricks' },
   { key: 'databricks', label: 'Databricks', only: 'databricks' },
   { key: 'settings', label: 'Settings' },
 ];
@@ -266,6 +268,7 @@ export default function ProjectDetailPage() {
         </div>
       )}
       {tab === 'reverse-sync' && <ReverseSyncView projectId={id} />}
+      {tab === 'check' && <ProjectCheckTab projectId={id} project={project} initialModel={searchParams.get('model')} />}
       {tab === 'databricks' && (
         <ProjectDatabricksTab projectId={id} initialModel={searchParams.get('model')}
           justFinished={searchParams.get('finished') === '1'} />

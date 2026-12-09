@@ -46,6 +46,22 @@ class DryRunJobRequest(BaseModel):
     source_config: Dict[str, Any]
     target_config: Dict[str, Any]
     selected_sources: List[str]
+    # A check started from the project page (Databricks "Check & plan"): its plan becomes
+    # the model's active plan when it completes, if the saved settings did not change
+    # meanwhile. Wizard checks leave this off (their plans become active only on save).
+    activate_plan: bool = False
+
+
+def _check_stamp(project_id: str, user_id: Optional[str]) -> Dict[str, Any]:
+    """The saved-config version a project-page check starts on (its plan activates only
+    if that version is still current when it completes) and when it started."""
+    import time
+
+    from semabridge.api.services.project_config_store import latest_config_row
+
+    row = latest_config_row(project_id)
+    return {"activate": True, "config_version": getattr(row, "version", None), "started_at": time.time(),
+            "requested_by": str(user_id) if user_id else None}
 
 
 def _is_preview_path(project_id: str) -> bool:
@@ -97,9 +113,12 @@ async def create_dry_run_job_endpoint(
     if not _is_preview_path(project_id):
         _assert_project_access(project_id, request_user_id)
 
+    source_config = dict(request.source_config or {})
+    if request.activate_plan and not _is_preview_path(project_id):
+        source_config["_semabridge_check"] = _check_stamp(project_id, request_user_id)
     job = create_dry_run_job(
         project_id=project_id,
-        source_config=request.source_config,
+        source_config=source_config,
         target_config=request.target_config,
         selected_sources=request.selected_sources,
         requested_by_user_id=request_user_id,

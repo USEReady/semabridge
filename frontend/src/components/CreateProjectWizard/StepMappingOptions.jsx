@@ -16,7 +16,7 @@ import PanelBoundary from '../common/PanelBoundary';
 import TableBindingPlan from '../TableBindingPlan';
 import DatabricksPlanPanel from '../DatabricksPlanPanel';
 import ReadableDryRunError from '../common/ReadableDryRunError';
-import { newerPlan, plannedDetailsBySourcePath, plannedNamesBySourcePath } from '../../utils/databricksPlan.js';
+import { databricksDestination, newerPlan, plannedDetailsBySourcePath, plannedNamesBySourcePath } from '../../utils/databricksPlan.js';
 import { resolveMultiModelReadiness, flattenSectionRows } from '../../utils/multiFileDryRunReadiness';
 
 const hasOntologyChanges = (c) => Boolean(c && typeof c === 'object' && (
@@ -287,14 +287,13 @@ export function StepMappingOptions({
   const targetDestination = useMemo(() => {
     // Databricks: where the metric views go (catalog.schema), not a field name.
     if (String(primaryTargetConnector || '').toLowerCase() === 'databricks') {
-      const location = currentPlan?.settings?.output_location;
-      if (location) return location;
+      return databricksDestination(currentPlan, multiSections);
     }
     const firstMapped = effectiveRows.find((row) => String(row?.target_field || '').trim());
     if (firstMapped?.target_field) return firstMapped.target_field;
     if (String(primaryTargetConnector || '').toLowerCase().includes('databricks')) return '<catalog>.<schema>.<table>';
     return `${String(primaryTargetConnector || 'target').toUpperCase()}.PUBLIC.<TABLE>`;
-  }, [effectiveRows, primaryTargetConnector, currentPlan]);
+  }, [effectiveRows, primaryTargetConnector, currentPlan, multiSections]);
 
   const explicitTables = useMemo(() => {
     const names = isMultiFileRun

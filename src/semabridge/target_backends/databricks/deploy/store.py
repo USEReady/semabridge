@@ -523,6 +523,33 @@ def invalidate_open_intents(project_id: str, model_key: str) -> int:
         return int(res.rowcount or 0)
 
 
+def running_runs(project_id: str) -> List[Dict[str, Any]]:
+    """Deploy runs of a project still marked running (for the Check & plan banner)."""
+    from sqlalchemy import select
+
+    m = _models()
+    D = m.DatabricksDeployment
+    _ensure_tables()
+    with _db().get_session() as s:
+        rows = s.execute(select(D).where(D.project_id == str(project_id), D.status == "running")).scalars().all()
+        return [{"run_id": r.run_id, "model_key": r.model_key, "catalog": r.catalog, "schema": r.schema_name,
+                 "started_at": _aware(r.started_at).isoformat() if r.started_at else None} for r in rows]
+
+
+def invalidate_open_intents_for_project(project_id: str) -> int:
+    """Invalidate every open (previewed, not yet confirmed) intent of a project, all
+    models: saved settings, renames or planner options changed. Returns how many."""
+    from sqlalchemy import update
+
+    m = _models()
+    I = m.DatabricksDeployIntent
+    _ensure_tables()
+    with _db().get_session() as s:
+        res = s.execute(update(I).where(I.project_id == str(project_id), I.status == "open")
+                        .values(status="invalidated"))
+        return int(res.rowcount or 0)
+
+
 def consume_intent(intent_id: str, *, used_by: Optional[str], run: Dict[str, Any],
                    now: Optional[datetime] = None) -> Dict[str, Any]:
     """Atomically: mark the intent used AND create its run row (one transaction).
