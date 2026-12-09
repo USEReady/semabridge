@@ -49,6 +49,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
       const res = await api.triggerDriftCheck({
         project_id: activeProjectId,
         direction,
+        force_refresh: true,
         webhook_url: webhookUrl,
         slack_webhook_url: slackUrl,
       });
