@@ -107,11 +107,11 @@ def _compute_verdict(
         actual_row_count=tgt_rows,
     )
     if comp.verdict is Verdict.NOT_COMPARABLE:
-        status = "not_comparable"
+        status = "empty_both" if (src_val is None and tgt_val is None) else "not_comparable"
     elif comp.verdict is Verdict.ROWS_DIFFER:
         status = "rows_differ"
     elif comp.verdict is Verdict.PASS:
-        status = "empty_both" if (src_val is None and tgt_val is None) else "match"
+        status = "match"
     else:
         src_num = _as_number(src_val)
         tgt_num = _as_number(tgt_val)
