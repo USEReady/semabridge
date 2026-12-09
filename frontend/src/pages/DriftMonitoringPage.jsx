@@ -218,6 +218,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
               className="rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-slate-200"
             >
               <option value="">All categories</option>
+              <option value="ADDITION">ADDITION</option>
+              <option value="DESCRIPTION_DRIFT">DESCRIPTION_DRIFT</option>
               <option value="MODIFIED">MODIFIED</option>
               <option value="REMOVED">REMOVED</option>
               <option value="JOIN_CHANGED">JOIN_CHANGED</option>

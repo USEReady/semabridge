@@ -326,3 +326,76 @@ def test_introspection_cache_lru_ttl_and_invalidation() -> None:
     gcache.put("snowflake", c1, "V1", m, project_id="p_dep")
     assert invalidate_project_cache("p_dep") == 1
     assert gcache.get("snowflake", c1, "V1") is None
+
+
+def test_addition_description_drift_ai_impact_and_removed_join_counts(tmp_path) -> None:
+    from semabridge.governance.drift.findings_lifecycle import query_drift_findings
+    from semabridge.sir import SIRPresentation
+
+    store = ControlPlaneStore(f"sqlite:///{tmp_path / 'add_desc.db'}")
+    proj = store.create_project(name="AddDesc", source_plugin="powerbi", target_plugin="snowflake", source_config={}, target_config={}, owner_id="u1")
+
+    t_dim_base = SIRTable(
+        table_id="tbl_dim", source_name="Dim",
+        columns=(
+            SIRColumn(column_id="vp", source_name="VP", data_type=SIRDataType.STRING,
+                      presentation=SIRPresentation(description="Original VP description")),
+        ),
+    )
+    t_fact_base = SIRTable(
+        table_id="tbl_fact", source_name="Fact", is_fact=True,
+        columns=(SIRColumn(column_id="age", source_name="Age", data_type=SIRDataType.FLOAT),),
+    )
+    m_avg_base = SIRMetric(
+        metric_id="avg_age", source_name="Avg Age", home_table_id="tbl_fact",
+        expr=MeasureAgg(op=AggOp.AVG, table_id="tbl_fact", expr=ColumnRef(table_id="tbl_fact", column_id="age")),
+        presentation=SIRPresentation(description="Original avg age"),
+    )
+    base = SIRModel(model_id="m", name="M", tables=(t_dim_base, t_fact_base), metrics=(m_avg_base,))
+    _seed_baseline(store, proj["project_id"], base)
+
+    # Live model: 2 additions (dimension + metric) and 2 description drifts (dimension + metric)
+    t_dim_live = SIRTable(
+        table_id="tbl_dim", source_name="Dim",
+        columns=(
+            SIRColumn(column_id="vp", source_name="VP", data_type=SIRDataType.STRING,
+                      presentation=SIRPresentation(description="TEST DRIFT: VP dimension description modified")),
+            SIRColumn(column_id="region_vp", source_name="Region VP", data_type=SIRDataType.STRING,
+                      presentation=SIRPresentation(description="Added dimension")),
+        ),
+    )
+    m_avg_live = SIRMetric(
+        metric_id="avg_age", source_name="Avg Age", home_table_id="tbl_fact",
+        expr=MeasureAgg(op=AggOp.AVG, table_id="tbl_fact", expr=ColumnRef(table_id="tbl_fact", column_id="age")),
+        presentation=SIRPresentation(description="TEST DRIFT: Average age description modified"),
+    )
+    m_added = SIRMetric(
+        metric_id="headcount_extra", source_name="Headcount Extra", home_table_id="tbl_fact",
+        expr=MeasureAgg(op=AggOp.COUNT, table_id="tbl_fact", expr=ColumnRef(table_id="tbl_fact", column_id="age")),
+    )
+    live = SIRModel(model_id="m", name="M", tables=(t_dim_live, t_fact_base), metrics=(m_avg_live, m_added))
+
+    res = detect_and_alert_drift(store, project_id=proj["project_id"], live_model=live, direction="data_side")
+    assert res["drifted"] is True
+    assert res["details"]["added_metrics"] == ["headcount_extra"]
+    assert res["details"]["added_columns"] == ["Dim.Region VP"]
+    assert sorted(res["details"]["description_drifts"]) == ["Avg Age", "Dim.VP"]
+    assert res["details"]["dirty_metrics"] == []  # description-only metric drift not misclassified as expression drift
+
+    findings = query_drift_findings(store, tenant_id="default", project_id=proj["project_id"])["items"]
+    add_rows = [f for f in findings if f["category"] == "ADDITION"]
+    desc_rows = [f for f in findings if f["category"] == "DESCRIPTION_DRIFT"]
+    assert {(f["object_kind"], f["object_id"]) for f in add_rows} == {
+        ("dimension", "tbl_dim.region_vp"),
+        ("metric", "headcount_extra"),
+    }
+    assert {(f["object_kind"], f["object_id"]) for f in desc_rows} == {
+        ("dimension", "tbl_dim.vp"),
+        ("metric", "avg_age"),
+    }
+    assert all("ai_impact" in f["detail"] for f in desc_rows)
+
+    # removed_joins counted in counts.py and summary
+    c = count_drift_categories({"removed_joins": ["j_old"]})
+    assert c["removed_joins"] == 1 and c["total"] == 1
+    assert "1 removed join(s)" in format_drift_summary("data_side", {"removed_joins": ["j_old"]})

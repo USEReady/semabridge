@@ -32,6 +32,9 @@ class SIRMerkleDiff:
     removed_joins: FrozenSet[str]
     dirty_metrics: FrozenSet[str]
     removed_metrics: FrozenSet[str]
+    added_tables: FrozenSet[str] = frozenset()
+    added_joins: FrozenSet[str] = frozenset()
+    added_metrics: FrozenSet[str] = frozenset()
     has_baseline: bool = True
 
     @property
@@ -39,10 +42,13 @@ class SIRMerkleDiff:
         return not (
             self.changed_tables
             or self.removed_tables
+            or self.added_tables
             or self.changed_joins
             or self.removed_joins
+            or self.added_joins
             or self.dirty_metrics
             or self.removed_metrics
+            or self.added_metrics
         )
 
 
@@ -112,30 +118,39 @@ def diff_sir_models(previous: Optional[SIRModel], current: SIRModel) -> SIRMerkl
         )
 
     prev_snap = compute_merkle_snapshot(previous)
+    added_tables = frozenset(set(curr_snap.table_hashes) - set(prev_snap.table_hashes))
     changed_tables = frozenset(
-        k for k, h in curr_snap.table_hashes.items() if prev_snap.table_hashes.get(k) != h
+        k for k, h in curr_snap.table_hashes.items()
+        if k in prev_snap.table_hashes and prev_snap.table_hashes[k] != h
     )
     removed_tables = frozenset(set(prev_snap.table_hashes) - set(curr_snap.table_hashes))
 
+    added_joins = frozenset(set(curr_snap.join_hashes) - set(prev_snap.join_hashes))
     changed_joins = frozenset(
-        k for k, h in curr_snap.join_hashes.items() if prev_snap.join_hashes.get(k) != h
+        k for k, h in curr_snap.join_hashes.items()
+        if k in prev_snap.join_hashes and prev_snap.join_hashes[k] != h
     )
     removed_joins = frozenset(set(prev_snap.join_hashes) - set(curr_snap.join_hashes))
 
     # Because metric_hashes fold in upstream_tables, upstream_joins, and upstream_metrics
     # in topological order, ANY upstream change automatically changes all transitive
     # downstream metric hashes!
+    added_metrics = frozenset(set(curr_snap.metric_hashes) - set(prev_snap.metric_hashes))
     dirty_metrics = frozenset(
-        k for k, h in curr_snap.metric_hashes.items() if prev_snap.metric_hashes.get(k) != h
+        k for k, h in curr_snap.metric_hashes.items()
+        if k in prev_snap.metric_hashes and prev_snap.metric_hashes[k] != h
     )
     removed_metrics = frozenset(set(prev_snap.metric_hashes) - set(curr_snap.metric_hashes))
 
     return SIRMerkleDiff(
         changed_tables=changed_tables,
         removed_tables=removed_tables,
+        added_tables=added_tables,
         changed_joins=changed_joins,
         removed_joins=removed_joins,
+        added_joins=added_joins,
         dirty_metrics=dirty_metrics,
         removed_metrics=removed_metrics,
+        added_metrics=added_metrics,
     )
 

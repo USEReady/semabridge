@@ -11,10 +11,16 @@ export default function DriftFindingDetail({ event, onReviewFinding }) {
     <div className="space-y-2 pt-2 border-t border-slate-800/80 text-xs">
       <DriftCategorySummary event={event} />
       <FormattedDiffText title="Changed Metrics" items={d.dirty_metrics} tone="amber" />
+      <FormattedDiffText title="Added Metrics" items={d.added_metrics} tone="cyan" />
       <FormattedDiffText title="Removed Metrics" items={d.removed_metrics} tone="rose" />
       <FormattedDiffText title="Changed Tables" items={d.changed_tables} tone="amber" />
+      <FormattedDiffText title="Added Tables" items={d.added_tables} tone="cyan" />
       <FormattedDiffText title="Removed Tables" items={d.removed_tables} tone="rose" />
+      <FormattedDiffText title="Added Dimensions / Facts" items={d.added_columns} tone="cyan" />
       <FormattedDiffText title="Altered Joins" items={d.changed_joins} tone="purple" />
+      <FormattedDiffText title="Added Joins" items={d.added_joins} tone="cyan" />
+      <FormattedDiffText title="Removed Joins" items={d.removed_joins} tone="rose" />
+      <FormattedDiffText title="Description Drift" items={d.description_drifts} tone="amber" />
       {groupKeys.length > 0 && (
         <div className="space-y-1.5 pt-1">
           {groupKeys.map((gk) => (
@@ -24,9 +30,17 @@ export default function DriftFindingDetail({ event, onReviewFinding }) {
               </div>
               {grouped[gk].map((f) => (
                 <div key={f.finding_id} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="font-mono text-slate-200">
-                    {f.object_id} <span className="text-slate-400">[{f.state}]</span>
-                  </span>
+                  <div className="space-y-0.5">
+                    <span className="font-mono text-slate-200">
+                      {f.object_id} <span className="text-slate-400">[{f.state}]</span>
+                    </span>
+                    {f.detail?.ai_impact && (
+                      <div className="text-[10px] text-cyan-300 font-mono">
+                        AI Impact: {f.detail.ai_impact.affected_questions ?? 0}/{f.detail.ai_impact.total_questions ?? 0} routed question(s) affected
+                        {f.detail.ai_impact.description_diff?.kind ? ` · ${f.detail.ai_impact.description_diff.kind}` : ""}
+                      </div>
+                    )}
+                  </div>
                   {onReviewFinding && (
                     <div className="flex items-center gap-1.5">
                       <button

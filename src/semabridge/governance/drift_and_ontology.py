@@ -15,6 +15,7 @@ from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRo
 
 from datetime import datetime, timezone
 from semabridge.governance.drift.counts import count_drift_categories, format_drift_summary
+from semabridge.governance.drift.description_drift_check import analyze_description_and_column_drift
 from semabridge.governance.drift.findings_lifecycle import sync_drift_findings
 
 
@@ -95,14 +96,24 @@ def detect_and_alert_drift(
             "reason": "no_baseline_snapshot",
         }
 
-    dirty_metrics = sorted(m for m in diff.dirty_metrics if m not in unresolved)
+    desc_drifts, col_additions, expr_dirty_metrics = analyze_description_and_column_drift(
+        baseline, live_model, diff, set(unresolved)
+    )
+    dirty_metrics = expr_dirty_metrics
     removed_metrics = sorted(m for m in diff.removed_metrics if m not in unresolved)
+    added_metrics = sorted(m for m in diff.added_metrics if m not in unresolved)
     details = {
         "changed_tables": sorted(diff.changed_tables),
         "removed_tables": sorted(diff.removed_tables),
+        "added_tables": sorted(diff.added_tables),
         "changed_joins": sorted(diff.changed_joins),
+        "removed_joins": sorted(diff.removed_joins),
+        "added_joins": sorted(diff.added_joins),
         "dirty_metrics": dirty_metrics,
         "removed_metrics": removed_metrics,
+        "added_metrics": added_metrics,
+        "added_columns": [c["source_name"] for c in col_additions],
+        "description_drifts": [d["source_name"] for d in desc_drifts],
     }
     counts = count_drift_categories(details)
     is_clean = counts["total"] == 0
@@ -113,6 +124,7 @@ def detect_and_alert_drift(
             store, tenant_id=tenant_id, project_id=project_id, direction=direction, event_id=eid,
             baseline=baseline, live_model=live_model, diff=diff,
             dirty_metrics=dirty_metrics, removed_metrics=removed_metrics,
+            added_metrics=added_metrics, description_drifts=desc_drifts, col_additions=col_additions,
         )
         with store.session(tenant_id) as sess:
             prev_ev = sess.scalar(
@@ -151,6 +163,7 @@ def detect_and_alert_drift(
         store, tenant_id=tenant_id, project_id=project_id, direction=direction, event_id=eid,
         baseline=baseline, live_model=live_model, diff=diff,
         dirty_metrics=dirty_metrics, removed_metrics=removed_metrics,
+        added_metrics=added_metrics, description_drifts=desc_drifts, col_additions=col_additions,
     )
 
     # 2. Dispatch alerts per channel without ever failing the drift check
