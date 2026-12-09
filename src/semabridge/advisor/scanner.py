@@ -143,7 +143,10 @@ def _extract_target_deployed_metrics(
             if alias_map:
                 fqn_map[f"__aliases__:{m_name.lower()}"] = alias_map  # type: ignore[assignment]
         except Exception as exc:
-            warnings.append(f"Target metric introspection failed for '{matched_obj}': {exc}")
+            from semabridge.engine.readiness import is_stale_deployment_error
+
+            note = " (deployed object is stale — redeploy)" if is_stale_deployment_error(exc) else ""
+            warnings.append(f"Target metric introspection failed for '{matched_obj}': {exc}{note}")
     return deployed_metrics
 
 
