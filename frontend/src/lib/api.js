@@ -92,12 +92,24 @@ export const api = {
   getStorageSummary: (options) => get("/api/settings/storage", options),
 
   // Drift Monitoring, Ontology Explorer, Verified Queries & History/Rollback
-  listDriftEvents: (projectId = "", options) =>
-    get(withProjectFilter("/api/drift/events", projectId), options),
+  listDriftEvents: (projectId = "", options, filters = {}) => {
+    const q = new URLSearchParams();
+    if (projectId) q.set("project_id", projectId);
+    if (filters.state) q.set("state", filters.state);
+    if (filters.category) q.set("category", filters.category);
+    const qs = q.toString();
+    return get(qs ? `/api/drift/events?${qs}` : "/api/drift/events", options);
+  },
   resolveDriftEvent: (eventId, options) =>
     send("POST", `/api/drift/events/${enc(eventId)}/resolve`, undefined, options),
   acknowledgeDriftEvent: (eventId, options) =>
     send("POST", `/api/drift/events/${enc(eventId)}/acknowledge`, undefined, options),
+  acknowledgeDriftFinding: (findingId, note = "", options) =>
+    send("POST", `/api/drift/findings/${enc(findingId)}/acknowledge`, { note }, options),
+  approveWarehouseChangeFinding: (findingId, note = "", options) =>
+    send("POST", `/api/drift/findings/${enc(findingId)}/approve-warehouse-change`, { note }, options),
+  ignoreDriftFinding: (findingId, note = "", options) =>
+    send("POST", `/api/drift/findings/${enc(findingId)}/ignore`, { note }, options),
   triggerDriftCheck: (payload, options) => send("POST", "/api/drift/check", payload, options),
   listDriftSchedules: (projectId = "", options) =>
     get(withProjectFilter("/api/drift/schedules", projectId), options),

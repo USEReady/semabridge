@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import DriftFindingDetail from "./DriftFindingDetail";
 
-export default function DriftFindingsList({ events = [], onResolve, onAcknowledge }) {
+export default function DriftFindingsList({ events = [], onResolve, onAcknowledge, onReviewFinding }) {
   const [expandedId, setExpandedId] = useState(null);
 
   if (events.length === 0) {
@@ -58,7 +58,7 @@ export default function DriftFindingsList({ events = [], onResolve, onAcknowledg
                 )}
               </div>
             </div>
-            {isOpen && <DriftFindingDetail event={ev} />}
+            {isOpen && <DriftFindingDetail event={ev} onReviewFinding={onReviewFinding} />}
           </div>
         );
       })}

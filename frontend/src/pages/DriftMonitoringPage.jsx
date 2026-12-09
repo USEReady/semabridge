@@ -20,6 +20,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
   const [slackUrl, setSlackUrl] = useState("");
   const [emailTo, setEmailTo] = useState("");
   const [viewMode, setViewMode] = useState("list");
+  const [stateFilter, setStateFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -28,7 +30,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
   const refresh = useAbortableLoad(async (signal) => {
     try {
       const [evts, scheds] = await Promise.all([
-        api.listDriftEvents(activeProjectId || "", { signal }),
+        api.listDriftEvents(activeProjectId || "", { signal }, { state: stateFilter, category: categoryFilter }),
         api.listDriftSchedules(activeProjectId || "", { signal }),
       ]);
       setEvents(evts);
@@ -36,7 +38,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
     } catch {
       // Keep last loaded events when offline or aborted.
     }
-  }, activeProjectId);
+  }, `${activeProjectId || ""}:${stateFilter}:${categoryFilter}`);
 
   const handleCheckNow = async () => {
     if (!activeProjectId) return;
@@ -94,6 +96,14 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
   };
 
   const activeProj = projects.find((p) => p.project_id === activeProjectId);
+  const stateBreakdown = events.reduce((acc, ev) => {
+    const st = ev.state || (ev.resolved ? "resolved" : "pending");
+    acc[st] = (acc[st] || 0) + 1;
+    return acc;
+  }, {});
+  const stateText = Object.entries(stateBreakdown)
+    .map(([k, v]) => `${v} ${k}`)
+    .join(", ");
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
@@ -183,9 +193,36 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
       </div>
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-semibold text-slate-100 text-sm">Drift Detection Feed ({events.length})</h2>
-          <div className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold text-slate-100 text-sm">
+            Drift Detection Feed ({events.length}){stateText ? ` — ${stateText}` : ""}
+          </h2>
+          <div className="flex items-center gap-2 text-xs">
+            <select
+              aria-label="Filter by state"
+              value={stateFilter}
+              onChange={(e) => setStateFilter(e.target.value)}
+              className="rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-slate-200"
+            >
+              <option value="">All states</option>
+              <option value="pending">pending</option>
+              <option value="acknowledged">acknowledged</option>
+              <option value="approved">approved</option>
+              <option value="ignored">ignored</option>
+              <option value="resolved">resolved</option>
+            </select>
+            <select
+              aria-label="Filter by category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-slate-200"
+            >
+              <option value="">All categories</option>
+              <option value="MODIFIED">MODIFIED</option>
+              <option value="REMOVED">REMOVED</option>
+              <option value="JOIN_CHANGED">JOIN_CHANGED</option>
+            </select>
+            <div className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5 text-xs">
             {["list", "table"].map((m) => (
               <button
                 key={m}
@@ -196,6 +233,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
                 {m}
               </button>
             ))}
+            </div>
           </div>
         </div>
         {viewMode === "table" ? (
@@ -209,6 +247,12 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
             }}
             onResolve={async (id) => {
               await api.resolveDriftEvent(id);
+              await refresh();
+            }}
+            onReviewFinding={async (findingId, action) => {
+              if (action === "acknowledge") await api.acknowledgeDriftFinding(findingId);
+              else if (action === "approve_warehouse_change") await api.approveWarehouseChangeFinding(findingId);
+              else if (action === "ignore") await api.ignoreDriftFinding(findingId);
               await refresh();
             }}
           />
