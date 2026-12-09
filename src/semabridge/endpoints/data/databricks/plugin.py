@@ -37,7 +37,7 @@ from semabridge.endpoints.data.databricks.introspect import (
     call_databricks_genie,
     parse_metric_view_yaml_to_sir,
 )
-from semabridge.sir import SIRModel, compute_merkle_snapshot
+from semabridge.sir import SIRModel, UnresolvedExpr, compute_merkle_snapshot
 from semabridge.spi import (
     ConfigFieldSpec,
     DiscoveredOption,
@@ -73,9 +73,9 @@ def compile_databricks_plan(
     if layout is None:
         raise ValueError("SIRModel has no deployable physical tables for Databricks Metric View.")
 
-    deployable_metrics = [m for m in model.metrics if m.is_deployable]
+    included_metrics = [m for m in model.metrics if m.is_deployable or isinstance(m.expr, UnresolvedExpr)]
     name_plan = plan_target_names(
-        [(m.metric_id, m.source_name) for m in deployable_metrics],
+        [(m.metric_id, m.source_name) for m in included_metrics],
         case_style="snake",
         prior_active_names=prior_names,
     )
@@ -120,7 +120,7 @@ def compile_databricks_plan(
         }
         for dim_tid, pairs in layout.join_pairs.items()
     ]
-    yaml_measures, deployed_names = build_measure_entries(model, layout, renderer, deployable_metrics, name_plan.active_names)
+    yaml_measures, deployed_names = build_measure_entries(model, layout, renderer, included_metrics, name_plan.active_names)
 
     mv_spec: Dict[str, Any] = {
         "version": 1.1,

@@ -13,7 +13,7 @@ from semabridge.endpoints.data.core import (
 from semabridge.endpoints.data.snowflake.cortex import CortexTable, build_cortex_yaml
 from semabridge.endpoints.data.snowflake.metrics import SemanticNames, compile_metrics, escape_comment, sql_str
 from semabridge.endpoints.data.snowflake.topology import build_table_aliases_and_joins, safe_snowflake_ident
-from semabridge.sir import SIRDataType, SIRModel, TableKind, compute_merkle_snapshot
+from semabridge.sir import SIRDataType, SIRModel, TableKind, UnresolvedExpr, compute_merkle_snapshot
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect, qualify_table, quote_ident, render_data_type
 
 
@@ -30,9 +30,9 @@ def compile_snowflake_plan(
     project_id = str(config.get("project_id") or model.model_id)
     view_name = to_upper_identifier(str(config.get("view_name") or f"{model.name}_SEMANTIC_VIEW"))
 
-    deployable_metrics = [m for m in model.metrics if m.is_deployable]
+    included_metrics = [m for m in model.metrics if m.is_deployable or isinstance(m.expr, UnresolvedExpr)]
     name_plan = plan_target_names(
-        [(m.metric_id, m.source_name) for m in deployable_metrics],
+        [(m.metric_id, m.source_name) for m in included_metrics],
         case_style="upper",
         prior_active_names=prior_names,
     )
@@ -232,7 +232,7 @@ def compile_snowflake_plan(
 
     # Semantic-view metrics reference FACTS/DIMENSIONS; table-level Cortex metrics reference physical columns.
     compiled_metrics = compile_metrics(
-        model, deployable_metrics, name_plan.active_names, join_adj, sem_names, col_names, cortex_tables
+        model, included_metrics, name_plan.active_names, join_adj, sem_names, col_names, cortex_tables
     )
     metric_clauses = compiled_metrics.clauses
 

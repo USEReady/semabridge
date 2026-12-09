@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Mapping, Set, Tuple
 
 from semabridge.endpoints.data.snowflake.cortex import CortexTable
 from semabridge.endpoints.data.snowflake.topology import JoinAdjacency, effective_home_table, safe_snowflake_ident
-from semabridge.sir import MetricExpr, SIRColumn, SIRMetric, SIRModel, collect_lineage
+from semabridge.sir import MetricExpr, SIRColumn, SIRMetric, SIRModel, UnresolvedExpr, collect_lineage
 from semabridge.sql_ast import NativeWindowSpec, SqlAstRenderer, SqlDialect, native_window_spec, quote_ident
 
 ColumnKey = Tuple[str, str]
@@ -107,6 +107,17 @@ def compile_metrics(
     physical_renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=physical_col_names, bare_table_aliases=True)
     out = CompiledMetrics(clauses=[], view_metrics=[], yaml_omissions=[])
     for m in metrics:
+        if isinstance(m.expr, UnresolvedExpr):
+            home = effective_home_table(model, m, join_adj)
+            if home is None:
+                home = m.home_table_id if m.home_table_id in aliases else next(iter(aliases))
+            deployed = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
+            reason = m.expr.reason_detail or getattr(m.expr, "remediation_hint", "") or m.expr.reason_code
+            out.clauses.append(
+                f"  {aliases[home]}.{quote_ident(deployed, SqlDialect.SNOWFLAKE)} AS CAST(NULL AS DOUBLE) "
+                f"COMMENT = '{escape_comment(reason)}'"
+            )
+            continue
         home = effective_home_table(model, m, join_adj)
         if home is None:
             raise ValueError(
