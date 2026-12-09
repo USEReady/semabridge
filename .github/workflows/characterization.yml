@@ -27,5 +27,5 @@ jobs:
           pip install -e ".[pbix]"
           pip install -r requirements.txt
 
-      - name: Run golden SQL & semi-additive characterization tests
-        run: pytest tests/unit/test_w2_golden_sql.py tests/unit/test_c2_semi_additive_cortex_parsers.py -q
+      - name: Run SIR-to-DDL and compiler characterization tests
+        run: pytest tests/unit/test_w2_golden_sql.py tests/unit/test_c2_semi_additive_cortex_parsers.py tests/unit/test_endpoints_and_roundtrip.py tests/unit/test_w3_render_semantics.py tests/unit/test_w3_targets.py tests/unit/test_dax_blank_arithmetic.py tests/unit/test_presentation_and_private_rules.py -q
