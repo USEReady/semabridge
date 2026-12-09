@@ -6,17 +6,9 @@ import json
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
-import httpx
-
 from semabridge.endpoints.data.core import to_snake_identifier
-from semabridge.endpoints.data.snowflake.discovery import (
-    SnowflakeLoginError,
-    _get_or_create_sf_conn,
-    _query_failed,
-)
 from semabridge.sir import (
     ColumnRef,
-    ExcludedByDesign,
     SIRColumn,
     SIRDataType,
     SIRJoin,
@@ -29,56 +21,6 @@ from semabridge.sir import (
 from semabridge.spi import RunCredentials
 from semabridge.sql_ast import SqlDialect, qualify_table
 from semabridge.sql_ast.sql_to_sir import SqlToSirTranslator, sql_type_to_sir
-
-
-def run_snowflake_describe_rows(
-    sql: str,
-    config: Mapping[str, Any],
-    creds: RunCredentials,
-) -> List[Dict[str, Any]]:
-    """Execute a Snowflake DESCRIBE statement and return rows as lowercase-keyed dicts."""
-    account = str(config.get("account") or "").strip()
-    user = str(config.get("user") or "").strip()
-    if not account:
-        raise ValueError("Snowflake account is required for live extraction.")
-
-    if creds.access_token:
-        host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
-        resp = httpx.post(
-            f"https://{host}/api/v2/statements",
-            headers={
-                "Authorization": f"Bearer {creds.access_token}",
-                "Content-Type": "application/json",
-                "X-Snowflake-Authorization-Token-Type": "OAUTH",
-            },
-            json={"statement": sql, "timeout": 20},
-            timeout=20.0,
-        )
-        if resp.status_code == 200:
-            payload = resp.json()
-            cols = [str(c.get("name") or "").lower() for c in (payload.get("resultSetMetaData", {}).get("rowType") or [])]
-            return [dict(zip(cols, r)) for r in (payload.get("data") or [])]
-        raise _query_failed(sql, f"SQL API returned HTTP {resp.status_code}")
-
-    auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
-    if not user or not (creds.private_key_pem or creds.password or auth_mode == "externalbrowser"):
-        raise ValueError("Snowflake credentials are required for live extraction.")
-
-    conn = _get_or_create_sf_conn(config, creds)
-    if conn is None:
-        return []
-    cur = conn.cursor()
-    try:
-        cur.execute(sql)
-        rows = cur.fetchall()
-        cols = [d[0].lower() for d in (cur.description or [])]
-        return [dict(zip(cols, r)) for r in rows]
-    except SnowflakeLoginError:
-        raise
-    except Exception as exc:
-        raise _query_failed(sql, str(exc), exc) from exc
-    finally:
-        cur.close()
 
 
 def _parse_list_prop(val: Any) -> List[str]:
@@ -99,7 +41,8 @@ def describe_rows_to_sir(rows: Sequence[Mapping[str, Any]], model_id: str = "sno
     """Convert structured DESCRIBE SEMANTIC VIEW rows into a canonical SIRModel."""
     grouped: Dict[tuple[str, str, str], Dict[str, Any]] = defaultdict(dict)
     order: List[tuple[str, str, str]] = []
-    for r in rows:
+    for raw_r in rows:
+        r = {str(k).lower(): v for k, v in raw_r.items()}
         kind = str(r.get("object_kind") or "").strip().upper()
         name = str(r.get("object_name") or "").strip()
         parent = str(r.get("parent_entity") or "").strip()
@@ -222,11 +165,7 @@ def describe_rows_to_sir(rows: Sequence[Mapping[str, Any]], model_id: str = "sno
         def _resolve_metric(parts: tuple[str, ...]) -> Optional[str]:
             return mmap.get(to_snake_identifier(parts[-1])) if parts else None
 
-        expr = (
-            ExcludedByDesign(category="ui_presentation_helper", reason="Metric marked PRIVATE in Snowflake Semantic View.")
-            if access_mod == "PRIVATE"
-            else SqlToSirTranslator("snowflake_sql", tid, _resolve_col, _resolve_metric).metric(expr_sql)
-        )
+        expr = SqlToSirTranslator("snowflake_sql", tid, _resolve_col, _resolve_metric).metric(expr_sql)
         metrics.append(
             SIRMetric(
                 metric_id=mid,
@@ -238,6 +177,7 @@ def describe_rows_to_sir(rows: Sequence[Mapping[str, Any]], model_id: str = "sno
                     label=mname,
                     description=str(mprops.get("COMMENT") or mprops.get("DESCRIPTION") or ""),
                     synonyms=tuple(_parse_list_prop(mprops.get("SYNONYMS"))),
+                    is_hidden=(access_mod == "PRIVATE"),
                 ),
             )
         )
@@ -272,6 +212,13 @@ def extract_snowflake_semantic_view_to_sir(
     else:
         raise ValueError("Snowflake semantic view FQN is empty.")
 
-    fetcher = row_fetcher or run_snowflake_describe_rows
-    rows = fetcher(f"DESCRIBE SEMANTIC VIEW {q_fqn}", config, creds)
+    if row_fetcher is not None:
+        rows = row_fetcher(f"DESCRIBE SEMANTIC VIEW {q_fqn}", config, creds)
+    else:
+        from semabridge.endpoints.data.snowflake.executor import make_live_snowflake_executor
+
+        executor = make_live_snowflake_executor(config, creds)
+        if executor is None:
+            raise ValueError("Live Snowflake extraction is unavailable (missing active Snowflake executor session).")
+        rows = executor(f"DESCRIBE SEMANTIC VIEW {q_fqn}")
     return describe_rows_to_sir(rows, model_id=parts[-1])

@@ -626,7 +626,8 @@ def test_snowflake_describe_semantic_view_to_sir_and_renamed_table_alias() -> No
     assert tgt_sir.tables[0].physical_table == "EMPLOYEE_ENRICHED"
     m_map = {m.source_name: m for m in tgt_sir.metrics}
     assert m_map["SEPS"].is_deployable is True
-    assert m_map["PRIV_M"].is_deployable is False
+    assert m_map["PRIV_M"].is_deployable is True
+    assert m_map["PRIV_M"].presentation.is_hidden is True
 
     # Missing both cortex_yaml and semantic_view raises explicit non-misleading error
     sf = SnowflakeEndpointPlugin()
