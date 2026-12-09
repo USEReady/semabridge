@@ -24,10 +24,23 @@ export default function GoldenDatasetTab({ activeProjectId, ontology }) {
   };
 
   useEffect(() => {
-    setDatasets([]);
-    setCompareResult(null);
-    setError("");
-    if (activeProjectId) loadDatasets();
+    if (!activeProjectId) return;
+    let cancelled = false;
+    api.listGoldenDatasets(activeProjectId).then(
+      (list) => {
+        if (cancelled) return;
+        setDatasets(list);
+        setCompareResult(null);
+        setError("");
+        setSelectedId(list.length > 0 ? list[0].dataset_id : "");
+      },
+      (err) => {
+        if (!cancelled) setError(err.message);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [activeProjectId]);
 
   const handleCapture = async () => {

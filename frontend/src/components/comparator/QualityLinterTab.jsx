@@ -16,8 +16,19 @@ export default function QualityLinterTab({ activeProjectId }) {
   };
 
   useEffect(() => {
-    setLinterReport(null);
-    if (activeProjectId) loadLinter();
+    if (!activeProjectId) return;
+    let cancelled = false;
+    api.getSirLinter(activeProjectId).then(
+      (res) => {
+        if (!cancelled) setLinterReport(res);
+      },
+      () => {
+        if (!cancelled) setLinterReport(null);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [activeProjectId]);
 
   if (loading && !linterReport) {

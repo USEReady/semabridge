@@ -12,9 +12,21 @@ export default function AIImpactModal({ open, activeProjectId, onClose }) {
 
   useEffect(() => {
     if (!open || !activeProjectId) return;
-    setResult(null);
-    setError("");
-    api.getOntology(activeProjectId).then((ont) => setMetrics(ont?.metrics || [])).catch(() => setMetrics([]));
+    let cancelled = false;
+    api.getOntology(activeProjectId).then(
+      (ont) => {
+        if (cancelled) return;
+        setResult(null);
+        setError("");
+        setMetrics(ont?.metrics || []);
+      },
+      () => {
+        if (!cancelled) setMetrics([]);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [open, activeProjectId]);
 
   if (!open) return null;

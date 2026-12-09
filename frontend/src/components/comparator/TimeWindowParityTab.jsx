@@ -21,9 +21,21 @@ export default function TimeWindowParityTab({ activeProjectId, ontology }) {
   };
 
   useEffect(() => {
-    setCases([]);
-    setEvalRes(null);
-    if (activeProjectId) loadCases();
+    if (!activeProjectId) return;
+    let cancelled = false;
+    api.listWindowTruthCases(activeProjectId).then(
+      (list) => {
+        if (cancelled) return;
+        setCases(list);
+        setEvalRes(null);
+      },
+      () => {
+        if (!cancelled) setCases([]);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [activeProjectId]);
 
   const saveWindowCase = async () => {

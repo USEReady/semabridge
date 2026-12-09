@@ -16,8 +16,19 @@ export default function AccessPolicyTab({ activeProjectId }) {
   };
 
   useEffect(() => {
-    setSecurityReport(null);
-    if (activeProjectId) loadSecurity();
+    if (!activeProjectId) return;
+    let cancelled = false;
+    api.getSecurityPolicies(activeProjectId).then(
+      (res) => {
+        if (!cancelled) setSecurityReport(res);
+      },
+      () => {
+        if (!cancelled) setSecurityReport(null);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [activeProjectId]);
 
   if (loading && !securityReport) {
