@@ -16,7 +16,7 @@ from semabridge.store import ControlPlaneStore, DbLeaseJournalStore
 from semabridge.store.migrate import alembic_config, current_revision
 from semabridge.store.models import Base
 
-HEAD = "0004_tenant_scoped_keys_and_advisor"
+HEAD = "0005_golden_datasets"
 
 
 def _plan(statements: List[PlannedStatement]) -> DeploymentPlan:

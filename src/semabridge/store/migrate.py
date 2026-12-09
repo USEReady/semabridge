@@ -41,6 +41,7 @@ RLS_TABLES: tuple[str, ...] = (
     "sb_drift_events",
     "sb_audit_events",
     "sb_advisor_assessments",
+    "sb_golden_datasets",
 )
 
 

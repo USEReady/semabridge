@@ -169,7 +169,7 @@ class SyncEngine:
             except Exception as exc:
                 logger.warning("Run %s failed: %s", run_id, exc)
                 if run_kind == "sync":
-                    clear_deployed_state(self.store, project_id, tenant_id, actor, new_status="dry_run_failed")
+                    clear_deployed_state(self.store, project_id, tenant_id, actor, new_status="ready")
                 self._finalize_job(run_id, tenant_id, owner, "failed", {"status": "failed", "error": str(exc)}, str(exc))
                 raise
 

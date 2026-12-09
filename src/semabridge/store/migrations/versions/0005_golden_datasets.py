@@ -17,6 +17,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    if sa.inspect(bind).has_table("sb_golden_datasets"):
+        return
     op.create_table(
         "sb_golden_datasets",
         sa.Column("dataset_id", sa.String(length=64), primary_key=True),

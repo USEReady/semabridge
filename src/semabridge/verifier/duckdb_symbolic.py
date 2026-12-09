@@ -125,7 +125,8 @@ def _verify_metric(
             for mid in deps - seen:
                 seen.add(mid)
                 if mid in m_map:
-                    if native_window_spec(model, m_map[mid].expr) is not None:
+                    ref_spec = native_window_spec(model, m_map[mid].expr)
+                    if ref_spec is not None and ref_spec.semiadditive is not None:
                         win_refs[mid] = "1.0"
                     else:
                         stack.append(m_map[mid].expr)
