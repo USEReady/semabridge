@@ -1,0 +1,32 @@
+{
+  "Total Sales": {
+    "value": 1580000.0000,
+    "unit": "USD",
+    "captured_at": "2026-11-20T10:00:00Z"
+  },
+  "Total Profit": {
+    "value": 395000.0000,
+    "unit": "USD",
+    "captured_at": "2026-11-20T10:00:00Z"
+  },
+  "Order Count": {
+    "value": 12450,
+    "unit": "count",
+    "captured_at": "2026-11-20T10:00:00Z"
+  },
+  "CLE": {
+    "value": 75.0000,
+    "unit": "years",
+    "captured_at": "2026-11-20T10:00:00Z"
+  },
+  "Zero Metric": {
+    "value": 0.0000,
+    "unit": "rate",
+    "captured_at": "2026-11-20T10:00:00Z"
+  },
+  "Null Metric": {
+    "value": null,
+    "unit": "rate",
+    "captured_at": "2026-11-20T10:00:00Z"
+  }
+}

@@ -216,8 +216,8 @@ def extract_field_references(visual: Dict[str, Any]) -> Set[Tuple[str, str, Opti
     ``Property`` holding the field name — confirmed against real PBIX
     Report/Layout JSON, where a column-bound Select entry has the
     identical shape as a measure-bound one:
-        {"Column": {"Expression": {"SourceRef": {"Source": "p"}}, "Property": "isVanArsdel"}}
-        {"Measure": {"Expression": {"SourceRef": {"Source": "s"}}, "Property": "Total Units"}}
+        {"Column": {"Expression": {"SourceRef": {"Source": "p"}}, "Property": "isActive"}}
+        {"Measure": {"Expression": {"SourceRef": {"Source": "s"}}, "Property": "Total Amount"}}
 
     Only references found inside a ``Select`` clause are extracted —
     that's the query's field-projection list, i.e. what the visual

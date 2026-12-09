@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, false
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from semabridge.repository.orm.base import Base
@@ -25,6 +25,16 @@ class SnapshotRow(Base):
         Index("ix_snapshots_project_ts", "project_id", "timestamp"),
         # Composite index for common queries that filter by project and status
         Index("ix_snapshots_project_status_ts", "project_id", "status", "timestamp"),
+        Index(
+            "ux_snapshots_active_deployed_view",
+            "project_id",
+            "target_database",
+            "target_schema",
+            "view_name",
+            unique=True,
+            postgresql_where=text("deployed_at IS NOT NULL AND deleted_at IS NULL"),
+            sqlite_where=text("deployed_at IS NOT NULL AND deleted_at IS NULL"),
+        ),
     )
 
     snapshot_id: Mapped[str] = mapped_column(String(36), primary_key=True)

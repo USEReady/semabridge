@@ -166,9 +166,11 @@ def test_cortex_analyst_offline_behavior_and_explicit_choice():
             )
             assert resp.status_code == 200
             data = resp.json()
-            assert "Cortex unavailable" in data["explanation"]
-            assert any("cortex unavailable" in w.lower() for w in data["warnings"])
-            assert data["generated_sql"] == ""
+            assert data["refused"] is True
+            assert data["reason_code"] == "NO_PROJECT"
+            assert "Select a project in Scope" in data["explanation"]
+            assert any("scope" in w.lower() or "local" in w.lower() for w in data["warnings"])
+            assert data["generated_sql"] is None
 
             # 2. With allow_offline_draft -> explicit local offline draft returned
             resp_draft = client.post(

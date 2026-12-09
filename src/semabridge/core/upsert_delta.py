@@ -86,6 +86,39 @@ def normalize_name(value: Any) -> str:
     return re.sub(r"[\s_]+", "_", text).strip("_").casefold()
 
 
+def normalize_published_name(value: Any) -> str:
+    """Published warehouse identifier key: NFKC-normalized, all separator/punctuation
+    runs collapsed to ``_``, upper-cased (so ``Order Date`` == ``Order-Date``)."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    return re.sub(r"[^0-9A-Za-z]+", "_", text).strip("_").upper()
+
+
+def detect_published_column_collisions(
+    columns: Iterable[Any],
+) -> tuple[List[Any], List[Dict[str, str]]]:
+    """Return ``(kept_columns, collisions)`` where duplicate published names are skipped."""
+    seen: Dict[str, str] = {}
+    kept: List[Any] = []
+    collisions: List[Dict[str, str]] = []
+    for col in columns:
+        raw = _item_name(col)
+        pub = normalize_published_name(raw)
+        if not pub:
+            continue
+        if pub in seen:
+            collisions.append({
+                "published_name": pub,
+                "kept": seen[pub],
+                "skipped": raw,
+            })
+            continue
+        seen[pub] = raw
+        kept.append(col)
+    return kept, collisions
+
+
 def _item_name(item: Any) -> str:
     return str(_get(item, "unique_name") or _get(item, "name") or _get(item, "question") or "")
 
@@ -549,6 +582,11 @@ def merge_upsert(new_model: SMLModel, baseline: Optional[Dict[str, Any]]) -> SML
                 # one of them would be a second name for (or a duplicate of) a
                 # source field.
                 deployed_names = {_deployed_column_name(c) for c in children}
+                override_deployed_names = {
+                    _deployed_column_name(c)
+                    for c in children
+                    if str(_get(c, "label") or "").strip() and normalize_name(_get(c, "label")) != normalize_name(_get(c, "unique_name"))
+                }
                 for old_child in (_get(old_item, child_attr) or []):
                     child_key = normalize_name(_get(old_child, "unique_name"))
                     if not child_key or child_key in child_keys:
@@ -556,11 +594,15 @@ def merge_upsert(new_model: SMLModel, baseline: Optional[Dict[str, Any]]) -> SML
                     renamed_from = normalize_name(_get(old_child, "renamed_from"))
                     if renamed_from and renamed_from in child_keys:
                         continue
-                    if _deployed_column_name(old_child) in deployed_names:
+                    old_dep_name = _deployed_column_name(old_child)
+                    old_label = str(_get(old_child, "label") or "").strip()
+                    has_override = bool(old_label and normalize_name(old_label) != child_key)
+                    if old_dep_name and old_dep_name in deployed_names:
                         continue
                     children.append(child_cls.model_validate(old_child))
                     child_keys.add(child_key)
-                    deployed_names.add(_deployed_column_name(children[-1]))
+                    if old_dep_name:
+                        deployed_names.add(old_dep_name)
     return merged
 
 

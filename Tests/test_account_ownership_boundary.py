@@ -188,46 +188,64 @@ def test_user_b_using_user_a_account_in_target_forbidden():
 
 
 def test_owner_and_admin_succeed():
+    import uuid
+    from pathlib import Path
+
     client = TestClient(app)
     fabric_mock = MagicMock()
+    suffix = uuid.uuid4().hex[:8]
+    name_a = f"Project A {suffix}"
+    name_admin = f"Project Admin {suffix}"
+    created_ids = []
 
-    with patch("semabridge.api.controllers.projects_controller._validate_fabric_models_on_save", fabric_mock):
-        # 1. Owner (User A) creates project with own account
-        res_a = client.post(
-            "/api/projects",
-            headers=_auth_headers(client, user_id=1, role="user"),
-            json={
-                "name": "Project A",
-                "source": {
-                    "type": "fabric",
-                    "workspace_id": "ws-123",
-                    "identity_id": "acct_user_a",
-                    "models": ["ModelA"],
+    try:
+        with patch("semabridge.api.controllers.projects_controller._validate_fabric_models_on_save", fabric_mock):
+            # 1. Owner (User A) creates project with own account
+            res_a = client.post(
+                "/api/projects",
+                headers=_auth_headers(client, user_id=1, role="user"),
+                json={
+                    "name": name_a,
+                    "source": {
+                        "type": "fabric",
+                        "workspace_id": "ws-123",
+                        "identity_id": "acct_user_a",
+                        "models": ["ModelA"],
+                    },
                 },
-            },
-        )
-        assert res_a.status_code == 200
-        assert fabric_mock.called
+            )
+            assert res_a.status_code == 200
+            if res_a.json().get("project_id"):
+                created_ids.append(res_a.json()["project_id"])
+            assert fabric_mock.called
 
-    fabric_mock.reset_mock()
+        fabric_mock.reset_mock()
 
-    with patch("semabridge.api.controllers.projects_controller._validate_fabric_models_on_save", fabric_mock):
-        # 2. Admin creates project with User A's account
-        res_admin = client.post(
-            "/api/projects",
-            headers=_auth_headers(client, user_id=3, role="admin"),
-            json={
-                "name": "Project Admin",
-                "source": {
-                    "type": "fabric",
-                    "workspace_id": "ws-123",
-                    "identity_id": "acct_user_a",
-                    "models": ["ModelA"],
+        with patch("semabridge.api.controllers.projects_controller._validate_fabric_models_on_save", fabric_mock):
+            # 2. Admin creates project with User A's account
+            res_admin = client.post(
+                "/api/projects",
+                headers=_auth_headers(client, user_id=3, role="admin"),
+                json={
+                    "name": name_admin,
+                    "source": {
+                        "type": "fabric",
+                        "workspace_id": "ws-123",
+                        "identity_id": "acct_user_a",
+                        "models": ["ModelA"],
+                    },
                 },
-            },
-        )
-        assert res_admin.status_code == 200
-        assert fabric_mock.called
+            )
+            assert res_admin.status_code == 200
+            if res_admin.json().get("project_id"):
+                created_ids.append(res_admin.json()["project_id"])
+            assert fabric_mock.called
+    finally:
+        cfg_dir = Path(__file__).resolve().parents[1] / "Config" / "projects"
+        for pid in created_ids:
+            p = cfg_dir / f"{pid}.yaml"
+            if p.exists():
+                p.unlink()
 
     # 3. Owner and Admin can patch project with owner's account
     with db_manager.get_session() as session:

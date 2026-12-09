@@ -93,15 +93,20 @@ def resolve_fabric_dax_target(
 
     ds = str(dataset_id or "").strip()
     if not ds:
-        models = _configured_models(source)
-        if not models:
-            raise SourceConfigError(f"Fabric project '{pid}' has no model configured (source.models / source.dataset_id).")
-        if len(models) > 1:
-            raise SourceConfigError(
-                f"Fabric project '{pid}' has {len(models)} models ({', '.join(models)}); "
-                f"pass dax_dataset_id to choose which one to run the DAX query on."
-            )
-        ds = models[0]
+        explicit_ds = str(source.get("dataset_id") or "").strip()
+        raw_models = source.get("models") or []
+        if explicit_ds and len(raw_models) <= 1:
+            ds = explicit_ds
+        else:
+            models = _configured_models(source)
+            if not models:
+                raise SourceConfigError(f"Fabric project '{pid}' has no model configured (source.models / source.dataset_id).")
+            if len(models) > 1:
+                raise SourceConfigError(
+                    f"Fabric project '{pid}' has {len(models)} models ({', '.join(models)}); "
+                    f"pass dax_dataset_id to choose which one to run the DAX query on."
+                )
+            ds = models[0]
 
     identity_id = str(source.get("identity_id") or "").strip() or None
     return FabricDaxTarget(project_id=pid, workspace_id=workspace_id, dataset_id=ds, identity_id=identity_id)

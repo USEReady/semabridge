@@ -797,6 +797,7 @@ class ModelRepository:
         target_database: Optional[str] = None,
         target_schema: Optional[str] = None,
         view_name: Optional[str] = None,
+        allow_view_takeover: bool = True,
     ) -> bool:
         """Record that `snapshot_id`'s model was successfully deployed to the target.
 
@@ -818,6 +819,95 @@ class ModelRepository:
                 )
                 return False
 
+            eff_db_val = str(target_database).strip() if target_database else (row.target_database or "")
+            eff_schema_val = str(target_schema).strip() if target_schema else (row.target_schema or "")
+            eff_view_val = str(view_name).strip() if view_name else (row.view_name or "")
+
+            # Supersede any prior active deployment (same-project or cross-project)
+            # for the same 4-part view key BEFORE setting row.deployed_at, so
+            # ux_snapshots_active_deployed_view is never violated by autoflush.
+            from sqlalchemy import text
+
+            proj_info = session.execute(
+                select(Project.database, Project.schema, Project.adapter).where(
+                    Project.project_id == row.project_id
+                )
+            ).first()
+            eff_db = (eff_db_val or (proj_info[0] if proj_info else "") or "").strip().strip('"').strip('`').upper()
+            eff_schema = (eff_schema_val or (proj_info[1] if proj_info else "") or "").strip().strip('"').strip('`').upper()
+            eff_view = eff_view_val.strip().strip('"').strip('`')
+            eff_plat = (
+                (session.execute(select(Run.target_type).where(Run.run_id == row.run_id)).scalar_one_or_none() if row.run_id else None)
+                or (proj_info[2] if proj_info else None)
+                or "snowflake"
+            ).strip().lower()
+
+            def _split_view(v: str, d: str, s: str) -> tuple[str, str, str]:
+                parts = [p.strip().strip('"').strip('`').upper() for p in str(v or "").split(".") if p.strip()]
+                if len(parts) == 3:
+                    return parts[0], parts[1], parts[2]
+                if len(parts) == 2:
+                    return d, parts[0], parts[1]
+                return d, s, (parts[0] if parts else "")
+
+            t_db, t_sch, t_view = _split_view(eff_view, eff_db, eff_schema)
+            if t_view:
+                others = session.execute(
+                    select(SnapshotRow, Project.database, Project.schema, Project.adapter, Run.target_type)
+                    .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
+                    .outerjoin(Run, Run.run_id == SnapshotRow.run_id)
+                    .where(
+                        SnapshotRow.snapshot_id != row.snapshot_id,
+                        SnapshotRow.deleted_at.is_(None),
+                        SnapshotRow.deployed_at.isnot(None),
+                    )
+                ).all()
+                superseded_pids: set[str] = set()
+                for o_row, o_pdb, o_psch, o_padapt, o_rplat in others:
+                    o_plat = str(o_rplat or o_padapt or "snowflake").strip().lower()
+                    if o_plat != eff_plat:
+                        continue
+                    o_db, o_sch, o_view = _split_view(
+                        o_row.view_name or "",
+                        (o_row.target_database or o_pdb or "").strip().strip('"').strip('`').upper(),
+                        (o_row.target_schema or o_psch or "").strip().strip('"').strip('`').upper(),
+                    )
+                    if (o_db, o_sch, o_view) == (t_db, t_sch, t_view):
+                        if o_row.project_id != row.project_id and not allow_view_takeover:
+                            full_label = ".".join(p for p in (t_db, t_sch, t_view) if p)
+                            raise ValueError(
+                                f"View '{full_label}' is already actively deployed by project '{o_row.project_id}'. "
+                                f"Retire the duplicate project or pass allow_view_takeover=True."
+                            )
+                        o_row.deployed_at = None
+                        o_row.status = "superseded"
+                        if o_row.project_id != row.project_id:
+                            superseded_pids.add(o_row.project_id)
+
+                session.flush()
+
+                if superseded_pids:
+                    full_label = ".".join(p for p in (t_db, t_sch, t_view) if p)
+                    for s_pid in superseded_pids:
+                        try:
+                            session.execute(
+                                text(
+                                    "UPDATE run_model_results SET status = 'superseded' "
+                                    "WHERE project_id = :pid AND LOWER(status) = 'success' "
+                                    "AND UPPER(COALESCE(view_name, '')) LIKE :vpat"
+                                ),
+                                {"pid": s_pid, "vpat": f"%{t_view}"},
+                            )
+                        except Exception:
+                            pass
+                    logger.warning(
+                        "Deploy of %s (%s) by project '%s' superseded earlier deployment record(s) held by project(s): %s",
+                        full_label,
+                        eff_plat,
+                        row.project_id,
+                        ", ".join(sorted(superseded_pids)),
+                    )
+
             row.deployed_at = datetime.now(timezone.utc)
             if target_database:
                 row.target_database = str(target_database).strip()
@@ -825,6 +915,14 @@ class ModelRepository:
                 row.target_schema = str(target_schema).strip()
             if view_name:
                 row.view_name = str(view_name).strip()
+
+            proj_obj = session.get(Project, row.project_id)
+            if proj_obj is not None:
+                if not getattr(proj_obj, "database", None) and t_db:
+                    proj_obj.database = t_db
+                if not getattr(proj_obj, "schema", None) and t_sch:
+                    proj_obj.schema = t_sch
+
             session.commit()
             return True
 
@@ -961,6 +1059,7 @@ class ModelRepository:
             "view_name": None,
             "database": None,
             "schema": None,
+            "platform": None,
             "deploy_error": None,
             "ddl": None,
             "model_name": None,
@@ -968,80 +1067,543 @@ class ModelRepository:
         if not project_id:
             return info
 
+        pids = [project_id]
+        try:
+            from semabridge.api.services.project_shared import resolve_canonical_project_id
+            c_pid = resolve_canonical_project_id(project_id)
+            if c_pid and c_pid not in pids:
+                pids.append(c_pid)
+        except Exception:
+            pass
+
         def _q_part(part: str) -> str:
             p = str(part or "").strip().strip('"')
             return f'"{p}"' if re.search(r"[^A-Za-z0-9_]", p) else p
 
-        with self._session() as session:
+        try:
+            with self._session() as session:
+                rows = session.execute(
+                    select(SnapshotRow, Project.database, Project.schema, Project.name, Project.adapter, Run.target_type)
+                    .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
+                    .outerjoin(Run, Run.run_id == SnapshotRow.run_id)
+                    .where(
+                        and_(
+                            SnapshotRow.project_id.in_(pids),
+                            SnapshotRow.deleted_at.is_(None),
+                        )
+                    )
+                    .order_by(SnapshotRow.timestamp.desc())
+                    .limit(25)
+                ).all()
+
+                for row, proj_db, proj_schema, proj_name, proj_adapter, run_target in rows:
+                    if not info["model_name"]:
+                        if row.sml_blob:
+                            blob = _deserialize_sml_blob(row.sml_blob)
+                            if isinstance(blob, dict):
+                                info["model_name"] = blob.get("unique_name") or blob.get("label") or proj_name
+                        elif proj_name:
+                            info["model_name"] = proj_name
+                    if not info["deploy_error"] and row.status == "failed" and row.error_message:
+                        info["deploy_error"] = row.error_message
+
+                    if row.deployed_at is not None and row.status == "success" and row.view_name:
+                        raw_v = row.view_name.strip().strip('"').strip('`')
+                        v_parts = [p.strip().strip('"').strip('`') for p in raw_v.split(".") if p.strip()]
+                        if len(v_parts) == 3:
+                            db = v_parts[0]
+                            schema = v_parts[1]
+                            view = v_parts[2]
+                        elif len(v_parts) == 2:
+                            db = row.target_database or proj_db
+                            schema = v_parts[0]
+                            view = v_parts[1]
+                        else:
+                            db = row.target_database or proj_db
+                            schema = row.target_schema or proj_schema
+                            view = v_parts[0] if v_parts else raw_v
+
+                        if (not db or not schema) and pids:
+                            try:
+                                for candidate_pid in pids:
+                                    rmr_ns = session.execute(
+                                        text(
+                                            "SELECT physical_namespace FROM run_model_results "
+                                            "WHERE project_id = :pid AND physical_namespace IS NOT NULL LIMIT 1"
+                                        ),
+                                        {"pid": candidate_pid},
+                                    ).scalar()
+                                    if rmr_ns:
+                                        ns_parts = [p.strip().strip('"').strip('`') for p in str(rmr_ns).split(".") if p.strip()]
+                                        if len(ns_parts) >= 2:
+                                            db = db or ns_parts[0]
+                                            schema = schema or ns_parts[1]
+                                            break
+                            except Exception:
+                                pass
+
+                        info["database"] = db
+                        info["schema"] = schema
+                        info["view_name"] = view
+                        plat_val = str(run_target or "").strip().lower()
+                        if plat_val:
+                            info["platform"] = plat_val
+                        parts = [_q_part(p) for p in (db, schema, view) if p]
+                        info["semantic_view"] = ".".join(parts) if parts else None
+                        break
+
+                try:
+                    for candidate_pid in pids:
+                        rmr = session.execute(
+                            text(
+                                "SELECT status, view_name, physical_namespace, error_message, model "
+                                "FROM run_model_results WHERE project_id = :pid "
+                                "ORDER BY created_at DESC LIMIT 1"
+                            ),
+                            {"pid": candidate_pid},
+                        ).fetchone()
+                        if rmr:
+                            r_status, r_view, r_ns, r_err, r_model = rmr
+                            if not info["model_name"] and r_model:
+                                info["model_name"] = r_model
+                            if not info["deploy_error"] and str(r_status or "").lower() == "failed" and r_err:
+                                info["deploy_error"] = r_err
+                            if not info["semantic_view"] and str(r_status or "").lower() == "success" and r_view:
+                                raw_v = str(r_view or "").strip().strip('"').strip('`')
+                                v_parts = [p.strip().strip('"').strip('`') for p in raw_v.split(".") if p.strip()]
+                                if len(v_parts) == 3:
+                                    db = v_parts[0]
+                                    schema = v_parts[1]
+                                    pure_view = v_parts[2]
+                                    parts = [_q_part(p) for p in (db, schema, pure_view) if p]
+                                elif len(v_parts) == 2:
+                                    schema = v_parts[0]
+                                    pure_view = v_parts[1]
+                                    ns_parts = [p.strip().strip('"').strip('`') for p in str(r_ns or "").split(".") if p.strip()]
+                                    db = ns_parts[0] if ns_parts else None
+                                    parts = [_q_part(p) for p in (db, schema, pure_view) if p]
+                                else:
+                                    pure_view = v_parts[0] if v_parts else raw_v
+                                    ns_parts = [p.strip().strip('"').strip('`') for p in str(r_ns or "").split(".") if p.strip()]
+                                    parts = [_q_part(p) for p in (*ns_parts, pure_view) if p]
+                                info["semantic_view"] = ".".join(parts) if parts else None
+                                info["view_name"] = pure_view
+                            if info["semantic_view"]:
+                                break
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.debug("Database error resolving project deployment info: %s", exc)
+
+        # Only load DDL and consider semantic view valid if it was confirmed in Snowflake
+        if info["semantic_view"]:
+            for candidate_pid in pids:
+                for candidate in (
+                    Path("output") / "reverse" / candidate_pid / "semantic_view.sql",
+                    Path("output") / "reverse" / ".staging" / candidate_pid / "semantic_view.sql",
+                ):
+                    if candidate.is_file():
+                        try:
+                            info["ddl"] = candidate.read_text(encoding="utf-8")
+                            break
+                        except Exception:
+                            pass
+                if info["ddl"]:
+                    break
+
+        return info
+
+    def list_project_deployments(
+        self,
+        project_id: str,
+        include_unmanaged: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """List all deployed views for a project (newest first).
+
+        Each entry returns:
+            - database: target database
+            - schema: target schema
+            - view: base view name
+            - semantic_view: fully-qualified name (e.g. '"DB"."SCHEMA"."VIEW"')
+            - platform: 'snowflake' | 'databricks'
+            - deployed_at: ISO string or None
+            - run_id: snapshot run id
+            - snapshot_id: snapshot id
+            - is_latest: True for the newest deployed view
+            - managed: True for views deployed by this project; False for unmanaged views in same schema
+        """
+        import re
+        from sqlalchemy import text, func, or_
+        from semabridge.repository.orm.run_models import Run
+
+        if not project_id:
+            return []
+
+        pids = [project_id]
+        try:
+            from semabridge.api.services.project_shared import resolve_canonical_project_id
+            c_pid = resolve_canonical_project_id(project_id)
+            if c_pid and c_pid not in pids:
+                pids.append(c_pid)
+        except Exception:
+            pass
+
+        def _q_part(part: str) -> str:
+            p = str(part or "").strip().strip('"')
+            return f'"{p}"' if re.search(r"[^A-Za-z0-9_]", p) else p
+
+        deployments: List[Dict[str, Any]] = []
+        seen_views: Set[str] = set()
+
+        proj_db_default: Optional[str] = None
+        proj_schema_default: Optional[str] = None
+        proj_platform_default = "snowflake"
+
+        try:
+            with self._session() as session:
+                proj_row = session.execute(
+                select(Project.database, Project.schema, Project.adapter)
+                .where(Project.project_id.in_(pids))
+            ).first()
+            if proj_row:
+                proj_db_default, proj_schema_default, proj_adapter = proj_row
+                if proj_adapter:
+                    proj_platform_default = str(proj_adapter).lower()
+
             rows = session.execute(
-                select(SnapshotRow, Project.database, Project.schema, Project.name)
+                select(
+                    SnapshotRow,
+                    Project.database,
+                    Project.schema,
+                    Project.adapter,
+                    Run.target_type,
+                    Run.run_type,
+                )
+                .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
+                .outerjoin(Run, Run.run_id == SnapshotRow.run_id)
+                .where(
+                    and_(
+                        SnapshotRow.project_id.in_(pids),
+                        SnapshotRow.deleted_at.is_(None),
+                        SnapshotRow.status == "success",
+                        or_(Run.run_type.is_(None), func.upper(Run.run_type) != "DRY_RUN"),
+                    )
+                )
+                .order_by(
+                    func.coalesce(SnapshotRow.deployed_at, SnapshotRow.timestamp).desc()
+                )
+                .limit(100)
+            ).all()
+
+            for row, proj_db, proj_schema, proj_adapter, run_target, run_type in rows:
+                if str(run_type or "").upper() == "DRY_RUN":
+                    continue
+                view_name = (row.view_name or "").strip().strip('"').strip('`')
+                dep_model_name = None
+                if row.sml_blob:
+                    blob = _deserialize_sml_blob(row.sml_blob)
+                    if isinstance(blob, dict):
+                        m_label = blob.get("unique_name") or blob.get("label")
+                        if m_label:
+                            dep_model_name = str(m_label).strip()
+                            if not view_name:
+                                from semabridge.utils.name_translator import get_target_deployment_name
+                                view_name = get_target_deployment_name(m_label, "snowflake").strip().strip('"').strip('`')
+                if not view_name:
+                    continue
+
+                v_parts = [p.strip().strip('"').strip('`') for p in view_name.split(".") if p.strip()]
+                if len(v_parts) == 3:
+                    db = v_parts[0]
+                    schema = v_parts[1]
+                    pure_view = v_parts[2]
+                elif len(v_parts) == 2:
+                    db = row.target_database or proj_db or proj_db_default or ""
+                    schema = v_parts[0]
+                    pure_view = v_parts[1]
+                else:
+                    db = row.target_database or proj_db or proj_db_default or ""
+                    schema = row.target_schema or proj_schema or proj_schema_default or ""
+                    pure_view = v_parts[0] if v_parts else view_name
+
+                view_name = pure_view
+                parts = [_q_part(p) for p in (db, schema, pure_view) if p]
+                semantic_view = ".".join(parts) if parts else pure_view
+
+                norm_key = f"{db}.{schema}.{pure_view}".upper()
+                if norm_key in seen_views:
+                    continue
+                seen_views.add(norm_key)
+
+                platform = (run_target or proj_adapter or proj_platform_default or "snowflake").lower()
+                dep_at = row.deployed_at or row.timestamp
+                dep_at_str = dep_at.isoformat() if hasattr(dep_at, "isoformat") else str(dep_at) if dep_at else None
+
+                dep_source_model_id = None
+                if dep_model_name:
+                    try:
+                        from semabridge.ontology.models import model_key
+                        dep_source_model_id = model_key(dep_model_name) or None
+                    except Exception:
+                        dep_source_model_id = None
+                if not dep_source_model_id:
+                    try:
+                        from semabridge.sync.cross_platform import _resolve_logical_model_info
+                        dep_source_model_id = _resolve_logical_model_info(row.project_id or project_id).get("logical_model_id") or None
+                    except Exception:
+                        dep_source_model_id = None
+
+                deployments.append({
+                    "database": db,
+                    "schema": schema,
+                    "view": view_name,
+                    "semantic_view": semantic_view,
+                    "model_name": dep_model_name,
+                    "source_model_id": dep_source_model_id,
+                    "logical_model_id": dep_source_model_id,
+                    "platform": platform,
+                    "deployed_at": dep_at_str,
+                    "run_id": row.run_id,
+                    "snapshot_id": row.snapshot_id,
+                    "is_latest": False,
+                    "managed": True,
+                })
+
+            try:
+                for candidate_pid in pids:
+                    rmr_rows = session.execute(
+                        text(
+                            "SELECT status, view_name, physical_namespace, run_id, created_at "
+                            "FROM run_model_results WHERE project_id = :pid AND LOWER(status) = 'success' "
+                            "AND view_name IS NOT NULL ORDER BY created_at DESC"
+                        ),
+                        {"pid": candidate_pid},
+                    ).fetchall()
+                    for r_status, r_view, r_ns, r_run_id, r_created in rmr_rows:
+                        view_name = str(r_view or "").strip().strip('"').strip('`')
+                        if not view_name:
+                            continue
+                        v_parts = [p.strip().strip('"').strip('`') for p in view_name.split(".") if p.strip()]
+                        if len(v_parts) == 3:
+                            db = v_parts[0]
+                            schema = v_parts[1]
+                            pure_view = v_parts[2]
+                        elif len(v_parts) == 2:
+                            ns_parts = [p.strip().strip('"').strip('`') for p in str(r_ns or "").split(".") if p.strip()]
+                            db = ns_parts[0] if ns_parts else (proj_db_default or "")
+                            schema = v_parts[0]
+                            pure_view = v_parts[1]
+                        else:
+                            pure_view = v_parts[0] if v_parts else view_name
+                            ns_parts = [p.strip().strip('"').strip('`') for p in str(r_ns or "").split(".") if p.strip()]
+                            db = ns_parts[0] if len(ns_parts) > 1 else (proj_db_default or "")
+                            schema = ns_parts[1] if len(ns_parts) > 1 else (ns_parts[0] if ns_parts else (proj_schema_default or ""))
+                        view_name = pure_view
+                        parts = [_q_part(p) for p in (db, schema, pure_view) if p]
+                        semantic_view = ".".join(parts) if parts else pure_view
+                        norm_key = f"{db}.{schema}.{pure_view}".upper()
+                        if norm_key in seen_views:
+                            continue
+                        seen_views.add(norm_key)
+                        dep_at_str = r_created.isoformat() if hasattr(r_created, "isoformat") else str(r_created) if r_created else None
+                        rmr_logical_id = None
+                        try:
+                            from semabridge.sync.cross_platform import _resolve_logical_model_info
+                            rmr_logical_id = _resolve_logical_model_info(candidate_pid).get("logical_model_id") or None
+                        except Exception:
+                            rmr_logical_id = None
+                        deployments.append({
+                            "database": db,
+                            "schema": schema,
+                            "view": view_name,
+                            "semantic_view": semantic_view,
+                            "logical_model_id": rmr_logical_id,
+                            "source_model_id": rmr_logical_id,
+                            "platform": proj_platform_default,
+                            "deployed_at": dep_at_str,
+                            "run_id": r_run_id,
+                            "snapshot_id": None,
+                            "is_latest": False,
+                            "managed": True,
+                        })
+            except Exception:
+                pass
+        except Exception as exc:
+            logger.debug("Database error listing project deployments: %s", exc)
+
+        # Deduplicate deployments by canonical view name (suffix without quotes/schema)
+        # If multiple entries exist for the same canonical view (e.g. bare vs qualified):
+        # - keep latest deployed_at
+        # - prefer database, schema, and fully-qualified semantic_view if any entry had them
+        deduped: List[Dict[str, Any]] = []
+        canonical_map: Dict[str, Dict[str, Any]] = {}
+        for d in deployments:
+            c_name = str(d.get("view") or "").strip().strip('"').split(".")[-1].upper()
+            if not c_name:
+                continue
+            if c_name not in canonical_map:
+                entry = dict(d)
+                canonical_map[c_name] = entry
+                deduped.append(entry)
+            else:
+                existing = canonical_map[c_name]
+                if not (existing.get("database") and existing.get("schema")) and (d.get("database") and d.get("schema")):
+                    existing["database"] = d["database"]
+                    existing["schema"] = d["schema"]
+                    existing["semantic_view"] = d["semantic_view"]
+                t_exist = str(existing.get("deployed_at") or "")
+                t_new = str(d.get("deployed_at") or "")
+                if t_new and (not t_exist or t_new > t_exist):
+                    existing["deployed_at"] = d["deployed_at"]
+                    if d.get("run_id"):
+                        existing["run_id"] = d["run_id"]
+                    if d.get("snapshot_id"):
+                        existing["snapshot_id"] = d["snapshot_id"]
+                if d.get("managed") and not existing.get("managed"):
+                    existing["managed"] = True
+
+        deployments = deduped
+        deployments.sort(
+            key=lambda d: str(d.get("deployed_at") or ""),
+            reverse=True,
+        )
+
+        if deployments:
+            for d in deployments:
+                d["is_latest"] = False
+            deployments[0]["is_latest"] = True
+
+        if include_unmanaged and (proj_db_default or proj_schema_default):
+            try:
+                from semabridge.sync.reverse_sync import list_snowflake_semantic_views
+                sf_res = list_snowflake_semantic_views(project_id=project_id)
+                if sf_res and sf_res.get("snowflake_connected") and sf_res.get("views"):
+                    for sv_info in sf_res["views"]:
+                        v_name = sv_info.get("name") or ""
+                        v_db = sv_info.get("database_name") or proj_db_default or ""
+                        v_sch = sv_info.get("schema_name") or proj_schema_default or ""
+                        v_canon = v_name.strip().strip('"').split(".")[-1].upper()
+                        if v_canon in canonical_map:
+                            continue
+                        norm_key = f"{v_db}.{v_sch}.{v_name}".upper()
+                        if norm_key in seen_views:
+                            continue
+                        seen_views.add(norm_key)
+                        parts = [_q_part(p) for p in (v_db, v_sch, v_name) if p]
+                        semantic_view = ".".join(parts) if parts else v_name
+                        deployments.append({
+                            "database": v_db,
+                            "schema": v_sch,
+                            "view": v_name,
+                            "semantic_view": semantic_view,
+                            "platform": "snowflake",
+                            "deployed_at": None,
+                            "run_id": None,
+                            "snapshot_id": None,
+                            "is_latest": False,
+                            "managed": False,
+                        })
+            except Exception as ex:
+                logger.debug("Failed checking unmanaged semantic views for %s: %s", project_id, ex)
+
+        return deployments
+
+    def validate_project_view(self, project_id: str, view: str) -> str:
+        """Validate that a view belongs to project deployments or target schema.
+
+        Returns the normalized semantic_view if valid.
+        Raises ValueError if neither deployed by project nor found in its schema.
+        """
+        if not view or not str(view).strip():
+            raise ValueError("View name cannot be empty.")
+
+        target = str(view).strip()
+        deployments = self.list_project_deployments(project_id, include_unmanaged=False)
+
+        def _clean_parts(s: str) -> List[str]:
+            return [p.strip().strip('"').upper() for p in s.split(".") if p.strip()]
+
+        t_parts = _clean_parts(target)
+
+        def _match_deployments(dep_list: List[Dict[str, Any]]) -> Optional[str]:
+            for dep in dep_list:
+                sv = dep.get("semantic_view") or ""
+                d_parts = _clean_parts(sv)
+                v_name = (dep.get("view") or "").strip().strip('"').upper()
+                d_schema = (dep.get("schema") or "").strip().strip('"').upper()
+
+                if target.upper() == sv.upper() or target.replace('"', '').upper() == sv.replace('"', '').upper():
+                    return dep["semantic_view"]
+                if len(t_parts) == 1 and t_parts[0] == v_name:
+                    return dep["semantic_view"]
+                if len(t_parts) == 2 and t_parts[0] == d_schema and t_parts[1] == v_name:
+                    return dep["semantic_view"]
+                if len(t_parts) == 3 and t_parts == d_parts:
+                    return dep["semantic_view"]
+            return None
+
+        matched = _match_deployments(deployments)
+        if matched:
+            return matched
+
+        with self._session() as session:
+            proj = session.execute(
+                select(Project.database, Project.schema).where(Project.project_id == project_id)
+            ).first()
+            if proj:
+                p_db = (proj[0] or "").strip().strip('"').upper()
+                p_sch = (proj[1] or "").strip().strip('"').upper()
+                if len(t_parts) == 3 and p_db and p_sch and t_parts[0] == p_db and t_parts[1] == p_sch:
+                    return target
+                if len(t_parts) == 2 and p_sch and t_parts[0] == p_sch:
+                    return f'"{proj[0]}"."{proj[1]}"."{t_parts[1]}"' if proj[0] else target
+
+        owners: List[str] = []
+        with self._session() as session:
+            dep_rows = session.execute(
+                select(
+                    SnapshotRow.project_id,
+                    SnapshotRow.view_name,
+                    SnapshotRow.target_database,
+                    SnapshotRow.target_schema,
+                    Project.database,
+                    Project.schema,
+                )
                 .outerjoin(Project, Project.project_id == SnapshotRow.project_id)
                 .where(
                     and_(
-                        SnapshotRow.project_id == project_id,
+                        SnapshotRow.project_id != project_id,
                         SnapshotRow.deleted_at.is_(None),
+                        SnapshotRow.status == "success",
                     )
                 )
-                .order_by(SnapshotRow.timestamp.desc())
-                .limit(25)
             ).all()
+            for r_pid, r_vname, r_tdb, r_tsch, p_db, p_sch in dep_rows:
+                raw_vn = (r_vname or "").strip().strip('"').strip('`')
+                if not raw_vn:
+                    continue
+                v_parts = _clean_parts(raw_vn)
+                if len(v_parts) == 3:
+                    r_parts = v_parts
+                elif len(v_parts) == 2:
+                    r_db = (r_tdb or p_db or "").strip().strip('"').upper()
+                    r_parts = [r_db, v_parts[0], v_parts[1]] if r_db else v_parts
+                else:
+                    r_db = (r_tdb or p_db or "").strip().strip('"').upper()
+                    r_sch = (r_tsch or p_sch or "").strip().strip('"').upper()
+                    r_parts = [p for p in (r_db, r_sch, v_parts[0]) if p]
+                if (
+                    (len(t_parts) == 1 and r_parts and t_parts[0] == r_parts[-1])
+                    or (len(t_parts) == 2 and len(r_parts) >= 2 and t_parts == r_parts[-2:])
+                    or (len(t_parts) == 3 and r_parts == t_parts)
+                ):
+                    if r_pid and r_pid not in owners:
+                        owners.append(r_pid)
 
-            for row, proj_db, proj_schema, proj_name in rows:
-                if not info["model_name"]:
-                    if row.sml_blob:
-                        blob = _deserialize_sml_blob(row.sml_blob)
-                        if isinstance(blob, dict):
-                            info["model_name"] = blob.get("unique_name") or blob.get("label") or proj_name
-                    elif proj_name:
-                        info["model_name"] = proj_name
-                if not info["deploy_error"] and row.status == "failed" and row.error_message:
-                    info["deploy_error"] = row.error_message
-
-                if row.deployed_at is not None and row.status == "success" and row.view_name:
-                    db = row.target_database or proj_db
-                    schema = row.target_schema or proj_schema
-                    view = row.view_name.strip().strip('"')
-                    info["database"] = db
-                    info["schema"] = schema
-                    info["view_name"] = view
-                    parts = [_q_part(p) for p in (db, schema, view) if p]
-                    info["semantic_view"] = ".".join(parts) if parts else None
-                    break
-
-            try:
-                rmr = session.execute(
-                    text(
-                        "SELECT status, view_name, physical_namespace, error_message, model "
-                        "FROM run_model_results WHERE project_id = :pid "
-                        "ORDER BY created_at DESC LIMIT 1"
-                    ),
-                    {"pid": project_id},
-                ).fetchone()
-                if rmr:
-                    r_status, r_view, r_ns, r_err, r_model = rmr
-                    if not info["model_name"] and r_model:
-                        info["model_name"] = r_model
-                    if not info["deploy_error"] and str(r_status or "").lower() == "failed" and r_err:
-                        info["deploy_error"] = r_err
-                    if not info["semantic_view"] and str(r_status or "").lower() == "success" and r_view:
-                        ns_parts = [p.strip().strip('"') for p in str(r_ns or "").split(".") if p.strip()]
-                        parts = [_q_part(p) for p in (*ns_parts, r_view) if p]
-                        info["semantic_view"] = ".".join(parts) if parts else None
-            except Exception:
-                pass
-
-        for candidate in (
-            Path("output") / "reverse" / project_id / "semantic_view.sql",
-            Path("output") / "reverse" / ".staging" / project_id / "semantic_view.sql",
-        ):
-            if candidate.is_file():
-                try:
-                    info["ddl"] = candidate.read_text(encoding="utf-8")
-                    break
-                except Exception:
-                    pass
-
-        return info
+        owner_clause = f" (belongs to project(s): {', '.join(owners)})" if owners else ""
+        raise ValueError(
+            f"View '{view}' is neither deployed by project '{project_id}' nor found in its schema.{owner_clause}"
+        )
 
     def rollback(
         self,

@@ -1600,6 +1600,13 @@ ADVISORY_NOTE_TI_ANCHORED_TO_CURRENT_DATE = (
     "so values differ when the data does not extend to today."
 )
 
+ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE = "closing_balance_non_additive_semantics"
+ADVISORY_NOTE_CLOSING_BALANCE_NON_ADDITIVE = (
+    "DAX FILTER(ALL(col), col = MAX(col)) selects the last period in the calendar/dimension table, "
+    "whereas Snowflake NON ADDITIVE BY selects the last period with joined fact rows; "
+    "results diverge when the calendar extends past fact data."
+)
+
 
 USERELATIONSHIP_REASON = (
     "not applicable: USERELATIONSHIP requires an inactive-relationship path not representable "
@@ -3543,6 +3550,13 @@ class DaxSqlRenderer:
             clean_left = self._unwrap_str(left)
             clean_right = self._unwrap_str(right)
 
+            # Only coalesce-and-guard when BOTH operands are nullable (metric +/- metric).
+            # When one operand is a non-null literal (e.g. ROUND(AVG(x)/30, 1) - 1),
+            # coalescing the metric to 0 turns BLANK - 1 into -1 instead of NULL.
+            if not is_left_nullable or not is_right_nullable:
+                nullable_cond = f"({clean_left})" if is_left_nullable else f"({clean_right})"
+                return f"CASE WHEN {nullable_cond} IS NULL THEN NULL ELSE {left} {sql_op} {right} END"
+
             left_cond = f"({clean_left})"
             right_cond = f"({clean_right})"
 
@@ -5067,6 +5081,10 @@ class DaxSqlRenderer:
 
                             self.non_additive_dimensions.append(v)
 
+                        if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+
+                            self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
+
                         break
 
             # Flatten CALCULATETABLE arguments into filter list
@@ -5099,7 +5117,12 @@ class DaxSqlRenderer:
                 for other in expanded_filters:
                     if other is ti:
                         continue
-                    if self._extract_closing_balance_dimension(other):
+                    cb_dim = self._extract_closing_balance_dimension(other)
+                    if cb_dim:
+                        if cb_dim not in self.non_additive_dimensions:
+                            self.non_additive_dimensions.append(cb_dim)
+                        if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+                            self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
                         raise self.DaxRenderError(
                             "not applicable: time-intelligence filter combined with a closing-balance filter"
                         )
@@ -5164,6 +5187,10 @@ class DaxSqlRenderer:
                     if cb_dim not in self.non_additive_dimensions:
 
                         self.non_additive_dimensions.append(cb_dim)
+
+                    if ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE not in self._advisory_categories:
+
+                        self._advisory_categories.append(ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE)
 
                     continue
 
@@ -6089,9 +6116,15 @@ def try_ast_translate(
 
         _AST_CACHE.clear()
 
-    # Advisories/dimensions recorded during a FAILED render describe SQL that
-    # was never shipped -- never propagate them.
-    produced_categories = tuple(renderer._advisory_categories) if sql else ()
+    # Advisories recorded during a FAILED render describe SQL that was never
+    # shipped, EXCEPT source-DAX closing-balance non-additive semantics which
+    # must still flag the metric even when translation fails.
+    if sql:
+        produced_categories = tuple(renderer._advisory_categories)
+    elif ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE in renderer._advisory_categories:
+        produced_categories = (ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE,)
+    else:
+        produced_categories = ()
     produced_dims = tuple(renderer.non_additive_dimensions) if sql else ()
     produced_err = None if sql else (renderer.last_render_error or "AST renderer declined the expression")
     _AST_CACHE[cache_key] = (sql, produced_categories, produced_dims, produced_err)

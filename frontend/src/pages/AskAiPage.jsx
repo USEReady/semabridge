@@ -8,10 +8,11 @@ import {
   certifyAnswer,
   ENGINES,
   fetchDynamicSuggestedQuestions,
-  fetchProjects,
   fetchVerifiedQueries,
 } from '../components/ask/askApi';
+import { useProjects } from '../hooks/useProjects';
 import { BTN_PRIMARY } from '../components/ask/askStyles';
+import DeployedViewSelector from '../components/common/DeployedViewSelector';
 
 /**
  * AskAiPage (/ask) — ask a business question in plain language and get an
@@ -60,14 +61,46 @@ let nextId = Date.now();
 export default function AskAiPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlQuestion = searchParams.get('q') || '';
-  const projectParam = searchParams.get('project') || '';
+  const selectedView = searchParams.get('view') || '';
 
-  const [target, setTarget] = useState(() => {
+  const {
+    projects,
+    selectedProjectId: projectId,
+    setSelectedProjectId: setProjectId,
+  } = useProjects();
+
+  const selectedProject = projects.find(
+    (p) => (p.id || p.project_id || p.name) === projectId
+  );
+  const projectPlatform = (
+    selectedProject?.target_platform ||
+    selectedProject?.platform ||
+    selectedProject?.target?.platform ||
+    selectedProject?.target?.connector_type ||
+    selectedProject?.target_type ||
+    ''
+  ).toLowerCase();
+
+  const engineDisabledReason = (engId) => {
+    if (projectPlatform === 'databricks' && engId === 'SNOWFLAKE') {
+      return 'Snowflake Cortex is a Snowflake service and cannot run on a Databricks project.';
+    }
+    if (projectPlatform === 'snowflake' && engId === 'DATABRICKS') {
+      return 'Databricks Genie is a Databricks service and cannot run on a Snowflake project.';
+    }
+    return '';
+  };
+
+  const [targetState, setTarget] = useState(() => {
     const saved = readStore(window.localStorage, TARGET_KEY, 'SNOWFLAKE');
     return ENGINES.some((e) => e.id === saved) ? saved : 'SNOWFLAKE';
   });
-  const [projectId, setProjectId] = useState(projectParam);
-  const [projects, setProjects] = useState([]);
+  const target =
+    projectPlatform === 'databricks' && targetState === 'SNOWFLAKE'
+      ? 'DATABRICKS'
+      : projectPlatform === 'snowflake' && targetState === 'DATABRICKS'
+        ? 'SNOWFLAKE'
+        : targetState;
   const [suggestedQuestions, setSuggestedQuestions] = useState([]);
   const [draft, setDraft] = useState(urlQuestion);
   // Entries that were mid-flight when the page was left come back as errors.
@@ -80,6 +113,9 @@ export default function AskAiPage() {
 
   const threadEndRef = useRef(null);
   const autoAskedRef = useRef('');
+  const scopeSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const prevScopeRef = useRef({ projectId, selectedView });
   const narrow = useNarrow();
   const busy = thread.some((e) => e.status === 'loading');
 
@@ -88,40 +124,36 @@ export default function AskAiPage() {
   useEffect(() => writeStore(window.localStorage, TARGET_KEY, target), [target]);
 
   useEffect(() => {
-    let alive = true;
-    fetchProjects()
-      .then((list) => {
-        if (!alive) return;
-        setProjects(list);
-        if (!projectParam && list.length > 0) {
-          const preferred =
-            list.find((p) => String(p.status || '').toLowerCase() === 'active') || list[0];
-          const firstId = preferred?.id || preferred?.name || '';
-          if (firstId) {
-            setProjectId((cur) => cur || firstId);
-          }
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [projectParam]);
-
-  useEffect(() => {
+    const scopeChanged =
+      prevScopeRef.current.projectId !== projectId ||
+      prevScopeRef.current.selectedView !== selectedView;
+    if (scopeChanged) {
+      prevScopeRef.current = { projectId, selectedView };
+      scopeSeqRef.current += 1;
+      setThread([]);
+      setSuggestedQuestions([]);
+      setCertified([]);
+    }
+    const seq = scopeSeqRef.current;
     let alive = true;
     fetchDynamicSuggestedQuestions(projectId)
-      .then((list) => alive && setSuggestedQuestions(list))
-      .catch(() => alive && setSuggestedQuestions([]));
+      .then((list) => {
+        if (alive && scopeSeqRef.current === seq) setSuggestedQuestions(list);
+      })
+      .catch(() => {
+        if (alive && scopeSeqRef.current === seq) setSuggestedQuestions([]);
+      });
     if (projectId) {
       fetchVerifiedQueries(projectId)
-        .then((list) => alive && setCertified(list))
+        .then((list) => {
+          if (alive && scopeSeqRef.current === seq) setCertified(list);
+        })
         .catch(() => {});
     }
     return () => {
       alive = false;
     };
-  }, [projectId]);
+  }, [projectId, selectedView]);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -130,6 +162,7 @@ export default function AskAiPage() {
   const patch = (id, changes) => setThread((t) => t.map((e) => (e.id === id ? { ...e, ...changes } : e)));
 
   const runEntry = useCallback(async (id, question, engine, project, allowOfflineDraft = false, semanticView = null) => {
+    const seq = scopeSeqRef.current;
     try {
       const { plan, result } = await askQuestion({
         question,
@@ -138,8 +171,17 @@ export default function AskAiPage() {
         allowOfflineDraft,
         semanticView,
       });
-      patch(id, { status: 'done', plan, result, cortexUnavailable: false, candidateViews: [], semanticView });
+      if (scopeSeqRef.current !== seq) return;
+      patch(id, {
+        status: plan?.refused ? 'refused' : 'done',
+        plan,
+        result,
+        cortexUnavailable: false,
+        candidateViews: [],
+        semanticView,
+      });
     } catch (err) {
+      if (scopeSeqRef.current !== seq) return;
       patch(id, {
         status: 'error',
         error: err?.message || String(err),
@@ -149,19 +191,23 @@ export default function AskAiPage() {
         semanticView,
         plan: err?.plan || null,
       });
+    } finally {
+      inFlightRef.current = false;
     }
   }, []);
 
   const ask = useCallback(
     (text) => {
+      if (inFlightRef.current) return;
       const question = String(text ?? '').trim();
       if (!question) return;
+      inFlightRef.current = true;
       const id = `q${nextId++}`;
-      setThread((t) => [...t, { id, question, target, projectId, status: 'loading' }]);
+      setThread((t) => [...t, { id, question, target, projectId, status: 'loading', semanticView: selectedView || null }]);
       setDraft('');
-      runEntry(id, question, target, projectId);
+      runEntry(id, question, target, projectId, false, selectedView || null);
     },
-    [target, projectId, runEntry],
+    [target, projectId, selectedView, runEntry],
   );
 
   // /ask?q=… → prefill and ask once, then drop q so a reload does not re-ask.
@@ -175,6 +221,8 @@ export default function AskAiPage() {
   }, [urlQuestion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const retry = (entry, allowOfflineDraft = false, semanticView = entry.semanticView || null) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     patch(entry.id, { projectId, target, status: 'loading', error: null, plan: null, result: null, cortexUnavailable: false, candidateViews: [] });
     runEntry(entry.id, entry.question, target, projectId, allowOfflineDraft, semanticView);
   };
@@ -226,30 +274,47 @@ export default function AskAiPage() {
               style={{ padding: '5px 8px', borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-input)', color: 'var(--text-primary)', fontSize: 12, maxWidth: 200 }}
             >
               <option value="">All projects</option>
-              {projects.map((p) => (
-                <option key={p.id || p.name} value={p.id || p.name}>{p.name || p.id}</option>
-              ))}
+              {projects.map((p) => {
+                const pid = p.id || p.project_id || p.name;
+                const domStr = p.domain_names?.length ? ` · ${p.domain_names.join(', ')}` : '';
+                return (
+                  <option key={pid} value={pid}>
+                    {p.name || pid} ({pid}){domStr}
+                  </option>
+                );
+              })}
             </select>
           </label>
+        )}
+        {projectId && (
+          <DeployedViewSelector
+            projectId={projectId}
+            projectSchema={selectedProject?.schema}
+          />
         )}
         <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Run on</span>
         <div className="ask-seg" role="radiogroup" aria-label="Run on" style={{ display: 'inline-flex', padding: 2, borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}>
           {ENGINES.map((e) => {
             const on = e.id === target;
+            const disabledReason = engineDisabledReason(e.id);
+            const isDisabled = Boolean(disabledReason);
             return (
               <button
                 key={e.id}
                 type="button"
                 role="radio"
                 aria-checked={on}
-                onClick={() => setTarget(e.id)}
+                disabled={isDisabled}
+                title={disabledReason || e.label}
+                onClick={() => !isDisabled && setTarget(e.id)}
                 style={{
                   padding: '4px 10px',
                   borderRadius: 6,
                   border: 'none',
                   fontSize: 12,
                   fontWeight: on ? 600 : 500,
-                  cursor: 'pointer',
+                  cursor: isDisabled ? 'not-allowed' : 'pointer',
+                  opacity: isDisabled ? 0.45 : 1,
                   background: on ? 'var(--bg-surface-raised)' : 'transparent',
                   color: on ? 'var(--text-primary)' : 'var(--text-secondary)',
                   boxShadow: on ? '0 0 0 1px var(--border-main)' : 'none',
@@ -260,6 +325,11 @@ export default function AskAiPage() {
             );
           })}
         </div>
+        {ENGINES.some((e) => Boolean(engineDisabledReason(e.id))) && (
+          <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+            {ENGINES.map((e) => engineDisabledReason(e.id)).find(Boolean)}
+          </span>
+        )}
         {thread.length > 0 && (
           <button
             type="button"
@@ -299,7 +369,7 @@ export default function AskAiPage() {
                   </p>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                     {suggestedQuestions.map((q) => (
-                      <button key={q} type="button" className="ask-rail-item" onClick={() => ask(q)} style={{ padding: '6px 11px', borderRadius: 999, border: '1px solid var(--border-main)', background: 'var(--bg-surface)', color: 'var(--text-secondary)', fontSize: 12.5, cursor: 'pointer' }}>
+                      <button key={q} type="button" className="ask-rail-item" disabled={busy} onClick={() => ask(q)} style={{ padding: '6px 11px', borderRadius: 999, border: '1px solid var(--border-main)', background: 'var(--bg-surface)', color: 'var(--text-secondary)', fontSize: 12.5, cursor: busy ? 'not-allowed' : 'pointer' }}>
                         {q}
                       </button>
                     ))}
@@ -329,6 +399,7 @@ export default function AskAiPage() {
                       onRetry={() => retry(entry, false)}
                       onOfflineDraft={() => retry(entry, true)}
                       onPickView={(view) => retry(entry, false, view)}
+                      onAsk={ask}
                     />
                   </React.Fragment>
                 ))
@@ -338,29 +409,53 @@ export default function AskAiPage() {
           </div>
 
           {/* Composer */}
-          <div style={{ padding: '12px 24px 18px' }}>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!busy) ask(draft);
-              }}
-              style={{ maxWidth: 860, margin: '0 auto', display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 14px', borderRadius: 12, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}
-            >
-              <textarea
-                aria-label="Ask a business question"
-                className="ask-composer-input"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onKeyDown}
-                rows={1}
-                placeholder="Ask a business question…"
-                style={{ flex: 1, resize: 'none', border: 'none', outline: 'none', background: 'transparent', color: 'var(--text-primary)', fontSize: 13.5, lineHeight: 1.5, padding: '5px 0', maxHeight: 140, fontFamily: 'inherit' }}
-              />
-              <button type="submit" disabled={busy || !draft.trim()} style={{ ...BTN_PRIMARY, padding: '7px 14px', opacity: busy || !draft.trim() ? 0.55 : 1, cursor: busy || !draft.trim() ? 'default' : 'pointer' }}>
-                <ArrowUp size={14} /> {busy ? 'Asking…' : 'Ask'}
-              </button>
-            </form>
-          </div>
+          {(() => {
+            const engBlocked = engineDisabledReason(target);
+            const composerDisabledReason = !projectId
+              ? 'Select a project to ask a question.'
+              : engBlocked
+                ? engBlocked
+                : busy
+                  ? 'A question is currently running…'
+                  : '';
+            const askDisabled = Boolean(composerDisabledReason) || !draft.trim();
+            return (
+              <div style={{ padding: '12px 24px 18px' }}>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!composerDisabledReason) ask(draft);
+                  }}
+                  style={{ maxWidth: 860, margin: '0 auto', display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 14px', borderRadius: 12, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}
+                >
+                  <textarea
+                    aria-label="Ask a business question"
+                    className="ask-composer-input"
+                    value={draft}
+                    disabled={!projectId}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={onKeyDown}
+                    rows={1}
+                    placeholder={projectId ? 'Ask a business question…' : 'Select a project first…'}
+                    style={{ flex: 1, resize: 'none', border: 'none', outline: 'none', background: 'transparent', color: 'var(--text-primary)', fontSize: 13.5, lineHeight: 1.5, padding: '5px 0', maxHeight: 140, fontFamily: 'inherit' }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={askDisabled}
+                    title={composerDisabledReason || 'Ask question'}
+                    style={{ ...BTN_PRIMARY, padding: '7px 14px', opacity: askDisabled ? 0.55 : 1, cursor: askDisabled ? 'not-allowed' : 'pointer' }}
+                  >
+                    <ArrowUp size={14} /> {busy ? 'Asking…' : 'Ask'}
+                  </button>
+                </form>
+                {composerDisabledReason && (
+                  <div style={{ maxWidth: 860, margin: '6px auto 0', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                    {composerDisabledReason}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {!narrow && <AskRail suggestions={suggestedQuestions} certified={certified} onPick={ask} disabled={busy} />}

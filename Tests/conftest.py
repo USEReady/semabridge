@@ -19,6 +19,10 @@ import pytest
 # is honoured by every .env loader in src/ and must be set before semabridge
 # is imported. Live tests (SEMABRIDGE_LIVE_TESTS=1) load .env as before.
 LIVE_TESTS_ENABLED = os.environ.get("SEMABRIDGE_LIVE_TESTS", "").strip().lower() in ("1", "true", "yes", "on")
+LIVE_DB_ENABLED = os.environ.get("SEMABRIDGE_LIVE_DB", "").strip().lower() in ("1", "true", "yes", "on")
+_worker_id = os.environ.get("PYTEST_XDIST_WORKER", str(os.getpid()))
+_WORKER_SQLITE_URL = f"sqlite:///file:mem_{_worker_id}?mode=memory&cache=shared&uri=true"
+
 if LIVE_TESTS_ENABLED:
     try:
         from dotenv import load_dotenv
@@ -29,8 +33,14 @@ else:
     os.environ["SEMABRIDGE_DISABLE_DOTENV"] = "1"
     # The API test clients run without a login; auth tests set it explicitly.
     os.environ.setdefault("AUTH_ENABLED", "false")
-    worker_id = os.environ.get("PYTEST_XDIST_WORKER", str(os.getpid()))
-    os.environ.setdefault("SEMABRIDGE_DATABASE_URL", f"sqlite:///file:mem_{worker_id}?mode=memory&cache=shared&uri=true")
+
+# Keep tests on isolated in-memory SQLite even when SEMABRIDGE_LIVE_TESTS=1 loads .env,
+# unless SEMABRIDGE_LIVE_DB=1 is explicitly requested.
+if not LIVE_DB_ENABLED:
+    os.environ["SEMABRIDGE_DATABASE_URL"] = _WORKER_SQLITE_URL
+    os.environ["SEMABRIDGE_DB_BACKEND"] = "orm"
+else:
+    os.environ.setdefault("SEMABRIDGE_DATABASE_URL", _WORKER_SQLITE_URL)
     os.environ.setdefault("SEMABRIDGE_DB_BACKEND", "orm")
 
 # Add src directory to path for imports
@@ -89,6 +99,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
         or os.getenv("SEMABRIDGE_REQUIRE_REAL_PBIX") == "1"
     )
     skip_pbixray = pytest.mark.skip(reason=PBIXRAY_SKIP_REASON) if (not PBIXRAY_AVAILABLE and not is_ci) else None
+
+    if LIVE_DB_ENABLED:
+        live_items = []
+        non_live_items = []
+        for item in items:
+            norm_id = item.nodeid.replace("\\", "/")
+            if "live" in item.keywords or "/edge_catalogue/" in norm_id:
+                live_items.append(item)
+            else:
+                non_live_items.append(item)
+        if non_live_items:
+            if not live_items:
+                raise pytest.UsageError(
+                    "SEMABRIDGE_LIVE_DB=1 refuses to collect non-live-gated tests "
+                    "(DB isolation is disabled under SEMABRIDGE_LIVE_DB=1)."
+                )
+            items[:] = live_items
+            config.hook.pytest_deselected(items=non_live_items)
 
     for item in items:
         if not LIVE_TESTS_ENABLED and "live" in item.keywords:
@@ -153,10 +181,13 @@ def _set_test_database_env(request: pytest.FixtureRequest):
     import os
     import sqlite3
 
-    worker_id = os.environ.get("PYTEST_XDIST_WORKER", str(os.getpid()))
-    worker_default_url = f"sqlite:///file:mem_{worker_id}?mode=memory&cache=shared&uri=true"
     cli_url: str | None = request.config.getoption("--db-url", default=None)
-    test_url = cli_url or os.environ.get("SEMABRIDGE_DATABASE_URL") or worker_default_url
+    if cli_url:
+        test_url = cli_url
+    elif LIVE_DB_ENABLED:
+        test_url = os.environ.get("SEMABRIDGE_DATABASE_URL") or _WORKER_SQLITE_URL
+    else:
+        test_url = _WORKER_SQLITE_URL
 
     _old_url = os.environ.get("SEMABRIDGE_DATABASE_URL")
     _old_backend = os.environ.get("SEMABRIDGE_DB_BACKEND")
@@ -270,26 +301,46 @@ def _guard_worker_database_not_leaked(request: pytest.FixtureRequest):
 # Compat store isolation — force a throwaway path for all tests
 # -----------------------------------------------------------------------------
 
-@pytest.fixture(autouse=True, scope="session")
-def _isolate_compat_store(tmp_path_factory):
-    """Redirect the legacy project/run compat-store JSON to a throwaway path.
-
-    ~/.semabridge/.semabridge_compat_store.json is real per-user runtime
-    state (project list, run history, mappings) — not a test fixture. A
-    project_shared.py-level PYTEST_CURRENT_TEST guard already refuses to
-    resolve to the real path under pytest, but this fixture sets the
-    explicit SEMABRIDGE_COMPAT_STORE_PATH override too, so the redirect is
-    visible/controllable from the test session itself rather than relying
-    solely on the implicit env-var check — belt and suspenders, mirroring
-    _set_test_database_env's isolation of SEMABRIDGE_DATABASE_URL above.
+@pytest.fixture(autouse=True)
+def _isolate_compat_store(tmp_path):
+    """Redirect the legacy project/run compat-store JSON to a per-test throwaway path
+    and reset in-memory compat state so project metadata never leaks across tests.
     """
-    fake_path = tmp_path_factory.mktemp("compat_store") / ".semabridge_compat_store.json"
+    import sys
+
+    def _reset_compat_memory():
+        ps = sys.modules.get("semabridge.api.services.project_shared")
+        if ps is None:
+            return
+        for attr in (
+            "_compat_projects",
+            "_compat_project_configs",
+            "_compat_project_runs",
+            "_compat_project_snapshots",
+            "_compat_snapshot_groups",
+            "_compat_run_snapshots",
+            "_compat_folders",
+            "_compat_mappings",
+            "_compat_project_schedules",
+            "_compat_deleted_project_ids",
+        ):
+            obj = getattr(ps, attr, None)
+            if hasattr(obj, "clear"):
+                obj.clear()
+        if hasattr(ps, "_compat_store_loaded"):
+            ps._compat_store_loaded = False
+        if hasattr(ps, "_compat_bootstrapped"):
+            ps._compat_bootstrapped = False
+
+    fake_path = tmp_path / ".semabridge_compat_store.json"
 
     _old = os.environ.get("SEMABRIDGE_COMPAT_STORE_PATH")
     os.environ["SEMABRIDGE_COMPAT_STORE_PATH"] = str(fake_path)
+    _reset_compat_memory()
 
     yield fake_path
 
+    _reset_compat_memory()
     if _old is not None:
         os.environ["SEMABRIDGE_COMPAT_STORE_PATH"] = _old
     else:
@@ -299,6 +350,78 @@ def _isolate_compat_store(tmp_path_factory):
 # -----------------------------------------------------------------------------
 # Tier-5 translation cache isolation — fresh, in-memory-only cache per test
 # -----------------------------------------------------------------------------
+
+def _assert_test_database_session(session, fixture_name: str) -> None:
+    """Abort loudly if a destructive test fixture is pointed at a non-test database."""
+    if LIVE_DB_ENABLED:
+        raise RuntimeError(
+            f"{fixture_name} refused to run: SEMABRIDGE_LIVE_DB=1 is enabled."
+        )
+    from urllib.parse import unquote
+    from sqlalchemy.engine import make_url
+
+    bound_url = str(getattr(getattr(session, "bind", None), "url", "") or "")
+    expected_url = os.environ.get("SEMABRIDGE_DATABASE_URL") or _WORKER_SQLITE_URL
+    bound_unquoted = unquote(bound_url)
+    is_mem_sqlite = (
+        bound_unquoted.startswith("sqlite:///file:mem_")
+        or bound_unquoted.startswith("sqlite:///file::memory:")
+        or bound_unquoted in ("sqlite:///:memory:", "sqlite://")
+    )
+    b_u = make_url(bound_unquoted)
+    e_u = make_url(unquote(expected_url))
+    same_target = (
+        b_u.drivername == e_u.drivername
+        and unquote(str(b_u.database or "")) == unquote(str(e_u.database or ""))
+        and dict(b_u.query) == dict(e_u.query)
+    )
+    if not is_mem_sqlite or not same_target:
+        raise RuntimeError(
+            f"{fixture_name} refused to delete rows on non-test database: "
+            f"bound_url={bound_url!r}, expected={expected_url!r}."
+        )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_drift_introspection_cache():
+    """Clear the drift introspection cache and (on test DBs only) shared-DB rows before/after every test.
+
+    WARNING: This autouse fixture deletes rows from DriftEventRow, DriftBaselineRow,
+    DriftLastCheckRow, SnapshotRow, and Project on every test setup and teardown.
+    `_assert_test_database_session` is the ONLY thing standing between these
+    DELETEs and a live database — keep its guard tests tight and never bypass it.
+    """
+    def _clean():
+        try:
+            from semabridge.governance.drift.introspection_cache import clear_cache
+            clear_cache()
+        except Exception:
+            pass
+        if LIVE_DB_ENABLED:
+            return
+        from semabridge.repository.orm.session_factory import db_manager
+        from semabridge.repository.orm.models import (
+            DriftEventRow,
+            DriftBaselineRow,
+            DriftLastCheckRow,
+            SnapshotRow,
+            Project,
+        )
+        with db_manager.get_session() as session:
+            if getattr(session, "bind", None) is None:
+                return
+            _assert_test_database_session(session, "_isolate_drift_introspection_cache")
+            session.query(DriftEventRow).delete()
+            session.query(DriftBaselineRow).delete()
+            session.query(DriftLastCheckRow).delete()
+            session.query(SnapshotRow).delete()
+            session.query(Project).delete()
+            session.commit()
+
+    _clean()
+    yield
+    _clean()
+
 
 @pytest.fixture(autouse=True)
 def _isolate_tier5_translation_cache():

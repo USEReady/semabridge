@@ -247,6 +247,17 @@ def get_domain(domain_name: str) -> Dict[str, Any]:
     """Retrieve full details and raw YAML for a specific domain (by name or id)."""
     dom = ontology_store.get_domain(domain_name)
     if dom is None:
+        errs = list(ontology_store.load_errors or [])
+        needle = str(domain_name or "").strip().casefold()
+        matched = [
+            e for e in errs
+            if needle and (needle in str(e.get("file", "")).casefold() or needle.replace(" ", "_") in str(e.get("file", "")).casefold())
+        ]
+        if matched:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": f"Domain '{domain_name}' failed to load.", "load_errors": matched},
+            )
         raise HTTPException(status_code=404, detail=f"Domain '{domain_name}' not found.")
     yaml_text = FederatedOntologyLoader.dump_domain_yaml(dom)
     return {
@@ -339,7 +350,7 @@ class MetricMetadataUpdateRequest(BaseModel):
     business_rules: Optional[List[str]] = None
 
 
-@router.patch("/{domain_name}/metrics/{metric_name}/metadata", response_model=Dict[str, Any])
+@router.patch("/{domain_name}/metrics/{metric_name}/metadata", response_model=Dict[str, Any])  # hardcoding-ok: route path
 def update_metric_metadata(
     domain_name: str,
     metric_name: str,
@@ -522,7 +533,7 @@ async def bootstrap_from_osi(req: FromOsiRequest, request: Request) -> Dict[str,
         from semabridge.api.routers.export_router import _load_osi_model
         osi_obj = await _load_osi_model(project_id)
         if not osi_obj:
-            raise HTTPException(status_code=404, detail=f"No OSI model found for project '{project_id}'.")
+            raise HTTPException(status_code=404, detail="This project has no successful sync yet - run a sync first")
         from semabridge.sources.fabric.synonyms import carry_sml_synonyms, project_uses_fabric_report_layer
 
         if project_uses_fabric_report_layer(project_id):
@@ -697,6 +708,37 @@ async def _sync_multi_model_project(req: FromOsiRequest, project_id: str, reques
 # ----------------------------------------------------------------------
 # Project attachments
 # ----------------------------------------------------------------------
+
+
+@project_router.get("", response_model=List[Dict[str, Any]])
+async def list_ontology_projects(request: Request) -> List[Dict[str, Any]]:
+    """Return all projects enriched with sync and ontology domain status without pagination truncation."""
+    from semabridge.api.controllers.projects_controller import (
+        list_projects_compat,
+        enrich_projects_with_ontology_and_sync_status,
+        is_project_owned_by_user,
+        auth_is_enabled,
+        require_request_user_id,
+    )
+    user_id = require_request_user_id(request)
+    projects = await list_projects_compat(limit=1000, offset=0)
+    if len(projects) < 50:
+        from semabridge.api.controllers.projects_controller import list_project_discovery_compat
+        disc = await list_project_discovery_compat()
+        known = {str(p.get("id") or p.get("project_id") or "") for p in projects}
+        for d in disc:
+            pid = str(d.get("id") or d.get("project_id") or "")
+            if pid and pid not in known:
+                projects.append(d)
+                known.add(pid)
+    if auth_is_enabled() and user_id is not None:
+        projects = [
+            project
+            for project in projects
+            if (project.get("id") or project.get("project_id"))
+            and is_project_owned_by_user(project.get("id") or project.get("project_id"), user_id, log_denied=False)
+        ]
+    return enrich_projects_with_ontology_and_sync_status(projects)
 
 
 @project_router.get("/{project_id}/domains", response_model=Dict[str, Any])
@@ -878,24 +920,41 @@ def _domains_for_project(project_id: str, fed: Any) -> List[Any]:
     return list(ontology_store.domains_for(project_id))
 
 
-@project_router.get("/health", response_model=Dict[str, Any])
-def get_projects_ontology_health(project_ids: str = "") -> Dict[str, Any]:
+@project_router.get("/health", response_model=Dict[str, Any])  # hardcoding-ok: route path
+def get_projects_ontology_health(project_ids: str = "") -> Any:
     """Ontology health for several projects at once: ``?project_ids=a,b,c``."""
+    from fastapi.responses import JSONResponse
     from semabridge.ontology.quality import project_ontology_health
 
     fed = ontology_store.get_federated_ontology()
     ids = [p.strip() for p in project_ids.split(",") if p.strip()][:500]
-    return {
-        "projects": {pid: project_ontology_health(_domains_for_project(pid, fed), fed) for pid in ids}
+    load_errors = list(ontology_store.load_errors or [])
+    payload = {
+        "projects": {pid: project_ontology_health(_domains_for_project(pid, fed), fed) for pid in ids},
+        "load_errors": load_errors,
+        "degraded": bool(load_errors),
     }
+    if load_errors:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
-@project_router.get("/{project_id}/health", response_model=Dict[str, Any])
-def get_project_ontology_health(project_id: str) -> Dict[str, Any]:
+@project_router.get("/{project_id}/health", response_model=Dict[str, Any])  # hardcoding-ok: route path
+def get_project_ontology_health(project_id: str) -> Any:
+    from fastapi.responses import JSONResponse
     from semabridge.ontology.quality import project_ontology_health
 
     fed = ontology_store.get_federated_ontology()
-    return {"project_id": project_id, **project_ontology_health(_domains_for_project(project_id, fed), fed)}
+    load_errors = list(ontology_store.load_errors or [])
+    payload = {
+        "project_id": project_id,
+        **project_ontology_health(_domains_for_project(project_id, fed), fed),
+        "load_errors": load_errors,
+        "degraded": bool(load_errors),
+    }
+    if load_errors:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 # ----------------------------------------------------------------------

@@ -52,6 +52,12 @@ def fabric_live_drift_enabled(project_id: Optional[str]) -> bool:
 # ── normalisation ────────────────────────────────────────────────────────────
 def _norm_expr(expr: Any) -> str:
     text = "\n".join(expr) if isinstance(expr, list) else str(expr or "")
+    # Normalize bracketed identifiers ([Revenue Won] vs [REVENUE_WON]) so SML sanitization doesn't look like drift
+    text = re.sub(
+        r"\[([^\]]+)\]",
+        lambda m: "[" + re.sub(r"[^a-z0-9]+", "_", m.group(1).casefold()).strip("_") + "]",
+        text,
+    )
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
@@ -88,7 +94,7 @@ def live_columns(tmsl: Dict[str, Any]) -> Dict[Tuple[str, str], Dict[str, Any]]:
     for t in ((tmsl or {}).get("model") or {}).get("tables") or []:
         for c in t.get("columns") or []:
             if c.get("name") and c.get("type") != "rowNumber":
-                out[(str(t.get("name")).casefold(), str(c["name"]).casefold())] = {
+                out[(_view_name(t.get("name")), _view_name(c["name"]))] = {
                     "table": t.get("name"), "name": c["name"], "data_type": str(c.get("dataType") or "").casefold()}
     return out
 
@@ -110,7 +116,7 @@ def snapshot_columns(blob: Dict[str, Any]) -> Dict[Tuple[str, str], Dict[str, An
         for c in ds.get("columns") or []:
             name = c.get("original_name") or c.get("label") or c.get("unique_name")
             if table and name:
-                out[(str(table).casefold(), str(name).casefold())] = {
+                out[(_view_name(table), _view_name(name))] = {
                     "table": table, "name": name, "data_type": str(c.get("source_type") or "").casefold()}
     return out
 

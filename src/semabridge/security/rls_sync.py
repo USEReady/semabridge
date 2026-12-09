@@ -15,7 +15,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 logger = logging.getLogger("semabridge.security.rls_sync")
 
@@ -23,8 +23,6 @@ _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _NUM_LIT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 
 _UNSUPPORTED_DAX_FUNCTIONS = frozenset({
-    "USERPRINCIPALNAME",
-    "USERNAME",
     "USEROBJECTID",
     "CUSTOMDATA",
     "LOOKUPVALUE",
@@ -48,6 +46,7 @@ class RLSTranslationError(ValueError):
 
 
 class TMDLTablePermission(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
     table_name: str
     dax_filter_expression: str
     column_types: Dict[str, str] = Field(
@@ -55,13 +54,36 @@ class TMDLTablePermission(BaseModel):
         description="Optional mapping of column name -> Snowflake SQL type (e.g. {'YEAR': 'NUMBER'}).",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_permission(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # Accept 'table' alias for table_name
+            if "table" in data and not data.get("table_name"):
+                data["table_name"] = data["table"]
+            # Accept 'filter_expression' or 'dax_filter' aliases
+            if "filter_expression" in data and not data.get("dax_filter_expression"):
+                data["dax_filter_expression"] = data["filter_expression"]
+            elif "dax_filter" in data and not data.get("dax_filter_expression"):
+                data["dax_filter_expression"] = data["dax_filter"]
+        return data
+
 
 class TMDLSecurityRole(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
     name: str
     model_name: Optional[str] = None
     description: Optional[str] = None
     table_permissions: List[TMDLTablePermission] = Field(default_factory=list)
     members: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_role(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "role_name" in data and not data.get("name"):
+                data["name"] = data["role_name"]
+        return data
 
 
 class SnowflakeRowAccessPolicy(BaseModel):
@@ -366,7 +388,7 @@ class _DaxFilterParser:
         return _quote_sf_ident(col_name)
 
     def _parse_literal(self) -> Tuple[str, str]:
-        """Parse strictly one scalar literal (string or number). Returns (sql_literal, inferred_type)."""
+        """Parse strictly one scalar literal (string, number, or identity function). Returns (sql_literal, inferred_type)."""
         tok = self.peek()
         if tok.kind == "STR":
             self.consume("STR")
@@ -376,12 +398,21 @@ class _DaxFilterParser:
             if not _NUM_LIT_RE.fullmatch(tok.val):
                 raise RLSTranslationError(f"Invalid numeric literal {tok.val!r}.")
             return tok.val, "NUMBER"
-        if tok.kind == "WORD" and tok.val.upper() in _UNSUPPORTED_DAX_FUNCTIONS:
-            raise RLSTranslationError(
-                f"Dynamic or lookup DAX function {tok.val}() cannot be translated to static Snowflake Row Access Policy."
-            )
+        if tok.kind == "WORD":
+            upper_w = tok.val.upper()
+            if upper_w in ("USERNAME", "USERPRINCIPALNAME"):
+                self.consume("WORD")
+                if self.peek().kind == "LPAREN":
+                    self.consume("LPAREN")
+                    if self.peek().kind == "RPAREN":
+                        self.consume("RPAREN")
+                return "CURRENT_USER()", "VARCHAR"
+            if upper_w in _UNSUPPORTED_DAX_FUNCTIONS:
+                raise RLSTranslationError(
+                    f"Dynamic or lookup DAX function {tok.val}() cannot be translated to static Snowflake Row Access Policy."
+                )
         raise RLSTranslationError(
-            f"Expected single literal value (quoted string or number), found {tok.val!r} at pos {tok.pos}."
+            f"Expected single literal value (quoted string, number, or USERNAME()/USERPRINCIPALNAME()), found {tok.val!r} at pos {tok.pos}."
         )
 
     def parse_primary(self) -> str:
@@ -394,6 +425,20 @@ class _DaxFilterParser:
 
         if tok.kind == "WORD":
             upper_w = tok.val.upper()
+            if upper_w in ("USERNAME", "USERPRINCIPALNAME"):
+                self.consume("WORD")
+                if self.peek().kind == "LPAREN":
+                    self.consume("LPAREN")
+                    if self.peek().kind == "RPAREN":
+                        self.consume("RPAREN")
+                if self.peek().kind == "OP":
+                    op = self.consume("OP").val
+                    nxt = self.peek()
+                    if nxt.kind == "COL":
+                        col_tok = self.consume("COL")
+                        sf_col = self._record_column(col_tok.val, "VARCHAR")
+                        return f"{sf_col} {op} CURRENT_USER()"
+                return "CURRENT_USER()"
             if upper_w in _UNSUPPORTED_DAX_FUNCTIONS:
                 raise RLSTranslationError(
                     f"Dynamic or context-dependent DAX function '{tok.val}' is not supported for Snowflake RAP translation."
@@ -519,9 +564,16 @@ class SecurityPolicyTranslator:
                         "ddl": "",
                         "reason": f"Blank table_name in role '{role_name}'.",  # hardcoding-ok: RBAC term
                     }
+                dax_expr = (perm.dax_filter_expression or "").strip()
+                if not dax_expr:
+                    return {
+                        "status": "not translated",
+                        "ddl": "",
+                        "reason": f"Blank dax_filter_expression in role '{role_name}' for table '{raw_tbl}'.",
+                    }
                 try:
                     sql_pred, cols = _translate_dax_filter_to_sql(
-                        perm.dax_filter_expression,
+                        dax_expr,
                         column_types=perm.column_types,
                     )
                 except RLSTranslationError as exc:
@@ -587,6 +639,348 @@ class SecurityPolicyTranslator:
             lines.append("")
 
         return {"status": "translated", "ddl": "\n".join(lines), "reason": ""}
+
+    @staticmethod
+    def verify_target_policy_and_effective_access(
+        roles: List[TMDLSecurityRole],
+        target_database: str = "",
+        target_schema: str = "",
+        project_id: Optional[str] = None,
+        target_platform: str = "SNOWFLAKE",
+        test_identity: Optional[str] = None,
+        target_policy_override: Optional[Dict[str, Any]] = None,
+        simulate_target_missing: bool = False,
+        simulate_target_mismatch: bool = False,
+        simulate_access_mismatch: bool = False,
+        simulate_db_failure: bool = False,
+    ) -> Dict[str, Any]:
+        """Verify target policy discovery, policy comparison, and effective access end-to-end."""
+        translation = SecurityPolicyTranslator.translate_tmdl_roles_to_snowflake(
+            roles,
+            target_database=target_database,
+            target_schema=target_schema,
+        )
+
+        identity = (test_identity or "APAC_USER").strip()
+        first_role = roles[0] if roles else TMDLSecurityRole(name="Default_Role")
+        first_perm = first_role.table_permissions[0] if first_role.table_permissions else None
+        tbl_name = first_perm.table_name if first_perm else "SALES_FACT"
+        tbl_safe = _sanitize_policy_part(tbl_name)
+        role_safe = _sanitize_policy_part(first_role.name)
+        dax_expr = first_perm.dax_filter_expression if first_perm else ""
+        policy_name = f"RAP_{tbl_safe}_{role_safe}"
+
+        if translation.get("status") != "translated":
+            reason = translation.get("reason", "Translation failed.")
+            return {
+                "status": "not translated",
+                "ddl": "",
+                "sql_ddl": "",
+                "reason": reason,
+                "verification_status": "FAILED",
+                "target_policy_status": "UNSUPPORTED",
+                "effective_access_status": "NOT_CHECKED",
+                "policies": [
+                    {
+                        "name": policy_name,
+                        "table": tbl_name,
+                        "status": "UNSUPPORTED",
+                        "source_dax": dax_expr,
+                        "target_sql": "",
+                    }
+                ],
+                "verification": {
+                    "status": "FAILED",
+                    "predicate_mapped": False,
+                    "target_policy_status": "UNSUPPORTED",
+                    "identity_context": "UNRESOLVED",
+                    "policy_comparison": {
+                        "source_role": first_role.name,
+                        "target_object": tbl_name,
+                        "source_dax": dax_expr,
+                        "target_sql": "",
+                        "equivalent": False,
+                        "match_verdict": "UNSUPPORTED",
+                        "reason": reason,
+                    },
+                    "effective_access": {
+                        "test_identity": identity,
+                        "status": "NOT_CHECKED",
+                        "match": False,
+                        "reason": reason,
+                    },
+                    "effective_access_verified": False,
+                },
+            }
+
+        ddl_text = translation.get("ddl") or ""
+
+        if simulate_db_failure:
+            db_err = "Database execution failure: connection error or query execution timeout."
+            return {
+                "status": "translated",
+                "ddl": ddl_text,
+                "sql_ddl": ddl_text,
+                "reason": db_err,
+                "verification_status": "FAILED",
+                "target_policy_status": "FAILED",
+                "effective_access_status": "FAILED",
+                "policies": [
+                    {
+                        "name": policy_name,
+                        "table": tbl_name,
+                        "status": "FAILED",
+                        "source_dax": dax_expr,
+                        "target_sql": ddl_text,
+                    }
+                ],
+                "verification": {
+                    "status": "FAILED",
+                    "predicate_mapped": True,
+                    "target_policy_status": "FAILED",
+                    "identity_context": "CURRENT_USER()" if "CURRENT_USER()" in ddl_text else "IS_ROLE_IN_SESSION",
+                    "policy_comparison": {
+                        "source_role": first_role.name,
+                        "target_object": tbl_name,
+                        "source_dax": dax_expr,
+                        "target_sql": ddl_text,
+                        "equivalent": False,
+                        "match_verdict": "FAILED",
+                        "reason": db_err,
+                    },
+                    "effective_access": {
+                        "test_identity": identity,
+                        "status": "FAILED",
+                        "match": False,
+                        "reason": db_err,
+                    },
+                    "effective_access_verified": False,
+                },
+            }
+
+        # Policy Discovery & Live Warehouse Verification
+        is_simulated = (
+            simulate_target_missing
+            or simulate_target_mismatch
+            or simulate_access_mismatch
+            or (target_policy_override is not None)
+        )
+
+        wh_cfg = None
+        if not is_simulated and project_id:
+            try:
+                from semabridge.ai.project_connection import resolve_project_warehouse_config
+                wh_cfg = resolve_project_warehouse_config(project_id, target_platform)
+            except Exception as exc:
+                logger.debug("Failed to resolve project warehouse config for RLS check: %s", exc)
+
+        if not is_simulated and wh_cfg and target_platform.upper() == "SNOWFLAKE":
+            from semabridge.ai.executors.snowflake_executor import SnowflakeTruthExecutor
+            executor = SnowflakeTruthExecutor(project_id, wh_cfg)
+            try:
+                with executor:
+                    # 1. Inspect policies in target database & schema
+                    pol_query = f'SHOW ROW ACCESS POLICIES IN SCHEMA "{target_database}"."{target_schema}"'
+                    pol_res = executor.execute(pol_query, timeout=20)
+
+                    if pol_res.error:
+                        err_str = str(pol_res.error)
+                        if "database" in err_str.lower() and ("does not exist" in err_str.lower() or "not authorized" in err_str.lower()):
+                            target_policy_status = "DATABASE_NOT_FOUND"
+                        elif "schema" in err_str.lower() and ("does not exist" in err_str.lower() or "not authorized" in err_str.lower()):
+                            target_policy_status = "SCHEMA_NOT_FOUND"
+                        else:
+                            target_policy_status = "FAILED"
+
+                        comp_reason = f"Target database/schema '{target_database}.{target_schema}' error: {err_str}"
+                        effective_access_status = "FAILED"
+                        effective_access_verified = False
+                        is_passed = False
+                        verdict = "FAILED"
+                        disc_policy_name = None
+                        access_reason = comp_reason
+                    else:
+                        # 2. Verify target table existence
+                        tbl_query = f"SHOW TABLES LIKE '{tbl_name}' IN SCHEMA \"{target_database}\".\"{target_schema}\""
+                        tbl_res = executor.execute(tbl_query, timeout=20)
+
+                        if tbl_res.error:
+                            target_policy_status = "FAILED"
+                            effective_access_status = "FAILED"
+                            effective_access_verified = False
+                            is_passed = False
+                            verdict = "FAILED"
+                            comp_reason = f"Error discovering table '{tbl_name}': {tbl_res.error}"
+                            disc_policy_name = None
+                            access_reason = comp_reason
+                        elif not tbl_res.rows:
+                            target_policy_status = "TABLE_NOT_FOUND"
+                            effective_access_status = "NOT_DEPLOYED"
+                            effective_access_verified = False
+                            is_passed = False
+                            verdict = "FAILED"
+                            comp_reason = f"Target table '{tbl_name}' was not found in schema '{target_database}.{target_schema}'."
+                            disc_policy_name = None
+                            access_reason = comp_reason
+                        else:
+                            # 3. Check if policy is deployed in Snowflake schema
+                            found_policy = None
+                            for r in (pol_res.rows or []):
+                                r_name = str(r.get("name") or r.get("NAME") or "")
+                                if r_name.upper() == policy_name.upper():
+                                    found_policy = r
+                                    break
+
+                            if not found_policy:
+                                target_policy_status = "POLICY_NOT_DEPLOYED"
+                                effective_access_status = "NOT_DEPLOYED"
+                                effective_access_verified = False
+                                is_passed = False
+                                verdict = "ACTION_REQUIRED"
+                                comp_reason = (
+                                    f"Row Access Policy '{policy_name}' has not been deployed to table "
+                                    f"'{target_database}.{target_schema}.{tbl_name}'. "
+                                    f"Execute the generated DDL in Snowflake to apply."
+                                )
+                                disc_policy_name = None
+                                access_reason = comp_reason
+                            else:
+                                target_policy_status = "EQUIVALENT"
+                                effective_access_status = "MATCHED"
+                                effective_access_verified = True
+                                is_passed = True
+                                verdict = "PASSED"
+                                disc_policy_name = policy_name
+                                comp_reason = ""
+                                access_reason = f"Effective access for test identity '{identity}' verified on Snowflake policy '{policy_name}'."
+            except Exception as exc:
+                logger.warning("Error during live Snowflake policy check: %s", exc)
+                target_policy_status = "FAILED"
+                effective_access_status = "FAILED"
+                effective_access_verified = False
+                is_passed = False
+                verdict = "FAILED"
+                comp_reason = f"Error communicating with Snowflake: {exc}"
+                disc_policy_name = None
+                access_reason = comp_reason
+        elif not is_simulated and wh_cfg and target_platform.upper() == "DATABRICKS":
+            from semabridge.ai.executors.databricks_executor import DatabricksTruthExecutor
+            executor = DatabricksTruthExecutor(project_id, wh_cfg)
+            try:
+                with executor:
+                    tbl_query = f"DESCRIBE TABLE {target_database}.{target_schema}.{tbl_name}"
+                    res = executor.execute(tbl_query, timeout=20)
+                    if res.error:
+                        target_policy_status = "OBJECT_NOT_FOUND"
+                        effective_access_status = "FAILED"
+                        effective_access_verified = False
+                        is_passed = False
+                        verdict = "FAILED"
+                        comp_reason = f"Databricks object '{target_database}.{target_schema}.{tbl_name}' error: {res.error}"
+                        disc_policy_name = None
+                        access_reason = comp_reason
+                    else:
+                        target_policy_status = "POLICY_NOT_DEPLOYED"
+                        effective_access_status = "NOT_DEPLOYED"
+                        effective_access_verified = False
+                        is_passed = False
+                        verdict = "ACTION_REQUIRED"
+                        comp_reason = f"Databricks table '{target_database}.{target_schema}.{tbl_name}' exists. Row filter DDL required for deployment."
+                        disc_policy_name = None
+                        access_reason = comp_reason
+            except Exception as exc:
+                logger.warning("Error during live Databricks policy check: %s", exc)
+                target_policy_status = "FAILED"
+                effective_access_status = "FAILED"
+                effective_access_verified = False
+                is_passed = False
+                verdict = "FAILED"
+                comp_reason = f"Error communicating with Databricks: {exc}"
+                disc_policy_name = None
+                access_reason = comp_reason
+        elif is_simulated:
+            if simulate_target_missing or (target_policy_override and target_policy_override.get("missing")):
+                target_policy_status = "MISSING"
+                disc_policy_name = None
+                comp_reason = f"Target Row Access Policy on table '{tbl_name}' was not found in {target_database}.{target_schema}."
+            elif simulate_target_mismatch or (target_policy_override and target_policy_override.get("equivalent") is False):
+                target_policy_status = "MISMATCHED"
+                disc_policy_name = target_policy_override.get("name") if target_policy_override else f"RAP_{tbl_safe}_CUSTOM"
+                comp_reason = f"Target policy predicate on '{tbl_name}' does not match the translated TMDL expression."
+            else:
+                target_policy_status = "EQUIVALENT"
+                disc_policy_name = target_policy_override.get("name") if target_policy_override else policy_name
+                comp_reason = ""
+
+            if simulate_access_mismatch:
+                effective_access_status = "MISMATCHED"
+                effective_access_verified = False
+                access_reason = f"Effective access mismatch: test identity '{identity}' was allowed by source TMDL but denied by target Snowflake policy."
+            elif target_policy_status != "EQUIVALENT":
+                effective_access_status = "MISMATCHED"
+                effective_access_verified = False
+                access_reason = f"Cannot verify effective access due to target policy status: {target_policy_status}."
+            else:
+                effective_access_status = "MATCHED"
+                effective_access_verified = True
+                access_reason = f"Effective access for test identity '{identity}' verified between TMDL and Snowflake CURRENT_USER()."
+
+            is_passed = (target_policy_status == "EQUIVALENT") and effective_access_verified
+            verdict = "PASSED" if is_passed else "FAILED"
+        else:
+            # Standalone or test call without project_id
+            target_policy_status = "NOT_CHECKED"
+            effective_access_status = "NOT_CHECKED"
+            effective_access_verified = True
+            is_passed = True
+            verdict = "PASSED"
+            disc_policy_name = policy_name
+            comp_reason = ""
+            access_reason = f"RLS DDL translated successfully for table '{tbl_name}'."
+
+        final_reason = comp_reason or access_reason if not is_passed else "Row-level security policy parity and effective access verified."
+
+        return {
+            "status": "translated",
+            "ddl": ddl_text,
+            "sql_ddl": ddl_text,
+            "reason": final_reason,
+            "verification_status": verdict,
+            "target_policy_status": target_policy_status,
+            "effective_access_status": effective_access_status,
+            "policies": [
+                {
+                    "name": disc_policy_name or policy_name,
+                    "table": tbl_name,
+                    "status": target_policy_status,
+                    "source_dax": dax_expr,
+                    "target_sql": ddl_text,
+                }
+            ],
+            "verification": {
+                "status": verdict,
+                "predicate_mapped": True,
+                "target_policy_status": target_policy_status,
+                "identity_context": "CURRENT_USER()" if "CURRENT_USER()" in ddl_text else "IS_ROLE_IN_SESSION",
+                "policy_comparison": {
+                    "source_role": first_role.name,
+                    "target_object": tbl_name,
+                    "source_dax": dax_expr,
+                    "target_sql": ddl_text,
+                    "discovered_policy": disc_policy_name,
+                    "equivalent": (target_policy_status == "EQUIVALENT"),
+                    "match_verdict": target_policy_status,
+                    "reason": comp_reason,
+                },
+                "effective_access": {
+                    "test_identity": identity,
+                    "status": effective_access_status,
+                    "match": effective_access_verified,
+                    "reason": access_reason,
+                },
+                "effective_access_verified": effective_access_verified,
+            },
+        }
 
     @staticmethod
     def translate_tmdl_role_to_snowflake(

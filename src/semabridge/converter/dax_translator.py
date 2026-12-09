@@ -567,8 +567,10 @@ class DAXTranslator:
         self._current_datasets = kwargs.get("datasets")
         from semabridge.converter.dax_ast_parser import (
             ADVISORY_CATEGORY_CALCULATE_FILTER_SEMANTICS,
+            ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE,
             ADVISORY_CATEGORY_TI_ANCHORED_TO_CURRENT_DATE,
             DaxAstParser,
+            _has_closing_balance,
             classify_dax_ast_not_applicable,
             dax_has_overriding_calculate_filter,
             dax_semantic_fidelity_failure_reason,
@@ -583,10 +585,16 @@ class DAXTranslator:
                 allow_window_enrichment=allow_window_enrichment,
             )
             if na_reason:
+                na_adv = (
+                    [ADVISORY_CATEGORY_CLOSING_BALANCE_NON_ADDITIVE]
+                    if ("depends on non-additive metric" in na_reason or _has_closing_balance(parsed_ast))
+                    else []
+                )
                 return DAXTranslationResult(
                     None, 4, clean_dax,
                     failure_reason=na_reason,
                     sync_enabled=False,
+                    advisory_categories=na_adv,
                 )
             fidelity_reason = dax_semantic_fidelity_failure_reason(parsed_ast, primary_table_name=dataset_name)
             if fidelity_reason:
@@ -1114,12 +1122,11 @@ class DAXTranslator:
         if "datasets" not in kwargs and getattr(self, "_current_datasets", None) is not None:
             kwargs["datasets"] = self._current_datasets
         sql = try_ast_translate(dax, advisory_categories=local_adv, render_errors=errors, **kwargs)
-        if sql:
-            for cat in local_adv:
-                if caller_adv is not None and cat not in caller_adv:
-                    caller_adv.append(cat)
-                if advisories is not None and cat not in advisories:
-                    advisories.append(cat)
+        for cat in local_adv:
+            if caller_adv is not None and cat not in caller_adv:
+                caller_adv.append(cat)
+            if advisories is not None and cat not in advisories:
+                advisories.append(cat)
         return sql
 
     def _failure_result(self, clean_dax: str, tier: int = 4) -> DAXTranslationResult:
@@ -1148,7 +1155,14 @@ class DAXTranslator:
                     "DAX translation unavailable: unsupported DAX pattern "
                     "(no deterministic translation rule matched this expression)"
                 )
-        return DAXTranslationResult(None, tier, clean_dax, failure_reason=reason, sync_enabled=sync_enabled)
+        return DAXTranslationResult(
+            None,
+            tier,
+            clean_dax,
+            failure_reason=reason,
+            sync_enabled=sync_enabled,
+            advisory_categories=list(dict.fromkeys(getattr(self, "_ast_advisories", None) or [])),
+        )
 
     def _try_tiered_translation(
 

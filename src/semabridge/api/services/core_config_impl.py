@@ -1,5 +1,8 @@
+import logging
 from semabridge.api.services.core_shared import *
 from semabridge.domain.exceptions import InternalError, NotFoundError, SemaBridgeError, ValidationError
+
+logger = logging.getLogger(__name__)
 
 
 async def get_config():

@@ -87,8 +87,12 @@ install_websocket_alert_handler()
 
 logger = logging.getLogger("semabridge.api")
 
-db_manager = ModelRepository()
-engine = ExecutionEngine(db_manager=db_manager)
+try:
+    db_manager = ModelRepository()
+    engine = ExecutionEngine(db_manager=db_manager)
+except Exception:
+    db_manager = None
+    engine = None
 
 settings = get_settings()
 scheduler_service = SchedulerService()
@@ -351,11 +355,11 @@ def _compat_store_path() -> Path:
     if os.environ.get("SEMABRIDGE_COMPAT_STORE_PATH") or "PYTEST_CURRENT_TEST" in os.environ:
         return stable_path
 
-    for legacy_candidate in (
-        Path("config/.semabridge_compat_store.json"),
-        Path("Config/.semabridge_compat_store.json"),
-        Path(".semabridge_compat_store.json"),
-    ):
+    from semabridge.core.config_paths import ConfigPathResolver
+    _resolver = ConfigPathResolver()
+    legacy_candidates = [cfg_root / ".semabridge_compat_store.json" for cfg_root in _resolver.config_roots()]
+    legacy_candidates.append(_resolver.repo_root() / ".semabridge_compat_store.json")
+    for legacy_candidate in legacy_candidates:
         if legacy_candidate.exists():
             return legacy_candidate
 
@@ -363,7 +367,8 @@ def _compat_store_path() -> Path:
 
 
 def _compat_repo_root() -> Path:
-    return _Path(__file__).resolve().parents[4]
+    from semabridge.core.config_paths import ConfigPathResolver
+    return ConfigPathResolver().repo_root()
 
 
 def _compat_config_roots() -> List[Path]:
@@ -682,6 +687,9 @@ def _compat_bootstrap_projects_from_modular_configs() -> None:
                 "owner_user_id": owner_user_id,
                 "user_id": owner_user_id,
                 "target_type": target_cfg.get("type") or existing.get("target_type") or "snowflake",
+                "target": target_cfg or first_target_cfg,
+                "targets": targets_cfg,
+                "source_config": source_cfg,
                 "folder_id": existing.get("folder_id"),
                 "status": existing.get("status") or "draft",
                 "mapping_profile": assembled.get("mapping_profile") or "",
@@ -1398,6 +1406,60 @@ def _compat_get_project(project_id: str, cache: Optional[Dict[str, Any]] = None)
     return entry
 
 
+def resolve_canonical_project_id(project_id: Optional[str]) -> Optional[str]:
+    """Resolve a project name, slug, or id to its canonical project_id."""
+    if not project_id or not str(project_id).strip():
+        return None
+    raw = str(project_id).strip()
+    if _compat_get_project(raw):
+        return raw
+
+    # 1. DB search by project_id or name (case-insensitive)
+    try:
+        from semabridge.repository.orm.session_factory import db_manager
+        from semabridge.repository.orm.models import Project
+        from sqlalchemy import func
+
+        with db_manager.get_session() as s:
+            match = s.query(Project.project_id).filter(
+                func.lower(Project.project_id) == raw.lower(),
+                Project.deleted_at.is_(None),
+            ).first()
+            if match and match[0]:
+                return str(match[0])
+
+            match_name = s.query(Project.project_id).filter(
+                func.lower(Project.name) == raw.lower(),
+                Project.deleted_at.is_(None),
+            ).first()
+            if match_name and match_name[0]:
+                return str(match_name[0])
+    except Exception as exc:
+        logger.debug("Canonical project id DB lookup error: %s", exc)
+
+    # 2. Check _compat_projects cache by id or name
+    with _compat_store_lock:
+        for k, v in _compat_projects.items():
+            if not isinstance(v, dict):
+                continue
+            if k.lower() == raw.lower():
+                return k
+            name = str(v.get("name") or v.get("semantic_name") or "").strip()
+            if name.lower() == raw.lower():
+                return k
+
+    # 3. Check modular project YAMLs on disk
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", raw).strip("-").lower()
+    for candidate in [raw, f"proj-{slug}", slug, f"proj-{raw}"]:
+        if _compat_project_yaml_path(candidate).is_file():
+            return candidate
+
+    if slug and not (raw.startswith("proj-") or raw.startswith("preview-")):
+        return f"proj-{slug}"
+    return raw
+
+
+
 def _compat_refresh_projects_from_db() -> Optional[List[str]]:
     """Bulk read-through for project lists: one query of the projects table.
     Deleted projects are evicted, missing live ones added, and every cached
@@ -1585,10 +1647,10 @@ _compat_bootstrapped: bool = False
 
 def _compat_ensure_loaded() -> None:
     global _compat_bootstrapped
-    if _compat_bootstrapped:
+    if _compat_bootstrapped and len(_compat_projects) > 0:
         return
     with _compat_store_lock:
-        if _compat_bootstrapped:
+        if _compat_bootstrapped and len(_compat_projects) > 0:
             return
         _compat_ensure_loaded_locked()
 

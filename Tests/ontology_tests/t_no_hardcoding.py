@@ -32,16 +32,20 @@ GENERIC_OK = {  # technical words that legitimately appear in code
     "min", "max", "total", "label", "description", "table", "column", "measure", "metric", "metrics", "level", "sort",
     "order", "index", "code", "rank", "category", "amount", "number", "price", "cost", "rate", "score",
     "model", "models", "root", "owner", "account", "empty", "entity", "entities", "period", "custom", "updated",
-    "path", "store", "agent", "calculations",
+    "path", "store", "agent", "calculations", "flags", "metadata", "cases",
+    # Semantic data modeling structural vocabulary & governance metadata (not business domain names):
+    # Keep strictly what was flagged: 'fact', 'dimension', 'severity', 'events'
+    "fact", "dimension", "severity", "events", "actual", "expected",
     # DAX / SQL keywords and date parts that are also common column names
     "blank", "true", "false", "null", "all", "filter", "week", "weekday", "quarter", "hour", "minute",
     "second", "time", "datetime", "timestamp", "text", "string", "boolean", "values", "select", "from",
-    "group", "where", "having", "limit", "distinct", "join", "on", "as",
+    "group", "where", "having", "limit", "distinct", "join", "on", "as", "monthly", "daily", "yearly", "weekly", "title",
 }
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--paths", nargs="*", default=[
-    "src/semabridge/ontology", "src/semabridge/ai", "src/semabridge/api/routers/ai_router.py",
+    "src/semabridge/ontology", "src/semabridge/ai", "src/semabridge/ai/metric_execution",
+    "src/semabridge/reconciliation", "src/semabridge/api/routers/ai_router.py",
     "src/semabridge/api/routers/domain_ontology_router.py", "src/semabridge/connectors/ontology_emitter.py"],
     help="default: ontology + AI code; use --paths src/semabridge for everything")
 ap.add_argument("--sml", nargs="*", default=[])

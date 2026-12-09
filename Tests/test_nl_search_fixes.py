@@ -150,9 +150,9 @@ def test_d11_ask_ai_header_reports_sql_aggregation_not_stale_sum():
     idx = SemanticSearchIndex()
     idx.index_ontology(fed)
     eng = NLQueryEngine(idx, fed)
-    p = eng.resolve_query("row count")
+    p = eng.resolve_query("row count", dialect="SNOWFLAKE", offline_draft=True)
     assert "-- Metric: Row Count (Aggregation: COUNT)" in p.generated_sql
-    p = eng.resolve_query("amount total")
+    p = eng.resolve_query("amount total", dialect="SNOWFLAKE", offline_draft=True)
     assert "-- Metric: Amount Total (Aggregation: SUM)" in p.generated_sql
 
 
@@ -230,7 +230,7 @@ def engine() -> NLQueryEngine:
     ],
 )
 def test_d12_number_of_resolves_count_metric(engine, question, metric, dims):
-    p = engine.resolve_query(question)
+    p = engine.resolve_query(question, dialect="SNOWFLAKE", offline_draft=True)
     assert p.answerable, p.warnings
     assert p.detected_metrics == [metric]
     assert p.detected_dimensions == dims
@@ -238,7 +238,7 @@ def test_d12_number_of_resolves_count_metric(engine, question, metric, dims):
 
 @pytest.mark.parametrize("question", ["number of weather stations", "number of agents", "number of products"])
 def test_d12_number_of_unrelated_still_refuses(engine, question):
-    p = engine.resolve_query(question)
+    p = engine.resolve_query(question, dialect="SNOWFLAKE", offline_draft=True)
     assert not p.answerable
     assert p.detected_metrics == []
 
@@ -250,7 +250,7 @@ def test_d12_semantic_view_date_ref_matches_emitter_naming(engine):
     emitter_names = SemanticDDLSanitizer(IdentifierSanitizer())
     expected = f"{IdentifierSanitizer().to_alias('DIM_DATE')}.{emitter_names.sanitize_semantic_name('DATE')}"
     assert expected == "DIM_DATE.DATE"  # DATE is not a Snowflake reserved word
-    p = engine.resolve_query("cases in 2024", semantic_view="DB.SC.SUPPORT_SV")
+    p = engine.resolve_query("cases in 2024", dialect="SNOWFLAKE", semantic_view="DB.SC.SUPPORT_SV")
     assert f"YEAR({expected}) = 2024" in p.generated_sql
 
 
@@ -284,7 +284,7 @@ def test_d12_sv_dim_ref_prefers_deployed_alias():
     ],
 )
 def test_d8_aggregation_aware_matching_picks_described_metric(engine, question, metric):
-    p = engine.resolve_query(question)
+    p = engine.resolve_query(question, dialect="SNOWFLAKE", offline_draft=True)
     assert p.answerable, p.warnings
     assert p.detected_metrics == [metric]
 
@@ -292,19 +292,19 @@ def test_d8_aggregation_aware_matching_picks_described_metric(engine, question, 
 @pytest.mark.parametrize("question", ["max amount", "sum of sla hours", "count of amount", "weather in paris", "amount"])
 def test_d8_aggregation_aware_matching_does_not_pick_wrong_metric(engine, question):
     # No metric computes MAX/SUM over these columns: refuse instead of guessing.
-    p = engine.resolve_query(question)
+    p = engine.resolve_query(question, dialect="SNOWFLAKE", offline_draft=True)
     assert not p.answerable, (question, p.detected_metrics)
 
 
 def test_d8_trend_over_time_resolves_with_warning(engine):
-    p = engine.resolve_query("cases trend over time")
+    p = engine.resolve_query("cases trend over time", dialect="SNOWFLAKE", offline_draft=True)
     assert p.answerable
     assert p.detected_metrics == ["Cases"]
     assert any("'trend over time' was not applied" in w for w in p.warnings), p.warnings
 
 
 def test_d8_growth_and_relative_period_are_warned_not_dropped(engine):
-    p = engine.resolve_query("revenue growth last quarter")
+    p = engine.resolve_query("revenue growth last quarter", dialect="SNOWFLAKE", offline_draft=True)
     assert p.detected_metrics == ["Total Revenue"]
     assert "WHERE" not in p.generated_sql
     assert any("'growth' was not applied" in w for w in p.warnings), p.warnings
@@ -314,7 +314,7 @@ def test_d8_growth_and_relative_period_are_warned_not_dropped(engine):
 
 def test_d8_no_time_warning_when_nothing_was_asked_or_it_is_applied(engine):
     for q in ("total revenue", "cases by agent", "cases in 2024"):
-        p = engine.resolve_query(q)
+        p = engine.resolve_query(q, dialect="SNOWFLAKE", offline_draft=True)
         assert p.answerable
         assert not [w for w in p.warnings if "was not applied" in w], (q, p.warnings)
 
@@ -327,7 +327,7 @@ def test_d8_time_intent_counted_as_applied_when_metric_expresses_it():
     fed = FederatedOntologyLoader.merge_domains([dom])
     idx = SemanticSearchIndex()
     idx.index_ontology(fed)
-    p = NLQueryEngine(idx, fed).resolve_query("revenue growth")
+    p = NLQueryEngine(idx, fed).resolve_query("revenue growth", dialect="SNOWFLAKE", offline_draft=True)
     assert p.detected_metrics == ["Revenue Growth"]
     assert not [w for w in p.warnings if "was not applied" in w], p.warnings
 
@@ -341,8 +341,7 @@ def test_d6_no_physical_sql_when_view_unknown_and_draft_not_requested(engine):
         p = engine.resolve_query("cases by agent", dialect=dialect, offline_draft=False)
         assert not p.answerable
         assert not p.is_draft
-        assert "SELECT" not in p.generated_sql
-        assert "FROM FACT_CASES" not in p.generated_sql
+        assert p.generated_sql is None
         assert any("No deployed semantic view" in w for w in p.warnings), p.warnings
 
 
@@ -362,16 +361,17 @@ def test_d6_local_dialect_is_a_draft_even_if_draft_flag_false(engine):
     assert "OFFLINE DRAFT" in p.generated_sql
 
 
-def test_d6_unspecified_flag_still_labels_physical_sql_as_draft(engine):
-    p = engine.resolve_query("cases by agent")
-    assert p.answerable and p.is_draft
-    assert "OFFLINE DRAFT" in p.generated_sql
+def test_d6_unspecified_flag_refuses_when_no_view_and_not_local(engine):
+    p = engine.resolve_query("cases by agent", dialect="SNOWFLAKE")
+    assert not p.answerable
+    assert not p.is_draft
+    assert p.reason_code == "NO_DEPLOYED_VIEW"
 
 
 def test_d6_semantic_view_query_is_governed_not_draft(engine):
     # Negative: a known semantic view never yields a draft, whatever the flag.
     for flag in (False, True, None):
-        p = engine.resolve_query("cases by agent", semantic_view="DB.SC.SUPPORT_SV", offline_draft=flag)
+        p = engine.resolve_query("cases by agent", dialect="SNOWFLAKE", semantic_view="DB.SC.SUPPORT_SV", offline_draft=flag)
         assert p.answerable and not p.is_draft
         assert "FROM SEMANTIC_VIEW(DB.SC.SUPPORT_SV" in p.generated_sql
         assert "OFFLINE DRAFT" not in p.generated_sql

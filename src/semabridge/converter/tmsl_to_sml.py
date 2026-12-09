@@ -541,6 +541,7 @@ class TMSLTransformer:
                         aggregation=AggregationType(m["aggregation"]),
                         confidence=m["confidence"],
                         sync_enabled=True,
+                        is_synthesized=True,
                         complexity_tier=1
                     )
                     sml.metrics.append(metric)

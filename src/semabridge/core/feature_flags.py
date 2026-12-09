@@ -82,6 +82,9 @@ class FeatureFlag:
 
 
 FLAGS: List[FeatureFlag] = [
+    FeatureFlag("SEMABRIDGE_EMIT_GOVERNED_SPLITS", "bool", "false",
+                "Emit boolean IS_<MEASURE> status dimensions for filtered measures (off by default).",
+                "converter/osi_to_sml.py"),
     FeatureFlag("AUTH_ENABLED", "bool", "true",
                 "Enforce JWT authentication. Fails closed: only an explicit false/0/no/off disables it.",
                 "auth/flags.py"),
@@ -143,6 +146,9 @@ FLAGS: List[FeatureFlag] = [
     FeatureFlag("SEMABRIDGE_DRIFT_STATE_PATH", "path", None,
                 "Local drift schedules/baselines file (drift events are in the database).",
                 "governance/drift_service.py"),
+    FeatureFlag("SEMABRIDGE_DRIFT_MAX_EXPRESSION_LENGTH", "int", "50000",
+                "Max expression length for SQL parsing before falling back to text normalization.",
+                "governance/drift/normalize.py"),
     FeatureFlag("SEMABRIDGE_RUN_LEASE_SECONDS", "int", "120",
                 "Run lease; a run whose heartbeat is older is considered dead (minimum 5).",
                 "core/run_coordination.py"),

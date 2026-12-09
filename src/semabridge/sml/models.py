@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 # Rule that turned column labels into deployed dimension/fact names when a
 # model was built. 1 = legacy (sanitize_column: 'Date' -> COL_DATE), 2 =
@@ -192,11 +192,23 @@ class SMLColumn(BaseModel):
             "synonym_sources above uses for synonyms."
         ),
     )
+    is_split_dimension: bool = Field(
+        default=False,
+        description="Whether this column represents a governed status split dimension (IS_<MEASURE>)",
+    )
     
     def model_post_init(self, __context: Any) -> None:
         """Set label from unique_name if not provided."""
         if not self.label:
             self.label = self.unique_name
+
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
 
 
 class SMLDataset(BaseModel):
@@ -265,6 +277,14 @@ class SMLAttribute(BaseModel):
         if not self.label:
             self.label = self.unique_name
 
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
+
 
 class SMLLevel(BaseModel):
     """Level in a hierarchy."""
@@ -278,6 +298,14 @@ class SMLLevel(BaseModel):
         if not self.label:
             self.label = self.unique_name
 
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
+
 
 class SMLHierarchy(BaseModel):
     """Hierarchy defining drill-down paths."""
@@ -290,6 +318,14 @@ class SMLHierarchy(BaseModel):
         """Set label from unique_name if not provided."""
         if not self.label:
             self.label = self.unique_name
+
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
 
 
 class SMLDimension(BaseModel):
@@ -313,6 +349,14 @@ class SMLDimension(BaseModel):
         if not self.label:
             self.label = self.unique_name
 
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
+
 
 class SMLMetric(BaseModel):
     """
@@ -333,6 +377,10 @@ class SMLMetric(BaseModel):
     format_string: Optional[str] = Field(default=None, description="Display format")
     folder: Optional[str] = Field(default=None, description="Display folder")
     is_hidden: bool = Field(default=False, description="Whether metric is hidden")
+    is_synthesized: bool = Field(
+        default=False,
+        description="True when auto-synthesized by measure_detector for a numeric column rather than converted from an originating source measure",
+    )
     
     # DAX Sync Metadata (Complex Measure Support)
     complexity_tier: int = Field(default=1, description="DAX complexity tier: 1=simple agg, 2=arithmetic, 3=time intel, 4=complex")
@@ -436,6 +484,10 @@ class SMLMetric(BaseModel):
         description="Full path to the source .pbix file this metric was extracted from — "
         "disambiguates rows across a multi-PBIX project. Propagated from OSIMetric.source_file.",
     )
+    filter_predicate: Optional[str] = Field(
+        default=None,
+        description="Row-level filter predicate defined in DAX CALCULATE",
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Set label and generate expression if not provided."""
@@ -496,6 +548,16 @@ class SMLRelationship(BaseModel):
         """Get the first (or only) to column."""
         return self.to_columns[0] if self.to_columns else ""
 
+    @property
+    def from_concept(self) -> str:
+        """Get the from concept / dataset name."""
+        return self.from_dataset
+
+    @property
+    def to_concept(self) -> str:
+        """Get the to concept / dataset name."""
+        return self.to_dataset
+
 
 class SMLJoin(BaseModel):
     """
@@ -544,6 +606,9 @@ class SMLModel(BaseModel):
     metrics: list[SMLMetric] = Field(default_factory=list, description="Metrics (measures)")
     relationships: list[SMLRelationship] = Field(default_factory=list, description="Relationships")
     verified_queries: list[dict[str, Any]] = Field(default_factory=list, description="Verified queries for AI accuracy")
+    security_roles: list[dict[str, Any]] = Field(default_factory=list, description="Extracted source RLS/OLS security roles")
+    key_uniqueness: dict[str, Any] = Field(default_factory=dict, description="Persisted key-uniqueness results per table")
+    profiling: dict[str, Any] = Field(default_factory=dict, description="Persisted table profiling data")
     
     # Metadata
     source_system: str = Field(default="snowflake", description="Source system identifier")
@@ -559,6 +624,14 @@ class SMLModel(BaseModel):
         """Set label from unique_name if not provided."""
         if not self.label:
             self.label = self.unique_name
+
+    @model_serializer(mode="wrap")
+    def _serialize_sml(self, handler: Any) -> dict[str, Any]:
+        """Omit empty security_roles so SML serialization stays backward-compatible."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("security_roles"):
+            data.pop("security_roles", None)
+        return data
     
     def get_dataset(self, name: str) -> Optional[SMLDataset]:
         """Get a dataset by name."""
