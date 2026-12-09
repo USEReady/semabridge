@@ -164,8 +164,30 @@ def generate_truth_suite(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    source_vals: Optional[Dict[str, float]] = None
+    try:
+        live = fetch_live_metric_values(
+            c.store,
+            c.settings,
+            c.registry,
+            project_id=project_id,
+            actor=actor.user_id,
+            tenant_id=actor.tenant_id,
+            actor_creds=actor.creds,
+        )
+        raw_sv = live.get("source_values") or {}
+        parsed_sv = {k: float(v) for k, v in raw_sv.items() if v is not None}
+        if parsed_sv:
+            source_vals = parsed_sv
+    except Exception:
+        source_vals = None
     cases = generate_bi_truth_cases(
-        c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id, registry=c.registry
+        c.store,
+        project_id=project_id,
+        actor=actor.user_id,
+        source_values=source_vals,
+        tenant_id=actor.tenant_id,
+        registry=c.registry,
     )
     return {"project_id": project_id, "generated_count": len(cases), "cases": cases}
 
@@ -177,7 +199,23 @@ def run_truth_suite(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    return evaluate_bi_truth_suite(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
+    proj = c.store.get_project_dict(require_project(c, actor, project_id, ProjectRole.EDITOR))
+    tgt = c.registry.get(proj["target_plugin"])
+    tgt_acc_cfg, tgt_acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
+    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"]}
+    tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else actor.creds
+    target_exec = (
+        (lambda sql: tgt.execute_query(sql, tgt_cfg, tgt_creds) or [])
+        if hasattr(tgt, "execute_query") and tgt_creds.auth_mode != "none"
+        else None
+    )
+    return evaluate_bi_truth_suite(
+        c.store,
+        project_id=project_id,
+        actor=actor.user_id,
+        target_executor=target_exec,
+        tenant_id=actor.tenant_id,
+    )
 
 
 @router.post("/governance/blast-radius")
