@@ -296,6 +296,14 @@ class LifecycleStoreService:
                 **{k: v for k, v in existing_tcfg.items() if k in {"ontology_overrides", "field_overrides"}},
                 **target_config,
             }
+            target_changed = (
+                prow.target_plugin != target_plugin.lower()
+                or prow.target_account_id != target_account_id
+                or any(
+                    existing_tcfg.get(k) != merged_tcfg.get(k)
+                    for k in ("database", "schema", "catalog", "view_name", "semantic_view")
+                )
+            )
             prow.name = name.strip()
             prow.description = description.strip()
             prow.source_plugin = source_plugin.lower()
@@ -305,4 +313,9 @@ class LifecycleStoreService:
             prow.source_model_key = source_model_key.strip().lower()
             prow.source_config_json = json.dumps(source_config)
             prow.target_config_json = json.dumps(merged_tcfg)
+            if target_changed:
+                prow.deployed_view_fqn = ""
+                prow.active_names_json = "{}"
+                if prow.readiness_status == "deployed":
+                    prow.readiness_status = "draft"
             return self.store._project_dict(prow)

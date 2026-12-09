@@ -27,6 +27,7 @@ from semabridge.engine.model_build import build_comparable_model
 from semabridge.engine.readiness import (
     SyncReadinessGateError,
     assert_sync_ready,
+    clear_deployed_state,
     compute_readiness_fingerprint,
     record_dry_run_readiness,
 )
@@ -167,6 +168,8 @@ class SyncEngine:
                 raise
             except Exception as exc:
                 logger.warning("Run %s failed: %s", run_id, exc)
+                if run_kind == "sync":
+                    clear_deployed_state(self.store, project_id, tenant_id, actor, new_status="dry_run_failed")
                 self._finalize_job(run_id, tenant_id, owner, "failed", {"status": "failed", "error": str(exc)}, str(exc))
                 raise
 

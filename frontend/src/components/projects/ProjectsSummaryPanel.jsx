@@ -41,8 +41,8 @@ export function ProjectsSummaryPanel({ projects = [], runs = [], onSelectProject
   }
 
   const convPct = totalMeasures > 0 ? Math.round((convertedMeasures / totalMeasures) * 100) : 0;
-  const deployedCount = projects.filter((p) => p.readiness_status === "deployed" || Boolean(p.deployed_view_fqn)).length;
-  const readyCount = projects.filter((p) => p.readiness_status === "ready" && !p.deployed_view_fqn).length;
+  const deployedCount = projects.filter((p) => p.readiness_status === "deployed").length;
+  const readyCount = projects.filter((p) => p.readiness_status === "ready").length;
   const draftCount = projects.filter((p) => !["deployed", "ready"].includes(p.readiness_status)).length;
 
   const totalRuns = runs.length;

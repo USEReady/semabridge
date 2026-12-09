@@ -125,6 +125,13 @@ def trigger_drift_check(
                 proj, src_plugin, merged_cfg, creds, target_plugin_obj=tgt_plugin
             )
     except Exception as exc:
+        msg = str(exc).lower()
+        if payload.direction == "data_side" and any(
+            tok in msg for tok in ("does not exist", "not found", "002003", "42s02", "unknown object")
+        ):
+            from semabridge.engine.readiness import clear_deployed_state
+
+            clear_deployed_state(c.store, payload.project_id, actor.tenant_id, actor.user_id, new_status="ready")
         raise HTTPException(status_code=400, detail=f"Live drift extraction failed: {exc}") from exc
 
     return detect_and_alert_drift(

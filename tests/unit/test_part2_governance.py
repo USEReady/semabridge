@@ -386,3 +386,66 @@ def test_generate_bi_truth_cases_uses_qualify_metric_ref(tmp_path) -> None:
     )
     assert len(cases) == 1
     assert 'TBL_DATE."COUNT_OF_DATE"' in cases[0]["expected_sql"]
+
+
+def test_deployed_status_clears_on_dropped_view_and_target_change(tmp_path, monkeypatch) -> None:
+    from semabridge.engine.readiness import clear_deployed_state
+    from semabridge.store import ProjectRow
+
+    container = build_container(f"sqlite:///{tmp_path / 'dep_clear.db'}")
+    app = FastAPI()
+    app.include_router(drift_router)
+    app.state.container = container
+    app.dependency_overrides[get_actor] = lambda: RequestActor(
+        user_id="u1", display_name="u1", provider="local", creds=RunCredentials(), tenant_id="default"
+    )
+    client = TestClient(app)
+
+    proj = container.store.create_project(
+        name="DepClear",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={"database": "DB", "schema": "SCH"},
+        owner_id="u1",
+    )
+    with container.store.session("default", "u1") as sess:
+        row = sess.get(ProjectRow, proj["project_id"])
+        row.readiness_status = "deployed"
+        row.deployed_view_fqn = "DB.SCH.MY_VIEW"
+
+    # Simulate warehouse view dropped -> data_side drift raises "does not exist"
+    import semabridge.engine.model_build as mb
+
+    def _missing_view(*args, **kwargs):
+        raise RuntimeError("002003 (42S02): Semantic view 'DB.SCH.MY_VIEW' does not exist")
+
+    monkeypatch.setattr(mb, "build_comparable_model", _missing_view)
+    res = client.post("/api/drift/check", json={"project_id": proj["project_id"], "direction": "data_side"})
+    assert res.status_code == 400
+    after_drop = container.store.get_project_dict(container.store.require_role(proj["project_id"], "u1"))
+    assert after_drop["readiness_status"] != "deployed"
+    assert after_drop["deployed_view_fqn"] == ""
+
+    # Re-mark deployed then change target config -> clears deployed_view_fqn and demotes
+    with container.store.session("default", "u1") as sess:
+        row = sess.get(ProjectRow, proj["project_id"])
+        row.readiness_status = "deployed"
+        row.deployed_view_fqn = "DB.SCH.MY_VIEW"
+    updated = container.lifecycle.update_project(
+        proj["project_id"],
+        name="DepClear",
+        description="",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_account_id="",
+        target_account_id="",
+        source_model_key="depclear",
+        source_config={},
+        target_config={"database": "DB", "schema": "NEW_SCH"},
+        actor="u1",
+        tenant_id="default",
+    )
+    assert updated["readiness_status"] == "draft"
+    assert updated["deployed_view_fqn"] == ""
+    _ = clear_deployed_state
