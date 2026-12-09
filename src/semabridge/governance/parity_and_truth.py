@@ -155,12 +155,11 @@ def generate_bi_truth_cases(
                 continue
             cid = f"tc-{uuid.uuid4().hex[:10]}"
             deployed_m = active_names.get(m.metric_id, m.metric_id)
-            if hasattr(tgt, "qualify_metric_ref"):
-                qual = tgt.qualify_metric_ref(model, m.metric_id, deployed_m)
-            elif proj["target_plugin"] == "snowflake":
-                qual = f"{m.home_table_id.upper()}.{deployed_m}"
-            else:
-                qual = deployed_m
+            qual = (
+                tgt.qualify_metric_ref(model, m.metric_id, deployed_m)
+                if hasattr(tgt, "qualify_metric_ref")
+                else (f"{m.home_table_id.upper()}.{deployed_m}" if proj["target_plugin"] == "snowflake" else deployed_m)
+            )
             q_sql = tgt.build_metric_query(view_fqn, [qual])
             baseline = provided.get(m.metric_id, sym_vals.get(m.metric_id))
             question = f"What is the total {m.presentation.label or m.source_name}?"
@@ -175,16 +174,10 @@ def generate_bi_truth_cases(
                 status="approved",
             )
             sess.add(row)
-            created.append(
-                {
-                    "case_id": cid,
-                    "metric_id": m.metric_id,
-                    "question": question,
-                    "expected_source_value": baseline,
-                    "expected_sql": q_sql,
-                    "status": "approved",
-                }
-            )
+            created.append({
+                "case_id": cid, "metric_id": m.metric_id, "question": question,
+                "expected_source_value": baseline, "expected_sql": q_sql, "status": "approved",
+            })
     return created
 
 
