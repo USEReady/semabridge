@@ -269,3 +269,120 @@ def test_evidence_pdf_export_endpoint(tmp_path) -> None:
     assert res.content.startswith(b"%PDF-1.4")
     assert b"SemaBridge Governance Evidence Pack" in res.content
     assert b"%%EOF" in res.content
+
+
+def test_ask_ai_refuses_unresolved_metric(tmp_path) -> None:
+    from semabridge.governance.ask_ai import execute_semantic_ai_question
+    from semabridge.sir import UnresolvedExpr
+
+    container = build_container(f"sqlite:///{tmp_path / 'askai.db'}")
+    proj = container.store.create_project(
+        name="AskProj",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={},
+        owner_id="u1",
+    )
+    sir = SIRModel(
+        model_id="m1",
+        name="M1",
+        tables=(
+            SIRTable(
+                table_id="ds",
+                source_name="ds",
+                is_fact=True,
+                columns=(SIRColumn(column_id="col", source_name="col", data_type=SIRDataType.FLOAT),),
+            ),
+        ),
+        metrics=(
+            SIRMetric(
+                metric_id="m_ok",
+                source_name="OK Metric",
+                home_table_id="ds",
+                expr=MeasureAgg(op=AggOp.SUM, table_id="ds", expr=ColumnRef(table_id="ds", column_id="col")),
+            ),
+            SIRMetric(
+                metric_id="empcount",
+                source_name="EmpCount",
+                home_table_id="ds",
+                expr=UnresolvedExpr(source_dialect="dax", raw_formula="COUNTROWS(ds)", reason_code="unsupported", reason_detail="test"),
+            ),
+        ),
+    )
+    container.store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h_ask",
+        drop_ledger={"entries": []},
+        artifacts={"v": "1"},
+        actor="u1",
+    )
+    res = execute_semantic_ai_question(
+        store=container.store,
+        lifecycle=container.lifecycle,
+        settings=container.settings,
+        registry=container.registry,
+        project_id=proj["project_id"],
+        question="What is empcount?",
+        allow_local_fallback=True,
+        actor_id="u1",
+        tenant_id="default",
+        actor_creds=RunCredentials(),
+    )
+    assert res["answered"] is False
+    assert res["execution_status"] == "refused"
+    assert res["generated_sql"] == ""
+    assert "unresolved" in res["explanation"].lower()
+
+
+def test_generate_bi_truth_cases_uses_qualify_metric_ref(tmp_path) -> None:
+    from semabridge.governance.parity_and_truth import generate_bi_truth_cases
+
+    container = build_container(f"sqlite:///{tmp_path / 'bt.db'}")
+    proj = container.store.create_project(
+        name="BTProj",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={},
+        owner_id="u1",
+    )
+    sir = SIRModel(
+        model_id="m1",
+        name="M1",
+        tables=(
+            SIRTable(
+                table_id="date",
+                source_name="Date",
+                is_fact=False,
+                columns=(SIRColumn(column_id="d", source_name="d", data_type=SIRDataType.DATE),),
+            ),
+        ),
+        metrics=(
+            SIRMetric(
+                metric_id="count_of_date",
+                source_name="Count of Date",
+                home_table_id="date",
+                expr=MeasureAgg(op=AggOp.COUNT, table_id="date", expr=ColumnRef(table_id="date", column_id="d")),
+            ),
+        ),
+    )
+    container.store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h_bt",
+        drop_ledger={"entries": []},
+        artifacts={"v": "1"},
+        actor="u1",
+    )
+    cases = generate_bi_truth_cases(
+        container.store,
+        project_id=proj["project_id"],
+        actor="u1",
+        source_values={"count_of_date": 10.0},
+        tenant_id="default",
+        registry=container.registry,
+    )
+    assert len(cases) == 1
+    assert 'TBL_DATE."COUNT_OF_DATE"' in cases[0]["expected_sql"]
