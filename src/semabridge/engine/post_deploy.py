@@ -77,7 +77,23 @@ def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any
       target layout, so the hook is re-applied until it reports nothing new.
     """
     dialect = target_dialect(target_plugin)
-    renderer = SqlAstRenderer(dialect, model=model)
+    metric_refs: Dict[str, str] = {}
+    if dialect == SqlDialect.SNOWFLAKE:
+        base_renderer = SqlAstRenderer(dialect, model=model)
+        # Iteratively collect metrics emitted in the same view so downstream MetricRefs resolve by name
+        for _ in range(len(model.metrics) + 1):
+            r = SqlAstRenderer(dialect, model=model, metric_refs=metric_refs)
+            added = False
+            for m in model.metrics:
+                if not m.is_deployable or m.metric_id in metric_refs:
+                    continue
+                if _render_issue(r, model, m.expr, dialect) is None:
+                    metric_refs[m.metric_id] = f'{m.home_table_id.upper()}."{m.metric_id.upper()}"'
+                    added = True
+            if not added:
+                break
+        _ = base_renderer
+    renderer = SqlAstRenderer(dialect, model=model, metric_refs=metric_refs)
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
         if m.is_deployable:

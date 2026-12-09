@@ -103,7 +103,15 @@ def compile_metrics(
 ) -> CompiledMetrics:
     """Render METRICS clauses (logical names) and place each metric in the Cortex YAML."""
     aliases = names.table_aliases
-    renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=names.sem_col_names, bare_table_aliases=True)
+    metric_refs: Dict[str, str] = {}
+    for m in metrics:
+        if isinstance(m.expr, UnresolvedExpr):
+            continue
+        m_home = effective_home_table(model, m, join_adj)
+        if m_home is not None:
+            dep_name = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
+            metric_refs[m.metric_id] = f"{aliases[m_home]}.{quote_ident(dep_name, SqlDialect.SNOWFLAKE)}"
+    renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=names.sem_col_names, bare_table_aliases=True, metric_refs=metric_refs)
     physical_renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=physical_col_names, bare_table_aliases=True)
     out = CompiledMetrics(clauses=[], view_metrics=[], yaml_omissions=[])
     for m in metrics:
@@ -138,7 +146,13 @@ def compile_metrics(
         )
 
         tables, cols = _expr_tables(model, body)
-        if tables <= {home}:
+        dep_mids, _, _, _ = collect_lineage(body)
+        m_map = model.metric_map()
+        refs_window = any(
+            mid in m_map and native_window_spec(model, m_map[mid].expr, SqlDialect.SNOWFLAKE) is not None
+            for mid in dep_mids
+        )
+        if tables <= {home} and not refs_window:
             entry = cortex_tables[home].add_metric(deployed, physical_renderer.render_metric(body), desc, syns)
             if non_add_yaml is not None:
                 _expose(names, cortex_tables, (spec.order_column.table_id, spec.order_column.column_id))  # type: ignore[union-attr]

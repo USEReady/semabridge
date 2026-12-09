@@ -340,9 +340,22 @@ def test_handwritten_max_date_semi_additive_shapes_and_ddl() -> None:
                     home_table_id="inventory",
                     expr=snap_expr,
                 ),
+                SIRMetric(
+                    metric_id="west_ratio",
+                    source_name="West Ratio",
+                    home_table_id="inventory",
+                    expr=dep_expr,
+                ),
             )
         }
     )
-    plan = compile_snowflake_plan(extended, {"database": "ANALYTICS", "schema": "CORE"})
+    from semabridge.engine.post_deploy import demote_unrenderable_metrics
+    from semabridge.verifier import verify_model_symbolically
+
+    demoted = demote_unrenderable_metrics(extended, "snowflake")
+    assert demoted.metric_map()["west_ratio"].is_deployable is True
+    assert verify_model_symbolically(demoted).passed is True
+    plan = compile_snowflake_plan(demoted, {"database": "ANALYTICS", "schema": "CORE"})
     ddl = plan.artifacts["semantic_view.sql"]
     assert 'INVENTORY."WEST_SNAPSHOT" NON ADDITIVE BY (INVENTORY."ASOFDATE" ASC NULLS FIRST)' in ddl
+    assert 'INVENTORY."WEST_RATIO" AS (CAST(INVENTORY."WEST_SNAPSHOT" AS DOUBLE) / NULLIF(CAST(INVENTORY."TOTAL_ON_HAND" AS DOUBLE), 0))' in ddl

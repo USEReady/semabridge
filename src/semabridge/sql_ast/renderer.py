@@ -48,6 +48,7 @@ class SqlAstRenderer:
         column_names: Optional[Mapping[Tuple[str, str], str]] = None,
         inline_calc_cols: bool = False,
         bare_table_aliases: bool = False,
+        metric_refs: Optional[Mapping[str, str]] = None,
     ) -> None:
         """``bare_table_aliases`` emits logical table aliases unquoted (Snowflake semantic-view syntax)."""
         self.dialect = dialect
@@ -56,6 +57,7 @@ class SqlAstRenderer:
         self.column_names = dict(column_names or {})
         self.inline_calc_cols = inline_calc_cols
         self.bare_table_aliases = bare_table_aliases
+        self._metric_refs = dict(metric_refs or {})
         self._metric_lookup = model.metric_map() if model else {}
         self._calc_lookup: Dict[Tuple[str, str], ScalarExpr] = (
             {(t.table_id, rc.column_id): rc.expr for t in model.tables for rc in t.calculated_columns}
@@ -165,6 +167,8 @@ class SqlAstRenderer:
                 env[b.name] = sub(b.expr)
             return sub(expr.body)
         if isinstance(expr, MetricRef):
+            if expr.metric_id in self._metric_refs:
+                return self._metric_refs[expr.metric_id]
             target = self._metric_lookup.get(expr.metric_id)
             if target is None:
                 raise SIRRenderError(f"Unknown referenced metric '{expr.metric_id}'")
