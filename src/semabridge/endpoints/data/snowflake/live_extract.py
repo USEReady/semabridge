@@ -182,6 +182,13 @@ def describe_rows_to_sir(rows: Sequence[Mapping[str, Any]], model_id: str = "sno
             )
         )
 
+    if rows and not tables and not metrics:
+        first_keys = sorted(str(k) for k in rows[0].keys())
+        raise ValueError(
+            f"DESCRIBE SEMANTIC VIEW returned {len(rows)} row(s) but produced no tables or metrics; "
+            f"unexpected row keys: {first_keys}"
+        )
+
     return SIRModel(
         model_id=model_id,
         name=model_id,

@@ -725,3 +725,37 @@ def test_cross_model_overlap_uses_sir_ast_five_cases() -> None:
     for m in assessment.models:
         items = {c.item for c in m.conflicts if c.type == "Cross-Model Overlap"}
         assert items == {"Diff Column"}
+
+
+def test_describe_rows_wrong_shape_raises_and_unresolved_never_overlap() -> None:
+    import pytest
+    from semabridge.endpoints.data.snowflake.live_extract import describe_rows_to_sir
+    from semabridge.sir.metrics import UnresolvedExpr
+
+    # 1. Non-empty rows with unexpected keys raise ValueError naming actual keys
+    with pytest.raises(ValueError, match="unexpected row keys"):
+        describe_rows_to_sir([{"kind": "TABLE", "name": "EMP", "val": "x"}], model_id="bad_shape")
+
+    # 2. Two UnresolvedExpr metrics with different formatting never produce Cross-Model Overlap
+    tbl = SIRTable(table_id="t", source_name="T", columns=(SIRColumn(column_id="x", source_name="X"),))
+    u1 = SIRMetric(
+        metric_id="m_u", source_name="Actives", home_table_id="t",
+        expr=UnresolvedExpr(source_dialect="dax", raw_formula="[A] - [B]", reason_code="target_window_unsupported", reason_detail="window"),
+        source_formula="[A] - [B]",
+    )
+    u2 = SIRMetric(
+        metric_id="m_u", source_name="Actives", home_table_id="t",
+        expr=UnresolvedExpr(source_dialect="dax", raw_formula="[A]-[B]", reason_code="target_window_unsupported", reason_detail="window"),
+        source_formula="[A]-[B]",
+    )
+    a = analyze_sir_workspace(
+        assessment_id="adv-unres", source_platform="powerbi", workspace_id="w", workspace_name="w",
+        source_account_id="", target_platform="snowflake", target_database="DB", target_schema="SCH",
+        target_warehouse=None, target_account_id="", usage_window_days=90,
+        entries=[
+            {"id": "m1", "name": "M1", "sir_model": SIRModel(model_id="m1", name="M1", tables=(tbl,), metrics=(u1,))},
+            {"id": "m2", "name": "M2", "sir_model": SIRModel(model_id="m2", name="M2", tables=(tbl,), metrics=(u2,))},
+        ],
+        target_schema_columns={"T": {"X"}}, target_objects=set(), deployed_metrics_by_model={}, existing_projects={},
+    )
+    assert all(c.type != "Cross-Model Overlap" for m in a.models for c in m.conflicts)

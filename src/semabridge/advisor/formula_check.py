@@ -49,17 +49,24 @@ def has_sir_formula_drift(
     tgt_formula: Optional[str],
     normalize_expression_fn: Any,
 ) -> bool:
-    """Compare source and target metrics using SIR ASTs when available, else normalized strings."""
+    """Compare source and target metrics using SIR ASTs when available.
+
+    UnresolvedExpr metrics are not comparable (never flagged as a formula conflict).
+    The normalize_expression_fn fallback applies only when a SIRMetric is unavailable
+    (e.g. string-only test fixtures).
+    """
     if (
-        src_metric is not None
-        and tgt_metric is not None
-        and not isinstance(src_metric.expr, UnresolvedExpr)
-        and not isinstance(tgt_metric.expr, UnresolvedExpr)
+        (src_metric is not None and isinstance(src_metric.expr, UnresolvedExpr))
+        or (tgt_metric is not None and isinstance(tgt_metric.expr, UnresolvedExpr))
     ):
+        return False
+
+    if src_metric is not None and tgt_metric is not None:
         src_ast = _canonical_sir_expr(src_metric.expr.model_dump(mode="json"))
         tgt_ast = _canonical_sir_expr(tgt_metric.expr.model_dump(mode="json"))
         return src_ast != tgt_ast
 
+    # String-only fallback for fixtures without a target SIRMetric
     if tgt_formula and src_formula:
         return normalize_expression_fn(src_formula) != normalize_expression_fn(tgt_formula)
     return False

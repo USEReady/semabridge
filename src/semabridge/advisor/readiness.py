@@ -278,6 +278,7 @@ def analyze_sir_workspace(
                     target_expression=tgt_expr,
                 ))
 
+            # AST comparison when both SIRMetrics exist; normalize_expression only for string-only fixtures.
             peers = [
                 (pid, pname, pexpr)
                 for pid, pname, pexpr, psir in cross_model_index.get(m_norm, [])
