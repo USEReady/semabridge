@@ -59,11 +59,19 @@ def _resolve_target_table(
     table_name: str,
     target_columns: Dict[str, Set[str]],
     norm_table_map: Dict[str, str],
-) -> Optional[str]:
+) -> Tuple[Optional[str], str, List[str]]:
     upper = table_name.upper()
     if upper in target_columns:
-        return upper
-    return norm_table_map.get(normalize_identifier(table_name))
+        return upper, "exact", []
+    norm = normalize_identifier(table_name)
+    if norm in norm_table_map:
+        return norm_table_map[norm], "normalised", []
+    suffix_matches = sorted(t for t in target_columns if normalize_identifier(t).endswith(f"_{norm}"))
+    if len(suffix_matches) == 1:
+        return suffix_matches[0], "suffix", []
+    if len(suffix_matches) > 1:
+        return None, "ambiguous", suffix_matches
+    return None, "missing", []
 
 
 def _match_column(col_name: str, target_cols: Set[str], norm_cols: Set[str]) -> bool:
@@ -212,12 +220,14 @@ def analyze_sir_workspace(
         missing_columns: List[MissingColumnDetail] = []
 
         for tbl_name, cols in sorted(tables_map.items(), key=lambda x: x[0].lower()):
-            resolved_tgt = _resolve_target_table(tbl_name, target_schema_columns, norm_table_map)
+            resolved_tgt, match_rule, ambig_cands = _resolve_target_table(tbl_name, target_schema_columns, norm_table_map)
             if not resolved_tgt:
                 missing_tables.append(tbl_name)
                 table_results.append(TableReadiness(
                     name=tbl_name,
-                    status="missing",
+                    status="ambiguous" if match_rule == "ambiguous" else "missing",
+                    match_rule="ambiguous" if match_rule == "ambiguous" else None,
+                    ambiguous_candidates=ambig_cands,
                     column_count=len(cols),
                     missing_columns=list(cols),
                 ))
@@ -243,6 +253,7 @@ def analyze_sir_workspace(
                 name=tbl_name,
                 target_table=resolved_tgt,
                 status="present",
+                match_rule=match_rule,  # type: ignore[arg-type]
                 column_count=len(cols),
                 present_columns=present_c,
                 missing_columns=missing_c,

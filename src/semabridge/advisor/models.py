@@ -49,7 +49,9 @@ class TableReadiness(BaseModel):
 
     name: str
     target_table: Optional[str] = None
-    status: Literal["present", "missing"] = "present"
+    status: Literal["present", "missing", "ambiguous"] = "present"
+    match_rule: Optional[Literal["exact", "normalised", "suffix", "ambiguous"]] = None
+    ambiguous_candidates: List[str] = Field(default_factory=list)
     column_count: int = 0
     present_columns: List[str] = Field(default_factory=list)
     missing_columns: List[str] = Field(default_factory=list)

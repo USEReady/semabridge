@@ -312,3 +312,52 @@ def test_advisor_scanner_reads_target_plugin_and_warns_when_unsupported(tmp_path
         user_id="u1",
     )
     assert any("neither list_target_table_columns nor list_target_objects" in w for w in res_warn.warnings)
+
+
+def test_advisor_suffix_table_matching_and_ambiguity() -> None:
+    sir_unique = _sample_sir("ds-suf", "Suffix Model", "BUSINESS_UNIT", ["BU_ID"], 1)
+    a_unique = analyze_sir_workspace(
+        assessment_id="adv-suf-1",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-src",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-tgt",
+        usage_window_days=90,
+        entries=[{"id": "ds-suf", "name": "Suffix Model", "sir_model": sir_unique}],
+        target_schema_columns={"PFX_BUSINESS_UNIT": {"BU_ID"}},
+        target_objects=set(),
+        deployed_metrics_by_model={},
+        existing_projects={},
+    )
+    t_res = a_unique.models[0].tables[0]
+    assert t_res.status == "present"
+    assert t_res.target_table == "PFX_BUSINESS_UNIT"
+    assert t_res.match_rule == "suffix"
+
+    a_ambig = analyze_sir_workspace(
+        assessment_id="adv-suf-2",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-src",
+        target_platform="snowflake",
+        target_database="DB",
+        target_schema="SCH",
+        target_warehouse=None,
+        target_account_id="acc-tgt",
+        usage_window_days=90,
+        entries=[{"id": "ds-suf", "name": "Suffix Model", "sir_model": sir_unique}],
+        target_schema_columns={"A_BUSINESS_UNIT": {"BU_ID"}, "B_BUSINESS_UNIT": {"BU_ID"}},
+        target_objects=set(),
+        deployed_metrics_by_model={},
+        existing_projects={},
+    )
+    t_amb = a_ambig.models[0].tables[0]
+    assert t_amb.status == "ambiguous"
+    assert t_amb.match_rule == "ambiguous"
+    assert t_amb.ambiguous_candidates == ["A_BUSINESS_UNIT", "B_BUSINESS_UNIT"]
