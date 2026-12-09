@@ -199,3 +199,20 @@ def test_sir_linter_and_gate_and_security_endpoints(tmp_path) -> None:
     assert cc["comparisons"][0]["live_verdict"] == "FAIL"
     assert cc["comparisons"][0]["left_value"] == 100.0
     assert cc["comparisons"][0]["right_value"] == 105.0
+
+
+def test_dry_run_does_not_demote_deployed_project(tmp_path) -> None:
+    from semabridge.engine.readiness import record_dry_run_readiness
+    from semabridge.store import ControlPlaneStore, ProjectRow
+
+    store = ControlPlaneStore(f"sqlite:///{tmp_path / 'ready.db'}")
+    p = store.create_project(name="Dep", source_plugin="powerbi", target_plugin="snowflake", source_config={}, target_config={}, owner_id="u1")
+    with store.session("default", "u1") as sess:
+        row = sess.get(ProjectRow, p["project_id"])
+        row.readiness_status = "deployed"
+        row.deployed_view_fqn = "DB.SCH.V"
+    state = record_dry_run_readiness(store, p["project_id"], "default", "u1", True, "fp-new")
+    assert state == "deployed"
+    reloaded = store.get_project_dict(store.require_role(p["project_id"], "u1"))
+    assert reloaded["readiness_status"] == "deployed"
+    assert reloaded["deployed_view_fqn"] == "DB.SCH.V"

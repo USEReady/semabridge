@@ -30,9 +30,13 @@ def record_dry_run_readiness(
     with store.session(tenant_id, actor) as sess:
         prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
         if prow:
-            prow.readiness_status = ready_state
+            if not passed:
+                prow.readiness_status = "dry_run_failed"
+            elif prow.readiness_status != "deployed" and not prow.deployed_view_fqn:
+                prow.readiness_status = "ready"
             prow.readiness_fingerprint = fingerprint if passed else ""
             prow.readiness_checked_at = datetime.now(timezone.utc)
+            return prow.readiness_status
     return ready_state
 
 
