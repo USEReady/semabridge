@@ -153,7 +153,6 @@ def compile_snowflake_plan(
     dims_clauses: List[str] = []
     sem_col_names: Dict[Tuple[str, str], str] = dict(col_names)
     sem_names = SemanticNames(table_aliases=tbl_aliases, sem_col_names=sem_col_names)
-    calendar_tables = {c.table_id for c in model.calendars}
     hierarchy_cols = {(h.table_id, lvl.column_id) for h in model.hierarchies for lvl in h.levels}
     semi_order_cols = {
         (spec.order_column.table_id, spec.order_column.column_id)
@@ -162,6 +161,16 @@ def compile_snowflake_plan(
         for spec in (native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE),)
         if spec is not None
     }
+    calendar_tables = (
+        {c.table_id for c in model.calendars}
+        | {tid for tid, _ in semi_order_cols}
+        | {
+            t.table_id
+            for t in physical_tables
+            if t.table_id.lower() in {"date", "calendar", "dim_date", "dimdate", "dates"}
+            or "calendar" in t.source_name.lower()
+        }
+    )
 
     for tbl in physical_tables:
         alias = tbl_aliases[tbl.table_id]

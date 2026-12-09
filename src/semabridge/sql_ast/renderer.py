@@ -178,7 +178,16 @@ class SqlAstRenderer:
         if isinstance(expr, StatAgg):
             return self._render_stat_agg(expr, active_filters)
         if isinstance(expr, MetricOp):
-            return self._render_metric_op(expr.op, sub(expr.left), sub(expr.right), blank_as_zero=expr.blank_as_zero)
+            left_null = not (isinstance(expr.left, MetricConst) and expr.left.value is not None)
+            right_null = not (isinstance(expr.right, MetricConst) and expr.right.value is not None)
+            return self._render_metric_op(
+                expr.op,
+                sub(expr.left),
+                sub(expr.right),
+                blank_as_zero=expr.blank_as_zero,
+                left_nullable=left_null,
+                right_nullable=right_null,
+            )
         if isinstance(expr, MetricCase):
             parts = ["CASE"]
             for br in expr.branches:
@@ -287,10 +296,24 @@ class SqlAstRenderer:
         return f"{agg.op.value.upper()}({inner})"
 
     @staticmethod
-    def _render_metric_op(op: MetricBinaryOperator, left: str, right: str, *, blank_as_zero: bool = False) -> str:
+    def _render_metric_op(
+        op: MetricBinaryOperator,
+        left: str,
+        right: str,
+        *,
+        blank_as_zero: bool = False,
+        left_nullable: bool = True,
+        right_nullable: bool = True,
+    ) -> str:
         if blank_as_zero and op in {MetricBinaryOperator.ADD, MetricBinaryOperator.SUB}:
             sql_op = "+" if op == MetricBinaryOperator.ADD else "-"
-            return f"(CASE WHEN ({left}) IS NULL AND ({right}) IS NULL THEN NULL ELSE COALESCE({left}, 0) {sql_op} COALESCE({right}, 0) END)"
+            if left_nullable and right_nullable:
+                return f"(CASE WHEN ({left}) IS NULL AND ({right}) IS NULL THEN NULL ELSE COALESCE({left}, 0) {sql_op} COALESCE({right}, 0) END)"
+            if left_nullable:
+                return f"(CASE WHEN ({left}) IS NULL THEN NULL ELSE ({left} {sql_op} {right}) END)"
+            if right_nullable:
+                return f"(CASE WHEN ({right}) IS NULL THEN NULL ELSE ({left} {sql_op} {right}) END)"
+            return f"({left} {sql_op} {right})"
         if op == MetricBinaryOperator.COALESCE:
             return f"COALESCE({left}, {right})"
         if op == MetricBinaryOperator.MIN_OF:

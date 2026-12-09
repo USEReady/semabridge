@@ -186,6 +186,12 @@ def ast_to_scalar(
             return negate_scalar(ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins), tables_by_key)
         if fn == "ISBLANK" and len(node.args) == 1:
             return ScalarNullCheck(expr=ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins), is_not_null=False)
+        if fn in {"AND", "OR"} and len(node.args) >= 2:
+            bin_op = ScalarBinaryOperator.AND if fn == "AND" else ScalarBinaryOperator.OR
+            acc = ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins)
+            for arg in node.args[1:]:
+                acc = ScalarOp(op=bin_op, left=acc, right=ast_to_scalar(arg, home_table_id, tables_by_key, joins))
+            return acc
         if fn == "RELATED" and len(node.args) == 1 and isinstance(node.args[0], DaxColRef):
             target_col = resolve_column(tables_by_key, node.args[0], home_table_id)
             join_ids = tuple(

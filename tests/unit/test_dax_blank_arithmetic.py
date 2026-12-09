@@ -53,3 +53,15 @@ def test_dax_blank_arithmetic_emits_guarded_coalesce_and_preserves_both_null() -
     assert con.execute(f"SELECT {sql} FROM (SELECT 10.0 AS a, CAST(NULL AS DOUBLE) AS b) AS fact").fetchone()[0] == 10.0
     # Both NULL -> NULL (not 0)
     assert con.execute(f"SELECT {sql} FROM (SELECT CAST(NULL AS DOUBLE) AS a, CAST(NULL AS DOUBLE) AS b) AS fact").fetchone()[0] is None
+
+
+def test_aggregate_minus_literal_returns_null_when_aggregate_is_null() -> None:
+    model = _model()
+    tbl = model.table_map()["fact"]
+    compiler = DaxToSirCompiler({"fact": tbl}, (), {"M A": "m_a"})
+    expr = compiler.compile_measure("[M A] - 1", "fact")
+    sql = SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric(expr)
+    assert "COALESCE(1.0" not in sql
+    con = duckdb.connect()
+    assert con.execute(f"SELECT {sql} FROM (SELECT CAST(NULL AS DOUBLE) AS a) AS fact").fetchone()[0] is None
+    assert con.execute(f"SELECT {sql} FROM (SELECT 5.0 AS a) AS fact").fetchone()[0] == 4.0

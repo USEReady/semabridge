@@ -28,7 +28,7 @@ def to_snake_identifier(raw: str, max_len: int = 120) -> str:
     has_pct = "%" in text
     text = text.replace("%", "_pct_")
     if has_pct:
-        text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
+        text = re.sub(r"([a-z0-9])(?=[A-Z][A-Za-z0-9])", r"\1_", text)
         text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)
     text = re.sub(r"[^A-Za-z0-9]+", "_", text)
     text = re.sub(r"_+", "_", text).strip("_").lower()
