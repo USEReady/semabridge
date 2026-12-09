@@ -248,7 +248,12 @@ class SnowflakeEndpointPlugin:
     def extract_to_sir(self, config: Mapping[str, Any], creds: RunCredentials) -> SIRModel:
         if config.get("cortex_yaml"):
             return parse_cortex_yaml_to_sir(str(config["cortex_yaml"]), str(config.get("view_name") or "sf_view"))
-        raise ValueError("Snowflake extraction requires 'cortex_yaml' or a live warehouse session.")
+        fqn = str(config.get("semantic_view") or config.get("view_name") or "").strip()
+        if fqn:
+            from semabridge.endpoints.data.snowflake.live_extract import extract_snowflake_semantic_view_to_sir
+
+            return extract_snowflake_semantic_view_to_sir(fqn, config, creds)
+        raise ValueError("Snowflake extraction requires 'cortex_yaml' or a 'semantic_view'/'view_name' FQN.")
 
     def compile_artifacts(
         self,

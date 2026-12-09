@@ -224,7 +224,10 @@ class DatabricksEndpointPlugin:
     def extract_to_sir(self, config: Mapping[str, Any], creds: RunCredentials) -> SIRModel:
         if config.get("metric_view_yaml"):
             return parse_metric_view_yaml_to_sir(str(config["metric_view_yaml"]), str(config.get("view_name") or "dbx_view"))
-        raise ValueError("Databricks extraction requires 'metric_view_yaml' or a live SQL Warehouse session.")
+        raise ValueError(
+            "Databricks extraction requires 'metric_view_yaml' "
+            "(live SQL Warehouse extraction is not yet implemented for Databricks)."
+        )
 
     def compile_artifacts(
         self,

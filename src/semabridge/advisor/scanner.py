@@ -131,10 +131,17 @@ def _extract_target_deployed_metrics(
                 if m.is_deployable
             }
             deployed_metrics[m_name.lower()] = m_map
+            alias_map: Dict[str, str] = {}
             for tbl in tgt_sir.tables:
                 psch = str(getattr(tbl, "physical_schema", "") or "").strip()
                 if psch:
                     fqn_map[f"__extra_schema__:{psch.upper()}"] = psch
+                ptbl = str(getattr(tbl, "physical_table", "") or "").strip()
+                if ptbl:
+                    alias_map[normalize_identifier(tbl.source_name)] = ptbl.upper()
+                    alias_map[normalize_identifier(tbl.table_id)] = ptbl.upper()
+            if alias_map:
+                fqn_map[f"__aliases__:{m_name.lower()}"] = alias_map  # type: ignore[assignment]
         except Exception as exc:
             warnings.append(f"Target metric introspection failed for '{matched_obj}': {exc}")
     return deployed_metrics
@@ -311,6 +318,15 @@ def scan_workspace_sir(
             except Exception as exc:
                 warnings.append(f"Target column introspection failed for schema '{sch_name}': {exc}")
 
+    deployed_table_aliases = {
+        k[len("__aliases__:"):]: v
+        for k, v in existing_deployed_fqns.items()
+        if k.startswith("__aliases__:") and isinstance(v, dict)
+    }
+    clean_fqns = {
+        k: v for k, v in existing_deployed_fqns.items()
+        if not k.startswith("__") and isinstance(v, str)
+    }
     assessment = analyze_sir_workspace(
         assessment_id=f"adv-{uuid.uuid4().hex[:10]}",
         source_platform=req.source_platform,
@@ -328,7 +344,8 @@ def scan_workspace_sir(
         target_objects=target_objects,
         deployed_metrics_by_model=deployed_metrics,
         existing_projects=existing_projects,
-        existing_deployed_fqns=existing_deployed_fqns,
+        existing_deployed_fqns=clean_fqns,
+        deployed_table_aliases_by_model=deployed_table_aliases,
         warnings=warnings,
     )
     return container.advisor.save(assessment, tenant_id=tenant_id)

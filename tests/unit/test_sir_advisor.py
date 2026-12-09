@@ -601,3 +601,60 @@ def test_advisor_skips_non_physical_table_kinds_and_sets_usage_tracked_false() -
     assert m.target_view_name == "DB.SCH.SALES_SAMPLE_SEMANTIC"
     statuses = {t.name: t.status for t in m.tables}
     assert statuses == {"Analysis DAX": "non_physical", "FACT_SALES": "present", "Segmented by": "non_physical"}
+
+
+def test_snowflake_describe_semantic_view_to_sir_and_renamed_table_alias() -> None:
+    from semabridge.endpoints.data.snowflake.live_extract import describe_rows_to_sir
+    from semabridge.endpoints.data.snowflake.plugin import SnowflakeEndpointPlugin
+    from semabridge.spi import RunCredentials
+
+    rows = [
+        {"object_kind": "TABLE", "object_name": "EMPLOYEE", "parent_entity": "", "property": "BASE_TABLE_NAME", "property_value": "SEMABRIDGE.HUMAN_RESOURCES.EMPLOYEE_ENRICHED"},
+        {"object_kind": "TABLE", "object_name": "EMPLOYEE", "parent_entity": "", "property": "PRIMARY_KEY", "property_value": '["EMPLID"]'},
+        {"object_kind": "DIMENSION", "object_name": "EMPLID", "parent_entity": "EMPLOYEE", "property": "DATA_TYPE", "property_value": "VARCHAR"},
+        {"object_kind": "FACT", "object_name": "TENURE_DAYS", "parent_entity": "EMPLOYEE", "property": "DATA_TYPE", "property_value": "NUMBER"},
+        {"object_kind": "METRIC", "object_name": "SEPS", "parent_entity": "EMPLOYEE", "property": "EXPRESSION", "property_value": "COUNT(EMPLOYEE.EMPLID)"},
+        {"object_kind": "METRIC", "object_name": "SEPS", "parent_entity": "EMPLOYEE", "property": "ACCESS_MODIFIER", "property_value": "PUBLIC"},
+        {"object_kind": "METRIC", "object_name": "PRIV_M", "parent_entity": "EMPLOYEE", "property": "EXPRESSION", "property_value": "SUM(EMPLOYEE.TENURE_DAYS)"},
+        {"object_kind": "METRIC", "object_name": "PRIV_M", "parent_entity": "EMPLOYEE", "property": "ACCESS_MODIFIER", "property_value": "PRIVATE"},
+    ]
+    tgt_sir = describe_rows_to_sir(rows, model_id="HR_VIEW")
+    assert tgt_sir.tables[0].physical_schema == "HUMAN_RESOURCES"
+    assert tgt_sir.tables[0].physical_table == "EMPLOYEE_ENRICHED"
+    m_map = {m.source_name: m for m in tgt_sir.metrics}
+    assert m_map["SEPS"].is_deployable is True
+    assert m_map["PRIV_M"].is_deployable is False
+
+    # Missing both cortex_yaml and semantic_view raises explicit non-misleading error
+    sf = SnowflakeEndpointPlugin()
+    try:
+        sf.extract_to_sir({}, RunCredentials())
+        assert False, "expected ValueError"
+    except ValueError as exc:
+        assert "semantic_view" in str(exc)
+
+    # Renamed physical table (Employee -> EMPLOYEE_ENRICHED) resolves via deployed alias
+    src_sir = _sample_sir("ds-hr", "HR", "Employee", ["EMPLID"], 1)
+    assessment = analyze_sir_workspace(
+        assessment_id="adv-hr-alias",
+        source_platform="powerbi_fabric",
+        workspace_id="ws-1",
+        workspace_name="WS",
+        source_account_id="acc-s",
+        target_platform="snowflake",
+        target_database="SEMABRIDGE",
+        target_schema="TESTING_SEMABRIDGE",
+        target_warehouse=None,
+        target_account_id="acc-t",
+        usage_window_days=90,
+        entries=[{"id": "ds-hr", "name": "HR", "sir_model": src_sir}],
+        target_schema_columns={"EMPLOYEE_ENRICHED": {"EMPLID"}},
+        target_objects={"HR_SEMANTIC"},
+        deployed_metrics_by_model={"hr": {"METRIC_1": "SUM(EMPLOYEE.EMPLID)"}},
+        existing_projects={"hr": "proj-hr"},
+        deployed_table_aliases_by_model={"hr": {"EMPLOYEE": "EMPLOYEE_ENRICHED"}},
+    )
+    m = assessment.models[0]
+    assert m.missing_tables == []
+    assert m.tables[0].status == "present"
+    assert m.tables[0].target_table == "EMPLOYEE_ENRICHED"

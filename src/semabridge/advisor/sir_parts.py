@@ -19,6 +19,7 @@ def resolve_target_table(
     table_name: str,
     target_columns: Dict[str, Set[str]],
     norm_table_map: Dict[str, str],
+    alias_map: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], str, List[str]]:
     upper = table_name.upper()
     if upper in target_columns:
@@ -26,6 +27,14 @@ def resolve_target_table(
     norm = normalize_identifier(table_name)
     if norm in norm_table_map:
         return norm_table_map[norm], "normalised", []
+    if alias_map:
+        aliased = alias_map.get(norm)
+        if aliased:
+            if aliased.upper() in target_columns:
+                return aliased.upper(), "normalised", []
+            aliased_norm = normalize_identifier(aliased)
+            if aliased_norm in norm_table_map:
+                return norm_table_map[aliased_norm], "normalised", []
     suffix_matches = sorted(t for t in target_columns if normalize_identifier(t).endswith(f"_{norm}"))
     if len(suffix_matches) == 1:
         return suffix_matches[0], "suffix", []

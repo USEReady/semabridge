@@ -114,6 +114,7 @@ def analyze_sir_workspace(
     deployed_metrics_by_model: Dict[str, Dict[str, str]],
     existing_projects: Dict[str, str],
     existing_deployed_fqns: Optional[Dict[str, str]] = None,
+    deployed_table_aliases_by_model: Optional[Dict[str, Dict[str, str]]] = None,
     warnings: Optional[List[str]] = None,
 ) -> WorkspaceAssessment:
     """Analyze extracted SIRModels against live target schema and deployed state."""
@@ -163,6 +164,11 @@ def analyze_sir_workspace(
         missing_tables: List[str] = []
         missing_columns: List[MissingColumnDetail] = []
 
+        alias_map = (
+            (deployed_table_aliases_by_model or {}).get(m_name.lower())
+            or (deployed_table_aliases_by_model or {}).get(m_id.lower())
+            or {}
+        )
         for tbl_name, cols in sorted(tables_map.items(), key=lambda x: x[0].lower()):
             t_kind = table_kinds.get(tbl_name, TableKind.PHYSICAL.value)
             if t_kind not in (TableKind.PHYSICAL.value, TableKind.SQL_QUERY.value):
@@ -170,7 +176,9 @@ def analyze_sir_workspace(
                     name=tbl_name, status="non_physical", table_kind=t_kind, column_count=len(cols),
                 ))
                 continue
-            resolved_tgt, match_rule, ambig_cands = _resolve_target_table(tbl_name, target_schema_columns, norm_table_map)
+            resolved_tgt, match_rule, ambig_cands = _resolve_target_table(
+                tbl_name, target_schema_columns, norm_table_map, alias_map=alias_map
+            )
             if not resolved_tgt:
                 missing_tables.append(tbl_name)
                 table_results.append(TableReadiness(
