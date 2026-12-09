@@ -212,9 +212,23 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
         </form>
 
         <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-3 text-xs">
-          <div className="flex items-center gap-2 font-semibold text-slate-100 text-sm">
-            <Clock className="w-4 h-4 text-cyan-400" />
-            Active Drift Schedules ({schedules.length})
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 font-semibold text-slate-100 text-sm">
+              <Clock className="w-4 h-4 text-cyan-400" />
+              Active Drift Schedules ({schedules.length})
+            </div>
+            {schedules.length > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.runDueDriftSchedules(activeProjectId || "");
+                  await refresh();
+                }}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-cyan-300"
+              >
+                Run Due Schedules
+              </button>
+            )}
           </div>
           {schedules.length === 0 ? (
             <p className="text-slate-400">No recurring drift schedules configured yet.</p>
@@ -229,6 +243,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
                     <div className="text-[11px] text-slate-400">
                       Project: {s.project_id}
                       {s.email_to ? ` · ${s.email_to}` : ""}
+                      {s.last_run_at ? ` · Last run: ${new Date(s.last_run_at).toLocaleString()}` : ""}
                     </div>
                   </div>
                   <button

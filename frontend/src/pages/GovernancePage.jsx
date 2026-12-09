@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { isCancelled, unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { BlastRadiusPanel } from "../components/BlastRadiusPanel";
+import { ComparatorTabs } from "../components/ComparatorTabs";
 import { ParityMetricCard } from "../components/ParityMetricCard";
 import { ParityBatchErrors } from "../components/parity/ParityBatchErrors";
 
@@ -231,6 +232,12 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               </div>
 
               <ParityBatchErrors live={live} />
+              <ComparatorTabs
+                activeProjectId={activeProjectId}
+                ontology={ontology}
+                live={live}
+                onRefreshSlice={(res) => setLive(res)}
+              />
               <div className="space-y-2.5">
                 {parity.checks.map((c) => (
                   <ParityMetricCard
@@ -259,14 +266,26 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
                 Persists evaluated BI baseline numbers per generated question in the shared store and verifies warehouse equivalence.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleRunTruth}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              Generate &amp; Evaluate Suite
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await api.injectTruthCases(activeProjectId, []);
+                  setMsg(`Injected ${res.injected_count} verified query(ies) into Verified Queries.`);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Inject Passing to Verified Queries
+              </button>
+              <button
+                type="button"
+                onClick={handleRunTruth}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                Generate &amp; Evaluate Suite
+              </button>
+            </div>
           </div>
           {truthEval && (
             <div className="space-y-2">

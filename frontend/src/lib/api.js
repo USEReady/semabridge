@@ -122,13 +122,16 @@ export const api = {
 
   // Governance, Parity, BI-Truth & Blast Radius
   getParity: (projectId, options) => get(`/api/governance/parity/${enc(projectId)}`, options),
-  getLiveParityValues: (projectId, refresh = false, options) =>
-    send(
+  getLiveParityValues: (projectId, refresh = false, parityDimension = "", options) => {
+    const qs = new URLSearchParams({ refresh: refresh ? "true" : "false" });
+    if (parityDimension) qs.set("parity_dimension", parityDimension);
+    return send(
       "POST",
-      `/api/governance/parity/${enc(projectId)}/live-values?refresh=${refresh ? "true" : "false"}`,
+      `/api/governance/parity/${enc(projectId)}/live-values?${qs.toString()}`,
       undefined,
       long(options)
-    ),
+    );
+  },
   crossCompare: (leftProjectId, rightProjectId, options) =>
     send(
       "POST",
@@ -142,6 +145,12 @@ export const api = {
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/evaluate`, undefined, options),
   getBiTruthGate: (projectId, options) =>
     get(`/api/governance/bi-truth/${enc(projectId)}/gate`, options),
+  addWindowTruthCase: (projectId, payload, options) =>
+    send("POST", `/api/governance/bi-truth/${enc(projectId)}/window-case`, payload, options),
+  injectTruthCases: (projectId, caseIds = [], options) =>
+    send("POST", `/api/governance/bi-truth/${enc(projectId)}/inject`, { case_ids: caseIds }, options),
+  runDueDriftSchedules: (projectId = "", options) =>
+    send("POST", `/api/drift/schedules/run-due${projectId ? `?project_id=${enc(projectId)}` : ""}`, undefined, options),
   getSirLinter: (projectId, options) =>
     get(`/api/governance/linter/${enc(projectId)}`, options),
   getSecurityPolicies: (projectId, options) =>
