@@ -12,8 +12,8 @@ from semabridge.spi import EndpointRegistry, RunCredentials
 from semabridge.store import ControlPlaneStore, ProjectRole, SettingsService
 
 
-def _match_unresolved_metric(question: str, model: SIRModel) -> Optional[SIRMetric]:
-    """Return the best-matching non-deployable metric if the question explicitly names one."""
+def _match_unresolved_metric(question: str, model: SIRModel) -> Tuple[int, Optional[SIRMetric]]:
+    """Return (match_len, non-deployable metric) if the question explicitly names one."""
     q_lower = question.strip().lower()
     unres_scored: List[Tuple[int, SIRMetric]] = []
     for m in model.metrics:
@@ -29,9 +29,9 @@ def _match_unresolved_metric(question: str, model: SIRModel) -> Optional[SIRMetr
         if best_len > 0:
             unres_scored.append((best_len, m))
     if not unres_scored:
-        return None
+        return 0, None
     unres_scored.sort(key=lambda item: item[0], reverse=True)
-    return unres_scored[0][1]
+    return unres_scored[0]
 
 
 def _match_metrics_and_dims(
@@ -192,13 +192,18 @@ def execute_semantic_ai_question(
 
     # 3. Governed SIR Compiler + Live Warehouse SQL Execution
     chosen_metrics, matched_dims = _match_metrics_and_dims(question, model)
-    # If no deployable metric matched the question text, check if the user asked about an unresolved metric
     q_lower = question.strip().lower()
-    deployable_matched = any(
-        any(c and c in q_lower for c in (m.source_name.lower(), m.metric_id.replace("_", " ").lower(), *(s.lower() for s in m.presentation.synonyms)))
-        for m in chosen_metrics
+    best_dep_len = max(
+        (
+            len(c)
+            for m in chosen_metrics
+            for c in (m.source_name.lower(), m.metric_id.lower(), m.metric_id.replace("_", " ").lower(), *(s.lower() for s in m.presentation.synonyms))
+            if c and c in q_lower
+        ),
+        default=0,
     )
-    matched_unresolved = None if deployable_matched else _match_unresolved_metric(question, model)
+    unres_len, unres_metric = _match_unresolved_metric(question, model)
+    matched_unresolved = unres_metric if unres_metric is not None and unres_len > best_dep_len else None
     if matched_unresolved is not None:
         return {
             "answered": False,
