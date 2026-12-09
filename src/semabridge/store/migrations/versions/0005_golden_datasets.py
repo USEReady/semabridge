@@ -1,7 +1,7 @@
 """Add sb_golden_datasets table for version-pinned Golden Dataset baselines.
 
 Revision ID: 0005_golden_datasets
-Revises: 0004_tenant_scoped_keys_and_advisor
+Revises: 0004_tenant_keys_advisor
 Create Date: 2026-12-09
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0005_golden_datasets"
-down_revision: Union[str, Sequence[str], None] = "0004_tenant_scoped_keys_and_advisor"
+down_revision: Union[str, Sequence[str], None] = "0004_tenant_keys_advisor"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
