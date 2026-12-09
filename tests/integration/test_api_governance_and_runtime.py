@@ -159,7 +159,9 @@ def test_full_api_sync_governance_rbac_and_ai_lifecycle(tmp_path: Path) -> None:
     ).json()
     ctypes = {c["consumer_type"] for c in br["impacted_consumers"]}
     assert "metric" in ctypes
-    assert "genie_space" in ctypes
+    # Offline Databricks plugin cannot verify Genie Spaces, so AI consumer is reported as unknown rather than impacted
+    assert "genie_space" not in ctypes
+    assert any(c["consumer_type"] == "ai_consumer" and c["impact_level"] == "unknown" for c in br["unresolved_consumers"])
 
     # 9. Evidence Approval in Shared DB + XLSX Export
     appr = client.post("/api/governance/evidence/approve", json={"project_id": dbx_id, "notes": "Q4 sign-off"}).json()
