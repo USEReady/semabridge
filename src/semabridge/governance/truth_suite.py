@@ -66,7 +66,11 @@ def generate_bi_truth_cases(
         if r.scalar_value is not None
     }
     provided = dict(source_values or {})
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
+    tcfg = proj.get("target_config") or {}
+    db_n, sch_n = str(tcfg.get("database") or "").strip(), str(tcfg.get("schema") or "").strip()
+    view_fqn = (proj.get("deployed_view_fqn") or "").strip() or (
+        f"{db_n}.{sch_n}.{model.model_id}_view" if db_n and sch_n else f"{model.model_id}_view"
+    )
     active_names = proj["active_names"] or {}
 
     unresolved = unresolved_metric_ids(getattr(snap, "drop_ledger_json", None))

@@ -111,10 +111,11 @@ def compare_deployed_projects(
     rows: List[Dict[str, Any]] = []
     for mid in sorted(set(left_map) | set(right_map)):
         lm, rm = left_map.get(mid), right_map.get(mid)
+        # UnresolvedExpr is filtered out above, so has_sir_formula_drift always takes the SIR AST path here.
         status = (
             "missing_on_one_side" if not (lm and rm)
             else ("not_comparable" if (isinstance(lm.expr, UnresolvedExpr) or isinstance(rm.expr, UnresolvedExpr))
-                  else ("diverged" if has_sir_formula_drift(lm, rm, "", "", lambda s: s) else "equivalent"))
+                  else ("diverged" if has_sir_formula_drift(lm, rm, lm.source_formula, rm.source_formula, lambda s: s) else "equivalent"))
         )
         lq, rq = (left_tgt.build_metric_query(left_fqn, [mid]) if (lm and left_fqn) else ""), (right_tgt.build_metric_query(right_fqn, [mid]) if (rm and right_fqn) else "")
         row: Dict[str, Any] = {"metric_id": mid, "status": status, "left_query": lq, "right_query": rq, "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn)}
