@@ -13,7 +13,9 @@ from sqlalchemy import select
 from semabridge.governance.compare_values import (
     DEFAULT_FLOOR, DEFAULT_TOLERANCE_PCT, Comparison, Verdict, compare_values,
 )
+from semabridge.advisor.formula_check import has_sir_formula_drift
 from semabridge.sir import SIRModel, compute_merkle_snapshot, unresolved_metric_ids
+from semabridge.sir.metrics import UnresolvedExpr
 from semabridge.spi import EndpointRegistry, SqlExecutorFn, endpoint_registry
 from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole, TruthCaseRow
 from semabridge.verifier import verify_model_symbolically
@@ -96,33 +98,35 @@ def compare_deployed_projects(
     right_snap = store.get_latest_snapshot(right_project_id, tenant_id)
     if not left_snap or not right_snap:
         raise ValueError("Both projects must have at least one synced snapshot to compare.")
-    left_hashes = compute_merkle_snapshot(SIRModel.model_validate_json(left_snap.sir_json)).metric_hashes
-    right_hashes = compute_merkle_snapshot(SIRModel.model_validate_json(right_snap.sir_json)).metric_hashes
+    left_model, right_model = SIRModel.model_validate_json(left_snap.sir_json), SIRModel.model_validate_json(right_snap.sir_json)
+    left_map, right_map = left_model.metric_map(), right_model.metric_map()
+    left_hashes, right_hashes = compute_merkle_snapshot(left_model).metric_hashes, compute_merkle_snapshot(right_model).metric_hashes
     left_tgt, right_tgt = reg.get(left_proj["target_plugin"]), reg.get(right_proj["target_plugin"])
-
-    left_fqn = (left_proj.get("deployed_view_fqn") or "").strip()
-    right_fqn = (right_proj.get("deployed_view_fqn") or "").strip()
+    left_fqn, right_fqn = (left_proj.get("deployed_view_fqn") or "").strip(), (right_proj.get("deployed_view_fqn") or "").strip()
 
     rows: List[Dict[str, Any]] = []
-    for mid in sorted(set(left_hashes) | set(right_hashes)):
-        lh, rh = left_hashes.get(mid), right_hashes.get(mid)
-        status = "equivalent" if (lh and rh and lh == rh) else ("missing_on_one_side" if not (lh and rh) else "diverged")
-        lq = left_tgt.build_metric_query(left_fqn, [mid]) if (lh and left_fqn) else ""
-        rq = right_tgt.build_metric_query(right_fqn, [mid]) if (rh and right_fqn) else ""
+    for mid in sorted(set(left_map) | set(right_map)):
+        lm, rm = left_map.get(mid), right_map.get(mid)
+        status = (
+            "missing_on_one_side" if not (lm and rm)
+            else ("not_comparable" if (isinstance(lm.expr, UnresolvedExpr) or isinstance(rm.expr, UnresolvedExpr))
+                  else ("diverged" if has_sir_formula_drift(lm, rm, "", "", lambda s: s) else "equivalent"))
+        )
+        lq, rq = (left_tgt.build_metric_query(left_fqn, [mid]) if (lm and left_fqn) else ""), (right_tgt.build_metric_query(right_fqn, [mid]) if (rm and right_fqn) else "")
         row: Dict[str, Any] = {"metric_id": mid, "status": status, "left_query": lq, "right_query": rq, "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn)}
+        if status == "equivalent" and left_hashes.get(mid) != right_hashes.get(mid):
+            row.update(metadata_differs=True, metadata_note="presentation_or_schema_diff")
         if not left_fqn or not right_fqn:
             row["reason"] = "not_deployed"
         if include_live and settings is not None and lq and rq:
-            lv = _exec_single_scalar(left_tgt, lq, left_proj, settings, actor_creds, tenant_id)
-            rv = _exec_single_scalar(right_tgt, rq, right_proj, settings, actor_creds, tenant_id)
+            lv, rv = _exec_single_scalar(left_tgt, lq, left_proj, settings, actor_creds, tenant_id), _exec_single_scalar(right_tgt, rq, right_proj, settings, actor_creds, tenant_id)
             comp = compare_values(lv, rv)
             row.update(left_value=lv, right_value=rv, live_verdict=comp.verdict.value, live_reason=comp.reason)
         rows.append(row)
     return {
-        "left_project": left_proj["name"], "right_project": right_proj["name"],
-        "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn),
-        "equivalent_count": sum(1 for r in rows if r["status"] == "equivalent"),
-        "total_metrics": len(rows), "comparisons": rows,
+        "left_project": left_proj["name"], "right_project": right_proj["name"], "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn),
+        "equivalent_count": sum(1 for r in rows if r["status"] == "equivalent"), "metadata_diff_count": sum(1 for r in rows if r.get("metadata_differs")),
+        "not_comparable_count": sum(1 for r in rows if r["status"] == "not_comparable"), "total_metrics": len(rows), "comparisons": rows,
     }
 
 

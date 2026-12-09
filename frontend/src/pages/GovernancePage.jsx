@@ -341,7 +341,8 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
             {compareResult && (
               <div className="space-y-2">
                 <div className="text-xs font-mono text-emerald-300">
-                  {compareResult.equivalent_count}/{compareResult.total_metrics} metrics mathematically equivalent between {compareResult.left_project} and {compareResult.right_project}.
+                  {compareResult.equivalent_count}/{compareResult.total_metrics} metrics mathematically equivalent between {compareResult.left_project} and {compareResult.right_project}
+                  {compareResult.metadata_diff_count > 0 ? ` (${compareResult.metadata_diff_count} presentation/schema-only diff)` : ""}.
                 </div>
                 {Array.isArray(compareResult.comparisons) && (
                   <MetricComparisonPanel comparisons={compareResult.comparisons} />
@@ -381,7 +382,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               ))}
               {(conformance.duplicate_model_domains || []).map((d, i) => (
                 <div key={`dup-${i}`} className="text-amber-300 font-mono text-[11px]">
-                  Duplicate model domain '{d.source_model_key}' on {shortPlatformLabel(d.target_plugin)}: {(d.projects || []).join(", ")}
+                  Duplicate model domain '{d.source_model_key}' on {shortPlatformLabel(d.target_plugin)}: {(d.projects || []).join(", ")} — splits drift, BI-Truth &amp; deployed views; consolidate into one project or retarget.
                 </div>
               ))}
             </div>

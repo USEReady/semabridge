@@ -219,6 +219,27 @@ def test_sir_linter_and_gate_and_security_endpoints(tmp_path) -> None:
     assert cc_undeployed["comparisons"][0]["left_query"] == ""
     assert cc_undeployed["comparisons"][0]["reason"] == "not_deployed"
 
+    # E7: Same SIRMetric.expr AST with different presentation/description is mathematically equivalent (not diverged)
+    sir_meta_diff = sir.model_copy(
+        update={
+            "metrics": (
+                sir.metrics[0].model_copy(
+                    update={"presentation": sir.metrics[0].presentation.model_copy(update={"description": "Modified description"})}
+                ),
+            )
+        }
+    )
+    pd = container.store.create_project(name="PD", source_plugin="powerbi", target_plugin="dw_b", source_config={}, target_config={}, owner_id="u1")
+    container.store.save_snapshot(project_id=pd["project_id"], model=sir_meta_diff, model_hash="h2", drop_ledger={"entries": []}, artifacts={"v": "1"}, actor="u1")
+    cc_ast = compare_deployed_projects(
+        container.store, left_project_id=pa["project_id"], right_project_id=pd["project_id"],
+        actor="u1", registry=container.registry,
+    )
+    assert cc_ast["equivalent_count"] == 1
+    assert cc_ast["metadata_diff_count"] == 1
+    assert cc_ast["comparisons"][0]["status"] == "equivalent"
+    assert cc_ast["comparisons"][0]["metadata_differs"] is True
+
     # Merge suggestions report both project names and deployable metric counts
     from semabridge.governance.drift_and_ontology import suggest_merging_views
     merges = suggest_merging_views(container.store, user_id="u1")
