@@ -728,3 +728,126 @@ def test_no_real_table_found_nothing_to_switch(on):
     C.apply(tp, _conf(), _reader(_live_store(tp)))
     assert "real_table_found" not in next(x for x in tp.bindings if x.dataset == "Store").confirmation
     assert C.real_tables_found(None) == {}
+
+
+# --- F0: confirmed tables follow the column rule of every bound table ------------------------------
+
+def _store_binding(tp):
+    return next(x for x in tp.bindings if x.dataset == "Store")
+
+
+def _plan_of(sml, tp):
+    from semabridge.target_backends.databricks.planner import PlannerSettings, plan_metric_views
+
+    return plan_metric_views(sml, tp, PlannerSettings(security_roles=0, output_catalog=CAT, output_schema=SCH,
+                                                      existing_objects=frozenset())).as_dict()
+
+
+@pytest.mark.parametrize("change", ["column_missing", "retyped", "extra_column"])
+def test_confirmed_table_column_drift_never_blocks(on, change):
+    """A pbix update that adds a column the confirmed table lacks (or a retyped / extra
+    column in the table) binds like any real table: the view still plans, no block."""
+    sml, tp = _tp()
+    table = _live_store(tp, drop_col=change == "column_missing")
+    if change == "retyped":                       # a non-key column (a join key follows the join type rule)
+        key = list(table.columns)[-1]
+        table.columns[key] = (table.columns[key][0], "boolean")
+    if change == "extra_column":
+        table.columns["NEW_COL"] = ("new_col", "string")
+    C.apply(tp, _conf(), _reader(table), model=sml)
+    b = _store_binding(tp)
+    assert b.action == "bind" and b.matched_by == C.USER_CONFIRMED and b.confirmation["fqn"] == STORE_FQN
+    assert "problem" not in b.confirmation
+    if change == "column_missing":
+        assert b.missing_columns                                         # left out, with a reason
+    else:
+        assert not b.missing_columns
+    plan = _plan_of(sml, tp)
+    assert not [bl for bl in plan["blockers"] if bl.get("table") == "Store"]
+    store_t = next(t for t in plan["tables"] if t["dataset"] == "Store")
+    assert store_t["status"] == "bound" and store_t["origin"] == "user_confirmed"
+
+
+def test_identity_is_still_strict_with_the_column_rule(on):
+    sml, tp = _tp()
+    C.apply(tp, _conf(), _reader(_live_store(tp, oid="id-recreated")), model=sml)
+    assert _store_binding(tp).confirmation["problem"] == "replaced"
+    sml, tp = _tp()
+    C.apply(tp, _conf(), _reader(None), model=sml)
+    assert _store_binding(tp).confirmation["problem"] == "missing"
+
+
+def test_same_columns_bind_to_the_same_names_as_before(on):
+    """No drift: the column rule gives exactly the placeholder's mapping (measures unchanged)."""
+    sml, tp = _tp()
+    stub_map = dict(_store_binding(tp).column_map)
+    C.apply(tp, _conf(), _reader(_live_store(tp)), model=sml)
+    b = _store_binding(tp)
+    assert b.column_map == stub_map and not b.missing_columns and not b.ambiguous_columns
+
+
+def test_replan_asks_for_a_check_when_the_columns_changed(on):
+    from semabridge.target_backends.databricks.replan import table_plan_from_dict, table_plan_to_dict
+
+    sml, tp = _tp()
+    C.apply(tp, _conf(), _reader(_live_store(tp)), model=sml)            # the check
+    cached = table_plan_to_dict(tp)
+    same = table_plan_from_dict(cached)
+    C.apply(same, _conf(), _reader(_live_store(tp)), model=sml, sql_rewritten=True)   # unchanged: fine
+    drifted = table_plan_from_dict(cached)
+    with pytest.raises(C.ConfirmationError) as exc:
+        C.apply(drifted, _conf(), _reader(_live_store(tp, drop_col=True)), model=sml, sql_rewritten=True)
+    assert exc.value.code == "check_needed" and "Store" in str(exc.value)
+
+
+def test_undo_after_the_column_rule_restores_the_placeholder(on):
+    sml, tp = _tp()
+    original = (list(_store_binding(tp).stub_columns), dict(_store_binding(tp).column_map))
+    C.apply(tp, _conf(), _reader(_live_store(tp, drop_col=True)), model=sml)
+    C.apply(tp, {}, _reader(None), model=sml)
+    b = _store_binding(tp)
+    assert b.action == "stub" and b.table is None
+    assert (list(b.stub_columns), dict(b.column_map)) == original     # the empty table's own definition
+
+
+def test_real_table_found_with_the_column_rule(on):
+    from semabridge.target_backends.databricks.tables import placeholder_columns
+
+    sml, tp = _tp(stub=None)
+    real_fqn = _store_binding(tp).table.full_name.lower()
+    cols, _m = placeholder_columns(sml, "Store")
+    live = UcTable(CAT, SCH, "store", "MANAGED", {n.upper(): (n, "string") for n, _t in cols[:-1]}, "id-store")
+    C.apply(tp, _conf(), _reader(live), model=sml)
+    b = _store_binding(tp)
+    assert b.matched_by == C.USER_CONFIRMED and b.confirmation["real_table_found"] == real_fqn
+    assert b.table.full_name.lower() == STORE_FQN
+
+
+def test_engine_passes_the_model(on, monkeypatch):
+    from types import SimpleNamespace
+
+    import semabridge.core.engine.targets.databricks as eng
+
+    sml, tp = _tp()
+    seen = {}
+    monkeypatch.setattr(eng, "confirmed_sources_allowed", lambda c: True)
+    monkeypatch.setattr(C, "active_for", lambda *a: _conf())
+    monkeypatch.setattr(C, "uc_reader", lambda client: _reader(_live_store(tp, drop_col=True)))
+    real_apply = C.apply
+    monkeypatch.setattr(C, "apply", lambda *a, **k: seen.update(k) or real_apply(*a, **k))
+    ctx = SimpleNamespace(sml_model=sml, physical_namespace=None, project_id="p", config_payload={})
+    eng._apply_source_confirmations(ctx, tp, client=None, host="h")
+    assert seen["model"] is sml and seen["sql_rewritten"] is False
+    assert _store_binding(tp).action == "bind" and _store_binding(tp).missing_columns
+
+
+def test_retyped_join_key_follows_the_join_rule(on):
+    """A confirmed table whose join key became incompatible is bound (no confirmation
+    problem); the existing key-type rule keeps it out of joins -- never a wrong join."""
+    sml, tp = _tp()
+    C.apply(tp, _conf(), _reader(_live_store(tp, retype=True)), model=sml)
+    b = _store_binding(tp)
+    assert b.action == "bind" and "problem" not in b.confirmation
+    plan = _plan_of(sml, tp)
+    sales_views = [v for v in plan["views"] if v.get("source_dataset") == "Sales"]
+    assert all("Store" not in [j.get("dataset") for j in v.get("joins") or []] for v in sales_views)

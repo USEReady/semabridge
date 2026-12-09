@@ -241,7 +241,6 @@ def _apply_source_confirmations(context: RunContext, plan: Any, client: Any, hos
     project's setting is off or the model has none. If the confirmations cannot be read the
     run stops: a confirmed source must never silently become a placeholder."""
     from semabridge.target_backends.databricks.deploy import confirmations
-    from semabridge.target_backends.databricks.tables import placeholder_columns
 
     if not confirmed_sources_allowed(context):
         return
@@ -253,7 +252,7 @@ def _apply_source_confirmations(context: RunContext, plan: Any, client: Any, hos
     if not active and not any(b.matched_by == confirmations.USER_CONFIRMED for b in plan.bindings):
         return
     confirmations.apply(plan, active, confirmations.uc_reader(client), workspace_host=host,
-                        placeholder_for=lambda ds: placeholder_columns(context.sml_model, ds))
+                        model=context.sml_model, sql_rewritten=False)
 
 
 def confirmed_sources_allowed(context: RunContext) -> bool:

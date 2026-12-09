@@ -367,12 +367,19 @@ def _as_placeholder(b: Any, stub_cols: List[Tuple[str, str]], stub_map: Dict[str
 
 def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: TableReader, *,
           workspace_host: Optional[str] = None,
-          placeholder_for: Optional[Callable[[str], Tuple[List[Tuple[str, str]], Dict[str, str]]]] = None) -> None:
+          placeholder_for: Optional[Callable[[str], Tuple[List[Tuple[str, str]], Dict[str, str]]]] = None,
+          model: Any = None, sql_rewritten: bool = False) -> None:
     """Apply a model's active confirmations to its table plan, in place.
 
-    * confirmed + the table checks out (same Unity Catalog id, columns exactly the
-      placeholder's) -> bound to it, ``matched_by = user_confirmed``, using the
-      placeholder's column names (the measures were written for them);
+    * confirmed + the table checks out (exists, same Unity Catalog id) -> bound to it,
+      ``matched_by = user_confirmed``. With ``model`` its columns follow THE column rule
+      of every bound table (tables.apply_column_policy): a model column the table lacks
+      is left out with a reason, the view still deploys -- a pbix update never blocks a
+      confirmed table on columns. Without ``model`` (older callers) the columns must
+      still be exactly the placeholder's;
+    * ``sql_rewritten`` (re-plan: the measures were already written for the last check's
+      columns): if the columns a table is read with would change, raises
+      ConfirmationError("check_needed") -- a re-plan never guesses a new column mapping;
     * confirmed but missing / replaced / changed -> stays a placeholder with a
       ``confirmation`` problem: the planner blocks it (never "create it again");
     * a real table matched although a confirmation exists -> the confirmation wins
@@ -383,6 +390,20 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
     relied on one become placeholders again; deploy blocks a plan that relied on one)."""
     if table_plan is None:
         return
+    if model is not None and placeholder_for is None:
+        from semabridge.target_backends.databricks.tables import placeholder_columns
+
+        def placeholder_for(ds: str) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:
+            return placeholder_columns(model, ds)
+
+    def placeholder_of(b: Any) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:
+        """The empty table's columns (kept on the binding) and their converter map: the
+        binding's own map while it is a placeholder; rebuilt by name once it was bound."""
+        if b.action == "bind" and b.matched_by == USER_CONFIRMED and placeholder_for is not None:
+            return list(b.stub_columns), dict(placeholder_for(b.dataset)[1])
+        return list(b.stub_columns), dict(b.column_map)
+
+    before = {b.dataset: dict(b.column_map) for b in table_plan.bindings}
     host = str(workspace_host or "").strip().lower()
     todo: List[Tuple[Any, Dict[str, Any], List[Tuple[str, str]], Dict[str, str], bool]] = []
     found: Dict[str, str] = {}          # model table -> the real table found by the check (confirmation kept)
@@ -395,7 +416,8 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
             conf = None
         if conf is None:
             if was_confirmed:                         # undone (or the feature turned off): a placeholder again
-                _as_placeholder(b, b.stub_columns, b.column_map, None,
+                cols, cmap = placeholder_of(b)
+                _as_placeholder(b, cols, cmap, None,
                                 "source confirmation undone: empty table (created at deploy) until a real table exists")
             elif getattr(b, "confirmation", None):
                 b.confirmation = None
@@ -406,7 +428,7 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
         if was_confirmed and (b.confirmation or {}).get("real_table_found"):
             found[b.dataset] = str(b.confirmation["real_table_found"])        # re-plan: keep what the check found
         if b.action == "stub" or was_confirmed:
-            stub_cols, stub_map = list(b.stub_columns), dict(b.column_map)
+            stub_cols, stub_map = placeholder_of(b)
         elif placeholder_for is not None:            # a real table matched: the confirmation wins
             table_plan.warnings.append(
                 f"{b.dataset}: a real table {b.table.full_name if b.table else ''} was found, but the {LABEL} "
@@ -423,6 +445,7 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
             continue
         todo.append((b, conf, stub_cols, stub_map, names_only))
     if not todo:
+        _check_columns_unchanged(table_plan, before, sql_rewritten)
         return
     try:
         live = read(sorted({c["fqn"] for _b, c, _s, _m, _n in todo}))
@@ -436,7 +459,7 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
         table = (live or {}).get(conf["fqn"]) if live is not None else None
         problem = ("unreadable" if live is None else "missing" if table is None
                    else "replaced" if str(table.table_id or "") != str(conf["uc_object_id"])
-                   else "changed" if not _columns_match(table, stub_cols, names_only) else None)
+                   else "changed" if model is None and not _columns_match(table, stub_cols, names_only) else None)
         if problem:
             message = {
                 "unreadable": f"{conf['fqn']} ({LABEL} for {b.dataset}) could not be read from Unity Catalog",
@@ -448,6 +471,16 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
             }[problem]
             _as_placeholder(b, stub_cols, stub_map, {**info, "problem": problem, "message": message}, message)
             continue
+        if model is not None:
+            # THE column rule of every bound table: the confirmed table is read like a real one.
+            from semabridge.target_backends.databricks.tables import apply_column_policy, dataset_named
+
+            b.action, b.table, b.matched_by = "bind", table, USER_CONFIRMED
+            b.stub_columns = list(stub_cols)                  # the empty table's own columns, kept for undo
+            apply_column_policy(b, dataset_named(model, b.dataset))
+            b.confirmation = info
+            b.note = "; ".join(x for x in (f"{LABEL}: {conf['fqn']}", b.note) if x)
+            continue
         if names_only:
             types = {str(real).lower(): typ for real, typ in (table.columns or {}).values()}
             stub_cols = [(n, types.get(str(n).lower(), t)) for n, t in stub_cols]
@@ -456,6 +489,19 @@ def apply(table_plan: Any, confirmations: Dict[str, Dict[str, Any]], read: Table
         b.missing_columns, b.ambiguous_columns = [], {}
         b.column_match = {k: USER_CONFIRMED for k in stub_map}
         b.confirmation, b.note = info, f"{LABEL}: {conf['fqn']}"
+    _check_columns_unchanged(table_plan, before, sql_rewritten)
+
+
+def _check_columns_unchanged(table_plan: Any, before: Dict[str, Dict[str, str]], sql_rewritten: bool) -> None:
+    """Re-plan only: the measures were written for the last check's columns, so a change of
+    the columns a table is read with needs a new check (never guessed offline)."""
+    if not sql_rewritten:
+        return
+    changed = sorted(b.dataset for b in table_plan.bindings if before.get(b.dataset, {}) != dict(b.column_map))
+    if changed:
+        raise ConfirmationError("check_needed",
+                                f"the columns of {', '.join(changed)} changed since the last check: run the check "
+                                "(a re-plan cannot rewrite the measures for new columns)")
 
 
 def real_tables_found(table_plan: Optional[Dict[str, Any]]) -> Dict[str, str]:

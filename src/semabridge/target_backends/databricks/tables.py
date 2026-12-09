@@ -592,15 +592,7 @@ def plan_tables(
                     )
 
         if binding is not None:
-            calculated = [c.unique_name for c in getattr(ds, "columns", []) or []
-                          if getattr(c, "is_calculated", False) and c.unique_name not in cols]
-            _bind_columns(binding, cols, calculated)
-            parts = []
-            if binding.missing_columns:
-                parts.append(f"{len(binding.missing_columns)} column(s) not in {binding.table.full_name}")
-            if binding.ambiguous_columns:
-                parts.append(f"{len(binding.ambiguous_columns)} column(s) ambiguous (not bound)")
-            binding.note = "; ".join(parts)
+            apply_column_policy(binding, ds)
         else:
             missing.append(name)
             if mode == "stub":
@@ -618,6 +610,35 @@ def plan_tables(
         raise TableMatchingError(f"No Unity Catalog table found in {where} for: {', '.join(missing)} "
                                  "(on_missing_source=fail).")
     return plan
+
+
+def apply_column_policy(binding: "TableBinding", dataset: Any) -> None:
+    """THE column rule for every table a model table is bound to (matched, mapped or a
+    confirmed placeholder): model columns are matched to the table's real columns
+    (exact -> case-insensitive -> cleaned name); a model column the table lacks is
+    recorded as missing (its field and the measures that need it are left out, with a
+    reason -- the view still deploys); table columns the model doesn't use are ignored;
+    several candidates are never guessed (ambiguous). Fills the binding's column_map,
+    column_match, missing_columns, ambiguous_columns and note."""
+    cols = [c.unique_name for c in physical_columns(dataset)]
+    calculated = [c.unique_name for c in getattr(dataset, "columns", []) or []
+                  if getattr(c, "is_calculated", False) and c.unique_name not in cols]
+    binding.column_map, binding.column_match = {}, {}
+    binding.missing_columns, binding.ambiguous_columns, binding.unverified_calculated = [], {}, []
+    _bind_columns(binding, cols, calculated)
+    parts = []
+    if binding.missing_columns:
+        parts.append(f"{len(binding.missing_columns)} column(s) not in {binding.table.full_name}")
+    if binding.ambiguous_columns:
+        parts.append(f"{len(binding.ambiguous_columns)} column(s) ambiguous (not bound)")
+    binding.note = "; ".join(parts)
+
+
+def dataset_named(sml_model: Any, dataset_name: str) -> Any:
+    ds = next((d for d in getattr(sml_model, "datasets", []) or [] if d.unique_name == dataset_name), None)
+    if ds is None:
+        raise TableMatchingError(f"{dataset_name} is not a table of this model")
+    return ds
 
 
 def placeholder_columns(sml_model: Any, dataset_name: str) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:

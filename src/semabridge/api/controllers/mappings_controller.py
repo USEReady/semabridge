@@ -312,11 +312,16 @@ def _source_confirmation_adjuster(out_dir, model_subdir: Optional[str], user_id:
     if not allow and not cached_confirmed:
         return None
 
+    def cached_model():
+        from semabridge.sml.models import SMLModel
+
+        return SMLModel.model_validate(cache["sml_model"]) if cache.get("sml_model") else None
+
     def adjust(table_plan) -> None:
         active = confirmations.confirmations_for_plan(owner, model_subdir, allow)
         if not active:
             # nothing to apply: a binding that relied on a confirmation becomes a placeholder again
-            confirmations.apply(table_plan, {}, lambda fqns: {})
+            confirmations.apply(table_plan, {}, lambda fqns: {}, model=cached_model(), sql_rewritten=True)
             return
         from semabridge.api.controllers.databricks_deploy_controller import _connection
         from semabridge.target_backends.databricks.client import DatabricksSqlClient
@@ -330,7 +335,8 @@ def _source_confirmation_adjuster(out_dir, model_subdir: Optional[str], user_id:
             if choice["warehouse"] is None:
                 raise RuntimeError(str(choice["message"]))
             client.warehouse_id = choice["warehouse"].id
-        confirmations.apply(table_plan, active, confirmations.uc_reader(client), workspace_host=info.host)
+        confirmations.apply(table_plan, active, confirmations.uc_reader(client), workspace_host=info.host,
+                            model=cached_model(), sql_rewritten=True)
 
     return adjust
 
