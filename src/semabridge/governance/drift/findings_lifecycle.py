@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from semabridge.store import ControlPlaneStore, DriftEventRow, DriftFindingRow, 
 
 VALID_STATES = ("pending", "acknowledged", "approved", "ignored", "resolved")
 _OPEN_STATES = ("pending", "acknowledged")
+_SYNC_LOCK = threading.Lock()
 _CLOSED_REVIEW_STATES = ("approved", "ignored")
 
 
@@ -100,7 +102,7 @@ def sync_drift_findings(
     counts = {"opened": 0, "updated": 0, "reopened": 0, "auto_resolved": 0}
     suppressed = 0
 
-    with store.session(tenant_id) as sess:
+    with _SYNC_LOCK, store.session(tenant_id) as sess:
         existing = sess.scalars(
             select(DriftFindingRow).where(
                 DriftFindingRow.tenant_id == tenant_id,
