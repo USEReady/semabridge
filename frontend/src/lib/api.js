@@ -161,6 +161,8 @@ export const api = {
     send("POST", `/api/drift/schedules/run-due${projectId ? `?project_id=${enc(projectId)}` : ""}`, undefined, options),
   getSirLinter: (projectId, options) =>
     get(`/api/governance/linter/${enc(projectId)}`, options),
+  simulateAiImpact: (payload, options) =>
+    send("POST", "/api/governance/ai-impact", payload, options),
   getSecurityPolicies: (projectId, options) =>
     get(`/api/governance/security/${enc(projectId)}`, options),
   runBlastRadius: (payload, options) =>

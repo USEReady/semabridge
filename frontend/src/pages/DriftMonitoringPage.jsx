@@ -8,6 +8,7 @@ import DriftSchedules from "../components/drift/DriftSchedules";
 import DriftFindingsList from "../components/drift/DriftFindingsList";
 import DriftFindingsTable from "../components/drift/DriftFindingsTable";
 import GroupedProjectList from "../components/drift/GroupedProjectList";
+import AIImpactModal from "../components/drift/AIImpactModal";
 
 export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectProject }) {
   const [events, setEvents] = useState([]);
@@ -19,6 +20,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
   const [slackUrl, setSlackUrl] = useState("");
   const [emailTo, setEmailTo] = useState("");
   const [viewMode, setViewMode] = useState("list");
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
@@ -113,6 +115,14 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
           <DriftModeToggle direction={direction} onChange={setDirection} />
           <button
             type="button"
+            disabled={!activeProjectId}
+            onClick={() => setAiModalOpen(true)}
+            className="px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium disabled:opacity-50"
+          >
+            AI Impact
+          </button>
+          <button
+            type="button"
             disabled={!activeProjectId || busy}
             onClick={handleCheckNow}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-semibold"
@@ -200,6 +210,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
           />
         )}
       </div>
+      <AIImpactModal open={aiModalOpen} activeProjectId={activeProjectId} onClose={() => setAiModalOpen(false)} />
     </div>
   );
 }
