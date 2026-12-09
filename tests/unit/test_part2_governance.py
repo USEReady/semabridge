@@ -1,0 +1,201 @@
+"""Tests for Part 2 governance modules: webhook SSRF, description diff, gate, SIR linter, security policies."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from semabridge.api.deps import RequestActor, build_container, get_actor
+from semabridge.api.routers.drift_history_router import router as drift_router
+from semabridge.api.routers.governance_ext_router import router as governance_ext_router
+from semabridge.api.routers.ops_router import router as ops_router
+from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
+from semabridge.governance.drift.description_diff import classify_description_change
+from semabridge.governance.drift.webhook import validate_webhook_url
+from semabridge.governance.linter import lint_sir_model
+from semabridge.sir import (
+    ColumnRef,
+    Literal,
+    MeasureAgg,
+    SIRColumn,
+    SIRDataType,
+    SIRMetric,
+    SIRModel,
+    SIRPresentation,
+    SIRSecurityPolicy,
+    SIRTable,
+    ScalarOp,
+)
+from semabridge.sir.types import AggOp, ScalarBinaryOperator
+from semabridge.spi import RunCredentials
+
+
+def test_webhook_ssrf_validation() -> None:
+    validate_webhook_url("https://hooks.example.com/services/T00/B00/XXX")
+    for bad in (
+        "http://hooks.example.com/abc",
+        "https://user:pass@hooks.example.com/abc",
+        "https://localhost/hook",
+        "https://127.0.0.1/hook",
+        "https://10.0.0.1/hook",
+    ):
+        with pytest.raises(ValueError):
+            validate_webhook_url(bad)
+
+
+def test_description_diff_classification() -> None:
+    assert classify_description_change("a", "a").kind == "UNCHANGED"
+    assert classify_description_change("", "Added").kind == "TEXT_ADDED"
+    assert classify_description_change("Old", "").kind == "TEXT_REMOVED"
+    assert classify_description_change("Old", "New").kind == "TEXT_REWORDED"
+
+
+def test_sir_linter_and_gate_and_security_endpoints(tmp_path) -> None:
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="Fact",
+        is_fact=True,
+        columns=(SIRColumn(column_id="amt", source_name="Amt", data_type=SIRDataType.FLOAT),),
+    )
+    m1 = SIRMetric(
+        metric_id="m_one",
+        source_name="Total Amt",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+        presentation=SIRPresentation(description="Sum of amt", business_owner="Finance"),
+    )
+    m2 = SIRMetric(
+        metric_id="m_two",
+        source_name="Total_Amt",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.COUNT, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+    )
+    sir = SIRModel(
+        model_id="m",
+        name="Lint Model",
+        tables=(tbl,),
+        metrics=(m1, m2),
+        security_policies=(
+            SIRSecurityPolicy(
+                role_name="Region_Mgr",
+                table_id="fact",
+                predicate=ScalarOp(
+                    op=ScalarBinaryOperator.GT,
+                    left=ColumnRef(table_id="fact", column_id="amt"),
+                    right=Literal(value=0.0, data_type=SIRDataType.FLOAT),
+                ),
+            ),
+        ),
+    )
+    lint = lint_sir_model(sir)
+    assert lint["passed"] is False
+    assert lint["error_count"] == 1
+
+    container = build_container(f"sqlite:///{tmp_path / 'p2.db'}")
+    proj = container.store.create_project(
+        name="P2", source_plugin="powerbi", target_plugin="snowflake", source_config={}, target_config={}, owner_id="u1"
+    )
+    container.store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h1",
+        drop_ledger={"entries": []},
+        artifacts={"view.sql": "SELECT 1"},
+        actor="u1",
+    )
+
+    assert evaluate_bi_truth_gate(container.store, project_id=proj["project_id"])["verdict"] == "NOT_RUN"
+
+    app = FastAPI()
+    app.include_router(ops_router)
+    app.include_router(governance_ext_router)
+    app.include_router(drift_router)
+    app.state.container = container
+    app.dependency_overrides[get_actor] = lambda: RequestActor(
+        user_id="u1", display_name="u1", provider="local", creds=RunCredentials(), tenant_id="default"
+    )
+    client = TestClient(app)
+
+    assert client.get(f"/api/governance/bi-truth/{proj['project_id']}/gate").json()["verdict"] == "NOT_RUN"
+    assert client.get(f"/api/governance/linter/{proj['project_id']}").json()["error_count"] == 1
+    assert len(client.get(f"/api/governance/security/{proj['project_id']}").json()["policies"]) == 1
+    bad_sched = client.post(
+        "/api/drift/schedules",
+        json={"project_id": proj["project_id"], "webhook_url": "http://127.0.0.1/hook"},
+    )
+    assert bad_sched.status_code == 400
+
+    # Windowed BI-Truth case + explicit Verified Query injection
+    wc = client.post(
+        f"/api/governance/bi-truth/{proj['project_id']}/window-case",
+        json={"metric_id": "m_one", "time_window": "QTD", "expected_source_value": 100.0, "expected_sql": "SELECT 100"},
+    )
+    assert wc.status_code == 200
+    assert "[QTD]" in wc.json()["question"]
+    inj = client.post(
+        f"/api/governance/bi-truth/{proj['project_id']}/inject",
+        json={"case_ids": [wc.json()["case_id"]]},
+    )
+    assert inj.status_code == 200
+    assert inj.json()["injected_count"] == 1
+
+    # Drift schedule runner updates last_run_at
+    ok_sched = client.post(
+        "/api/drift/schedules",
+        json={"project_id": proj["project_id"], "direction": "bi_side"},
+    )
+    assert ok_sched.status_code == 200
+    run_res = client.post(f"/api/drift/schedules/run-due?project_id={proj['project_id']}")
+    assert run_res.status_code == 200
+    assert run_res.json()["executed_count"] == 1
+    scheds = client.get(f"/api/drift/schedules?project_id={proj['project_id']}").json()
+    assert scheds[0]["last_run_at"] is not None
+
+    # AI Impact on description change
+    imp = client.post(
+        "/api/governance/ai-impact",
+        json={"project_id": proj["project_id"], "metric_id": "m_one", "new_description": "Updated desc"},
+    )
+    assert imp.status_code == 200
+    assert imp.json()["description_diff"]["kind"] == "TEXT_REWORDED"
+
+    # Cross-platform live number comparison
+    from semabridge.governance.parity_and_truth import compare_deployed_projects
+    from semabridge.spi import EndpointCapabilities, EndpointRole
+
+    class _FakeDW:
+        def __init__(self, pid: str, val: float) -> None:
+            self.plugin_id = pid
+            self.display_name = pid
+            self.role = EndpointRole.DATA
+            self._val = val
+
+        def capabilities(self):
+            return EndpointCapabilities()
+
+        def build_metric_query(self, view_fqn, metric_refs, dimensions=()):
+            return f"SELECT {metric_refs[0]}"
+
+        def execute_query(self, sql, cfg, creds):
+            return [{"VAL": self._val}]
+
+    container.registry.register(_FakeDW("dw_a", 100.0))
+    container.registry.register(_FakeDW("dw_b", 105.0))
+    pa = container.store.create_project(name="PA", source_plugin="powerbi", target_plugin="dw_a", source_config={}, target_config={}, owner_id="u1")
+    pb = container.store.create_project(name="PB", source_plugin="powerbi", target_plugin="dw_b", source_config={}, target_config={}, owner_id="u1")
+    for p in (pa, pb):
+        container.store.save_snapshot(project_id=p["project_id"], model=sir, model_hash="h", drop_ledger={"entries": []}, artifacts={"v": "1"}, actor="u1")
+    cc = compare_deployed_projects(
+        container.store,
+        left_project_id=pa["project_id"],
+        right_project_id=pb["project_id"],
+        actor="u1",
+        registry=container.registry,
+        include_live=True,
+        settings=container.settings,
+        actor_creds=RunCredentials(),
+    )
+    assert cc["comparisons"][0]["live_verdict"] == "FAIL"
+    assert cc["comparisons"][0]["left_value"] == 100.0
+    assert cc["comparisons"][0]["right_value"] == 105.0
