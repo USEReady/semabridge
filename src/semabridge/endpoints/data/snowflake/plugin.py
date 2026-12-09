@@ -356,3 +356,9 @@ class SnowflakeEndpointPlugin:
         if executor is None:
             return None
         return executor(sql)
+
+    def list_ai_consumers(
+        self, view_fqn: str, config: Mapping[str, Any], creds: Optional[RunCredentials] = None
+    ) -> Optional[List[Dict[str, str]]]:
+        """Snowflake has no SQL catalog mapping external Cortex Analyst agents to a view; return None (unknown)."""
+        return None

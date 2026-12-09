@@ -234,6 +234,9 @@ def run_blast_radius(
     if snap is None:
         raise HTTPException(status_code=400, detail="Sync the project once before simulating Blast Radius.")
     model = SIRModel.model_validate_json(snap.sir_json)
+    acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
+    merged_tcfg = {**acc_cfg, **proj["target_config"]}
+    eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
     res = simulate_blast_radius(
         model,
         object_type=payload.object_type,
@@ -241,9 +244,11 @@ def run_blast_radius(
         table_id=payload.table_id,
         change_type=payload.change_type,
         project_target_plugin=proj["target_plugin"],
-        target_config=proj["target_config"],
+        target_config=merged_tcfg,
         deployed_view_fqn=proj["deployed_view_fqn"],
         unresolved_metric_ids=unresolved_metric_ids(getattr(snap, "drop_ledger_json", None)),
+        target_plugin_obj=c.registry.get(proj["target_plugin"]),
+        target_creds=eff_creds,
     )
     return {
         "target_object": res.target_object,

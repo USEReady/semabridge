@@ -519,3 +519,51 @@ def test_drift_schedule_runner_executes_without_human_action(tmp_path, monkeypat
         events = client.get(f"/api/drift/events?project_id={proj['project_id']}").json()
         assert scheds[0]["last_run_at"] is not None
         assert len(events) >= 1
+
+
+def test_blast_radius_ai_consumer_lookup_and_unknown_fallback() -> None:
+    from semabridge.governance.blast_radius import simulate_blast_radius
+
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="Fact",
+        is_fact=True,
+        columns=(SIRColumn(column_id="amt", source_name="Amt", data_type=SIRDataType.FLOAT),),
+    )
+    m1 = SIRMetric(
+        metric_id="m_one",
+        source_name="Total Amt",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+    )
+    sir = SIRModel(model_id="m", name="M", tables=(tbl,), metrics=(m1,))
+
+    class _UnknownPlugin:
+        def list_ai_consumers(self, view_fqn, config, creds=None):
+            return None
+
+    class _KnownPlugin:
+        def list_ai_consumers(self, view_fqn, config, creds=None):
+            return [{"name": "Genie Space (Sales)", "consumer_type": "genie_space", "detail": "Uses view"}]
+
+    r_unknown = simulate_blast_radius(
+        sir,
+        object_type="metric",
+        target_id="m_one",
+        project_target_plugin="databricks",
+        target_config={"genie_space_id": "sp-123"},
+        deployed_view_fqn="main.sch.v",
+        target_plugin_obj=_UnknownPlugin(),
+    )
+    assert all(c.consumer_type != "genie_space" for c in r_unknown.impacted_consumers)
+    assert any(c.impact_level == "unknown" for c in r_unknown.unresolved_consumers)
+
+    r_known = simulate_blast_radius(
+        sir,
+        object_type="metric",
+        target_id="m_one",
+        project_target_plugin="databricks",
+        deployed_view_fqn="main.sch.v",
+        target_plugin_obj=_KnownPlugin(),
+    )
+    assert any(c.name == "Genie Space (Sales)" and c.impact_level == "transitive" for c in r_known.impacted_consumers)

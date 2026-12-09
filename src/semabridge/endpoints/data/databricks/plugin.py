@@ -330,3 +330,41 @@ class DatabricksEndpointPlugin:
         if not config.get("create_genie_space"):
             return None
         return ensure_genie_space_on_deploy(model, view_fqn, config, creds)
+
+    def list_ai_consumers(
+        self, view_fqn: str, config: Mapping[str, Any], creds: Optional[RunCredentials] = None
+    ) -> Optional[List[Dict[str, str]]]:
+        """Query Databricks Genie Spaces API to find spaces referencing ``view_fqn``; None if offline/unknown."""
+        import httpx
+
+        host = str(config.get("host") or config.get("workspace_url") or "").strip().rstrip("/")
+        token = str((creds.secret if creds else "") or config.get("token") or "").strip()
+        if not host or not token or not view_fqn:
+            return None
+        if not host.startswith(("http://", "https://")):
+            host = f"https://{host}"
+        try:
+            resp = httpx.get(
+                f"{host}/api/2.0/genie/spaces",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10.0,
+            )
+            if resp.status_code != 200:
+                return None
+            spaces = resp.json().get("spaces") or []
+            fqn_norm = view_fqn.replace("`", "").lower()
+            short_norm = fqn_norm.split(".")[-1]
+            matched: List[Dict[str, str]] = []
+            for sp in spaces:
+                sid = str(sp.get("space_id") or sp.get("id") or "")
+                title = str(sp.get("title") or sid or "Genie Space")
+                blob = f"{sp.get('table_identifiers', '')} {sp.get('serialized_space', '')}".replace("`", "").lower()
+                if fqn_norm in blob or (short_norm and short_norm in blob):
+                    matched.append({
+                        "name": f"Genie Space ({title})",
+                        "consumer_type": "genie_space",
+                        "detail": f"Databricks AI/BI Genie Space '{title}' ({sid}) references '{view_fqn}'.",
+                    })
+            return matched
+        except Exception:
+            return None

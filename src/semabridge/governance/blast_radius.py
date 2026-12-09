@@ -48,6 +48,8 @@ def simulate_blast_radius(
     deployed_view_fqn: str = "",
     truth_cases: Sequence[Mapping[str, Any]] = (),
     unresolved_metric_ids: AbstractSet[str] = (),
+    target_plugin_obj: Any = None,
+    target_creds: Any = None,
 ) -> BlastRadiusResult:
     otype = object_type.strip().lower()
     tid_norm = target_id.strip().lower()
@@ -139,32 +141,36 @@ def simulate_blast_radius(
             for hf in set(hit_fields):
                 edges.append({"from": hf, "to": label, "kind": "visualizes"})
 
-    # 3. Warehouse AI Agents (Genie Spaces & Cortex Analyst Views)
-    if all_impacted_metrics or otype in {"table", "column"}:
-        if project_target_plugin.lower() == "databricks" and (tcfg.get("genie_space_id") or deployed_view_fqn):
-            space_lbl = f"Genie Space ({tcfg.get('genie_space_id') or deployed_view_fqn})"
-            impacts.append(
+    # 3. Warehouse AI Agents (real plugin lookup; report 'unknown' when plugin cannot verify)
+    if (all_impacted_metrics or otype in {"table", "column"}) and deployed_view_fqn:
+        consumers = (
+            target_plugin_obj.list_ai_consumers(deployed_view_fqn, tcfg, target_creds)
+            if target_plugin_obj is not None and hasattr(target_plugin_obj, "list_ai_consumers")
+            else None
+        )
+        if consumers is None:
+            unresolved_impacts.append(
                 ConsumerImpact(
-                    name=space_lbl,
-                    consumer_type="genie_space",
-                    impact_level="transitive",
-                    detail=f"Databricks AI/BI Genie queries view '{deployed_view_fqn or 'metric_view'}'.",
+                    name=f"AI Consumers ({project_target_plugin or 'warehouse'})",
+                    consumer_type="ai_consumer",
+                    impact_level="unknown",
+                    detail=f"Target plugin could not verify which AI agents reference '{deployed_view_fqn}'.",
                 )
             )
-            for mid in sorted(all_impacted_metrics) or [target_id]:
-                edges.append({"from": mid, "to": space_lbl, "kind": "queried_by_genie"})
-        elif project_target_plugin.lower() == "snowflake" and deployed_view_fqn:
-            agent_lbl = f"Cortex Analyst ({deployed_view_fqn})"
-            impacts.append(
-                ConsumerImpact(
-                    name=agent_lbl,
-                    consumer_type="cortex_agent",
-                    impact_level="transitive",
-                    detail=f"Snowflake Cortex Analyst resolves NL queries against '{deployed_view_fqn}'.",
+        else:
+            for c_item in consumers:
+                lbl = str(c_item.get("name") or "AI Consumer")
+                ctype = str(c_item.get("consumer_type") or "ai_consumer")
+                impacts.append(
+                    ConsumerImpact(
+                        name=lbl,
+                        consumer_type=ctype,
+                        impact_level="transitive",
+                        detail=str(c_item.get("detail") or f"References '{deployed_view_fqn}'."),
+                    )
                 )
-            )
-            for mid in sorted(all_impacted_metrics) or [target_id]:
-                edges.append({"from": mid, "to": agent_lbl, "kind": "queried_by_cortex"})
+                for mid in sorted(all_impacted_metrics) or [target_id]:
+                    edges.append({"from": mid, "to": lbl, "kind": f"queried_by_{ctype}"})
 
     # 4. Approved BI-Truth Benchmark Questions
     for tc in truth_cases:
