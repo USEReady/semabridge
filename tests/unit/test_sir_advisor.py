@@ -12,6 +12,9 @@ from semabridge.sir.metrics import MetricConst
 
 
 def _sample_sir(model_id: str, name: str, table_name: str, cols: list[str], metric_count: int) -> SIRModel:
+    from semabridge.sir.metrics import ColumnRef, MeasureAgg
+    from semabridge.sir.types import AggOp
+
     tbl = SIRTable(
         table_id=table_name.lower(),
         source_name=table_name,
@@ -22,7 +25,7 @@ def _sample_sir(model_id: str, name: str, table_name: str, cols: list[str], metr
             metric_id=f"m_{i}",
             source_name=f"Metric_{i}",
             home_table_id=tbl.table_id,
-            expr=MetricConst(value=float(i)),
+            expr=MeasureAgg(op=AggOp.SUM, table_id=tbl.table_id, expr=ColumnRef(table_id=tbl.table_id, column_id=cols[0].lower())),
             source_formula=f"SUM({table_name}[{cols[0]}])",
         )
         for i in range(1, metric_count + 1)
@@ -658,3 +661,66 @@ def test_snowflake_describe_semantic_view_to_sir_and_renamed_table_alias() -> No
     assert m.missing_tables == []
     assert m.tables[0].status == "present"
     assert m.tables[0].target_table == "EMPLOYEE_ENRICHED"
+
+
+def test_cross_model_overlap_uses_sir_ast_five_cases() -> None:
+    from semabridge.sir.metrics import ColumnRef, ContextModifier, MeasureAgg, MetricOp, MetricRef, Ratio
+    from semabridge.sir.types import AggOp, MetricBinaryOperator
+
+    tbl = SIRTable(
+        table_id="t", source_name="T",
+        columns=(SIRColumn(column_id="x", source_name="X"), SIRColumn(column_id="y", source_name="Y")),
+    )
+    ref_a = MetricRef(metric_id="m_seps")
+    ref_b = MetricRef(metric_id="m_sply")
+    sum_x = MeasureAgg(op=AggOp.SUM, table_id="t", expr=ColumnRef(table_id="t", column_id="x"))
+    sum_y = MeasureAgg(op=AggOp.SUM, table_id="t", expr=ColumnRef(table_id="t", column_id="y"))
+
+    sir_a = SIRModel(
+        model_id="mod-a", name="Model A", source_kind="powerbi", tables=(tbl,),
+        metrics=(
+            SIRMetric(metric_id="c1", source_name="Sub Spacing", home_table_id="t",
+                      expr=MetricOp(op=MetricBinaryOperator.SUB, left=ref_a, right=ref_b),
+                      source_formula="[Seps] - [Seps SPLY]"),
+            SIRMetric(metric_id="c2", source_name="Calc Newline", home_table_id="t",
+                      expr=ContextModifier(metric=ref_a),
+                      source_formula="CALCULATE(\n [Seps]\n)"),
+            SIRMetric(metric_id="c3", source_name="Divide Spacing", home_table_id="t",
+                      expr=Ratio(numerator=ref_a, denominator=ref_b),
+                      source_formula="DIVIDE([A],[B])"),
+            SIRMetric(metric_id="c4", source_name="Divide Vs Slash", home_table_id="t",
+                      expr=Ratio(numerator=ref_a, denominator=ref_b),
+                      source_formula="DIVIDE([A],[B])"),
+            SIRMetric(metric_id="c5", source_name="Diff Column", home_table_id="t",
+                      expr=sum_x, source_formula="SUM(T[X])"),
+        ),
+    )
+    sir_b = SIRModel(
+        model_id="mod-b", name="Model B", source_kind="powerbi", tables=(tbl,),
+        metrics=(
+            SIRMetric(metric_id="c1", source_name="Sub Spacing", home_table_id="t",
+                      expr=MetricOp(op=MetricBinaryOperator.SUB, left=ref_a, right=ref_b),
+                      source_formula="[Seps]-[Seps SPLY]"),
+            SIRMetric(metric_id="c2", source_name="Calc Newline", home_table_id="t",
+                      expr=ContextModifier(metric=ref_a),
+                      source_formula="CALCULATE([Seps])"),
+            SIRMetric(metric_id="c3", source_name="Divide Spacing", home_table_id="t",
+                      expr=Ratio(numerator=ref_a, denominator=ref_b),
+                      source_formula="DIVIDE([A], [B])"),
+            SIRMetric(metric_id="c4", source_name="Divide Vs Slash", home_table_id="t",
+                      expr=Ratio(numerator=ref_a, denominator=ref_b),
+                      source_formula="[A] / [B]"),
+            SIRMetric(metric_id="c5", source_name="Diff Column", home_table_id="t",
+                      expr=sum_y, source_formula="SUM(T[Y])"),
+        ),
+    )
+    assessment = analyze_sir_workspace(
+        assessment_id="adv-cmo", source_platform="powerbi", workspace_id="w", workspace_name="w",
+        source_account_id="", target_platform="snowflake", target_database="DB", target_schema="SCH",
+        target_warehouse=None, target_account_id="", usage_window_days=90,
+        entries=[{"id": "mod-a", "name": "Model A", "sir_model": sir_a}, {"id": "mod-b", "name": "Model B", "sir_model": sir_b}],
+        target_schema_columns={"T": {"X", "Y"}}, target_objects=set(), deployed_metrics_by_model={}, existing_projects={},
+    )
+    for m in assessment.models:
+        items = {c.item for c in m.conflicts if c.type == "Cross-Model Overlap"}
+        assert items == {"Diff Column"}

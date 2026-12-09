@@ -78,8 +78,11 @@ def extract_sir_parts(
     for vb in sir_model.visual_bindings:
         v_label = f"Report visual: {vb.page_name or vb.visual_id}"
         for vf in vb.fields:
-            if vf.table_id and vf.column_id:
+            col_key = getattr(vf, "column_id", None) or (
+                getattr(vf, "field_id", None) if getattr(vf, "field_kind", "") == "column" else None
+            )
+            if vf.table_id and col_key:
                 t_name = id_to_name.get(vf.table_id, vf.table_id)
-                visual_reqs[(t_name.lower(), vf.column_id.lower())].append(v_label)
+                visual_reqs[(t_name.lower(), str(col_key).lower())].append(v_label)
 
     return tables, table_kinds, metrics, visual_reqs

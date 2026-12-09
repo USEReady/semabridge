@@ -126,7 +126,7 @@ def analyze_sir_workspace(
     norm_target_objs = {normalize_identifier(o): o for o in target_objects}
 
     parsed: List[Dict[str, Any]] = []
-    cross_model_index: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
+    cross_model_index: Dict[str, List[Tuple[str, str, str, Any]]] = defaultdict(list)
 
     for raw in entries:
         sir_model: Optional[SIRModel] = raw.get("sir_model")
@@ -140,7 +140,7 @@ def analyze_sir_workspace(
         for msr in metrics_list:
             k = normalize_identifier(msr["name"])
             if k:
-                cross_model_index[k].append((m_id, m_name, msr["expression"]))
+                cross_model_index[k].append((m_id, m_name, msr["expression"], msr.get("sir_metric")))
 
     assessments: List[ModelAssessment] = []
 
@@ -280,8 +280,9 @@ def analyze_sir_workspace(
 
             peers = [
                 (pid, pname, pexpr)
-                for pid, pname, pexpr in cross_model_index.get(m_norm, [])
-                if pid != m_id and normalize_expression(pexpr) != normalize_expression(msr["expression"])
+                for pid, pname, pexpr, psir in cross_model_index.get(m_norm, [])
+                if pid != m_id
+                and has_sir_formula_drift(msr.get("sir_metric"), psir, msr["expression"], pexpr, normalize_expression)
             ]
             if peers:
                 has_conflict = True

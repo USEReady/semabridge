@@ -175,7 +175,7 @@ export function MigrationAdvisorPage() {
     ["synced", `Synced (${models.filter((m) => m.sync_pct > 0 || m.target_exists).length})`],
     ["pending", `Pending (${models.filter((m) => m.sync_pct < 100).length})`],
     ["missing", `Missing Data (${models.filter((m) => !m.ready_to_sync).length})`],
-    ["conflicts", `Conflicts (${models.filter((m) => (m.conflicts || []).length > 0).length})`],
+    ["conflicts", `Conflicts (${models.filter((m) => (m.conflicts || []).length > 0).length} models)`],
   ];
 
   return (

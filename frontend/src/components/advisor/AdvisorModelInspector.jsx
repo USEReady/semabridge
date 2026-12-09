@@ -328,7 +328,7 @@ export function AdvisorModelInspector({
                       border: `1px solid ${cf.resolved ? "var(--color-success)" : "var(--border-main)"}`,
                     }}
                   >
-                    {cf.resolved ? "✓ Acknowledged (Note Only)" : "Acknowledge"}
+                    {cf.resolved ? "✓ Acknowledged (Note Only)" : "Acknowledge (Note Only)"}
                   </button>
                 </div>
                 <div style={{ color: "var(--text-secondary)" }}>{cf.detail}</div>
