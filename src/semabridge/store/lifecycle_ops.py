@@ -117,86 +117,17 @@ class LifecycleStoreService:
         limit: int = 50,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
-        from semabridge.store.models import DriftFindingRow
+        from semabridge.governance.drift.findings_lifecycle import enrich_and_filter_events
 
-        lim = max(1, min(int(limit), 500))
-        off = max(0, int(offset))
         with self.store.session(tenant_id) as sess:
             stmt = select(DriftEventRow).where(DriftEventRow.tenant_id == tenant_id)
             if project_id:
                 stmt = stmt.where(DriftEventRow.project_id == project_id)
             rows = sess.scalars(stmt.order_by(DriftEventRow.created_at.desc(), DriftEventRow.event_id.asc())).all()
-            f_stmt = select(DriftFindingRow).where(DriftFindingRow.tenant_id == tenant_id)
-            if project_id:
-                f_stmt = f_stmt.where(DriftFindingRow.project_id == project_id)
-            all_findings = sess.scalars(f_stmt).all()
-
-            by_event: Dict[str, List[DriftFindingRow]] = {}
-            for fr in all_findings:
-                by_event.setdefault(fr.event_id, []).append(fr)
-
-            out: List[Dict[str, Any]] = []
-            for r in rows:
-                f_rows = by_event.get(r.event_id, [])
-                if category:
-                    f_rows = [f for f in f_rows if f.category == category.upper()]
-                    if not f_rows:
-                        continue
-                if state:
-                    st_low = state.lower()
-                    f_rows = [f for f in f_rows if f.state == st_low]
-                    ev_state = "resolved" if r.resolved else "pending"
-                    if not f_rows and ev_state != st_low:
-                        continue
-
-                by_kind: Dict[str, int] = {}
-                by_state: Dict[str, int] = {}
-                grouped: Dict[str, List[Dict[str, Any]]] = {}
-                findings_list: List[Dict[str, Any]] = []
-                for f in f_rows:
-                    by_kind[f.object_kind] = by_kind.get(f.object_kind, 0) + 1
-                    by_state[f.state] = by_state.get(f.state, 0) + 1
-                    fd = {
-                        "finding_id": f.finding_id, "object_kind": f.object_kind, "object_id": f.object_id,
-                        "category": f.category, "severity": f.severity, "state": f.state,
-                        "first_seen_at": f.first_seen_at.isoformat() if f.first_seen_at else None,
-                        "last_seen_at": f.last_seen_at.isoformat() if f.last_seen_at else None,
-                        "review_actor": f.review_actor, "review_at": f.review_at.isoformat() if f.review_at else None,
-                    }
-                    findings_list.append(fd)
-                    grouped.setdefault(f"{f.category}:{f.object_kind}", []).append(fd)
-
-                if r.resolved:
-                    derived_state = "resolved"
-                elif findings_list:
-                    states_set = {f["state"] for f in findings_list}
-                    derived_state = "pending" if "pending" in states_set else (
-                        "acknowledged" if "acknowledged" in states_set else next(iter(states_set))
-                    )
-                else:
-                    derived_state = "pending"
-
-                first_seen = min((f.first_seen_at for f in f_rows if f.first_seen_at), default=r.created_at)
-                last_seen = max((f.last_seen_at for f in f_rows if f.last_seen_at), default=r.created_at)
-                out.append({
-                    "event_id": r.event_id,
-                    "project_id": r.project_id,
-                    "direction": r.direction,
-                    "severity": r.severity,
-                    "summary": r.summary,
-                    "details": json.loads(r.details_json or "{}"),
-                    "resolved": r.resolved,
-                    "state": derived_state,
-                    "alert_sent": r.alert_sent,
-                    "created_at": r.created_at.isoformat(),
-                    "first_seen_at": first_seen.isoformat() if first_seen else r.created_at.isoformat(),
-                    "last_seen_at": last_seen.isoformat() if last_seen else r.created_at.isoformat(),
-                    "findings": findings_list,
-                    "by_kind": by_kind,
-                    "by_state": by_state,
-                    "grouped_findings": grouped,
-                })
-            return out[off : off + lim]
+            return enrich_and_filter_events(
+                sess, rows, tenant_id=tenant_id, project_id=project_id,
+                category=category, state=state, limit=limit, offset=offset,
+            )
 
     def resolve_drift_event(self, event_id: str, tenant_id: str = "default", action: str = "resolve") -> None:
         from semabridge.store.models import DriftFindingRow
