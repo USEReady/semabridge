@@ -82,8 +82,8 @@ def describe_rows_to_sir(rows: Sequence[Mapping[str, Any]], model_id: str = "sno
 
         base_raw = str(props.get("BASE_TABLE_NAME") or props.get("BASE_TABLE") or tname).strip()
         bparts = [p.strip('" ') for p in base_raw.split(".") if p.strip('" ')]
-        p_db = str(props.get("BASE_TABLE_DATABASE") or props.get("DATABASE") or (bparts[-3] if len(bparts) >= 3 else "")).strip('" ')
-        p_sch = str(props.get("BASE_TABLE_SCHEMA") or props.get("SCHEMA") or (bparts[-2] if len(bparts) >= 2 else "")).strip('" ')
+        p_db = str(props.get("BASE_TABLE_DATABASE_NAME") or props.get("BASE_TABLE_DATABASE") or props.get("DATABASE") or (bparts[-3] if len(bparts) >= 3 else "")).strip('" ')
+        p_sch = str(props.get("BASE_TABLE_SCHEMA_NAME") or props.get("BASE_TABLE_SCHEMA") or props.get("SCHEMA") or (bparts[-2] if len(bparts) >= 2 else "")).strip('" ')
         p_tbl = (bparts[-1] if bparts else tname).strip('" ')
         pk_cols = {to_snake_identifier(c) for c in _parse_list_prop(props.get("PRIMARY_KEY"))}
 
@@ -132,8 +132,8 @@ def describe_rows_to_sir(rows: Sequence[Mapping[str, Any]], model_id: str = "sno
         rtid = tbl_alias_to_tid.get((str(rprops.get("REF_TABLE") or rprops.get("RIGHT_TABLE") or "")).casefold())
         if not (ltid and rtid):
             continue
-        lcols = _parse_list_prop(rprops.get("COLUMN") or rprops.get("LEFT_COLUMN") or rprops.get("COLUMNS"))
-        rcols = _parse_list_prop(rprops.get("REF_COLUMN") or rprops.get("RIGHT_COLUMN") or rprops.get("REF_COLUMNS"))
+        lcols = _parse_list_prop(rprops.get("FOREIGN_KEY") or rprops.get("COLUMN") or rprops.get("LEFT_COLUMN") or rprops.get("COLUMNS"))
+        rcols = _parse_list_prop(rprops.get("REF_KEY") or rprops.get("REF_COLUMN") or rprops.get("RIGHT_COLUMN") or rprops.get("REF_COLUMNS"))
         jkeys = tuple(
             SIRJoinKey(from_column_id=to_snake_identifier(lc), to_column_id=to_snake_identifier(rc))
             for lc, rc in zip(lcols, rcols or lcols)

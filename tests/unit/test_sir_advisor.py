@@ -612,22 +612,33 @@ def test_snowflake_describe_semantic_view_to_sir_and_renamed_table_alias() -> No
     from semabridge.spi import RunCredentials
 
     rows = [
-        {"object_kind": "TABLE", "object_name": "EMPLOYEE", "parent_entity": "", "property": "BASE_TABLE_NAME", "property_value": "SEMABRIDGE.HUMAN_RESOURCES.EMPLOYEE_ENRICHED"},
-        {"object_kind": "TABLE", "object_name": "EMPLOYEE", "parent_entity": "", "property": "PRIMARY_KEY", "property_value": '["EMPLID"]'},
-        {"object_kind": "DIMENSION", "object_name": "EMPLID", "parent_entity": "EMPLOYEE", "property": "DATA_TYPE", "property_value": "VARCHAR"},
-        {"object_kind": "FACT", "object_name": "TENURE_DAYS", "parent_entity": "EMPLOYEE", "property": "DATA_TYPE", "property_value": "NUMBER"},
-        {"object_kind": "METRIC", "object_name": "SEPS", "parent_entity": "EMPLOYEE", "property": "EXPRESSION", "property_value": "COUNT(EMPLOYEE.EMPLID)"},
-        {"object_kind": "METRIC", "object_name": "SEPS", "parent_entity": "EMPLOYEE", "property": "ACCESS_MODIFIER", "property_value": "PUBLIC"},
-        {"object_kind": "METRIC", "object_name": "PRIV_M", "parent_entity": "EMPLOYEE", "property": "EXPRESSION", "property_value": "SUM(EMPLOYEE.TENURE_DAYS)"},
-        {"object_kind": "METRIC", "object_name": "PRIV_M", "parent_entity": "EMPLOYEE", "property": "ACCESS_MODIFIER", "property_value": "PRIVATE"},
+        {"object_kind": "TABLE", "object_name": "FACT_TBL", "parent_entity": None, "property": "BASE_TABLE_DATABASE_NAME", "property_value": "DB_A"},
+        {"object_kind": "TABLE", "object_name": "FACT_TBL", "parent_entity": None, "property": "BASE_TABLE_SCHEMA_NAME", "property_value": "SCH_SRC"},
+        {"object_kind": "TABLE", "object_name": "FACT_TBL", "parent_entity": None, "property": "BASE_TABLE_NAME", "property_value": "FACT_PHYS"},
+        {"object_kind": "TABLE", "object_name": "FACT_TBL", "parent_entity": None, "property": "PRIMARY_KEY", "property_value": '["ID"]'},
+        {"object_kind": "TABLE", "object_name": "DIM_TBL", "parent_entity": None, "property": "BASE_TABLE_DATABASE_NAME", "property_value": "DB_A"},
+        {"object_kind": "TABLE", "object_name": "DIM_TBL", "parent_entity": None, "property": "BASE_TABLE_SCHEMA_NAME", "property_value": "SCH_SRC"},
+        {"object_kind": "TABLE", "object_name": "DIM_TBL", "parent_entity": None, "property": "BASE_TABLE_NAME", "property_value": "DIM_TBL"},
+        {"object_kind": "DIMENSION", "object_name": "ID", "parent_entity": "FACT_TBL", "property": "DATA_TYPE", "property_value": "VARCHAR"},
+        {"object_kind": "FACT", "object_name": "AMT", "parent_entity": "FACT_TBL", "property": "DATA_TYPE", "property_value": "NUMBER"},
+        {"object_kind": "RELATIONSHIP", "object_name": "REL_1", "parent_entity": "FACT_TBL", "property": "TABLE", "property_value": "FACT_TBL"},
+        {"object_kind": "RELATIONSHIP", "object_name": "REL_1", "parent_entity": "FACT_TBL", "property": "REF_TABLE", "property_value": "DIM_TBL"},
+        {"object_kind": "RELATIONSHIP", "object_name": "REL_1", "parent_entity": "FACT_TBL", "property": "FOREIGN_KEY", "property_value": '["ID"]'},
+        {"object_kind": "RELATIONSHIP", "object_name": "REL_1", "parent_entity": "FACT_TBL", "property": "REF_KEY", "property_value": '["ID"]'},
+        {"object_kind": "METRIC", "object_name": "M_PUB", "parent_entity": "FACT_TBL", "property": "EXPRESSION", "property_value": "COUNT(FACT_TBL.ID)"},
+        {"object_kind": "METRIC", "object_name": "M_PUB", "parent_entity": "FACT_TBL", "property": "ACCESS_MODIFIER", "property_value": "PUBLIC"},
+        {"object_kind": "METRIC", "object_name": "M_PRIV", "parent_entity": "FACT_TBL", "property": "EXPRESSION", "property_value": "SUM(FACT_TBL.AMT)"},
+        {"object_kind": "METRIC", "object_name": "M_PRIV", "parent_entity": "FACT_TBL", "property": "ACCESS_MODIFIER", "property_value": "PRIVATE"},
     ]
-    tgt_sir = describe_rows_to_sir(rows, model_id="HR_VIEW")
-    assert tgt_sir.tables[0].physical_schema == "HUMAN_RESOURCES"
-    assert tgt_sir.tables[0].physical_table == "EMPLOYEE_ENRICHED"
+    tgt_sir = describe_rows_to_sir(rows, model_id="VIEW_A")
+    assert tgt_sir.tables[0].physical_database == "DB_A"
+    assert tgt_sir.tables[0].physical_schema == "SCH_SRC"
+    assert tgt_sir.tables[0].physical_table == "FACT_PHYS"
+    assert len(tgt_sir.joins) == 1
     m_map = {m.source_name: m for m in tgt_sir.metrics}
-    assert m_map["SEPS"].is_deployable is True
-    assert m_map["PRIV_M"].is_deployable is True
-    assert m_map["PRIV_M"].presentation.is_hidden is True
+    assert m_map["M_PUB"].is_deployable is True
+    assert m_map["M_PRIV"].is_deployable is True
+    assert m_map["M_PRIV"].presentation.is_hidden is True
 
     # Missing both cortex_yaml and semantic_view raises explicit non-misleading error
     sf = SnowflakeEndpointPlugin()
