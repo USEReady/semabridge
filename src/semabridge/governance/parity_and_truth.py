@@ -100,13 +100,18 @@ def compare_deployed_projects(
     right_hashes = compute_merkle_snapshot(SIRModel.model_validate_json(right_snap.sir_json)).metric_hashes
     left_tgt, right_tgt = reg.get(left_proj["target_plugin"]), reg.get(right_proj["target_plugin"])
 
+    left_fqn = (left_proj.get("deployed_view_fqn") or "").strip()
+    right_fqn = (right_proj.get("deployed_view_fqn") or "").strip()
+
     rows: List[Dict[str, Any]] = []
     for mid in sorted(set(left_hashes) | set(right_hashes)):
         lh, rh = left_hashes.get(mid), right_hashes.get(mid)
         status = "equivalent" if (lh and rh and lh == rh) else ("missing_on_one_side" if not (lh and rh) else "diverged")
-        lq = left_tgt.build_metric_query(left_proj["deployed_view_fqn"] or "left_view", [mid]) if lh else ""
-        rq = right_tgt.build_metric_query(right_proj["deployed_view_fqn"] or "right_view", [mid]) if rh else ""
-        row: Dict[str, Any] = {"metric_id": mid, "status": status, "left_query": lq, "right_query": rq}
+        lq = left_tgt.build_metric_query(left_fqn, [mid]) if (lh and left_fqn) else ""
+        rq = right_tgt.build_metric_query(right_fqn, [mid]) if (rh and right_fqn) else ""
+        row: Dict[str, Any] = {"metric_id": mid, "status": status, "left_query": lq, "right_query": rq, "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn)}
+        if not left_fqn or not right_fqn:
+            row["reason"] = "not_deployed"
         if include_live and settings is not None and lq and rq:
             lv = _exec_single_scalar(left_tgt, lq, left_proj, settings, actor_creds, tenant_id)
             rv = _exec_single_scalar(right_tgt, rq, right_proj, settings, actor_creds, tenant_id)
@@ -115,6 +120,7 @@ def compare_deployed_projects(
         rows.append(row)
     return {
         "left_project": left_proj["name"], "right_project": right_proj["name"],
+        "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn),
         "equivalent_count": sum(1 for r in rows if r["status"] == "equivalent"),
         "total_metrics": len(rows), "comparisons": rows,
     }

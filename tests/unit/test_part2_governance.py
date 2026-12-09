@@ -184,6 +184,10 @@ def test_sir_linter_and_gate_and_security_endpoints(tmp_path) -> None:
     container.registry.register(_FakeDW("dw_b", 105.0))
     pa = container.store.create_project(name="PA", source_plugin="powerbi", target_plugin="dw_a", source_config={}, target_config={}, owner_id="u1")
     pb = container.store.create_project(name="PB", source_plugin="powerbi", target_plugin="dw_b", source_config={}, target_config={}, owner_id="u1")
+    from semabridge.store.models import ProjectRow
+    with container.store.session("default", "u1") as sess:
+        sess.get(ProjectRow, pa["project_id"]).deployed_view_fqn = "DB.SCH.VIEW_A"
+        sess.get(ProjectRow, pb["project_id"]).deployed_view_fqn = "DB.SCH.VIEW_B"
     for p in (pa, pb):
         container.store.save_snapshot(project_id=p["project_id"], model=sir, model_hash="h", drop_ledger={"entries": []}, artifacts={"v": "1"}, actor="u1")
     cc = compare_deployed_projects(
@@ -199,6 +203,26 @@ def test_sir_linter_and_gate_and_security_endpoints(tmp_path) -> None:
     assert cc["comparisons"][0]["live_verdict"] == "FAIL"
     assert cc["comparisons"][0]["left_value"] == 100.0
     assert cc["comparisons"][0]["right_value"] == 105.0
+
+    # Without deployed_view_fqn, no fabricated left_view/right_view SQL is built
+    pc = container.store.create_project(name="PC", source_plugin="powerbi", target_plugin="dw_a", source_config={}, target_config={}, owner_id="u1")
+    container.store.save_snapshot(project_id=pc["project_id"], model=sir, model_hash="h", drop_ledger={"entries": []}, artifacts={"v": "1"}, actor="u1")
+    cc_undeployed = compare_deployed_projects(
+        container.store,
+        left_project_id=pc["project_id"],
+        right_project_id=pb["project_id"],
+        actor="u1",
+        registry=container.registry,
+    )
+    assert cc_undeployed["left_deployed"] is False
+    assert cc_undeployed["right_deployed"] is True
+    assert cc_undeployed["comparisons"][0]["left_query"] == ""
+    assert cc_undeployed["comparisons"][0]["reason"] == "not_deployed"
+
+    # Merge suggestions report both project names and deployable metric counts
+    from semabridge.governance.drift_and_ontology import suggest_merging_views
+    merges = suggest_merging_views(container.store, user_id="u1")
+    assert any({m["left_project_name"], m["right_project_name"]} == {"PA", "PC"} for m in merges)
 
 
 def test_dry_run_does_not_demote_deployed_project(tmp_path) -> None:

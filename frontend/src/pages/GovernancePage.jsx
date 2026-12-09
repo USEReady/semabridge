@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Download, CheckCircle2, Zap, Layers, Award, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
+import { shortPlatformLabel } from "../lib/platformLabels";
 import { isCancelled, unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { BlastRadiusPanel } from "../components/BlastRadiusPanel";
@@ -92,22 +93,37 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
 
   const handleApproveEvidence = async () => {
     if (!activeProjectId) return;
-    await api.approveEvidence(activeProjectId, "Certified via Governance Suite");
-    setApprovals(await api.listEvidenceApprovals(activeProjectId));
-    setMsg("Evidence approval saved to shared control-plane store.");
+    setLoadError("");
+    try {
+      await api.approveEvidence(activeProjectId, "Certified via Governance Suite");
+      setApprovals(await api.listEvidenceApprovals(activeProjectId));
+      setMsg("Evidence approval saved to shared control-plane store.");
+    } catch (err) {
+      setLoadError(`Could not approve evidence: ${err?.message || err}`);
+    }
   };
 
   const handleRunTruth = async () => {
     if (!activeProjectId) return;
-    await api.generateBiTruth(activeProjectId);
-    const res = await api.evaluateBiTruth(activeProjectId);
-    setTruthEval(res);
+    setLoadError("");
+    try {
+      await api.generateBiTruth(activeProjectId);
+      const res = await api.evaluateBiTruth(activeProjectId);
+      setTruthEval(res);
+    } catch (err) {
+      setLoadError(`BI-Truth evaluation failed: ${err?.message || err}`);
+    }
   };
 
   const handleCrossCompare = async () => {
     if (!activeProjectId || !compareRightId) return;
-    const res = await api.crossCompare(activeProjectId, compareRightId);
-    setCompareResult(res);
+    setLoadError("");
+    try {
+      setCompareResult(await api.crossCompare(activeProjectId, compareRightId));
+    } catch (err) {
+      setCompareResult(null);
+      setLoadError(`Cross-compare failed: ${err?.message || err}`);
+    }
   };
 
   const handlePromoteCanonical = async (metricId) => {
@@ -309,8 +325,8 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
                 {projects
                   .filter((p) => p.project_id !== activeProjectId)
                   .map((p) => (
-                    <option key={p.project_id} value={p.project_id}>
-                      {p.name} ({p.target_plugin})
+                    <option key={p.project_id} value={p.project_id} disabled={p.has_snapshot === false}>
+                      {p.name} ({shortPlatformLabel(p.target_plugin)}){p.has_snapshot === false ? " (not synced)" : ""}
                     </option>
                   ))}
               </select>
@@ -361,6 +377,11 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               {conformance.divergences.map((d, i) => (
                 <div key={i} className="text-rose-300 font-mono text-[11px]">
                   Divergence: {d.project_name} differs on canonical metric '{d.metric_id}'
+                </div>
+              ))}
+              {(conformance.duplicate_model_domains || []).map((d, i) => (
+                <div key={`dup-${i}`} className="text-amber-300 font-mono text-[11px]">
+                  Duplicate model domain '{d.source_model_key}' on {shortPlatformLabel(d.target_plugin)}: {(d.projects || []).join(", ")}
                 </div>
               ))}
             </div>
