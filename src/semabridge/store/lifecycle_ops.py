@@ -103,6 +103,7 @@ class LifecycleStoreService:
                     "webhook_url": r.webhook_url,
                     "slack_webhook_url": r.slack_webhook_url,
                     "email_to": r.email_to,
+                    "last_run_at": r.last_run_at.isoformat() if r.last_run_at else None,
                 }
                 for r in rows
             ]

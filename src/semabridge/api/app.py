@@ -71,7 +71,9 @@ def create_app(database_url: Optional[str] = None) -> FastAPI:
     app.include_router(settings_router)
     app.include_router(drift_history_router)
     app.include_router(ontology_router)
+    from semabridge.api.routers.governance_ext_router import router as governance_ext_router
     app.include_router(advisor_router)
+    app.include_router(governance_ext_router)
 
     ui_dir = _locate_ui_dist()
     if ui_dir is not None:

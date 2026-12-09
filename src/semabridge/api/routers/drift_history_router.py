@@ -16,6 +16,7 @@ from semabridge.governance import (
     build_preflight_review,
     detect_and_alert_drift,
 )
+from semabridge.governance.drift.scheduler import run_due_drift_schedules
 from semabridge.governance.drift.webhook import validate_webhook_url
 from semabridge.store import ProjectRole, ProjectRow
 
@@ -182,6 +183,18 @@ def remove_drift_schedule(
     require_project(c, actor, c.lifecycle.owning_project("drift_schedule", schedule_id, actor.tenant_id), ProjectRole.EDITOR)
     c.lifecycle.delete_drift_schedule(schedule_id, tenant_id=actor.tenant_id)
     return {"status": "deleted"}
+
+
+@router.post("/drift/schedules/run-due")
+def run_due_schedules(
+    project_id: str = "",
+    request: Request = None,  # type: ignore[assignment]
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    if project_id:
+        require_project(c, actor, project_id, ProjectRole.EDITOR)
+    return run_due_drift_schedules(c.store, c.settings, c.registry, tenant_id=actor.tenant_id, project_id=project_id)
 
 
 @router.get("/ai/verified-queries/{project_id}")
