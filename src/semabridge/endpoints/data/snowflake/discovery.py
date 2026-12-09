@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from concurrent.futures import Future
@@ -11,6 +12,22 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import httpx
 
 from semabridge.spi import DiscoveredOption, RunCredentials
+from semabridge.sql_ast import SqlDialect, qualify_table, quote_ident
+
+
+logger = logging.getLogger(__name__)
+
+
+def _q(name: str) -> str:
+    return quote_ident(name, SqlDialect.SNOWFLAKE)
+
+
+def _schema_ref(db: str, sch: str) -> str:
+    return qualify_table(None, db, sch, SqlDialect.SNOWFLAKE)
+
+
+def _escape_literal(text: str) -> str:
+    return text.replace("'", "''")
 
 _CONN_LOCK = threading.Lock()
 _SF_CONN_CACHE: Dict[Tuple[str, str, str], Any] = {}
@@ -27,6 +44,16 @@ _STALE_LOGIN_SECONDS = EXTERNAL_BROWSER_TIMEOUT_SECONDS + 30
 
 class SnowflakeLoginError(RuntimeError):
     """Raised when a Snowflake login fails; discovery surfaces it instead of returning an empty list."""
+
+
+class SnowflakeQueryError(RuntimeError):
+    """A Snowflake metadata query failed; raised (and logged) instead of returning an empty result,
+    so callers report an inconclusive check rather than mistaking a failure for "nothing exists"."""
+
+
+def _query_failed(sql: str, detail: str, cause: BaseException | None = None) -> SnowflakeQueryError:
+    logger.warning("Snowflake metadata query failed (%s): %s", sql, detail, exc_info=cause)
+    return SnowflakeQueryError(f"Snowflake query '{sql}' failed: {detail[:300]}")
 
 
 class SnowflakeSignInPending(SnowflakeLoginError):
@@ -147,6 +174,7 @@ def _run_snowflake_show_sql(sql: str, config: Mapping[str, Any], creds: RunCrede
     if not account:
         return []
 
+    http_error: Optional[SnowflakeQueryError] = None  # an SQL API failure still lets the connector path try
     if creds.access_token:
         host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
         resp = httpx.post(
@@ -162,9 +190,12 @@ def _run_snowflake_show_sql(sql: str, config: Mapping[str, Any], creds: RunCrede
         if resp.status_code == 200:
             data = resp.json().get("data") or []
             return [str(r[1]) for r in data if len(r) > 1 and r[1]]
+        http_error = _query_failed(sql, f"SQL API returned HTTP {resp.status_code}")
 
     auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
     if not user or not (creds.private_key_pem or creds.password or auth_mode == "externalbrowser"):
+        if http_error is not None:
+            raise http_error
         return []
 
     try:
@@ -182,8 +213,8 @@ def _run_snowflake_show_sql(sql: str, config: Mapping[str, Any], creds: RunCrede
             cur.close()
     except SnowflakeLoginError:
         raise
-    except Exception:
-        return []
+    except Exception as exc:  # noqa: BLE001 - any driver failure is logged and surfaced to the caller
+        raise _query_failed(sql, str(exc), exc) from exc
 
 
 def discover_snowflake_resources(
@@ -215,7 +246,7 @@ def discover_snowflake_resources(
 
     if resource_kind == "schemas":
         if db:
-            for name in _run_snowflake_show_sql(f'SHOW SCHEMAS IN DATABASE "{db}"', config, creds):
+            for name in _run_snowflake_show_sql(f"SHOW SCHEMAS IN DATABASE {_q(db)}", config, creds):
                 if name.upper() != "INFORMATION_SCHEMA":
                     options.append(DiscoveredOption(value=name, label=name))
         if sch:
@@ -231,7 +262,7 @@ def discover_snowflake_resources(
 
     if resource_kind == "semantic_views":
         if db and sch:
-            for name in _run_snowflake_show_sql(f'SHOW SEMANTIC VIEWS IN SCHEMA "{db}"."{sch}"', config, creds):
+            for name in _run_snowflake_show_sql(f"SHOW SEMANTIC VIEWS IN SCHEMA {_schema_ref(db, sch)}", config, creds):
                 options.append(DiscoveredOption(value=name, label=name))
         if sv:
             options.insert(0, DiscoveredOption(value=sv, label=f"{sv} (configured)"))
@@ -244,7 +275,8 @@ def list_existing_snowflake_objects(
     config: Mapping[str, Any],
     creds: RunCredentials,
 ) -> Optional[set[str]]:
-    """Return uppercase table & semantic view names existing in target DB.SCHEMA, or None if offline."""
+    """Return uppercase table & semantic view names existing in target DB.SCHEMA, or None if offline
+    (no account / database / credentials configured). A failing query raises ``SnowflakeQueryError``."""
     db = str(config.get("database") or "").strip().strip('"')
     sch = str(config.get("schema") or "PUBLIC").strip().strip('"')
     account = str(config.get("account") or "").strip()
@@ -255,9 +287,9 @@ def list_existing_snowflake_objects(
     )
     if not (account and db and has_auth):
         return None
-    tables = _run_snowflake_show_sql(f'SHOW TABLES IN SCHEMA "{db}"."{sch}"', config, creds)
-    views = _run_snowflake_show_sql(f'SHOW VIEWS IN SCHEMA "{db}"."{sch}"', config, creds)
-    sem_views = _run_snowflake_show_sql(f'SHOW SEMANTIC VIEWS IN SCHEMA "{db}"."{sch}"', config, creds)
+    tables = _run_snowflake_show_sql(f"SHOW TABLES IN SCHEMA {_schema_ref(db, sch)}", config, creds)
+    views = _run_snowflake_show_sql(f"SHOW VIEWS IN SCHEMA {_schema_ref(db, sch)}", config, creds)
+    sem_views = _run_snowflake_show_sql(f"SHOW SEMANTIC VIEWS IN SCHEMA {_schema_ref(db, sch)}", config, creds)
     if not tables and not views and not sem_views:
         dbs = _run_snowflake_show_sql("SHOW DATABASES", config, creds)
         if not dbs:
@@ -269,7 +301,9 @@ def list_snowflake_table_columns(
     config: Mapping[str, Any],
     creds: RunCredentials,
 ) -> Optional[Dict[str, set[str]]]:
-    """Return {UPPER_TABLE_NAME: {UPPER_COL_NAME, ...}} in target DB.SCHEMA, or None if offline."""
+    """Return {UPPER_TABLE_NAME: {UPPER_COL_NAME, ...}} in target DB.SCHEMA, or None if offline
+    (nothing configured). A failing query raises ``SnowflakeQueryError`` so dry-run and deploy never
+    silently compile against different live-column information."""
     db = str(config.get("database") or "").strip().strip('"')
     sch = str(config.get("schema") or "PUBLIC").strip().strip('"').upper()
     account = str(config.get("account") or "").strip()
@@ -282,8 +316,8 @@ def list_snowflake_table_columns(
         return None
 
     sql = (
-        f'SELECT TABLE_NAME, COLUMN_NAME FROM "{db}".INFORMATION_SCHEMA.COLUMNS '
-        f"WHERE UPPER(TABLE_SCHEMA) = '{sch}'"
+        f"SELECT TABLE_NAME, COLUMN_NAME FROM {_q(db)}.INFORMATION_SCHEMA.COLUMNS "
+        f"WHERE UPPER(TABLE_SCHEMA) = '{_escape_literal(sch)}'"
     )
     if creds.access_token:
         host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
@@ -298,7 +332,7 @@ def list_snowflake_table_columns(
             timeout=15.0,
         )
         if resp.status_code != 200:
-            return None
+            raise _query_failed(sql, f"SQL API returned HTTP {resp.status_code}")
         out: Dict[str, set[str]] = {}
         for r in resp.json().get("data") or []:
             if len(r) >= 2 and r[0] and r[1]:
@@ -311,7 +345,7 @@ def list_snowflake_table_columns(
             return None
         cur = conn.cursor()
         try:
-            cur.execute(f'SHOW COLUMNS IN SCHEMA "{db}"."{sch}"')
+            cur.execute(f"SHOW COLUMNS IN SCHEMA {_schema_ref(db, sch)}")
             desc = [str(d[0]).lower() for d in (cur.description or [])]
             t_idx = desc.index("table_name") if "table_name" in desc else 0
             c_idx = desc.index("column_name") if "column_name" in desc else 2
@@ -322,75 +356,7 @@ def list_snowflake_table_columns(
             return out_map
         finally:
             cur.close()
-    except Exception:
-        return None
-
-
-def _json_safe_cell(val: Any) -> Any:
-    if val is None or isinstance(val, (bool, int, float, str)):
-        return val
-    if hasattr(val, "__float__"):
-        fval = float(val)
-        return int(fval) if fval.is_integer() else fval
-    return val.isoformat() if hasattr(val, "isoformat") else str(val)
-
-
-def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredentials) -> Optional[Any]:
-    """Return a live SqlExecutorFn connected to Snowflake if credentials are present, else None."""
-    account, user = str(config.get("account") or "").strip(), str(config.get("user") or "").strip()
-    auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
-    has_auth = bool(creds.access_token or (user and (creds.private_key_pem or creds.password or auth_mode == "externalbrowser")))
-    if not (account and has_auth):
-        return None
-    warehouse, database = str(config.get("warehouse") or "").strip().strip('"'), str(config.get("database") or "").strip().strip('"')
-
-    if creds.access_token:
-        host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
-
-        def _rest_exec(sql: str) -> List[Dict[str, Any]]:
-            body: Dict[str, Any] = {"statement": sql, "timeout": 60}
-            if warehouse:
-                body["warehouse"] = warehouse
-            if database:
-                body["database"] = database
-            headers = {
-                "Authorization": f"Bearer {creds.access_token}",
-                "Content-Type": "application/json",
-                "X-Snowflake-Authorization-Token-Type": "OAUTH",
-            }
-            resp = httpx.post(f"https://{host}/api/v2/statements", headers=headers, json=body, timeout=60.0)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"Snowflake SQL REST error ({resp.status_code}): {resp.text[:300]}")
-            payload = resp.json() if resp.content else {}
-            cols = [str(cm.get("name") or f"COL_{i}") for i, cm in enumerate(((payload.get("resultSetMetaData") or {}).get("rowType")) or [])]
-            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in (payload.get("data") or [])[:200]] if cols else []
-
-        return _rest_exec
-
-    conn = _get_or_create_sf_conn(config, creds)
-    if conn is None:
-        return None
-
-    def _driver_exec(sql: str) -> List[Dict[str, Any]]:
-        cur = conn.cursor()
-        try:
-            if warehouse:
-                try:
-                    cur.execute(f'USE WAREHOUSE "{warehouse}"')
-                except Exception as wh_exc:
-                    if "002043" not in str(wh_exc) or warehouse.upper() != "COMPUTE_WH":
-                        raise RuntimeError(f'Warehouse "{warehouse}" unavailable: {wh_exc}') from wh_exc
-            try:
-                cur.execute(sql)
-            except Exception as sql_exc:
-                snippet = " ".join(sql.split())[:180]
-                raise RuntimeError(f"{sql_exc} | SQL: {snippet}") from sql_exc
-            if not cur.description:
-                return []
-            cols = [str(d[0]) for d in cur.description]
-            rows = cur.fetchmany(200)
-            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in rows]
-        finally:
-            cur.close()
-
-    return _driver_exec
+    except SnowflakeLoginError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any driver failure is logged and surfaced to the caller
+        raise _query_failed(f"SHOW COLUMNS IN SCHEMA {_schema_ref(db, sch)}", str(exc), exc) from exc

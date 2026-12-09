@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Pencil, RotateCcw, Save, X, Sparkles, AlertTriangle } from "lucide-react";
+import { CheckCircle2, Pencil, RotateCcw, Save, X, Sparkles, AlertTriangle, ShieldCheck } from "lucide-react";
 import { api } from "../lib/api";
 
 export function AiResolutionReviewPanel({
@@ -39,7 +39,7 @@ export function AiResolutionReviewPanel({
       const res = await api.updateAiResolvedMetric(projectId, metricId, parsed);
       const nextOutcomes = outcomes.map((o) =>
         o.metric_id === metricId
-          ? { ...o, lifted: true, rendered_sql: res.rendered_sql, lifted_expr: res.lifted_expr, error: null, edited: true }
+          ? { ...o, lifted: true, rendered_sql: res.rendered_sql, lifted_expr: res.lifted_expr, error: null, edited: true, approved: false }
           : o
       );
       if (onOutcomesChange) onOutcomesChange(nextOutcomes);
@@ -62,6 +62,20 @@ export function AiResolutionReviewPanel({
       if (res.dry_run && onDryRunUpdated) onDryRunUpdated(res.dry_run);
     } catch (err) {
       setRowErr((prev) => ({ ...prev, [metricId]: err.message || "Failed to revert metric." }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApprove = async (metricId) => {
+    setBusyId(metricId);
+    setRowErr((prev) => ({ ...prev, [metricId]: "" }));
+    try {
+      await api.approveAiResolvedMetric(projectId, metricId);
+      const nextOutcomes = outcomes.map((o) => (o.metric_id === metricId ? { ...o, approved: true } : o));
+      if (onOutcomesChange) onOutcomesChange(nextOutcomes);
+    } catch (err) {
+      setRowErr((prev) => ({ ...prev, [metricId]: err.message || "Failed to approve metric." }));
     } finally {
       setBusyId(null);
     }
@@ -98,8 +112,9 @@ export function AiResolutionReviewPanel({
             onClick={() => onOutcomesChange && onOutcomesChange([])}
             className="p-1 rounded hover:bg-slate-800 text-slate-400"
             title="Dismiss review panel"
+            aria-label="Dismiss review panel"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -108,6 +123,7 @@ export function AiResolutionReviewPanel({
         {outcomes.map((o) => {
           const isEditing = editingId === o.metric_id;
           const isBusy = busyId === o.metric_id;
+          const pendingApproval = o.lifted && o.approved !== true;
           return (
             <div key={o.metric_id} className="rounded-md border border-slate-800 bg-slate-950/80 p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -125,9 +141,29 @@ export function AiResolutionReviewPanel({
                   >
                     {o.lifted ? (o.edited ? "Edited · DuckDB Verified" : "AI Resolved · DuckDB Verified") : "Could not lift"}
                   </span>
+                  {o.lifted && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                        pendingApproval ? "bg-amber-500/15 text-amber-300" : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {pendingApproval ? "Pending approval" : "Approved"}
+                    </span>
+                  )}
                 </div>
                 {o.lifted && projectId && (
                   <div className="flex items-center gap-1.5">
+                    {pendingApproval && (
+                      <button
+                        type="button"
+                        disabled={isBusy || isEditing}
+                        onClick={() => handleApprove(o.metric_id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] disabled:opacity-50"
+                      >
+                        <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                        Approve
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={isBusy}
@@ -177,6 +213,7 @@ export function AiResolutionReviewPanel({
                     Edit SIR <span className="font-mono">MetricExpr</span> JSON (validated by Pydantic + 50ms DuckDB check on save):
                   </div>
                   <textarea
+                    aria-label={`SIR MetricExpr JSON for ${o.source_name || o.metric_id}`}
                     rows={6}
                     value={draftJson}
                     onChange={(e) => setDraftJson(e.target.value)}
@@ -204,7 +241,7 @@ export function AiResolutionReviewPanel({
               )}
 
               {rowErr[o.metric_id] && (
-                <div className="p-2 rounded bg-rose-950/50 border border-rose-700/50 text-rose-200 font-mono text-[11px]">
+                <div role="alert" className="p-2 rounded bg-rose-950/50 border border-rose-700/50 text-rose-200 font-mono text-[11px]">
                   {rowErr[o.metric_id]}
                 </div>
               )}

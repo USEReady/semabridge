@@ -1,9 +1,8 @@
-"""Live Warehouse Metric Values with Batched Execution & Snapshot-Keyed Result Cache.
+"""Live Source BI & Target Warehouse Metric Values with Batched Execution & Snapshot Cache.
 
-One warehouse round-trip computes every deployed metric (batched SEMANTIC_VIEW / MEASURE query).
-Results are cached per (project, model_hash, SQL) so revisiting the Metric Comparator or re-asking
-the same Ask AI question reuses the values instead of calling the warehouse again.
-The underlying warehouse session itself is reused by each endpoint plugin's connection pool.
+Computes every deployed metric on both the Source BI engine (e.g. Fabric DAX executeQueries)
+and the Target Warehouse (Databricks Metric View / Snowflake Semantic View) in batched
+round-trips, cached per (project, model_hash, query), and computes per-metric parity verdicts.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ _RESULT_CACHE: Dict[Tuple[str, str, str], Tuple[float, List[Dict[str, Any]]]] = 
 
 
 def cached_execute(
-    tgt_plugin: Any,
+    plugin: Any,
     sql: str,
     cfg: Mapping[str, Any],
     creds: RunCredentials,
@@ -31,7 +30,7 @@ def cached_execute(
     cache_scope: Tuple[str, str],
     refresh: bool = False,
 ) -> Tuple[Optional[List[Dict[str, Any]]], bool, float]:
-    """Execute SQL via target plugin with TTL cache. Returns (rows | None if offline, from_cache, fetched_at)."""
+    """Execute query via endpoint plugin with TTL cache. Returns (rows | None, from_cache, fetched_at)."""
     key = (cache_scope[0], cache_scope[1], sql)
     now = time.time()
     if not refresh:
@@ -39,9 +38,9 @@ def cached_execute(
             hit = _RESULT_CACHE.get(key)
         if hit and now - hit[0] < RESULT_TTL_SECONDS:
             return hit[1], True, hit[0]
-    if not hasattr(tgt_plugin, "execute_query"):
+    if not hasattr(plugin, "execute_query"):
         return None, False, now
-    rows = tgt_plugin.execute_query(sql, cfg, creds)
+    rows = plugin.execute_query(sql, cfg, creds)
     if rows is not None:
         with _CACHE_LOCK:
             _RESULT_CACHE[key] = (now, rows)
@@ -50,17 +49,158 @@ def cached_execute(
 
 def invalidate_project_results(project_id: str) -> None:
     with _CACHE_LOCK:
-        for k in [k for k in _RESULT_CACHE if k[0] == project_id]:
+        for k in [k for k in _RESULT_CACHE if k[0] in {project_id, f"src:{project_id}"}]:
             _RESULT_CACHE.pop(k, None)
 
 
-def _pick_value(row: Mapping[str, Any], deployed_name: str) -> Any:
-    want = deployed_name.strip('"').casefold()
+_TOTAL = "__total__"
+_VERDICT_SEVERITY = {"match": 0, "empty_both": 1, "unverified": 2, "empty_source": 3, "empty_target": 3, "diff": 4}
+
+MetricSpec = Tuple[str, str, str]
+GroupedValues = Dict[str, Dict[str, Any]]
+
+
+def _normalise_key(name: str) -> str:
+    """Last identifier segment: 'Product[Color]', '"T"."COLOR"', '[Color]' and 'color' all become 'color'."""
+    clean = str(name).strip().strip('"')
+    if "[" in clean:
+        clean = clean.rsplit("[", 1)[1]
+    elif "." in clean:
+        clean = clean.rsplit(".", 1)[1]
+    return clean.strip('"[]').casefold()
+
+
+def _pick_value(row: Mapping[str, Any], name: str) -> Any:
+    want = _normalise_key(name)
     for col, val in row.items():
-        c = str(col).strip('"').casefold()
-        if c == want or c.endswith(f".{want}"):
+        if _normalise_key(str(col)) == want:
             return val
     return None
+
+
+def _compute_verdict(src_val: Any, tgt_val: Any, has_src: bool, has_tgt: bool) -> Dict[str, Any]:
+    if not has_src or not has_tgt:
+        return {"status": "unverified"}
+    if src_val is None and tgt_val is None:
+        return {"status": "empty_both"}
+    if tgt_val is None:
+        return {"status": "empty_target"}
+    if src_val is None:
+        return {"status": "empty_source"}
+    try:
+        sf = float(src_val)
+        tf = float(tgt_val)
+        delta = tf - sf
+        denom = abs(sf) if abs(sf) > 1e-12 else 1.0
+        pct = abs(delta) / denom * 100.0
+        if abs(delta) <= 1e-6 or pct <= 0.01:
+            return {"status": "match", "delta": round(delta, 6), "pct_diff": round(pct, 4)}
+        return {"status": "diff", "delta": round(delta, 6), "pct_diff": round(pct, 4)}
+    except (TypeError, ValueError):
+        return {"status": "match" if str(src_val) == str(tgt_val) else "diff"}
+
+
+def _rows_to_values(rows: List[Mapping[str, Any]], specs: List[MetricSpec], dim_pick: Optional[str]) -> GroupedValues:
+    """Map query rows to {metric_id: {group_key: value}}; grand totals use a single '__total__' group."""
+    values: GroupedValues = {mid: {} for mid, _, _ in specs}
+    for row in rows if dim_pick else rows[:1]:
+        group = _TOTAL if dim_pick is None else str(_pick_value(row, dim_pick))
+        for mid, pick_name, _ in specs:
+            values[mid][group] = _pick_value(row, pick_name)
+    return values
+
+
+def _fetch_side(
+    plugin: Any,
+    view_ref: str,
+    metric_specs: List[MetricSpec],
+    cfg: Mapping[str, Any],
+    creds: RunCredentials,
+    scope: Tuple[str, str],
+    refresh: bool,
+    dimension: Optional[str] = None,
+) -> Tuple[str, GroupedValues, Dict[str, str], bool, int, float]:
+    """Run batched query with per-metric fallback; returns (status, values, errors, from_cache, q_count, ts).
+
+    ``dimension`` is the endpoint's qualified dimension ref; when given, values are grouped per member.
+    """
+    if not hasattr(plugin, "execute_query"):
+        return "unsupported", {}, {}, True, 0, time.time()
+    if not metric_specs:
+        return "succeeded", {}, {}, True, 0, time.time()
+
+    dims = [dimension] if dimension else []
+    values: GroupedValues = {}
+    errors: Dict[str, str] = {}
+    from_cache = True
+    queries_run = 0
+    fetched_at = time.time()
+
+    batch_sql = plugin.build_metric_query(view_ref, [q for _, _, q in metric_specs], dimensions=dims)
+    try:
+        rows, hit, fetched_at = cached_execute(plugin, batch_sql, cfg, creds, cache_scope=scope, refresh=refresh)
+        if rows is None:
+            return "offline", {}, {}, True, 0, fetched_at
+        from_cache = hit
+        queries_run += 0 if hit else 1
+        values = _rows_to_values(rows, metric_specs, dimension)
+    except Exception as batch_exc:
+        for spec in metric_specs:
+            sql = plugin.build_metric_query(view_ref, [spec[2]], dimensions=dims)
+            try:
+                rows, hit, fetched_at = cached_execute(plugin, sql, cfg, creds, cache_scope=scope, refresh=refresh)
+                if rows is None:
+                    return "offline", {}, {}, True, 0, fetched_at
+                from_cache = from_cache and hit
+                queries_run += 0 if hit else 1
+                values.update(_rows_to_values(rows, [spec], dimension))
+            except Exception as exc:
+                errors[spec[0]] = str(exc)[:300]
+        if not values and errors:
+            errors["_batch"] = str(batch_exc)[:300]
+
+    status = "succeeded" if not errors else ("partial" if values else "error")
+    return status, values, errors, from_cache, queries_run, fetched_at
+
+
+def _worst(verdicts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return max(verdicts, key=lambda v: _VERDICT_SEVERITY.get(v["status"], 2)) if verdicts else {"status": "empty_both"}
+
+
+def _grouped_verdicts(src_vals: GroupedValues, tgt_vals: GroupedValues, metric_ids: List[str]) -> Dict[str, Any]:
+    """Per-dimension-member parity; a member present on only one side compares against BLANK."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    verdicts: Dict[str, Dict[str, Any]] = {}
+    for mid in metric_ids:
+        if mid not in src_vals or mid not in tgt_vals:
+            verdicts[mid] = {"status": "unverified"}
+            continue
+        src_g, tgt_g = src_vals[mid], tgt_vals[mid]
+        rows = []
+        for key in sorted(set(src_g) | set(tgt_g)):
+            v = _compute_verdict(src_g.get(key), tgt_g.get(key), True, True)
+            rows.append({"member": key, "source": src_g.get(key), "target": tgt_g.get(key), **v})
+        groups[mid] = rows
+        verdicts[mid] = _worst(rows)
+    return {"groups": groups, "verdicts": verdicts}
+
+
+def _resolve_dimension(
+    model: SIRModel, src: Any, tgt: Any, parity_dimension: str
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Return (error, source_dimension, target_dimension) for a 'table_id.column_id' parity dimension."""
+    table_id, _, column_id = parity_dimension.partition(".")
+    tbl = model.table_map().get(table_id)
+    col = tbl.get_column(column_id) if tbl is not None else None
+    if col is None:
+        return f"Unknown parity dimension '{parity_dimension}'.", None, None
+    if not hasattr(src, "qualify_dimension_ref") or not hasattr(tgt, "qualify_dimension_ref"):
+        return "Source or target endpoint cannot qualify dimension references; grand totals only.", None, None
+    return (
+        None,
+        src.qualify_dimension_ref(model, tbl.table_id, col.source_name),
+        tgt.qualify_dimension_ref(model, tbl.table_id, col.source_name),
+    )
 
 
 def fetch_live_metric_values(
@@ -69,76 +209,95 @@ def fetch_live_metric_values(
     registry: EndpointRegistry,
     *,
     project_id: str,
+    actor: str,
     tenant_id: str = "default",
     actor_creds: Optional[RunCredentials] = None,
     refresh: bool = False,
+    parity_dimension: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Compute every deployed metric on the live warehouse in ONE batched query (cached)."""
-    proj = store._project_dict(store.require_role(project_id, "local_admin", tenant_id=tenant_id))
+    """Compute every deployed metric on both Source BI and Target Warehouse (cached).
+
+    With ``parity_dimension`` ('table_id.column_id') both sides are additionally grouped by that
+    dimension and each metric's verdict becomes its worst per-member verdict.
+    """
+    proj = store.get_project_dict(store.require_role(project_id, actor, tenant_id=tenant_id))
     snap = store.get_latest_snapshot(project_id, tenant_id)
     if snap is None:
         raise ValueError(f"Project '{project_id}' has no synced SIR snapshot yet.")
 
     model = SIRModel.model_validate_json(snap.sir_json)
+    src = registry.get(proj["source_plugin"])
     tgt = registry.get(proj["target_plugin"])
     view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
     active_names = proj["active_names"] or {}
 
-    acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    cfg = {**acc_cfg, **proj["target_config"]}
-    creds = acc_creds if acc_creds.auth_mode != "none" else (actor_creds or acc_creds)
+    tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
+    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"]}
+    tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (actor_creds or tgt_acc_creds)
 
-    metrics: List[Tuple[str, str, str]] = []  # (metric_id, deployed_name, qualified_ref)
+    src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
+    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id}
+    src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (actor_creds or src_acc_creds)
+
+    tgt_specs: List[MetricSpec] = []
+    src_specs: List[MetricSpec] = []
     for m in model.metrics:
         if not m.is_deployable:
             continue
         dep = active_names.get(m.metric_id, m.metric_id)
         qual = tgt.qualify_metric_ref(model, m.metric_id, dep) if hasattr(tgt, "qualify_metric_ref") else dep
-        metrics.append((m.metric_id, dep, qual))
+        tgt_specs.append((m.metric_id, dep, qual))
+        src_specs.append((m.metric_id, m.source_name, m.source_name))
+    metric_ids = [mid for mid, _, _ in tgt_specs]
 
-    scope = (project_id, snap.model_hash)
-    values: Dict[str, Any] = {}
-    errors: Dict[str, str] = {}
-    from_cache = True
-    fetched_at = time.time()
-    queries_run = 0
     t0 = time.perf_counter()
+    tgt_status, tgt_vals, tgt_errs, tgt_hit, tgt_q, tgt_ts = _fetch_side(
+        tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh
+    )
+    src_status, src_vals, src_errs, src_hit, src_q, _ = _fetch_side(
+        src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh
+    )
+    tgt_totals = {mid: g.get(_TOTAL) for mid, g in tgt_vals.items()}
+    src_totals = {mid: g.get(_TOTAL) for mid, g in src_vals.items()}
+    total_verdicts = {
+        mid: _compute_verdict(src_totals.get(mid), tgt_totals.get(mid), mid in src_totals, mid in tgt_totals)
+        for mid in metric_ids
+    }
 
-    batch_sql = tgt.build_metric_query(view_fqn, [q for _, _, q in metrics]) if metrics else ""
-    try:
-        rows, hit, fetched_at = cached_execute(tgt, batch_sql, cfg, creds, cache_scope=scope, refresh=refresh)
-        if rows is None:
-            return {"project_id": project_id, "status": "offline", "values": {}, "errors": {},
-                    "deployed_view": view_fqn, "message": "No live warehouse credentials linked to this project."}
-        from_cache = hit
-        queries_run += 0 if hit else 1
-        first = rows[0] if rows else {}
-        for mid, dep, _ in metrics:
-            values[mid] = _pick_value(first, dep)
-    except Exception as batch_exc:
-        # Batched query rejected (e.g. one metric invalid) -> isolate per metric, still cached.
-        for mid, dep, qual in metrics:
-            sql = tgt.build_metric_query(view_fqn, [qual])
-            try:
-                rows, hit, fetched_at = cached_execute(tgt, sql, cfg, creds, cache_scope=scope, refresh=refresh)
-                from_cache = from_cache and hit
-                queries_run += 0 if hit else 1
-                values[mid] = _pick_value(rows[0], dep) if rows else None
-            except Exception as exc:
-                errors[mid] = str(exc)[:300]
-        if not values and errors:
-            errors["_batch"] = str(batch_exc)[:300]
+    dimension_parity: Optional[Dict[str, Any]] = None
+    verdicts = total_verdicts
+    if parity_dimension:
+        dim_error, src_dim, tgt_dim = _resolve_dimension(model, src, tgt, parity_dimension)
+        dimension_parity = {"dimension": parity_dimension, "status": "unsupported", "message": dim_error or ""}
+        if dim_error is None:
+            _, tgt_grouped, _, _, tq, _ = _fetch_side(
+                tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh, tgt_dim
+            )
+            _, src_grouped, _, _, sq, _ = _fetch_side(
+                src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh, src_dim
+            )
+            tgt_q, src_q = tgt_q + tq, src_q + sq
+            grouped = _grouped_verdicts(src_grouped, tgt_grouped, metric_ids)
+            dimension_parity.update(status="succeeded", groups=grouped["groups"])
+            verdicts = grouped["verdicts"]
 
     return {
         "project_id": project_id,
-        "status": "succeeded" if not errors else ("partial" if values else "error"),
+        "status": tgt_status,
         "deployed_view": view_fqn,
-        "values": values,
-        "errors": errors,
-        "from_cache": from_cache,
-        "warehouse_queries_executed": queries_run,
-        "fetched_at": datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat(),
+        "values": tgt_totals,
+        "errors": tgt_errs,
+        "source_status": src_status,
+        "source_values": src_totals,
+        "source_errors": src_errs,
+        "verdicts": verdicts,
+        "grand_total_verdicts": total_verdicts,
+        "dimension_parity": dimension_parity,
+        "from_cache": tgt_hit and src_hit,
+        "warehouse_queries_executed": tgt_q,
+        "source_queries_executed": src_q,
+        "fetched_at": datetime.fromtimestamp(tgt_ts, tz=timezone.utc).isoformat(),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         "cache_ttl_seconds": RESULT_TTL_SECONDS,
+        "message": "No live warehouse credentials linked to this project." if tgt_status == "offline" else "",
     }
-

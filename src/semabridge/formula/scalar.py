@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Optional, Set, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from semabridge.formula.parser import (
     DaxAst,
@@ -14,6 +14,7 @@ from semabridge.formula.parser import (
     DaxUnOp,
     DaxVarBlock,
 )
+from semabridge.formula.negation import negate_scalar
 from semabridge.sir import (
     ColumnRef,
     ExcludedByDesign,
@@ -46,19 +47,59 @@ _UI_ONLY_FUNCS = {
 _SCOPE_GUARD_FUNCS = {"HASONEVALUE", "ISINSCOPE", "ISFILTERED", "HASONEFILTER"}
 
 
+class UnresolvableReferenceError(ValueError):
+    """A formula names a column or measure that does not exist in the model (fail-closed per metric)."""
+
+    def __init__(self, reason_code: str, message: str) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
 def resolve_table(tables_by_key: Mapping[str, SIRTable], raw_table: Optional[str], default_table_id: str) -> SIRTable:
-    key = (raw_table or default_table_id).strip().casefold()
-    tbl = tables_by_key.get(key) or tables_by_key.get(default_table_id.casefold())
+    if raw_table is not None and raw_table.strip():
+        key = raw_table.strip().casefold()
+        tbl = tables_by_key.get(key)
+        if tbl is None:
+            raise ValueError(f"Unknown table '{raw_table.strip()}'")
+        return tbl
+    tbl = tables_by_key.get(default_table_id.casefold())
     if tbl is None:
-        raise ValueError(f"Unknown table '{raw_table or default_table_id}'")
+        raise ValueError(f"Unknown table '{default_table_id}'")
     return tbl
 
 
 def resolve_column(tables_by_key: Mapping[str, SIRTable], ref: DaxColRef, home_table_id: str) -> ColumnRef:
     tbl = resolve_table(tables_by_key, ref.table, home_table_id)
     col = tbl.get_column(ref.column)
-    col_id = col.column_id if col is not None else ref.column
-    return ColumnRef(table_id=tbl.table_id, column_id=col_id)
+    if col is not None:
+        return ColumnRef(table_id=tbl.table_id, column_id=col.column_id)
+    calc_key = ref.column.casefold()
+    for rc in tbl.calculated_columns:
+        if rc.column_id.casefold() == calc_key:
+            return ColumnRef(table_id=tbl.table_id, column_id=rc.column_id)
+    raise UnresolvableReferenceError(
+        "unknown_column", f"Unknown column '{tbl.source_name}'[{ref.column}] is not defined in the model."
+    )
+
+
+def parse_year_end_month(raw: str) -> int:
+    """Month of a DAX year_end_date literal ('3/31', '03-31', '31/03'); ambiguous text fails closed."""
+    parts = [p.strip() for p in raw.replace("-", "/").split("/")]
+    nums = [int(p) for p in parts[:2] if p.isdigit()]
+    if nums and 1 <= nums[0] <= 12:
+        return nums[0]
+    if len(nums) == 2 and 1 <= nums[1] <= 12:
+        return nums[1]
+    raise ValueError(f"Unrecognised TOTALYTD year-end date '{raw}'")
+
+
+def dates_period_year_end(fn: str, extra_args: Sequence[DaxAst]) -> int:
+    """Fiscal year-end month of DATESYTD(dates [, year_end_date]); any other extra argument fails closed."""
+    if not extra_args:
+        return 12
+    if fn == "DATESYTD" and len(extra_args) == 1 and isinstance(extra_args[0], DaxLit) and isinstance(extra_args[0].value, str):
+        return parse_year_end_month(extra_args[0].value)
+    raise ValueError(f"{fn}() with arguments beyond the date column is not supported")
 
 
 def unwrap_filter_target(
@@ -87,32 +128,6 @@ def unwrap_filter_target(
     raise ValueError("Unsupported table expression inside FILTER()")
 
 
-def detect_rolling_period_predicate(
-    pred: DaxAst,
-    tbl_id: str,
-    tables_by_key: Mapping[str, SIRTable],
-) -> Optional[Tuple[ColumnRef, int]]:
-    """Detect DAX rolling window predicates such as Col <= MAX(Col) && Col > MAX(Col) - N."""
-    found_col: Optional[ColumnRef] = None
-    window_len: Optional[int] = None
-    has_max_anchor = False
-    stack: List[DaxAst] = [pred]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, DaxCall) and n.func.upper() in {"MAX", "MIN"} and len(n.args) == 1 and isinstance(n.args[0], DaxColRef):
-            has_max_anchor = True
-            found_col = resolve_column(tables_by_key, n.args[0], tbl_id)
-        elif isinstance(n, DaxBinOp):
-            if n.op == "-" and isinstance(n.right, DaxLit) and isinstance(n.right.value, (int, float)):
-                window_len = int(n.right.value)
-            stack.extend([n.left, n.right])
-        elif isinstance(n, DaxUnOp):
-            stack.append(n.operand)
-    if has_max_anchor and found_col is not None:
-        return found_col, -(window_len or 12)
-    return None
-
-
 def ast_to_scalar(
     node: DaxAst,
     home_table_id: str,
@@ -135,8 +150,10 @@ def ast_to_scalar(
     if isinstance(node, DaxColRef):
         return resolve_column(tables_by_key, node, home_table_id)
     if isinstance(node, DaxUnOp):
-        uop = ScalarUnaryOperator.NOT if node.op == "NOT" else ScalarUnaryOperator.NEG
-        return ScalarUnary(op=uop, operand=ast_to_scalar(node.operand, home_table_id, tables_by_key, joins))
+        operand = ast_to_scalar(node.operand, home_table_id, tables_by_key, joins)
+        if node.op == "NOT":
+            return negate_scalar(operand, tables_by_key)
+        return ScalarUnary(op=ScalarUnaryOperator.NEG, operand=operand)
     if isinstance(node, DaxBinOp):
         op_map: Dict[str, ScalarBinaryOperator] = {
             "+": ScalarBinaryOperator.ADD,
@@ -165,6 +182,8 @@ def ast_to_scalar(
         fn = node.func.upper()
         if fn == "BLANK" and len(node.args) == 0:
             return Literal(value=None, data_type=SIRDataType.UNKNOWN)
+        if fn == "NOT" and len(node.args) == 1:
+            return negate_scalar(ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins), tables_by_key)
         if fn == "ISBLANK" and len(node.args) == 1:
             return ScalarNullCheck(expr=ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins), is_not_null=False)
         if fn == "RELATED" and len(node.args) == 1 and isinstance(node.args[0], DaxColRef):

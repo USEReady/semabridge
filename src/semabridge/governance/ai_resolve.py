@@ -9,15 +9,18 @@ from pydantic import TypeAdapter
 from sqlalchemy import select
 
 from semabridge.ai_lifter import apply_ai_resolutions_to_sir, build_llm_client, lift_unresolved_metrics
+from semabridge.ai_lifter.lifter import make_ai_resolution_entry, read_ai_resolution_entry
+from semabridge.engine.post_deploy import demote_unrenderable_metrics
 from semabridge.governance.field_mapping import apply_field_overrides_to_sir
 from semabridge.governance.preflight_review import apply_ontology_overrides
-from semabridge.sir import MetricExpr, UnresolvedExpr
-from semabridge.spi import EndpointRegistry, RunCredentials
+from semabridge.sir import MetricExpr, SIRModel, UnresolvedExpr
+from semabridge.spi import EndpointRegistry, EndpointRole, RunCredentials
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect
 from semabridge.store import ControlPlaneStore, ProjectRole, ProjectRow, SettingsService
-from semabridge.verifier import verify_model_symbolically
+from semabridge.verifier import demote_failing_calculated_columns, verify_model_symbolically
 
 _METRIC_ADAPTER = TypeAdapter(MetricExpr)
+AI_RESOLVE_OWNER = "inline-ai"
 
 
 def _load_project_sir(
@@ -31,10 +34,11 @@ def _load_project_sir(
     actor_creds: Optional[RunCredentials],
 ) -> tuple[Dict[str, Any], Dict[str, Any], Any]:
     row = store.require_role(project_id, actor_id, ProjectRole.EDITOR, tenant_id)
-    proj = store._project_dict(row)
+    proj = store.get_project_dict(row)
     src_plugin = registry.get(proj["source_plugin"])
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
-    src_cfg = {**src_acc_cfg, **proj["source_config"]}
+    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
+    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (actor_creds or src_acc_creds)
 
     target_cfg = dict(proj["target_config"])
@@ -42,7 +46,38 @@ def _load_project_sir(
     sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
     sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
     sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
+    tgt_plugin = registry.get(proj["target_plugin"])
+    if tgt_plugin.role == EndpointRole.DATA:
+        sir_model = demote_unrenderable_metrics(sir_model, proj["target_plugin"], tgt_plugin)
+    sir_model, _ = demote_failing_calculated_columns(sir_model)
     return proj, target_cfg, sir_model
+
+
+def _target_render_error(
+    model: SIRModel, metric_id: str, target_plugin: str, registry: EndpointRegistry
+) -> Optional[str]:
+    """Return why a metric cannot be rendered for the project's data target, or None if it renders."""
+    plugin = registry.get(target_plugin)
+    if plugin.role != EndpointRole.DATA:
+        return None
+    checked = demote_unrenderable_metrics(model, target_plugin, plugin).metric_map().get(metric_id)
+    if checked is None or checked.is_deployable:
+        return None
+    expr = checked.expr
+    detail = expr.reason_detail if isinstance(expr, UnresolvedExpr) else ""
+    return f"Not renderable for target '{target_plugin}': {detail or expr.kind}"
+
+
+def _rerun_dry_run(
+    engine: Any, *, project_id: str, actor_id: str, tenant_id: str, actor_creds: Optional[RunCredentials]
+) -> Dict[str, Any]:
+    """Inline dry-run owned by this request: created ``running`` so no queue worker can claim it in between.
+
+    ``ProjectRunActiveError`` (HTTP 409) propagates when the project already has an active run."""
+    return engine.run_inline(
+        project_id=project_id, run_kind="dry_run", actor=actor_id, tenant_id=tenant_id,
+        owner=AI_RESOLVE_OWNER, creds=actor_creds,
+    )
 
 
 def _save_and_rerun_dry_run(
@@ -71,15 +106,7 @@ def _save_and_rerun_dry_run(
                 object_id=project_id,
                 diff=audit_diff,
             )
-    queued = engine.enqueue_run(project_id=project_id, run_kind="dry_run", actor=actor_id, tenant_id=tenant_id)
-    return engine.execute_run(
-        project_id=project_id,
-        run_kind="dry_run",
-        run_id=queued["run_id"],
-        actor=actor_id,
-        tenant_id=tenant_id,
-        creds=actor_creds,
-    )
+    return _rerun_dry_run(engine, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds)
 
 
 def resolve_unresolved_metrics_with_ai(
@@ -96,7 +123,7 @@ def resolve_unresolved_metrics_with_ai(
     llm_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Resolve one or all UnresolvedExpr metrics via Claude (default) + DuckDB verification."""
-    _, target_cfg, sir_model = _load_project_sir(
+    proj, target_cfg, sir_model = _load_project_sir(
         store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds
     )
 
@@ -109,7 +136,7 @@ def resolve_unresolved_metrics_with_ai(
 
     before_map = sir_model.metric_map()
     target_set = {m for m in (metric_ids or ()) if m} or None
-    _, outcomes = lift_unresolved_metrics(sir_model, client, target_metric_ids=target_set)
+    lifted_model, outcomes = lift_unresolved_metrics(sir_model, client, target_metric_ids=target_set)
 
     saved_resolutions: Dict[str, Any] = dict(target_cfg.get("ai_resolved_metrics") or {})
     lifted_ids: List[str] = []
@@ -122,8 +149,12 @@ def resolve_unresolved_metrics_with_ai(
             if orig and isinstance(orig.expr, UnresolvedExpr)
             else ""
         )
-        if out.lifted and out.lifted_expr is not None:
-            saved_resolutions[out.metric_id] = out.lifted_expr
+        lifted, error = out.lifted, out.error
+        if lifted and out.lifted_expr is not None:
+            error = _target_render_error(lifted_model, out.metric_id, proj["target_plugin"], registry)
+            lifted = error is None
+        if lifted and out.lifted_expr is not None:
+            saved_resolutions[out.metric_id] = make_ai_resolution_entry(out.lifted_expr, approved=False)
             lifted_ids.append(out.metric_id)
         detailed_outcomes.append(
             {
@@ -131,11 +162,12 @@ def resolve_unresolved_metrics_with_ai(
                 "source_name": orig.source_name if orig else out.metric_id,
                 "source_formula": orig_formula,
                 "compiler_error": orig_err,
-                "lifted": out.lifted,
+                "lifted": lifted,
+                "approved": False,
                 "provider": out.provider,
-                "rendered_sql": out.rendered_sql,
-                "lifted_expr": out.lifted_expr,
-                "error": out.error,
+                "rendered_sql": out.rendered_sql if lifted else "",
+                "lifted_expr": out.lifted_expr if lifted else None,
+                "error": error,
             }
         )
 
@@ -153,17 +185,14 @@ def resolve_unresolved_metrics_with_ai(
             audit_diff={"provider": client.provider_name, "resolved_metrics": lifted_ids},
         )
     else:
-        queued = engine.enqueue_run(project_id=project_id, run_kind="dry_run", actor=actor_id, tenant_id=tenant_id)
-        dry_run = engine.execute_run(
-            project_id=project_id, run_kind="dry_run", run_id=queued["run_id"],
-            actor=actor_id, tenant_id=tenant_id, creds=actor_creds,
-        )
+        dry_run = _rerun_dry_run(engine, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds)
 
     return {
         "project_id": project_id,
         "provider": client.provider_name,
         "resolved_count": len(lifted_ids),
-        "failed_count": sum(1 for o in outcomes if not o.lifted),
+        "failed_count": len(outcomes) - len(lifted_ids),
+        "pending_approval": lifted_ids,
         "outcomes": detailed_outcomes,
         "dry_run": dry_run,
     }
@@ -182,8 +211,8 @@ def update_ai_resolved_metric(
     tenant_id: str = "default",
     actor_creds: Optional[RunCredentials] = None,
 ) -> Dict[str, Any]:
-    """Validate an edited MetricExpr JSON via Pydantic + DuckDB, save it, and re-run Dry-Run."""
-    _, target_cfg, sir_model = _load_project_sir(
+    """Validate a human-edited MetricExpr JSON (Pydantic + DuckDB + target render), save it approved, re-run Dry-Run."""
+    proj, target_cfg, sir_model = _load_project_sir(
         store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds
     )
     candidate_expr = _METRIC_ADAPTER.validate_python(expr_json)
@@ -206,9 +235,12 @@ def update_ai_resolved_metric(
     m_ver = next((r for r in ver.metric_results if r.metric_id == metric_id), None)
     if m_ver is None or not m_ver.passed:
         raise ValueError(f"DuckDB verification failed: {m_ver.error if m_ver else 'metric check did not pass'}")
+    render_error = _target_render_error(probe, metric_id, proj["target_plugin"], registry)
+    if render_error is not None:
+        raise ValueError(render_error)
 
     saved = dict(target_cfg.get("ai_resolved_metrics") or {})
-    saved[metric_id] = candidate_expr.model_dump(mode="json")
+    saved[metric_id] = make_ai_resolution_entry(candidate_expr.model_dump(mode="json"), approved=True)
     target_cfg["ai_resolved_metrics"] = saved
     dry_run = _save_and_rerun_dry_run(
         store, engine, project_id=project_id, target_cfg=target_cfg,
@@ -218,9 +250,45 @@ def update_ai_resolved_metric(
     return {
         "metric_id": metric_id,
         "rendered_sql": m_ver.rendered_sql,
-        "lifted_expr": saved[metric_id],
+        "lifted_expr": saved[metric_id]["expr"],
+        "approved": True,
         "dry_run": dry_run,
     }
+
+
+def approve_ai_resolved_metric(
+    store: ControlPlaneStore,
+    *,
+    project_id: str,
+    metric_id: str,
+    tenant_id: str,
+    actor: str,
+) -> Dict[str, Any]:
+    """Human sign-off on an AI-created resolution so future runs deploy it."""
+    store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
+    with store.session(tenant_id, actor) as sess:
+        prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
+        if prow is None:
+            raise ValueError(f"Project '{project_id}' not found.")
+        target_cfg = json.loads(prow.target_config_json or "{}")
+        saved = dict(target_cfg.get("ai_resolved_metrics") or {})
+        if metric_id not in saved:
+            raise ValueError(f"Metric '{metric_id}' has no AI resolution to approve.")
+        expr_json, already_approved = read_ai_resolution_entry(saved[metric_id])
+        saved[metric_id] = make_ai_resolution_entry(expr_json, approved=True)
+        target_cfg["ai_resolved_metrics"] = saved
+        prow.target_config_json = json.dumps(target_cfg)
+        store.record_audit(
+            sess,
+            tenant_id=tenant_id,
+            project_id=project_id,
+            actor=actor,
+            action="ai.resolve.approved",
+            object_type="project",
+            object_id=project_id,
+            diff={"metric_id": metric_id, "previously_approved": already_approved},
+        )
+    return {"project_id": project_id, "metric_id": metric_id, "approved": True}
 
 
 def revert_ai_resolved_metric(
@@ -282,6 +350,7 @@ def get_metric_definition(
         "source_formula": m.source_formula or (m.expr.raw_formula if isinstance(m.expr, UnresolvedExpr) else ""),
         "is_deployable": m.is_deployable,
         "is_overridden": metric_id in saved,
+        "ai_resolution_approved": read_ai_resolution_entry(saved[metric_id])[1] if metric_id in saved else None,
         "expr": m.expr.model_dump(mode="json"),
         "rendered_sql": rendered_sql,
     }

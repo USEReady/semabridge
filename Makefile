@@ -1,4 +1,4 @@
-.PHONY: test gates build-ui bundle-ui wheel dev-api dev-ui smoke
+.PHONY: test gates build-ui bundle-ui wheel serve dev-api dev-ui smoke check-migrations
 
 PYTHON ?= .venv/bin/python
 PYTEST ?= PYTHONPATH=src .venv/bin/pytest
@@ -20,8 +20,17 @@ bundle-ui: build-ui
 wheel: bundle-ui
 	$(PYTHON) -m pip wheel --no-deps -w dist .
 
+check-migrations:
+	PYTHONPATH=src $(PYTHON) Scripts/check_migrations.py
+
+# Local development only: explicit dev auth (the Docker image defaults to SEMABRIDGE_ENV=production,
+# where dev auth is off and `docker run` needs -e SEMABRIDGE_ENCRYPTION_KEY=<fernet key>
+# and -e SEMABRIDGE_JWT_SECRET=<secret>, plus -e SEMABRIDGE_DATABASE_URL for a shared Postgres).
+serve:
+	SEMABRIDGE_DEV_AUTH=1 PYTHONPATH=src $(PYTHON) -m semabridge.cli.app serve --host 127.0.0.1 --port 8002
+
 dev-api:
-	PYTHONPATH=src $(PYTHON) -m uvicorn semabridge.api.app:create_app --factory --reload --port 8002
+	SEMABRIDGE_DEV_AUTH=1 PYTHONPATH=src $(PYTHON) -m uvicorn semabridge.api.app:create_app --factory --reload --port 8002
 
 dev-ui:
 	npm --prefix frontend run dev

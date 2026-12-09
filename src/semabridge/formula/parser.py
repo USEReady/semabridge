@@ -141,7 +141,7 @@ def tokenize_dax(text: str) -> List[_Tok]:
             tokens.append(_Tok("OP", ch))
             i += 1
         else:
-            i += 1
+            raise DaxSyntaxError(f"Unrecognized character {ch!r} at position {i}")
     tokens.append(_Tok("EOF", ""))
     return tokens
 

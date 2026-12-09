@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Send, BookmarkCheck, ShieldCheck, Play, Table2, CheckCircle2, AlertTriangle, Loader2 } from "lucide-react";
 import { api } from "../lib/api";
+import { unlessCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
 function formatCellValue(val) {
   if (val === null || val === undefined) return "NULL";
@@ -22,19 +24,20 @@ export function AiAndAuditPage({ activeProjectId }) {
   const [sampleMetrics, setSampleMetrics] = useState([]);
   const [savedMsg, setSavedMsg] = useState("");
 
-  const loadContext = useCallback(async () => {
+  const loadContext = useAbortableLoad(async (signal) => {
     if (!activeProjectId) return;
-    api.listVerifiedQueries(activeProjectId).then(setVerified).catch(() => setVerified([]));
-    api.getParity(activeProjectId).then(setParity).catch(() => setParity(null));
-    api
-      .getOntology(activeProjectId)
-      .then((ont) => setSampleMetrics((ont.metrics || []).filter((m) => m.deployable).slice(0, 6)))
-      .catch(() => setSampleMetrics([]));
-  }, [activeProjectId]);
-
-  useEffect(() => {
-    loadContext();
-  }, [loadContext]);
+    const options = { signal };
+    await Promise.all([
+      api
+        .listVerifiedQueries(activeProjectId, options)
+        .then(setVerified, unlessCancelled(() => setVerified([]))),
+      api.getParity(activeProjectId, options).then(setParity, unlessCancelled(() => setParity(null))),
+      api.getOntology(activeProjectId, options).then(
+        (ont) => setSampleMetrics((ont.metrics || []).filter((m) => m.deployable).slice(0, 6)),
+        unlessCancelled(() => setSampleMetrics([]))
+      ),
+    ]);
+  }, activeProjectId);
 
   const runQuestion = async (qText) => {
     if (!activeProjectId || !qText.trim()) return;
@@ -76,11 +79,11 @@ export function AiAndAuditPage({ activeProjectId }) {
     resultCols.length <= 4;
 
   return (
-    <div className="space-y-6 max-w-5xl">
+    <div className="space-y-6 max-w-7xl mx-auto">
       <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold text-slate-100">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-100">
               Ask AI Studio (Snowflake Cortex Analyst &amp; Databricks AI/BI Genie)
             </h1>
             <p className="text-xs text-slate-400">
@@ -96,7 +99,7 @@ export function AiAndAuditPage({ activeProjectId }) {
         </div>
 
         <form onSubmit={handleAsk} className="flex gap-2">
-          <input
+          <input aria-label="Business question"
             type="text"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
@@ -137,7 +140,7 @@ export function AiAndAuditPage({ activeProjectId }) {
         )}
 
         {error && (
-          <div className="p-2.5 rounded bg-rose-950/50 border border-rose-700/50 text-xs text-rose-200">
+          <div role="alert" className="p-2.5 rounded bg-rose-950/50 border border-rose-700/50 text-xs text-rose-200">
             {error}
           </div>
         )}
@@ -242,7 +245,11 @@ export function AiAndAuditPage({ activeProjectId }) {
 
                 {answer.empty_backing_table && (
                   <div className="p-2.5 rounded bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200">
-                    Semantic View executed cleanly on Snowflake — aggregate returned <span className="font-mono">NULL</span> because the underlying physical table currently has 0 rows loaded.
+                    {String(answer.provider || "").toLowerCase().includes("databricks") ||
+                    String(answer.view_ref || "").toLowerCase().includes("metric_view")
+                      ? "Metric View executed cleanly on Databricks"
+                      : "Semantic View executed cleanly on Snowflake"}{" "}
+                    — aggregate returned <span className="font-mono">NULL</span> because the underlying physical table currently has 0 rows loaded.
                   </div>
                 )}
               </div>

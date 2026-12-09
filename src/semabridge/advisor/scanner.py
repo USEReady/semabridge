@@ -1,0 +1,250 @@
+"""Pure SPI-based workspace scanner and multi-model batch sync orchestrator."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from semabridge.advisor.models import AdvisorScanRequest, WorkspaceAssessment
+from semabridge.advisor.readiness import analyze_sir_workspace, normalize_identifier
+from semabridge.sir.graph import SIRModel
+from semabridge.spi import RunCredentials
+
+logger = logging.getLogger(__name__)
+
+def resolve_plugin_account(
+    container: Any,
+    plugin_id: str,
+    account_id: Optional[str],
+    tenant_id: str = "default",
+) -> Tuple[str, Dict[str, Any], RunCredentials]:
+    """Resolve saved account config + RunCredentials for an SPI plugin."""
+    aid = (account_id or "").strip()
+    if not aid:
+        accounts = container.settings.list_accounts(tenant_id=tenant_id)
+        aliases = {plugin_id.lower()}
+        if plugin_id.lower() in {"powerbi_fabric", "powerbi", "fabric"}:
+            aliases.update({"powerbi_fabric", "powerbi", "fabric"})
+        for acc in accounts:
+            if str(acc.get("plugin_id") or "").lower() in aliases:
+                aid = str(acc.get("account_id") or "")
+                break
+    if not aid:
+        return "", {}, RunCredentials()
+    try:
+        cfg, creds = container.settings.resolve_account_credentials(aid, tenant_id=tenant_id)
+        return aid, dict(cfg or {}), creds
+    except Exception as exc:
+        logger.warning("Could not decrypt credentials for account %s: %s", aid, exc)
+        return aid, {}, RunCredentials()
+
+
+def _load_existing_projects_and_snapshots(
+    container: Any,
+    user_id: str,
+    tenant_id: str,
+) -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
+    """Index existing SIR projects and their latest deployed SIR metric formulas."""
+    project_index: Dict[str, str] = {}
+    deployed_metrics: Dict[str, Dict[str, str]] = {}
+
+    try:
+        projects = container.store.list_projects(user_id=user_id, tenant_id=tenant_id)
+    except Exception as exc:
+        logger.debug("Could not list SIR projects: %s", exc)
+        return project_index, deployed_metrics
+
+    for proj in projects:
+        pid = str(proj.get("project_id") or "")
+        pname = str(proj.get("name") or "").strip().lower()
+        src_cfg = proj.get("source_config") if isinstance(proj.get("source_config"), dict) else {}
+        ds_id = str(src_cfg.get("dataset_id") or src_cfg.get("pbix_path") or "").strip().lower()
+        model_key = str(proj.get("source_model_key") or "").strip().lower()
+
+        for key in (pname, ds_id, model_key):
+            if key and pid:
+                project_index[key] = pid
+
+        if not pid:
+            continue
+        try:
+            snap = container.store.get_latest_snapshot(pid, tenant_id=tenant_id)
+            if snap is not None and getattr(snap, "sir_json", None):
+                sir = SIRModel.model_validate_json(snap.sir_json)
+                m_map = {
+                    normalize_identifier(m.source_name): (m.source_formula or m.source_name)
+                    for m in sir.metrics
+                }
+                for key in (pname, ds_id, model_key, sir.name.strip().lower()):
+                    if key:
+                        deployed_metrics[key] = m_map
+        except Exception as exc:
+            logger.debug("Skipping snapshot for project %s: %s", pid, exc)
+
+    return project_index, deployed_metrics
+
+
+def _discover_source_items(
+    plugin: Any,
+    source_platform: str,
+    req: AdvisorScanRequest,
+    base_cfg: Dict[str, Any],
+    creds: RunCredentials,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Discover all semantic models in the chosen source scope via SPI."""
+    warnings: List[str] = []
+    items: List[Dict[str, Any]] = []
+
+    if source_platform == "powerbi_fabric":
+        cfg = {**base_cfg, "workspace_id": req.workspace_id}
+        opts = plugin.discover_resources("semantic_models", cfg, creds)
+        for o in opts:
+            items.append({
+                "id": o.value,
+                "name": o.label or o.value,
+                "config": {**cfg, "dataset_id": o.value, "model_name": o.label or o.value},
+            })
+    elif source_platform == "powerbi_desktop":
+        scope = Path(req.workspace_id).expanduser().resolve() if req.workspace_id.strip() else None
+        opts = plugin.discover_resources("local_models", base_cfg, creds)
+        for o in opts:
+            if scope is not None and not Path(o.value).resolve().is_relative_to(scope):
+                continue
+            items.append({
+                "id": o.value,
+                "name": o.label or o.value,
+                "config": {**base_cfg, "pbix_path": o.value},
+            })
+    else:
+        # Data-warehouse source (snowflake / databricks)
+        cfg = {
+            **base_cfg,
+            "database": req.source_database or req.workspace_id,
+            "catalog": req.source_database or req.workspace_id,
+            "schema": req.source_schema or "PUBLIC",
+        }
+        items.append({
+            "id": f"{cfg['database']}.{cfg['schema']}",
+            "name": f"{cfg['database']}.{cfg['schema']}",
+            "config": cfg,
+        })
+
+    if not items:
+        warnings.append(f"No models discovered in source '{req.workspace_name or req.workspace_id}'.")
+    return items, warnings
+
+
+def scan_workspace_sir(
+    container: Any,
+    req: AdvisorScanRequest,
+    user_id: str = "local_admin",
+    tenant_id: str = "default",
+) -> WorkspaceAssessment:
+    """Execute a live SIR-native workspace scan using SPI plugins."""
+    warnings: List[str] = []
+    src_reg_id = "fabric" if req.source_platform == "powerbi_fabric" else ("powerbi" if req.source_platform == "powerbi_desktop" else req.source_platform)
+    src_plugin = container.registry.get(src_reg_id)
+    tgt_plugin = container.registry.get(req.target_platform)
+
+    src_aid, src_base_cfg, src_creds = resolve_plugin_account(
+        container, req.source_platform, req.source_account_id, tenant_id=tenant_id
+    )
+    tgt_aid, tgt_base_cfg, tgt_creds = resolve_plugin_account(
+        container, req.target_platform, req.target_account_id, tenant_id=tenant_id
+    )
+
+    # Plugins enforce tenant-scoped model paths: pin the caller's tenant and registered watch folders.
+    src_base_cfg = {
+        **src_base_cfg,
+        "_tenant_id": tenant_id,
+        "_watch_dirs": [f["folder_path"] for f in container.settings.list_local_folders(tenant_id=tenant_id)],
+    }
+    items, disc_warnings = _discover_source_items(
+        src_plugin, req.source_platform, req, src_base_cfg, src_creds
+    )
+    warnings.extend(disc_warnings)
+
+    # Extract each discovered model into canonical SIRModel concurrently
+    extracted_entries: List[Dict[str, Any]] = []
+
+    def _extract_one(it: Dict[str, Any]) -> Dict[str, Any]:
+        entry: Dict[str, Any] = {
+            "id": it["id"],
+            "name": it["name"],
+            "views_window": None,
+            "users_window": None,
+            "last_viewed": "Not tracked",
+            "usage_source": "not_tracked",
+            "sir_model": None,
+            "definition_error": None,
+        }
+        try:
+            sir = src_plugin.extract_to_sir(it["config"], src_creds)
+            entry["sir_model"] = sir
+            if sir and sir.name:
+                entry["name"] = sir.name
+        except Exception as exc:
+            entry["definition_error"] = f"SIR extraction failed: {exc}"
+        return entry
+
+    if items:
+        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+            futures = [pool.submit(_extract_one, it) for it in items]
+            for fut in as_completed(futures):
+                extracted_entries.append(fut.result())
+
+    # Introspect live target schema columns & objects via SPI
+    tgt_cfg = {
+        **tgt_base_cfg,
+        "database": req.target_database,
+        "catalog": req.target_database,
+        "schema": req.target_schema,
+        "workspace_id": req.target_database,
+        **({"warehouse": req.target_warehouse} if req.target_warehouse else {}),
+    }
+    target_schema_columns: Dict[str, Set[str]] = {}
+    target_objects: Set[str] = set()
+
+    if hasattr(tgt_plugin, "list_target_table_columns"):
+        try:
+            cols = tgt_plugin.list_target_table_columns(tgt_cfg, tgt_creds)
+            if isinstance(cols, dict):
+                target_schema_columns = {k.upper(): {c.upper() for c in v} for k, v in cols.items()}
+        except Exception as exc:
+            warnings.append(f"Target column introspection failed: {exc}")
+
+    if hasattr(tgt_plugin, "list_target_objects"):
+        try:
+            objs = tgt_plugin.list_target_objects(tgt_cfg, tgt_creds)
+            if isinstance(objs, set):
+                target_objects = {o.upper() for o in objs}
+        except Exception as exc:
+            warnings.append(f"Target object introspection failed: {exc}")
+
+    existing_projects, deployed_metrics = _load_existing_projects_and_snapshots(
+        container, user_id=user_id, tenant_id=tenant_id
+    )
+
+    assessment = analyze_sir_workspace(
+        assessment_id=f"adv-{uuid.uuid4().hex[:10]}",
+        source_platform=req.source_platform,
+        workspace_id=req.workspace_id or f"{req.source_database or ''}.{req.source_schema or ''}".strip("."),
+        workspace_name=req.workspace_name or req.workspace_id or f"{req.source_database or ''}.{req.source_schema or ''}".strip("."),
+        source_account_id=src_aid,
+        target_platform=req.target_platform,
+        target_database=req.target_database,
+        target_schema=req.target_schema,
+        target_warehouse=req.target_warehouse,
+        target_account_id=tgt_aid,
+        usage_window_days=req.usage_window_days,
+        entries=extracted_entries,
+        target_schema_columns=target_schema_columns,
+        target_objects=target_objects,
+        deployed_metrics_by_model=deployed_metrics,
+        existing_projects=existing_projects,
+        warnings=warnings,
+    )
+    return container.advisor.save(assessment, tenant_id=tenant_id)

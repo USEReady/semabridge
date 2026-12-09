@@ -31,14 +31,14 @@ export function LocalWatchFoldersCard({ folders = [], onRefresh, onNotice, onErr
       </div>
 
       <form onSubmit={handleAddFolder} className="flex flex-wrap gap-2 text-xs">
-        <input
+        <input aria-label="Folder label"
           type="text"
           value={folderLabel}
           onChange={(e) => setFolderLabel(e.target.value)}
           placeholder="Label (e.g. Sample PBIX Repo)"
           className="rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"
         />
-        <input
+        <input aria-label="Folder path"
           type="text"
           value={folderPath}
           onChange={(e) => setFolderPath(e.target.value)}

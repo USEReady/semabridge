@@ -1,4 +1,4 @@
-"""Core Control-Plane Router: Health, Runtime Profile, Endpoint Schemas & Projects."""
+"""Core Control-Plane Router: Runtime Profile, Endpoint Schemas & Projects."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from semabridge.api.access import require_project
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
-from semabridge.governance import check_enterprise_metric_conformance
 from semabridge.sir import SIRModel, collect_lineage
 from semabridge.spi import InvalidSyncPairError
-from semabridge.store import AccessDeniedError, ProjectRole
+from semabridge.store import ProjectRole
 
 router = APIRouter(prefix="/api", tags=["core"])
 
@@ -48,26 +48,6 @@ class DiscoverResourcesPayload(BaseModel):
 
 def _container(request: Request) -> AppContainer:
     return request.app.state.container
-
-
-@router.get("/health/live")
-def health_live() -> Dict[str, str]:
-    return {"status": "ok"}
-
-
-@router.get("/health/ready")
-def health_ready(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
-    c = _container(request)
-    conformance = check_enterprise_metric_conformance(c.store, tenant_id=actor.tenant_id)
-    return {
-        "status": "ready",
-        "deployment_profile": c.runtime.profile.value,
-        "auto_bound_endpoint": c.runtime.auto_bound_endpoint,
-        "host_llm_provider": c.runtime.llm_provider_name,
-        "registered_endpoints": c.registry.list_ids(),
-        "ontology_healthy": conformance["healthy"],
-        "duplicate_model_domains": conformance["duplicate_model_domains"],
-    }
 
 
 @router.get("/runtime")
@@ -108,10 +88,7 @@ def discover_endpoint_resources(
 ) -> Dict[str, Any]:
     """Return live + workspace-history dropdown options for any EndpointSchema field."""
     c = _container(request)
-    try:
-        plugin = c.registry.get(plugin_id)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    plugin = c.registry.get(plugin_id)
 
     acc_id = payload.account_id
     if not acc_id:
@@ -125,7 +102,8 @@ def discover_endpoint_resources(
     merged_cfg: Dict[str, Any] = {
         **acc_cfg,
         **{k: v for k, v in payload.config.items() if v not in (None, "")},
-        "watch_dirs": watch_dirs,
+        "_watch_dirs": watch_dirs,
+        "_tenant_id": actor.tenant_id,
     }
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
 
@@ -182,14 +160,9 @@ def discover_endpoint_resources(
 
 
 @router.post("/uploads")
-async def upload_model_file(file: UploadFile) -> Dict[str, str]:
-    uploads_dir = pathlib.Path(".semabridge_runtime") / "uploads"
-    uploads_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = pathlib.Path(file.filename or "uploaded_model.pbix").name
-    dest = (uploads_dir / safe_name).resolve()
-    content = await file.read()
-    dest.write_bytes(content)
-    return {"filename": safe_name, "path": str(dest)}
+async def upload_model_file(file: UploadFile, actor: RequestActor = Depends(get_actor)) -> Dict[str, str]:
+    from semabridge.api.uploads import save_tenant_upload
+    return await save_tenant_upload(file, actor.tenant_id)
 
 
 @router.post("/projects/duplicate-check")
@@ -264,14 +237,9 @@ def get_project_detail(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    try:
-        row = c.store.require_role(project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except AccessDeniedError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    row = require_project(c, actor, project_id, ProjectRole.VIEWER)
 
-    proj = c.store._project_dict(row)
+    proj = c.store.get_project_dict(row)
     snap = c.store.get_latest_snapshot(project_id, actor.tenant_id)
     proj["snapshots"] = c.store.list_snapshots(project_id, actor.tenant_id)
     proj["latest_sir"] = SIRModel.model_validate_json(snap.sir_json).model_dump(mode="json") if snap else None
@@ -286,7 +254,7 @@ def update_project(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    c.store.require_role(project_id, actor.user_id, ProjectRole.EDITOR, actor.tenant_id)
+    require_project(c, actor, project_id, ProjectRole.EDITOR)
     src_p, tgt_p = c.registry.validate_sync_pair(payload.source_plugin, payload.target_plugin)
     seeded_src = {**{f.name: f.default for f in src_p.config_schema().source_fields if f.default is not None}, **payload.source_config}
     seeded_tgt = {**{f.name: f.default for f in tgt_p.config_schema().target_fields if f.default is not None}, **payload.target_config}
@@ -314,12 +282,7 @@ def delete_project(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, str]:
     c = _container(request)
-    try:
-        c.store.require_role(project_id, actor.user_id, ProjectRole.ADMIN, actor.tenant_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except AccessDeniedError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    require_project(c, actor, project_id, ProjectRole.ADMIN)
     c.lifecycle.delete_project(project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
     return {"status": "deleted"}
 
@@ -332,16 +295,13 @@ def grant_member_role(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, str]:
     c = _container(request)
-    try:
-        c.store.grant_project_role(
-            project_id=project_id,
-            target_user_id=payload.user_id,
-            role=payload.role,
-            actor_id=actor.user_id,
-            tenant_id=actor.tenant_id,
-        )
-    except AccessDeniedError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    c.store.grant_project_role(
+        project_id=project_id,
+        target_user_id=payload.user_id,
+        role=payload.role,
+        actor_id=actor.user_id,
+        tenant_id=actor.tenant_id,
+    )
     return {"status": "granted", "user_id": payload.user_id, "role": payload.role.value}
 
 
@@ -353,7 +313,7 @@ def get_semantic_connection_graph(
 ) -> Dict[str, Any]:
     """Return nodes & edges for the interactive Connection & Lineage Map (searchable & focusable)."""
     c = _container(request)
-    c.store.require_role(project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
+    require_project(c, actor, project_id, ProjectRole.VIEWER)
     snap = c.store.get_latest_snapshot(project_id, actor.tenant_id)
     if snap is None:
         return {"nodes": [], "edges": []}

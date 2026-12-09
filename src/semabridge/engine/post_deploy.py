@@ -1,0 +1,224 @@
+"""Plugin-agnostic post-deploy pre-check & execution helpers for the SyncEngine."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from semabridge.engine.plan_validator import validate_compiled_plan
+from semabridge.sir import MetricExpr, SIRModel, TableKind, UnresolvedExpr
+from semabridge.spi import EndpointRole, RunCredentials
+from semabridge.sql_ast import SIRRenderError, SIRWindowRenderError, SqlAstRenderer, SqlDialect, native_window_spec
+
+logger = logging.getLogger(__name__)
+
+
+_TARGET_DIALECTS: Dict[str, SqlDialect] = {
+    "databricks": SqlDialect.DATABRICKS,
+    "snowflake": SqlDialect.SNOWFLAKE,
+}
+_NATIVE_WINDOW_DIALECTS = frozenset({SqlDialect.DATABRICKS})
+_SNOWFLAKE_WINDOW_DETAIL = (
+    "Snowflake semantic-view window metrics require the day-level date in every query, "
+    "so grain-independent YTD/PY cannot be expressed"
+)
+
+
+def target_dialect(target_plugin: str) -> SqlDialect:
+    """Map a target plugin id to its SQL dialect; unknown targets are rejected, never guessed."""
+    dialect = _TARGET_DIALECTS.get(target_plugin.strip().lower())
+    if dialect is None:
+        raise ValueError(f"No SQL dialect is registered for target plugin '{target_plugin}'.")
+    return dialect
+
+
+def _render_issue(renderer: SqlAstRenderer, model: SIRModel, expr: MetricExpr, dialect: SqlDialect) -> Optional[Tuple[str, str]]:
+    """Return (reason_code, detail) when the metric cannot be deployed faithfully on this dialect."""
+    window = native_window_spec(model, expr) if dialect in _NATIVE_WINDOW_DIALECTS else None
+    try:
+        renderer.render_metric(window.inner if window else expr)
+    except SIRWindowRenderError as exc:
+        detail = _SNOWFLAKE_WINDOW_DETAIL if dialect == SqlDialect.SNOWFLAKE else str(exc)
+        return "target_window_unsupported", detail
+    except SIRRenderError as exc:
+        return "unrenderable_sql_semantics", str(exc)
+    return None
+
+
+def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
+    new_metrics = [
+        m.model_copy(
+            update={
+                "expr": UnresolvedExpr(
+                    source_dialect="sir",
+                    raw_formula=m.source_formula,
+                    reason_code=issues[m.metric_id][0],
+                    reason_detail=issues[m.metric_id][1],
+                )
+            }
+        )
+        if m.metric_id in issues
+        else m
+        for m in model.metrics
+    ]
+    return model.model_copy(update={"metrics": tuple(new_metrics)}).with_propagated_deployability()
+
+
+def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any = None) -> SIRModel:
+    """Demote every metric the target cannot deploy faithfully into a visible UnresolvedExpr loss.
+
+    * Render failures -> ``unrenderable_sql_semantics``; time-intelligence / analytic windows ->
+      ``target_window_unsupported``. On targets with native window measures (Databricks) eligible
+      top-level YTD/QTD/MTD and running totals stay deployable once their inner metric renders.
+    * Target structural rules (e.g. join reachability) come from the optional plugin hook
+      ``undeployable_metrics(model) -> {metric_id: (reason_code, detail)}``. Demoting can change the
+      target layout, so the hook is re-applied until it reports nothing new.
+    """
+    dialect = target_dialect(target_plugin)
+    renderer = SqlAstRenderer(dialect, model=model)
+    issues: Dict[str, Tuple[str, str]] = {}
+    for m in model.metrics:
+        if m.is_deployable:
+            issue = _render_issue(renderer, model, m.expr, dialect)
+            if issue is not None:
+                issues[m.metric_id] = issue
+    current = _demote(model, issues) if issues else model
+    hook = getattr(plugin, "undeployable_metrics", None)
+    if not callable(hook):
+        return current
+    for _ in range(len(model.metrics)):
+        structural = {mid: issue for mid, issue in hook(current).items() if mid not in issues}
+        if not structural:
+            break
+        issues.update(structural)
+        current = _demote(current, structural)
+    return current
+
+
+def demote_for_target(model: SIRModel, target_plugin_id: str, target_plugin: Any) -> SIRModel:
+    """Apply ``demote_unrenderable_metrics`` for warehouse (DATA) targets; BI targets emit model files,
+    not SQL, so warehouse render rules don't apply to them."""
+    if getattr(target_plugin, "role", None) != EndpointRole.DATA:
+        return model
+    return demote_unrenderable_metrics(model, target_plugin_id, target_plugin)
+
+
+def compute_plan_digest(compiled: Any) -> str:
+    """Compute a deterministic SHA-256 digest of compiled statements & artifacts."""
+    stmts = [getattr(s, "sql", "") for s in (getattr(compiled, "statements", None) or [])]
+    arts = getattr(compiled, "artifacts", None) or (compiled if isinstance(compiled, dict) else {})
+    payload = json.dumps({"statements": stmts, "artifacts": arts}, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def check_target_base_tables(
+    tgt_plugin: Any,
+    model: SIRModel,
+    target_cfg: Mapping[str, Any],
+    tgt_creds: RunCredentials,
+) -> Dict[str, Any]:
+    """Non-destructive check for missing physical base tables in the target warehouse."""
+    physical_tables = [t for t in model.tables if t.kind != TableKind.FIELD_PARAMETER]
+    stub_mode = bool(target_cfg.get("create_stub_tables"))
+    live_objects: Optional[set[str]] = None
+    if hasattr(tgt_plugin, "list_target_objects"):
+        try:
+            live_objects = tgt_plugin.list_target_objects(target_cfg, tgt_creds)
+        except Exception as exc:  # noqa: BLE001 - any warehouse/driver failure makes the check inconclusive
+            logger.warning("Target base-table inspection failed: %s", exc)
+            return {
+                "inspected": False,
+                "status": "unknown",
+                "error": f"Target base-table inspection failed: {exc}",
+                "total_tables": len(physical_tables),
+                "existing_tables": [],
+                "missing_tables": [],
+                "stub_mode": stub_mode,
+                "ready": False,
+            }
+
+    if live_objects is None:
+        return {
+            "inspected": False,
+            "status": "unknown",
+            "error": "",
+            "total_tables": len(physical_tables),
+            "existing_tables": [],
+            "missing_tables": [],
+            "stub_mode": stub_mode,
+            "ready": True,
+        }
+
+    existing: List[str] = []
+    missing: List[str] = []
+    for tbl in physical_tables:
+        raw_name = (tbl.physical_table or tbl.source_name).strip()
+        if raw_name.upper() in live_objects or tbl.table_id.upper() in live_objects:
+            existing.append(raw_name)
+        else:
+            missing.append(raw_name)
+
+    ready = len(missing) == 0 or stub_mode
+    return {
+        "inspected": True,
+        "status": "ready" if ready else "missing_tables",
+        "error": "",
+        "total_tables": len(physical_tables),
+        "existing_tables": existing,
+        "missing_tables": missing,
+        "stub_mode": stub_mode,
+        "ready": ready,
+    }
+
+
+def run_target_post_deploy_precheck(
+    tgt_plugin: Any,
+    model: SIRModel,
+    primary_view_fqn: str,
+    target_cfg: Mapping[str, Any],
+    tgt_creds: RunCredentials,
+    compiled: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """Invoke target base-table pre-check, compiled DDL validator, and optional plugin precheck."""
+    table_check = check_target_base_tables(tgt_plugin, model, target_cfg, tgt_creds)
+    plan_check = validate_compiled_plan(compiled) if compiled is not None else None
+    hook = getattr(tgt_plugin, "precheck_post_deploy", None)
+    plugin_res = hook(model, primary_view_fqn, target_cfg, tgt_creds) if callable(hook) else None
+    base: Dict[str, Any] = dict(plugin_res) if isinstance(plugin_res, dict) else {"enabled": False}
+    base["target_tables"] = table_check
+    if plan_check is not None:
+        base["plan_validation"] = plan_check
+    return base
+
+
+def run_target_post_deploy(
+    tgt_plugin: Any,
+    model: SIRModel,
+    primary_view_fqn: str,
+    target_cfg: Mapping[str, Any],
+    tgt_creds: RunCredentials,
+    project_row: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """Invoke optional plugin run_post_deploy() SPI hook after Metric/Semantic View promotion.
+
+    If the plugin returns a newly created/updated ``space_id``, automatically persists
+    ``genie_space_id`` back into ``project_row.target_config_json`` so Ask AI works immediately.
+    """
+    hook = getattr(tgt_plugin, "run_post_deploy", None)
+    if not callable(hook):
+        return None
+    result = hook(model, primary_view_fqn, target_cfg, tgt_creds)
+    if isinstance(result, dict) and result.get("space_id") and project_row is not None:
+        try:
+            saved_cfg = json.loads(project_row.target_config_json or "{}")
+        except json.JSONDecodeError as exc:
+            logger.warning("Could not persist genie_space_id: stored target config is not valid JSON: %s", exc)
+            warnings = list(result.get("warnings") or [])
+            warnings.append(f"Genie Space '{result['space_id']}' was not saved to the project target config: {exc}")
+            return {**result, "warnings": warnings}
+        if saved_cfg.get("genie_space_id") != result["space_id"]:
+            saved_cfg["genie_space_id"] = result["space_id"]
+            project_row.target_config_json = json.dumps(saved_cfg)
+    return result

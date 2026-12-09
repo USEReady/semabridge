@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from sqlalchemy import select
 
@@ -16,7 +16,14 @@ from semabridge.store.models import (
     SirSnapshotRow,
     VerifiedQueryRow,
 )
-from semabridge.store.repository import ControlPlaneStore
+from semabridge.store.repository import ControlPlaneStore, NotFoundError
+
+
+_OWNED_OBJECTS: Dict[str, Tuple[Any, Any, Any]] = {
+    "drift_schedule": (DriftScheduleRow, DriftScheduleRow.schedule_id, DriftScheduleRow.project_id),
+    "drift_event": (DriftEventRow, DriftEventRow.event_id, DriftEventRow.project_id),
+    "snapshot": (SirSnapshotRow, SirSnapshotRow.snapshot_id, SirSnapshotRow.project_id),
+}
 
 
 class LifecycleStoreService:
@@ -24,6 +31,15 @@ class LifecycleStoreService:
 
     def __init__(self, store: ControlPlaneStore) -> None:
         self.store = store
+
+    def owning_project(self, kind: str, object_id: str, tenant_id: str = "default") -> str:
+        """Project id owning a drift schedule / drift event / snapshot (for RBAC); NotFoundError if absent."""
+        row_cls, id_col, pid_col = _OWNED_OBJECTS[kind]
+        with self.store.session(tenant_id) as sess:
+            pid = sess.scalar(select(pid_col).where(id_col == object_id, row_cls.tenant_id == tenant_id))
+        if pid is None:
+            raise NotFoundError(f"{kind.replace('_', ' ').capitalize()} '{object_id}' not found.")
+        return str(pid)
 
     def save_drift_schedule(
         self,
@@ -184,7 +200,7 @@ class LifecycleStoreService:
                 )
             )
             if not left or not right:
-                raise KeyError("Snapshot not found.")
+                raise NotFoundError("Snapshot not found.")
             m_left = SIRModel.model_validate_json(left.sir_json)
             m_right = SIRModel.model_validate_json(right.sir_json)
             diff = diff_sir_models(m_left, m_right)
@@ -210,10 +226,11 @@ class LifecycleStoreService:
                 select(SirSnapshotRow).where(
                     SirSnapshotRow.snapshot_id == snapshot_id,
                     SirSnapshotRow.project_id == project_id,
+                    SirSnapshotRow.tenant_id == tenant_id,
                 )
             )
             if target is None:
-                raise KeyError(f"Snapshot '{snapshot_id}' not found.")
+                raise NotFoundError(f"Snapshot '{snapshot_id}' not found.")
             model = SIRModel.model_validate_json(target.sir_json)
             drop_data = json.loads(target.drop_ledger_json or "{}")
             arts_data = json.loads(target.artifacts_json or "{}")
@@ -272,7 +289,7 @@ class LifecycleStoreService:
                 select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id)
             )
             if prow is None:
-                raise KeyError(f"Project '{project_id}' not found.")
+                raise NotFoundError(f"Project '{project_id}' not found.")
             existing_tcfg = json.loads(prow.target_config_json or "{}")
             merged_tcfg = {
                 **{k: v for k, v in existing_tcfg.items() if k in {"ontology_overrides", "field_overrides"}},

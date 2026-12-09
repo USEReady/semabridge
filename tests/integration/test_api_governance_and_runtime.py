@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from semabridge.api import create_app
@@ -103,18 +104,29 @@ def test_full_api_sync_governance_rbac_and_ai_lifecycle(tmp_path: Path) -> None:
     ).json()
     dbx_id = dbx_proj["project_id"]
 
-    # 4. Dry-Run & Sync both projects
+    # 4. Dry-Run & Sync both projects (with mock live warehouse executors; no-cred sync must fail!)
     sf_dry = client.post("/api/runs", json={"project_id": sf_id, "run_kind": "dry_run"}).json()
     assert sf_dry["status"] == "succeeded"
     assert sf_dry["symbolic_verification"]["passed"] is True
 
-    sf_sync = client.post("/api/runs", json={"project_id": sf_id, "run_kind": "sync"}).json()
-    assert sf_sync["status"] == "succeeded"
-    assert "SEMANTIC_VIEW" in sf_sync["deployed_view"]
+    # Without credentials, sync must fail (dry_run receipt is rejected as non-deployed)
+    no_cred_resp = client.post("/api/runs", json={"project_id": sf_id, "run_kind": "sync"})
+    assert no_cred_resp.status_code == 400
 
-    dbx_sync = client.post("/api/runs", json={"project_id": dbx_id, "run_kind": "sync"}).json()
-    assert dbx_sync["status"] == "succeeded"
-    assert dbx_sync["mappings"][0]["target_field"] == "total_sales"
+    dbx_dry = client.post("/api/runs", json={"project_id": dbx_id, "run_kind": "dry_run"}).json()
+    assert dbx_dry["status"] == "succeeded"
+
+    with (
+        patch("semabridge.endpoints.data.snowflake.plugin.make_live_snowflake_executor", return_value=lambda sql: []),
+        patch("semabridge.endpoints.data.databricks.plugin.make_live_databricks_executor", return_value=lambda sql: []),
+    ):
+        sf_sync = client.post("/api/runs", json={"project_id": sf_id, "run_kind": "sync"}).json()
+        assert sf_sync["status"] == "succeeded"
+        assert "SEMANTIC_VIEW" in sf_sync["deployed_view"]
+
+        dbx_sync = client.post("/api/runs", json={"project_id": dbx_id, "run_kind": "sync"}).json()
+        assert dbx_sync["status"] == "succeeded"
+        assert dbx_sync["mappings"][0]["target_field"] == "total_sales"
 
     # 5. Parity Preview returns exact platform SQL (SEMANTIC_VIEW vs MEASURE())
     sf_parity = client.get(f"/api/governance/parity/{sf_id}").json()

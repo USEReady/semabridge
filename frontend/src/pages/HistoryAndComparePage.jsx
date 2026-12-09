@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { History, RotateCcw, GitCompare, Users } from "lucide-react";
 import { api } from "../lib/api";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
 export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
   const [project, setProject] = useState(null);
@@ -13,12 +14,12 @@ export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useAbortableLoad(async (signal) => {
     try {
-      const aud = await api.listAudit(activeProjectId || "");
+      const aud = await api.listAudit(activeProjectId || "", { signal });
       setAudits(aud);
       if (activeProjectId) {
-        const proj = await api.getProject(activeProjectId);
+        const proj = await api.getProject(activeProjectId, { signal });
         setProject(proj);
         const snaps = proj.snapshots || [];
         if (snaps.length >= 2) {
@@ -30,13 +31,9 @@ export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
         }
       }
     } catch {
-      // ignore
+      // Offline or cancelled: keep the last loaded history.
     }
-  }, [activeProjectId]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  }, activeProjectId);
 
   const handleCompare = async () => {
     if (!leftSnap || !rightSnap) return;
@@ -89,12 +86,12 @@ export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
       </div>
 
       {error && (
-        <div className="p-3 rounded bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+        <div role="alert" className="p-3 rounded bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
           {error}
         </div>
       )}
       {msg && (
-        <div className="p-3 rounded bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
+        <div role="status" className="p-3 rounded bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
           {msg}
         </div>
       )}
@@ -143,7 +140,7 @@ export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
             Snapshot Version Diff Comparator
           </h2>
           <div className="grid grid-cols-2 gap-2">
-            <select
+            <select aria-label="Left snapshot"
               value={leftSnap}
               onChange={(e) => setLeftSnap(e.target.value)}
               className="rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 font-mono text-slate-100"
@@ -155,7 +152,7 @@ export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
                 </option>
               ))}
             </select>
-            <select
+            <select aria-label="Right snapshot"
               value={rightSnap}
               onChange={(e) => setRightSnap(e.target.value)}
               className="rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 font-mono text-slate-100"
@@ -212,14 +209,14 @@ export function HistoryAndComparePage({ activeProjectId, onRefresh }) {
           Project Role-Based Access Control (Viewer · Editor · Admin)
         </div>
         <form onSubmit={handleGrantRole} className="flex flex-wrap gap-2">
-          <input
+          <input aria-label="Member user ID or email"
             type="text"
             value={memberUser}
             onChange={(e) => setMemberUser(e.target.value)}
             placeholder="User ID or email (e.g. analyst@company.com)"
             className="flex-1 rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"
           />
-          <select
+          <select aria-label="Member role"
             value={memberRole}
             onChange={(e) => setMemberRole(e.target.value)}
             className="rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"

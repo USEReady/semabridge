@@ -1,18 +1,33 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
-import { Play, Eye, CheckCircle2, AlertTriangle, ArrowRight, Plus } from "lucide-react";
+import { Play, Eye, CheckCircle2, AlertTriangle, Plus, Search, X, FolderOpen, ChevronDown, ChevronRight } from "lucide-react";
 import { api } from "../lib/api";
-import { formatRunTime, shortRunTag } from "../components/RunDetailInspector";
+import { unlessCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
+import { formatRunTime } from "../lib/runFormat";
+import { ProjectsSummaryPanel } from "../components/projects/ProjectsSummaryPanel";
+import { routeLabel } from "../lib/platformLabels";
 
 export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject }) {
   const [runs, setRuns] = useState([]);
   const [busyId, setBusyId] = useState(null);
   const [selectedRun, setSelectedRun] = useState(null);
   const [error, setError] = useState("");
+  const [routeFilter, setRouteFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [showDrafts, setShowDrafts] = useState(true);
+  const [groupByCollection, setGroupByCollection] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState({});
 
-  useEffect(() => {
-    api.listRuns().then(setRuns).catch(() => {});
-  }, [projects]);
+  const toggleGroup = (key) => setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  // Reloads whenever the project list changes (runs reference projects).
+  useAbortableLoad(async (signal) => {
+    await api.listRuns("", { signal }).then(
+      setRuns,
+      unlessCancelled((err) => setError(`Could not load run history: ${err?.message || err}`))
+    );
+  }, projects);
 
   const handleRun = async (projectId, runKind) => {
     setBusyId(`${projectId}:${runKind}`);
@@ -31,20 +46,61 @@ export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject
     }
   };
 
+  const latestByProject = new Map();
+  for (const r of runs) {
+    if (!latestByProject.has(r.project_id)) latestByProject.set(r.project_id, r);
+  }
+
+  const allRoutes = Array.from(new Set(projects.map(routeLabel))).sort();
+  const draftCount = projects.filter((p) => !["deployed", "ready"].includes(p.readiness_status)).length;
+  const getGroup = (p) => String(p.target_config?.project_group || "").trim();
+  const hasAnyGroups = projects.some((p) => Boolean(getGroup(p)));
+
+  const visibleProjects = projects.filter((p) => {
+    if (!showDrafts && !["deployed", "ready"].includes(p.readiness_status)) return false;
+    if (routeFilter !== "all" && routeLabel(p) !== routeFilter) return false;
+    const q = query.trim().toLowerCase();
+    if (
+      q &&
+      !p.name.toLowerCase().includes(q) &&
+      !routeLabel(p).toLowerCase().includes(q) &&
+      !getGroup(p).toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const groupedSections = (() => {
+    if (!groupByCollection || !hasAnyGroups) return [{ key: "__flat__", label: "", items: visibleProjects }];
+    const map = new Map();
+    visibleProjects.forEach((p) => {
+      const g = getGroup(p) || "__standalone__";
+      if (!map.has(g)) map.set(g, []);
+      map.get(g).push(p);
+    });
+    return Array.from(map.entries()).map(([k, items]) => ({
+      key: k,
+      label: k === "__standalone__" ? "Standalone Projects" : k,
+      items,
+    }));
+  })();
+
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div className="flex items-center justify-between">
+    <div className="space-y-5 max-w-7xl mx-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">
-            Bidirectional Semantic Sync Portfolio
+          <h1 className="text-2xl font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
+            Projects
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Manage BI ↔ Data Warehouse semantic compilations, Merkle-DAG deltas, and staged deployments.
+          <p className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
+            {projects.length} project{projects.length === 1 ? "" : "s"}
           </p>
         </div>
         <Link
           to="/projects/new"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white transition-opacity hover:opacity-95"
+          style={{ background: "var(--accent-primary)" }}
         >
           <Plus className="w-3.5 h-3.5" />
           New Sync Project
@@ -52,252 +108,278 @@ export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject
       </div>
 
       {error && (
-        <div className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+        <div role="alert"
+          className="p-3 rounded-xl text-xs"
+          style={{ background: "var(--color-error-bg)", border: "1px solid var(--color-error)", color: "var(--color-error)" }}
+        >
           {error}
         </div>
       )}
 
+      {projects.length > 0 && (
+        <ProjectsSummaryPanel
+          projects={projects}
+          runs={runs}
+          onSelectProject={onSelectProject}
+        />
+      )}
+
+      {projects.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-4 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: "var(--color-success)" }} /> converted cleanly</span>
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: "var(--color-info)" }} /> converted with ai help</span>
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: "var(--color-warning)" }} /> needs review</span>
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: "var(--color-error)" }} /> failed / blocked</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <select aria-label="Filter by route"
+              value={routeFilter}
+              onChange={(e) => setRouteFilter(e.target.value)}
+              className="rounded-lg px-3 py-2 text-xs"
+              style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", color: "var(--text-primary)" }}
+            >
+              <option value="all">Route: All</option>
+              {allRoutes.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search size={14} className="absolute left-3 top-2.5" style={{ color: "var(--text-tertiary)" }} />
+              <input aria-label="Search projects"
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search projects by name or route…"
+                className="w-full rounded-lg pl-9 pr-3 py-2 text-xs"
+                style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", color: "var(--text-primary)", outline: "none" }}
+              />
+            </div>
+
+            <label
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer select-none"
+              style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", color: "var(--text-primary)" }}
+            >
+              <input type="checkbox" checked={showDrafts} onChange={(e) => setShowDrafts(e.target.checked)} />
+              <span>Show drafts ({draftCount})</span>
+            </label>
+
+            {hasAnyGroups && (
+              <label
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer select-none"
+                style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", color: "var(--text-primary)" }}
+              >
+                <input type="checkbox" checked={groupByCollection} onChange={(e) => setGroupByCollection(e.target.checked)} />
+                <span>Group by Collection</span>
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+
       {projects.length === 0 ? (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-8 text-center space-y-3">
-          <div className="text-sm font-medium text-slate-200">
+        <div
+          className="rounded-2xl p-10 text-center space-y-3"
+          style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", boxShadow: "var(--shadow-card)" }}
+        >
+          <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
             No semantic sync projects registered yet
           </div>
-          <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Connect Power BI (.pbix), Microsoft Fabric, or Tableau to Snowflake Semantic Views or Databricks Unity Catalog Metric Views — or reverse-sync warehouse views back to BI.
+          <p className="text-xs max-w-md mx-auto" style={{ color: "var(--text-secondary)" }}>
+            Connect Power BI (.pbix), Microsoft Fabric, or Tableau to Snowflake Semantic Views or Databricks Unity Catalog Metric Views.
           </p>
           <Link
             to="/projects/new"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white"
+            style={{ background: "var(--accent-primary)" }}
           >
             Launch Sync Wizard
           </Link>
         </div>
       ) : (
-        <div className="rounded-lg border border-slate-800 overflow-hidden bg-slate-900/40">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 bg-slate-900/80 text-[11px] uppercase tracking-wider text-slate-400">
-                <th className="py-2.5 px-4">Project</th>
-                <th className="py-2.5 px-4">Sync Pair</th>
-                <th className="py-2.5 px-4">Readiness</th>
-                <th className="py-2.5 px-4">Deployed Object</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/80 text-xs">
-              {projects.map((p) => (
-                <tr key={p.project_id} className="hover:bg-slate-900/70">
-                  <td className="py-3 px-4">
-                    <Link
-                      to={`/projects/${p.project_id}`}
-                      onClick={() => onSelectProject(p.project_id)}
-                      className="font-medium text-slate-100 hover:text-cyan-300 text-left"
-                    >
-                      {p.name}
-                    </Link>
-                    {p.description && (
-                      <div className="text-[11px] text-slate-500">{p.description}</div>
-                    )}
-                  </td>
-                  <td className="py-3 px-4 font-mono text-[11px]">
-                    <span className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300">
-                      {p.source_plugin}
-                    </span>
-                    <ArrowRight className="w-3 h-3 inline mx-1.5 text-slate-500" />
-                    <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300">
-                      {p.target_plugin}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium ${
-                        p.readiness_status === "deployed" || p.readiness_status === "ready"
-                          ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                          : p.readiness_status === "dry_run_failed"
-                          ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
-                          : "bg-slate-800 text-slate-300"
-                      }`}
-                    >
-                      {p.readiness_status === "deployed" || p.readiness_status === "ready" ? (
-                        <CheckCircle2 className="w-3 h-3" />
-                      ) : (
-                        <AlertTriangle className="w-3 h-3" />
-                      )}
-                      {p.readiness_status}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 font-mono text-[11px] text-slate-300">
-                    {p.deployed_view_fqn || "—"}
-                  </td>
-                  <td className="py-3 px-4 text-right space-x-2">
-                    <Link
-                      to={`/projects/${p.project_id}/wizard`}
-                      onClick={() => onSelectProject(p.project_id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-[11px] font-medium"
-                    >
-                      Wizard
-                    </Link>
-                    <button
-                      type="button"
-                      disabled={busyId !== null}
-                      onClick={() => handleRun(p.project_id, "dry_run")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium"
-                    >
-                      <Eye className="w-3 h-3 text-cyan-400" />
-                      {busyId === `${p.project_id}:dry_run` ? "Checking..." : "Dry Run"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId !== null}
-                      onClick={() => handleRun(p.project_id, "sync")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium"
-                    >
-                      <Play className="w-3 h-3" />
-                      {busyId === `${p.project_id}:sync` ? "Syncing..." : "Sync"}
-                    </button>
-                  </td>
+        <div
+          className="rounded-2xl overflow-hidden"
+          style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", boxShadow: "var(--shadow-card)" }}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr
+                  className="text-[11px] font-semibold uppercase tracking-wider"
+                  style={{ borderBottom: "1px solid var(--border-main)", background: "var(--bg-app)", color: "var(--text-tertiary)" }}
+                >
+                  <th className="py-3 px-4">Project</th>
+                  <th className="py-3 px-4">Route</th>
+                  <th className="py-3 px-4">Last Run</th>
+                  <th className="py-3 px-4">Readiness</th>
+                  <th className="py-3 px-4">Deployed Object</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="text-xs">
+                {groupedSections.map((sec) => {
+                  const isCollapsed = Boolean(collapsedGroups[sec.key]);
+                  const deployedCnt = sec.items.filter((x) => x.readiness_status === "deployed").length;
+                  return (
+                    <React.Fragment key={sec.key}>
+                      {sec.label && (
+                        <tr style={{ background: "var(--bg-app)", borderBottom: "1px solid var(--border-main)" }}>
+                          <td colSpan={6} className="p-0">
+                            <button
+                              type="button"
+                              aria-expanded={!isCollapsed}
+                              onClick={() => toggleGroup(sec.key)}
+                              className="w-full py-2.5 px-4 flex items-center justify-between gap-2 text-left cursor-pointer select-none"
+                            >
+                              <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--text-primary)" }}>
+                                {isCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                <FolderOpen className="w-3.5 h-3.5" style={{ color: "var(--accent-primary)" }} />
+                                <span>{sec.label}</span>
+                                <span className="text-[11px] font-normal" style={{ color: "var(--text-tertiary)" }}>
+                                  ({sec.items.length} model{sec.items.length === 1 ? "" : "s"})
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-mono" style={{ color: "var(--color-success)" }}>
+                                {deployedCnt}/{sec.items.length} deployed
+                              </span>
+                            </button>
+                          </td>
+                        </tr>
+                      )}
+                      {!isCollapsed &&
+                        sec.items.map((p) => {
+                  const latest = latestByProject.get(p.project_id);
+                  const isOk = p.readiness_status === "deployed" || p.readiness_status === "ready";
+                  const isFail = p.readiness_status === "dry_run_failed";
+                  return (
+                    <tr key={p.project_id} style={{ borderBottom: "1px solid var(--border-main)" }}>
+                      <td className="py-3.5 px-4">
+                        <Link
+                          to={`/projects/${p.project_id}`}
+                          onClick={() => onSelectProject(p.project_id)}
+                          className="font-semibold hover:underline"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          {p.name}
+                        </Link>
+                        {p.description && (
+                          <div className="text-[11px] truncate max-w-xs" style={{ color: "var(--text-tertiary)" }}>
+                            {p.description}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        {routeLabel(p)}
+                      </td>
+                      <td className="py-3.5 px-4 text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        {latest ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{ background: latest.status === "succeeded" ? "var(--color-success)" : latest.status === "failed" ? "var(--color-error)" : "var(--color-warning)" }}
+                            />
+                            {formatRunTime(latest.created_at)}
+                          </span>
+                        ) : (
+                          <span style={{ color: "var(--text-tertiary)" }}>Never run</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{
+                            background: isOk ? "var(--color-success-bg)" : isFail ? "var(--color-error-bg)" : "var(--bg-button)",
+                            color: isOk ? "var(--color-success)" : isFail ? "var(--color-error)" : "var(--text-secondary)",
+                          }}
+                        >
+                          {isOk ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {p.readiness_status}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        {p.deployed_view_fqn || "—"}
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                        <Link
+                          to={`/projects/${p.project_id}/wizard`}
+                          onClick={() => onSelectProject(p.project_id)}
+                          className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                          style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-primary)" }}
+                        >
+                          Wizard
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={busyId !== null}
+                          onClick={() => handleRun(p.project_id, "dry_run")}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                          style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-primary)" }}
+                        >
+                          <Eye className="w-3 h-3" style={{ color: "var(--color-info)" }} />
+                          {busyId === `${p.project_id}:dry_run` ? "Checking…" : "Dry Run"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId !== null}
+                          onClick={() => handleRun(p.project_id, "sync")}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white"
+                          style={{ background: "var(--accent-primary)" }}
+                        >
+                          <Play className="w-3 h-3" />
+                          {busyId === `${p.project_id}:sync` ? "Syncing…" : "Sync"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {selectedRun && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+        <div
+          className="rounded-2xl p-4 space-y-3 text-xs"
+          style={{ background: "var(--bg-surface)", border: "1px solid var(--border-main)", boxShadow: "var(--shadow-card)" }}
+        >
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+            <h2 className="font-semibold uppercase tracking-wider" style={{ color: "var(--accent-primary)" }}>
               Latest Run Inspection ({selectedRun.run_kind.toUpperCase()} · {selectedRun.status})
             </h2>
-            <div className="flex items-center gap-3">
-              {selectedRun.run_kind === "sync" && typeof selectedRun.executed_sql_steps === "number" && (
-                <span
-                  className={`text-[11px] font-mono px-2 py-0.5 rounded ${
-                    selectedRun.executed_sql_steps > 0
-                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                      : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                  }`}
-                >
-                  {selectedRun.executed_sql_steps > 0
-                    ? `Live Warehouse Deploy (${selectedRun.executed_sql_steps} SQL steps executed)`
-                    : "Offline Plan Only (0 warehouse steps executed)"}
-                </span>
-              )}
-              {selectedRun.symbolic_verification && (
-                <span className="text-[11px] font-mono text-emerald-300">
-                  DuckDB Symbolic Check: {selectedRun.symbolic_verification.elapsed_ms}ms
-                </span>
-              )}
-            </div>
+            <button type="button" onClick={() => setSelectedRun(null)} style={{ color: "var(--text-secondary)" }}>
+              <X size={15} />
+            </button>
           </div>
           {selectedRun.mappings?.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-slate-400">
+                  <tr style={{ borderBottom: "1px solid var(--border-main)", color: "var(--text-tertiary)" }}>
                     <th className="py-1.5 pr-4">Source Measure</th>
-                    <th className="py-1.5 pr-4">Target Field (Deployed)</th>
-                    <th className="py-1.5 pr-4">Sync Change</th>
+                    <th className="py-1.5 pr-4">Target Field</th>
+                    <th className="py-1.5 pr-4">Change</th>
                     <th className="py-1.5">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
-                  {selectedRun.mappings.map((m) => {
-                    const change = m.change_state || (m.dirty ? "modified" : "unchanged");
-                    return (
-                      <tr key={m.metric_id}>
-                        <td className="py-1.5 pr-4 text-slate-200">{m.source_name}</td>
-                        <td className="py-1.5 pr-4 text-cyan-300">{m.target_field}</td>
-                        <td className="py-1.5 pr-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] ${
-                              change === "new"
-                                ? "bg-cyan-500/15 text-cyan-300"
-                                : change === "modified"
-                                ? "bg-amber-500/15 text-amber-300"
-                                : "bg-slate-800 text-emerald-300"
-                            }`}
-                          >
-                            {change}
-                          </span>
-                        </td>
-                        <td className="py-1.5 text-slate-300">{m.status}</td>
-                      </tr>
-                    );
-                  })}
+                <tbody className="font-mono text-[11px]">
+                  {selectedRun.mappings.map((m) => (
+                    <tr key={m.metric_id} style={{ borderBottom: "1px solid var(--border-main)" }}>
+                      <td className="py-1.5 pr-4" style={{ color: "var(--text-primary)" }}>{m.source_name}</td>
+                      <td className="py-1.5 pr-4" style={{ color: "var(--color-info)" }}>{m.target_field}</td>
+                      <td className="py-1.5 pr-4">{m.change_state || (m.dirty ? "modified" : "unchanged")}</td>
+                      <td className="py-1.5">{m.status}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
           )}
-          {selectedRun.artifacts && Object.keys(selectedRun.artifacts).length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-slate-800">
-              {Object.entries(selectedRun.artifacts).map(([fname, code]) => (
-                <details key={fname} className="rounded bg-slate-950 border border-slate-800 p-2.5">
-                  <summary className="text-xs font-mono text-amber-300 cursor-pointer">
-                    Artifact: {fname}
-                  </summary>
-                  <pre className="mt-2 text-[11px] text-slate-300 overflow-x-auto max-h-60">
-                    {code}
-                  </pre>
-                </details>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {runs.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Recent Activity
-            </h2>
-            <Link to="/runs" className="text-[11px] text-cyan-400 hover:underline">
-              Open Sync &amp; Dry-Run Tabs →
-            </Link>
-          </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-900/30 divide-y divide-slate-800 text-xs">
-            {runs.slice(0, 5).map((r) => {
-              const pName =
-                (r.project_name && !String(r.project_name).startsWith("proj-") && r.project_name) ||
-                projects.find((p) => p.project_id === r.project_id)?.name ||
-                r.project_id;
-              return (
-                <div key={r.run_id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="font-semibold text-slate-100 truncate">{pName}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-medium shrink-0 ${
-                        r.run_kind === "sync"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-cyan-500/15 text-cyan-300"
-                      }`}
-                    >
-                      {r.run_kind === "sync" ? "Sync" : "Dry Run"}
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-500 shrink-0">{shortRunTag(r.run_id)}</span>
-                  </div>
-                  <div className="flex items-center gap-3 text-[11px] shrink-0">
-                    <span className="text-slate-400">{formatRunTime(r.created_at)}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono text-[10px] ${
-                        r.status === "succeeded"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : r.status === "failed"
-                          ? "bg-rose-500/15 text-rose-300"
-                          : "bg-slate-800 text-slate-200"
-                      }`}
-                    >
-                      {r.status}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         </div>
       )}
     </div>
   );
 }
-

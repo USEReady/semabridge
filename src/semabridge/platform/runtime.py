@@ -15,6 +15,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Mapping, Optional
 
+from semabridge.platform.easyauth import decode_client_principal, easyauth_trusted
+from semabridge.platform.lakebase import (
+    DurableDatabaseRequiredError,
+    LakebaseTokenProvider,
+    PasswordProvider,
+    lakebase_database_url,
+)
 from semabridge.spi import RunCredentials
 
 
@@ -69,11 +76,9 @@ def resolve_host_runtime(env: Optional[Mapping[str, str]] = None) -> HostRuntime
 
     explicit_db = str(src.get("SEMABRIDGE_DATABASE_URL") or "").strip()
     if not explicit_db:
-        if profile == DeploymentProfile.DATABRICKS_APP and src.get("PGHOST"):
-            pg_user = src.get("PGUSER", "semabridge")
-            pg_db = src.get("PGDATABASE", "semabridge")
-            pg_port = src.get("PGPORT", "5432")
-            explicit_db = f"postgresql+psycopg2://{pg_user}@{src['PGHOST']}:{pg_port}/{pg_db}"
+        lakebase_url = lakebase_database_url(src) if profile == DeploymentProfile.DATABRICKS_APP else None
+        if lakebase_url:
+            explicit_db = lakebase_url  # password: per-connection OAuth token (database_password_provider)
         else:
             data_dir = Path(src.get("SEMABRIDGE_DATA_DIR") or ".semabridge_runtime")
             data_dir.mkdir(parents=True, exist_ok=True)
@@ -112,6 +117,26 @@ def resolve_host_runtime(env: Optional[Mapping[str, str]] = None) -> HostRuntime
     )
 
 
+def _sanitize_tenant(raw: str) -> str:
+    return "".join(c if (c.isalnum() or c in {"_", "-"}) else "_" for c in raw).strip("_")
+
+
+def _azure_easyauth_identity(norm: Mapping[str, str], env: Mapping[str, str]) -> Optional[HostUserIdentity]:
+    """Entra user from EasyAuth headers; tenant comes from the principal's tenant-id claim."""
+    if not easyauth_trusted(env):
+        return None
+    name = norm.get("x-ms-client-principal-name", "")
+    if not name:
+        return None
+    sub = norm.get("x-ms-client-principal-id", name)
+    principal = decode_client_principal(norm.get("x-ms-client-principal", ""))
+    raw_tid = (principal.tenant_id if principal else None) or str(env.get("SEMABRIDGE_AZURE_TENANT_ID") or "").strip()
+    if raw_tid == "*":
+        return None
+    tid = _sanitize_tenant(raw_tid) or "entra"
+    return HostUserIdentity("azure_entra", sub, name if "@" in name else "", name, tenant_id=tid)
+
+
 def extract_host_identity(
     headers: Mapping[str, str],
     env: Optional[Mapping[str, str]] = None,
@@ -122,16 +147,12 @@ def extract_host_identity(
     norm = {k.lower(): v.strip() for k, v in headers.items() if v}
 
     if ctx.profile == DeploymentProfile.AZURE:
-        name = norm.get("x-ms-client-principal-name", "")
-        sub = norm.get("x-ms-client-principal-id", name)
-        tid = norm.get("x-ms-client-principal-idp", "entra")
-        if name:
-            return HostUserIdentity("azure_entra", sub, name if "@" in name else "", name, tenant_id=tid)
-    elif ctx.profile == DeploymentProfile.SNOWFLAKE_NATIVE:
+        return _azure_easyauth_identity(norm, env if env is not None else os.environ)
+    if ctx.profile == DeploymentProfile.SNOWFLAKE_NATIVE:
         sf_user = norm.get("sf-context-current-user", "")
         if sf_user:
             return HostUserIdentity("snowflake_spcs", sf_user.lower(), "", sf_user, tenant_id="snowflake_consumer")
-    elif ctx.profile == DeploymentProfile.DATABRICKS_APP:
+    if ctx.profile == DeploymentProfile.DATABRICKS_APP:
         email = norm.get("x-forwarded-email", "")
         sub = norm.get("x-forwarded-user", email)
         disp = norm.get("x-forwarded-preferred-username", email or sub)
@@ -182,3 +203,27 @@ def resolve_host_bound_credentials(
 
     return RunCredentials(auth_mode="none")
 
+
+def database_password_provider(ctx: HostRuntimeContext, env: Optional[Mapping[str, str]] = None) -> Optional[PasswordProvider]:
+    """Per-connection password source for the control-plane DB, when the host requires one."""
+    env = env if env is not None else os.environ
+    if ctx.profile != DeploymentProfile.DATABRICKS_APP or not ctx.database_url.startswith("postgresql"):
+        return None
+    if str(env.get("SEMABRIDGE_DATABASE_URL") or "").strip():
+        return None  # an explicit URL carries its own credentials
+    host, cid, secret = (str(env.get(k) or "").strip() for k in ("DATABRICKS_HOST", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET"))
+    if not (host and cid and secret):
+        raise DurableDatabaseRequiredError(
+            "Lakebase is bound (PGHOST set) but the app OAuth credentials DATABRICKS_HOST / DATABRICKS_CLIENT_ID / "
+            "DATABRICKS_CLIENT_SECRET are missing, so no database password can be issued."
+        )
+    return LakebaseTokenProvider(host, cid, secret)
+
+
+def require_durable_database(ctx: HostRuntimeContext) -> None:
+    """Databricks Apps have an ephemeral filesystem: a SQLite control plane would silently lose all state."""
+    if ctx.profile == DeploymentProfile.DATABRICKS_APP and ctx.database_url.startswith("sqlite"):
+        raise DurableDatabaseRequiredError(
+            "The databricks_app profile needs a durable control-plane database: bind a Lakebase 'database' "
+            "resource to the app (injects PGHOST/PGUSER/PGDATABASE) or set SEMABRIDGE_DATABASE_URL."
+        )

@@ -1,0 +1,104 @@
+"""API-process background services: stale-run sweeper and optional embedded queue worker.
+
+Hosts without a separate worker process (Databricks Apps, single-container installs, local
+``semabridge serve``) still need abandoned ``running`` rows swept, otherwise the unique
+active-run index would block the project forever. Every API replica runs the sweeper; that is
+safe because ``RunJobQueue.sweep_stale`` is a compare-and-set on ``status='running'``.
+
+Settings (environment):
+- ``SEMABRIDGE_SWEEP_INTERVAL_SECONDS`` (default 60; ``0`` disables the in-API sweeper)
+- ``SEMABRIDGE_STALE_RUN_SECONDS`` (default 600; heartbeats refresh every 30s)
+- ``SEMABRIDGE_EMBEDDED_WORKER`` (``1`` also runs the queue worker loop inside the API process)
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import AsyncIterator, Mapping, Optional
+
+from fastapi import FastAPI
+from sqlalchemy.exc import SQLAlchemyError
+
+from semabridge.engine.worker import run_worker_loop, sweep_stale_runs
+from semabridge.store import ControlPlaneStore
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SWEEP_INTERVAL_SECONDS = 60.0
+DEFAULT_STALE_RUN_SECONDS = 600
+
+
+@dataclass(frozen=True)
+class BackgroundSettings:
+    sweep_interval_seconds: float
+    stale_run_seconds: int
+    embedded_worker: bool
+
+    @classmethod
+    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "BackgroundSettings":
+        src = env if env is not None else os.environ
+        return cls(
+            sweep_interval_seconds=float(src.get("SEMABRIDGE_SWEEP_INTERVAL_SECONDS") or DEFAULT_SWEEP_INTERVAL_SECONDS),
+            stale_run_seconds=int(src.get("SEMABRIDGE_STALE_RUN_SECONDS") or DEFAULT_STALE_RUN_SECONDS),
+            embedded_worker=str(src.get("SEMABRIDGE_EMBEDDED_WORKER") or "").strip().lower() in {"1", "true", "yes"},
+        )
+
+
+class StaleRunSweeper:
+    """Periodically fails ``running`` jobs whose heartbeat expired (all tenants)."""
+
+    def __init__(self, store: ControlPlaneStore, interval_seconds: float, stale_seconds: int) -> None:
+        self._store = store
+        self._interval = interval_seconds
+        self._stale = stale_seconds
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="stale-run-sweeper", daemon=True)
+
+    def sweep_once(self) -> int:
+        try:
+            return sweep_stale_runs(self._store, stale_seconds=self._stale)
+        except SQLAlchemyError as exc:
+            logger.warning("Stale-run sweep failed (will retry): %s", exc)
+            return 0
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5.0)
+
+    def _run(self) -> None:
+        self.sweep_once()
+        while not self._stop.wait(self._interval):
+            self.sweep_once()
+
+
+@asynccontextmanager
+async def background_lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = BackgroundSettings.from_env()
+    container = app.state.container
+    sweeper: Optional[StaleRunSweeper] = None
+    if settings.sweep_interval_seconds > 0:
+        sweeper = StaleRunSweeper(container.store, settings.sweep_interval_seconds, settings.stale_run_seconds)
+        sweeper.start()
+        logger.info("In-API stale-run sweeper every %.0fs (stale after %ss)", settings.sweep_interval_seconds, settings.stale_run_seconds)
+    if settings.embedded_worker:
+        # Daemon thread: the worker loop has no stop signal and ends with the process.
+        worker = threading.Thread(
+            target=run_worker_loop,
+            kwargs={"engine": container.engine, "worker_id": f"api-embedded-{os.getpid()}", "stale_seconds": settings.stale_run_seconds},
+            name="embedded-queue-worker",
+            daemon=True,
+        )
+        worker.start()
+        logger.info("Embedded queue worker started inside the API process")
+    try:
+        yield
+    finally:
+        if sweeper is not None:
+            sweeper.stop()

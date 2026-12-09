@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import zipfile
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from semabridge.endpoints.data.core.naming import to_snake_identifier
 from semabridge.sir import SIRVisualBinding, SIRVisualField
+
+logger = logging.getLogger(__name__)
 
 
 def parse_pbix_report_layout(
@@ -25,7 +28,8 @@ def parse_pbix_report_layout(
                 return bindings, aliases
             raw_bytes = zf.read("Report/Layout")
             layout = json.loads(raw_bytes.decode("utf-16-le", errors="ignore").lstrip("\ufeff"))
-    except Exception:
+    except (OSError, zipfile.BadZipFile, ValueError) as exc:
+        logger.warning("PBIX report layout unreadable; visual bindings & report aliases not extracted: %s", exc)
         return bindings, aliases
 
     report_name = pbix_path.stem
@@ -34,7 +38,8 @@ def parse_pbix_report_layout(
         for idx, vc in enumerate(sec.get("visualContainers") or []):
             try:
                 cfg = json.loads(vc.get("config") or "{}")
-            except Exception:
+            except ValueError as exc:
+                logger.warning("PBIX visual %s on page '%s' has an unreadable config; skipped: %s", idx, page_name, exc)
                 continue
             sv = cfg.get("singleVisual") or {}
             vtype = str(sv.get("visualType") or "visual")

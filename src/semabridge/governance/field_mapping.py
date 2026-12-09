@@ -35,26 +35,38 @@ def _default_target_ident(raw: str, target_plugin: str) -> str:
     return clean.lower() if target_plugin == "databricks" else clean.upper()
 
 
+def _unique_row_id(base_key: str, seen: Dict[str, int]) -> str:
+    """Guarantee a unique row_id even when two source columns normalize to the same column_id."""
+    count = seen.get(base_key, 0) + 1
+    seen[base_key] = count
+    return base_key if count == 1 else f"{base_key}#{count}"
+
+
 def apply_field_overrides_to_sir(model: SIRModel, field_overrides: Optional[Mapping[str, str]]) -> SIRModel:
     """Apply user inline target column/metric identifier overrides prior to Dry-Run & Sync."""
     if not field_overrides:
         return model
 
+    seen_keys: Dict[str, int] = {}
     new_tables: List[SIRTable] = []
     for t in model.tables:
         new_cols: List[SIRColumn] = []
         for c in t.columns:
-            key = f"col::{t.table_id}.{c.column_id}"
+            base_key = f"col::{t.table_id}.{c.column_id}"
+            key = _unique_row_id(base_key, seen_keys)
             ov = str(field_overrides.get(key) or "").strip()
             if ov:
-                new_cols.append(c.model_copy(update={"source_name": ov}))
+                upd: Dict[str, Any] = {"source_name": ov}
+                if key != base_key:
+                    upd["column_id"] = re.sub(r"[^A-Za-z0-9]+", "_", ov).strip("_").lower() or f"{c.column_id}_2"
+                new_cols.append(c.model_copy(update=upd))
             else:
                 new_cols.append(c)
         new_tables.append(t.model_copy(update={"columns": tuple(new_cols)}))
 
     new_metrics: List[SIRMetric] = []
     for m in model.metrics:
-        key = f"met::{m.metric_id}"
+        key = _unique_row_id(f"met::{m.metric_id}", seen_keys)
         ov = str(field_overrides.get(key) or "").strip()
         if ov:
             new_metrics.append(m.model_copy(update={"source_name": ov}))
@@ -76,13 +88,14 @@ def build_field_mappings_and_target_match(
 ) -> Dict[str, Any]:
     """Build column & measure target mappings, live target column matches, and collision checks."""
     prow = store.require_role(project_id, actor, tenant_id=tenant_id)
-    proj = store._project_dict(prow)
+    proj = store.get_project_dict(prow)
     src_plugin, tgt_plugin = registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
     t_plugin_id = proj["target_plugin"].lower()
 
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
     tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    src_cfg = {**src_acc_cfg, **proj["source_config"]}
+    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
+    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
     tgt_cfg = {**tgt_acc_cfg, **proj["target_config"], "project_id": project_id}
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
     tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
@@ -105,6 +118,7 @@ def build_field_mappings_and_target_match(
     )
 
     physical_tables = [t for t in sir_model.tables if t.kind != TableKind.FIELD_PARAMETER]
+    fact_table = next((t for t in physical_tables if t.is_fact), physical_tables[0] if physical_tables else None)
 
     # Map normalized column name -> list of source table names to surface cross-table same-name columns
     col_tables_index: Dict[str, List[str]] = {}
@@ -117,6 +131,7 @@ def build_field_mappings_and_target_match(
     # Build Table & Column Binding Plan
     table_bindings: List[Dict[str, Any]] = []
     rows: List[Dict[str, Any]] = []
+    seen_row_ids: Dict[str, int] = {}
 
     for tbl in physical_tables:
         raw_tbl_upper = (tbl.physical_table or tbl.source_name).upper()
@@ -129,9 +144,14 @@ def build_field_mappings_and_target_match(
         missing_cols: List[str] = []
 
         for col in tbl.columns:
-            row_id = f"col::{tbl.table_id}.{col.column_id}"
+            row_id = _unique_row_id(f"col::{tbl.table_id}.{col.column_id}", seen_row_ids)
             is_manual = row_id in saved_overrides and bool(saved_overrides[row_id].strip())
-            default_tgt = _default_target_ident(col.source_name, t_plugin_id)
+            raw_col_ident = _default_target_ident(col.source_name, t_plugin_id)
+            if t_plugin_id == "databricks" and fact_table and tbl.table_id != fact_table.table_id:
+                tbl_pref = _default_target_ident(tbl.table_id, t_plugin_id)
+                default_tgt = raw_col_ident if raw_col_ident.startswith(f"{tbl_pref}_") else f"{tbl_pref}_{raw_col_ident}"
+            else:
+                default_tgt = raw_col_ident
             target_field = saved_overrides[row_id].strip() if is_manual else default_tgt
 
             shared_tables = col_tables_index.get(col.source_name.strip().lower(), [])
@@ -140,12 +160,12 @@ def build_field_mappings_and_target_match(
 
             if live_table_cols is None:
                 match_status = "planned"
-                match_detail = f"Binds to {target_ns}.{raw_tbl_upper}.{target_field.upper()}"
+                match_detail = f"Binds to {target_ns}.{raw_tbl_upper}.{raw_col_ident.upper()}"
             elif tgt_cols_upper is None:
                 match_status = "missing_table"
                 match_detail = f"Table {raw_tbl_upper} not yet in {target_ns}"
                 missing_cols.append(col.source_name)
-            elif target_field.upper() in tgt_cols_upper or col.source_name.upper() in tgt_cols_upper:
+            elif raw_col_ident.upper() in tgt_cols_upper or target_field.upper() in tgt_cols_upper or col.source_name.upper() in tgt_cols_upper:
                 match_status = "matched"
                 match_detail = f"Matched existing column in {raw_tbl_upper}"
                 matched_cols.append(col.source_name)
@@ -209,7 +229,7 @@ def build_field_mappings_and_target_match(
     for m in sir_model.metrics:
         if not m.is_deployable:
             continue
-        row_id = f"met::{m.metric_id}"
+        row_id = _unique_row_id(f"met::{m.metric_id}", seen_row_ids)
         is_manual = row_id in saved_overrides and bool(saved_overrides[row_id].strip())
         default_tgt = _default_target_ident(m.source_name, t_plugin_id)
         target_field = saved_overrides[row_id].strip() if is_manual else default_tgt

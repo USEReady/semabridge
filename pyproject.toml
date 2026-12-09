@@ -24,6 +24,7 @@ dependencies = [
     "uvicorn>=0.20.0",
     "python-multipart>=0.0.9",
     "sqlalchemy>=2.0.0",
+    "alembic>=1.13.0",
     "duckdb>=1.0.0",
     "cryptography>=41.0.0",
     "python-jose[cryptography]>=3.3.0",
@@ -58,7 +59,7 @@ where = ["src"]
 include = ["semabridge*"]
 
 [tool.setuptools.package-data]
-semabridge = ["_ui/**/*"]
+semabridge = ["_ui/**/*", "store/migrations/script.py.mako"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

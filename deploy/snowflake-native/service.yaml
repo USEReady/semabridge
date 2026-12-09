@@ -9,6 +9,11 @@ spec:
         SEMABRIDGE_PLATFORM_AUTH: "true"
         SEMABRIDGE_DATA_DIR: /data
         API_PORT: "8002"
+      secrets:
+        # Vault key generated once by core.start_app(); required outside local dev.
+        - snowflakeSecret: app_state.vault_key
+          secretKeyRef: secret_string
+          envVarName: SEMABRIDGE_ENCRYPTION_KEY
       volumeMounts:
         - name: state_vol
           mountPath: /data

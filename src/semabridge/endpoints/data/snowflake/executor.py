@@ -1,0 +1,80 @@
+"""Live Snowflake SQL executor (SQL REST API with OAuth token, or Python connector session)."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Mapping, Optional
+
+import httpx
+
+from semabridge.endpoints.data.snowflake.discovery import _get_or_create_sf_conn, _q
+from semabridge.spi import RunCredentials
+
+
+def _json_safe_cell(val: Any) -> Any:
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if hasattr(val, "__float__"):
+        fval = float(val)
+        return int(fval) if fval.is_integer() else fval
+    return val.isoformat() if hasattr(val, "isoformat") else str(val)
+
+
+def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredentials) -> Optional[Any]:
+    """Return a live SqlExecutorFn connected to Snowflake if credentials are present, else None."""
+    account, user = str(config.get("account") or "").strip(), str(config.get("user") or "").strip()
+    auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
+    has_auth = bool(creds.access_token or (user and (creds.private_key_pem or creds.password or auth_mode == "externalbrowser")))
+    if not (account and has_auth):
+        return None
+    warehouse, database = str(config.get("warehouse") or "").strip().strip('"'), str(config.get("database") or "").strip().strip('"')
+
+    if creds.access_token:
+        host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
+
+        def _rest_exec(sql: str) -> List[Dict[str, Any]]:
+            body: Dict[str, Any] = {"statement": sql, "timeout": 60}
+            if warehouse:
+                body["warehouse"] = warehouse
+            if database:
+                body["database"] = database
+            headers = {
+                "Authorization": f"Bearer {creds.access_token}",
+                "Content-Type": "application/json",
+                "X-Snowflake-Authorization-Token-Type": "OAUTH",
+            }
+            resp = httpx.post(f"https://{host}/api/v2/statements", headers=headers, json=body, timeout=60.0)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Snowflake SQL REST error ({resp.status_code}): {resp.text[:300]}")
+            payload = resp.json() if resp.content else {}
+            cols = [str(cm.get("name") or f"COL_{i}") for i, cm in enumerate(((payload.get("resultSetMetaData") or {}).get("rowType")) or [])]
+            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in (payload.get("data") or [])[:200]] if cols else []
+
+        return _rest_exec
+
+    conn = _get_or_create_sf_conn(config, creds)
+    if conn is None:
+        return None
+
+    def _driver_exec(sql: str) -> List[Dict[str, Any]]:
+        cur = conn.cursor()
+        try:
+            if warehouse:
+                try:
+                    cur.execute(f"USE WAREHOUSE {_q(warehouse)}")
+                except Exception as wh_exc:
+                    if "002043" not in str(wh_exc) or warehouse.upper() != "COMPUTE_WH":
+                        raise RuntimeError(f'Warehouse "{warehouse}" unavailable: {wh_exc}') from wh_exc
+            try:
+                cur.execute(sql)
+            except Exception as sql_exc:
+                snippet = " ".join(sql.split())[:180]
+                raise RuntimeError(f"{sql_exc} | SQL: {snippet}") from sql_exc
+            if not cur.description:
+                return []
+            cols = [str(d[0]) for d in cur.description]
+            rows = cur.fetchmany(200)
+            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in rows]
+        finally:
+            cur.close()
+
+    return _driver_exec

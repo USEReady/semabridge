@@ -23,9 +23,10 @@ export function FabricDeviceLoginButton({ onAuthenticated }) {
 
   useEffect(() => {
     if (!flow?.flow_id) return;
+    const controller = new AbortController();
     const timer = setInterval(async () => {
       try {
-        const res = await api.pollDeviceOAuth("fabric", flow.flow_id);
+        const res = await api.pollDeviceOAuth("fabric", flow.flow_id, { signal: controller.signal });
         if (res.status === "succeeded" && res.account) {
           clearInterval(timer);
           setFlow(null);
@@ -38,10 +39,13 @@ export function FabricDeviceLoginButton({ onAuthenticated }) {
           setFlow(null);
         }
       } catch {
-        // continue polling
+        // Transient failure (or aborted on cleanup): keep polling until the flow ends.
       }
     }, 2500);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
   }, [flow, onAuthenticated]);
 
   const handleCopyAndOpen = () => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from semabridge.endpoints.data.core.lineage import transitive_metric_tables
 from semabridge.endpoints.data.core.naming import (
     CumulativeNamePlan,
     RenameRecord,
@@ -10,6 +11,7 @@ from semabridge.endpoints.data.core.naming import (
     to_upper_identifier,
 )
 from semabridge.endpoints.data.core.plan import (
+    DeployAbortedError,
     DeployReceipt,
     DeploymentPlan,
     JournalRecord,
@@ -21,6 +23,7 @@ from semabridge.endpoints.data.core.plan import (
 
 __all__ = [
     "CumulativeNamePlan",
+    "DeployAbortedError",
     "DeployReceipt",
     "DeploymentPlan",
     "JournalRecord",
@@ -32,5 +35,6 @@ __all__ = [
     "plan_target_names",
     "to_snake_identifier",
     "to_upper_identifier",
+    "transitive_metric_tables",
 ]
 

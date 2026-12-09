@@ -29,7 +29,11 @@ CREATE OR REPLACE PROCEDURE core.start_app()
 RETURNS STRING
 LANGUAGE SQL
 AS $$
+DECLARE
+  -- Fernet key = URL-safe base64 of 32 random bytes; created once and kept across restarts/upgrades.
+  vault_key STRING DEFAULT REPLACE(REPLACE(BASE64_ENCODE(SHA2_BINARY(UUID_STRING() || UUID_STRING() || UUID_STRING(), 256)), '+', '-'), '/', '_');
 BEGIN
+  EXECUTE IMMEDIATE 'CREATE SECRET IF NOT EXISTS app_state.vault_key TYPE = GENERIC_STRING SECRET_STRING = ''' || :vault_key || '''';
   CREATE COMPUTE POOL IF NOT EXISTS semabridge_pool
     MIN_NODES = 1 MAX_NODES = 1 INSTANCE_FAMILY = CPU_X64_XS AUTO_RESUME = TRUE;
   CREATE SERVICE IF NOT EXISTS core.semabridge

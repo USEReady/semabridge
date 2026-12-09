@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { api } from "./lib/api";
+import { isCancelled, unlessCancelled } from "./lib/requestOptions";
+import { useAbortableLoad } from "./hooks/useAbortableLoad";
 import { AppShell } from "./components/AppShell";
 import { ProjectsOverviewPage } from "./pages/ProjectsOverviewPage";
 import { CreateProjectWizardPage } from "./pages/CreateProjectWizardPage";
@@ -13,16 +15,19 @@ import { GovernancePage } from "./pages/GovernancePage";
 import { HistoryAndComparePage } from "./pages/HistoryAndComparePage";
 import { AiAndAuditPage } from "./pages/AiAndAuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { MigrationAdvisorPage } from "./pages/MigrationAdvisorPage";
 
 export default function App() {
   const [runtime, setRuntime] = useState(null);
   const [projects, setProjects] = useState([]);
   const [activeProjectId, setActiveProjectId] = useState("");
+  const [loadError, setLoadError] = useState("");
 
-  const refreshProjects = useCallback(async (preferredId = "") => {
+  const refreshProjects = useCallback(async (preferredId = "", signal) => {
     try {
-      const list = await api.listProjects();
+      const list = await api.listProjects({ signal });
       setProjects(list);
+      setLoadError("");
       if (preferredId) {
         setActiveProjectId(preferredId);
       } else if (list.length > 0) {
@@ -32,15 +37,20 @@ export default function App() {
       } else {
         setActiveProjectId("");
       }
-    } catch {
-      // API offline during static preview
+    } catch (err) {
+      if (!isCancelled(err)) setLoadError(`Could not load projects: ${err?.message || err}`);
     }
   }, []);
 
-  useEffect(() => {
-    api.getRuntime().then(setRuntime).catch(() => {});
-    refreshProjects();
-  }, [refreshProjects]);
+  useAbortableLoad(async (signal) => {
+    await Promise.all([
+      api.getRuntime({ signal }).then(
+        setRuntime,
+        unlessCancelled((err) => setLoadError(`Runtime info unavailable: ${err?.message || err}`))
+      ),
+      refreshProjects("", signal),
+    ]);
+  }, "app");
 
   return (
     <BrowserRouter>
@@ -49,6 +59,8 @@ export default function App() {
         projects={projects}
         activeProjectId={activeProjectId}
         onSelectProject={setActiveProjectId}
+        notice={loadError}
+        onDismissNotice={() => setLoadError("")}
       >
         <Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
@@ -99,6 +111,7 @@ export default function App() {
             }
           />
           <Route path="/drift-monitoring" element={<Navigate to="/drift" replace />} />
+          <Route path="/advisor" element={<MigrationAdvisorPage />} />
 
           <Route
             path="/ask"

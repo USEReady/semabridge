@@ -43,6 +43,7 @@ class AggOp(str, Enum):
     COUNT = "count"
     COUNT_ROWS = "count_rows"
     COUNT_DISTINCT = "count_distinct"
+    COUNT_DISTINCT_NO_BLANK = "count_distinct_no_blank"
     AVG = "avg"
     MIN = "min"
     MAX = "max"
@@ -152,6 +153,12 @@ class WindowKind(str, Enum):
 
 
 class SemiAdditiveMode(str, Enum):
+    """Which date of the filter context a semi-additive metric is evaluated at.
+
+    ``*_NON_BLANK``: the last/first date where the metric itself is non-blank (DAX LASTNONBLANK).
+    ``*_VALUE``: the last/first date visible in the date column, data or not (DAX LASTDATE / FIRSTDATE).
+    """
+
     LAST_NON_BLANK = "last_non_blank"
     FIRST_NON_BLANK = "first_non_blank"
     LAST_VALUE = "last_value"

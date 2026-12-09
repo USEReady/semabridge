@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from semabridge.sir.drop_ledger import DropEntry, DropLedger
+from semabridge.sir.drop_ledger import DropEntry, DropLedger, LedgerAdvisory
 from semabridge.sir.graph import (
     SIRCalendar,
     SIRColumn,
+    SIRExtractionIssue,
     SIRHierarchy,
     SIRHierarchyLevel,
     SIRJoin,
@@ -90,6 +91,7 @@ __all__ = [
     "ExclusionCategory",
     "GrainLockedAgg",
     "JoinCardinality",
+    "LedgerAdvisory",
     "LetBinding",
     "LetVar",
     "Literal",
@@ -109,6 +111,7 @@ __all__ = [
     "SIRCalendar",
     "SIRColumn",
     "SIRDataType",
+    "SIRExtractionIssue",
     "SIRHierarchy",
     "SIRHierarchyLevel",
     "SIRJoin",

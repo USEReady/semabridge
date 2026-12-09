@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { ReactFlow, Background, Controls } from "@xyflow/react";
 import dagre from "dagre";
 import { Search, Focus, Download } from "lucide-react";
 import { api } from "../lib/api";
+import { unlessCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
 function layoutGraph(rawNodes, rawEdges) {
   const g = new dagre.graphlib.Graph();
@@ -64,10 +66,12 @@ export function SemanticMapPage({ activeProjectId }) {
   const [query, setQuery] = useState("");
   const [focusedNodeId, setFocusedNodeId] = useState("");
 
-  useEffect(() => {
+  useAbortableLoad(async (signal) => {
     if (!activeProjectId) return;
-    api.getProjectGraph(activeProjectId).then(setGraph).catch(() => setGraph({ nodes: [], edges: [] }));
-  }, [activeProjectId]);
+    await api
+      .getProjectGraph(activeProjectId, { signal })
+      .then(setGraph, unlessCancelled(() => setGraph({ nodes: [], edges: [] })));
+  }, activeProjectId);
 
   const filtered = useMemo(() => {
     let nodes = graph.nodes;
@@ -127,7 +131,7 @@ export function SemanticMapPage({ activeProjectId }) {
         <div className="flex items-center gap-2">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-            <input
+            <input aria-label="Search table or metric"
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}

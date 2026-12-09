@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import { ArrowLeft, Eye, Play, Trash2, GitBranch, History } from "lucide-react";
 import { api } from "../lib/api";
+import { unlessCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
 export function ProjectDetailPage({ onRefresh, onSelectProject }) {
   const { projectId } = useParams();
@@ -12,10 +14,15 @@ export function ProjectDetailPage({ onRefresh, onSelectProject }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!projectId) return;
-    onSelectProject(projectId);
-    api.getProject(projectId).then(setProject).catch((e) => setError(e.message));
+    if (projectId) onSelectProject(projectId);
   }, [projectId, onSelectProject]);
+
+  useAbortableLoad(async (signal) => {
+    if (!projectId) return;
+    await api
+      .getProject(projectId, { signal })
+      .then(setProject, unlessCancelled((e) => setError(e.message)));
+  }, projectId);
 
   const handleRun = async (kind) => {
     setBusy(true);
@@ -104,6 +111,7 @@ export function ProjectDetailPage({ onRefresh, onSelectProject }) {
           <button
             type="button"
             onClick={handleDelete}
+            aria-label="Delete project"
             className="p-1.5 rounded bg-rose-950/60 hover:bg-rose-900/70 text-rose-300"
             title="Delete Project"
           >
@@ -113,7 +121,7 @@ export function ProjectDetailPage({ onRefresh, onSelectProject }) {
       </div>
 
       {error && (
-        <div className="p-3 rounded bg-rose-950/60 border border-rose-700/60 text-rose-200">
+        <div role="alert" className="p-3 rounded bg-rose-950/60 border border-rose-700/60 text-rose-200">
           {error}
         </div>
       )}

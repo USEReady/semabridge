@@ -17,8 +17,8 @@ export function WizardStep1Endpoints({
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-5">
       <div className="space-y-2">
-        <label className="block text-xs font-medium text-slate-300">Project Name</label>
-        <input
+        <label htmlFor="wiz1-project-name" className="block text-xs font-medium text-slate-300">Project Name</label>
+        <input id="wiz1-project-name"
           type="text"
           value={name}
           onChange={(e) => onChangeName(e.target.value)}
@@ -58,8 +58,8 @@ export function WizardStep1Endpoints({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-300">Source Endpoint</label>
-          <select
+          <label htmlFor="wiz1-source-endpoint" className="text-xs font-medium text-slate-300">Source Endpoint</label>
+          <select id="wiz1-source-endpoint"
             value={sourceId}
             onChange={(e) => onChangeSourceId(e.target.value)}
             className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100"
@@ -72,8 +72,8 @@ export function WizardStep1Endpoints({
           </select>
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-300">Target Endpoint</label>
-          <select
+          <label htmlFor="wiz1-target-endpoint" className="text-xs font-medium text-slate-300">Target Endpoint</label>
+          <select id="wiz1-target-endpoint"
             value={targetId}
             onChange={(e) => onChangeTargetId(e.target.value)}
             className="w-full rounded-md bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100"

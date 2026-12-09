@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Literal as PyLiteral, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -81,6 +81,9 @@ class SIRTable(_GraphBase):
     physical_database: Optional[str] = None
     physical_schema: Optional[str] = None
     physical_table: Optional[str] = None
+    # Platform the physical location was read from (e.g. "snowflake", "databricks", "sqlserver"); a target
+    # uses physical_database/schema only when it matches its own platform. None = unknown provenance.
+    physical_platform: Optional[str] = None
     sql_definition: Optional[str] = None
     columns: Tuple[SIRColumn, ...] = Field(default_factory=tuple)
     calculated_columns: Tuple[RowCalc, ...] = Field(default_factory=tuple)
@@ -144,6 +147,33 @@ class SIRVisualBinding(_GraphBase):
     fields: Tuple[SIRVisualField, ...] = Field(default_factory=tuple)
 
 
+LossObjectType = PyLiteral[
+    "metric",
+    "calculated_column",
+    "table",
+    "join",
+    "relationship",
+    "perspective",
+    "calculation_item",
+    "security_policy",
+    "security_role",
+    "model",
+]
+LossDisposition = PyLiteral["excluded_by_design", "unresolved"]
+
+
+class SIRExtractionIssue(_GraphBase):
+    """A source construct the BI extractor could not carry into SIR (surfaced in the DropLedger)."""
+
+    object_type: LossObjectType
+    object_id: str
+    source_name: str
+    disposition: LossDisposition
+    reason_code: str
+    reason_detail: str
+    raw_formula: str = ""
+
+
 class SIRMetric(_GraphBase):
     metric_id: str = Field(..., min_length=1)
     source_name: str = Field(..., min_length=1)
@@ -171,6 +201,7 @@ class SIRModel(_GraphBase):
     calendars: Tuple[SIRCalendar, ...] = Field(default_factory=tuple)
     security_policies: Tuple[SIRSecurityPolicy, ...] = Field(default_factory=tuple)
     visual_bindings: Tuple[SIRVisualBinding, ...] = Field(default_factory=tuple)
+    extraction_issues: Tuple[SIRExtractionIssue, ...] = Field(default_factory=tuple)
 
     def table_map(self) -> Dict[str, SIRTable]:
         return {t.table_id: t for t in self.tables}

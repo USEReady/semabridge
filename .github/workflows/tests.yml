@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # In-memory SQLite; Tests/conftest.py also forces it and keeps any .env
+      # In-memory SQLite; tests build their own stores and keep any .env
       # out of the run. Live tests (real Fabric / Snowflake) and wall-clock
       # tests are skipped: SEMABRIDGE_LIVE_TESTS / SEMABRIDGE_SLOW_TESTS unset.
       SEMABRIDGE_DATABASE_URL: "sqlite:///file::memory:?cache=shared&uri=true"
@@ -44,7 +44,7 @@ jobs:
         run: >
           python -m pytest -q -p no:cacheprovider -o addopts=""
           -o faulthandler_timeout=300 -rs
-          Tests 2>&1 | tee pytest-output.log
+          tests 2>&1 | tee pytest-output.log
 
       - name: Verify test skip reasons
         if: always()
@@ -53,7 +53,7 @@ jobs:
   postgres:
     name: PostgreSQL lane (shared state, job queue, migrations)
     # The production database. SQLite cannot exercise FOR UPDATE SKIP LOCKED,
-    # advisory locks or the Alembic chain on PostgreSQL.
+    # advisory locks, row-level security or the Alembic chain on PostgreSQL.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -86,18 +86,22 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install -e ".[postgres]"
           pip install -r requirements.txt pytest-asyncio
 
-      - name: Migrations apply cleanly and are idempotent
+      - name: Migrations apply cleanly, are idempotent and match the models
+        run: python Scripts/check_migrations.py
+
+      - name: Migrations also check out on SQLite
+        env:
+          SEMABRIDGE_DATABASE_URL: ""
         run: python Scripts/check_migrations.py
 
       - name: Run PostgreSQL-sensitive tests
         run: >
           python -m pytest -q -p no:cacheprovider -o addopts="" -rs
-          Tests/test_shared_state_store.py Tests/test_job_queue.py Tests/test_run_cancel.py
-          Tests/test_plan_once_readiness.py Tests/test_multi_process_state.py
-          Tests/test_strict_startup.py Tests/test_azure_platform.py
+          tests/unit/test_w1b_runtime.py tests/unit/test_w1b_deploy_and_migrations.py
+          tests/unit/test_p0_p1_hardening.py
 
   slow-tests:
     name: Slow (wall-clock timing) test suite
@@ -129,7 +133,7 @@ jobs:
         run: >
           python -m pytest -q -p no:cacheprovider -o addopts=""
           -o faulthandler_timeout=600 -rs
-          Tests -m slow 2>&1 | tee pytest-slow-output.log
+          tests -m slow 2>&1 | tee pytest-slow-output.log
 
       - name: Verify slow test skip reasons
         if: always()
@@ -157,5 +161,8 @@ jobs:
         # Exact versions from the committed lockfile.
         run: npm ci
 
-      - name: Run node tests
-        run: node --test src/utils/*.test.js
+      - name: Lint
+        run: npm run lint
+
+      - name: Run component and unit tests (vitest)
+        run: npm test

@@ -87,12 +87,12 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
   return (
     <div className="space-y-6">
       {error && (
-        <div className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+        <div role="alert" className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
           {error}
         </div>
       )}
       {notice && (
-        <div className="p-3 rounded-md bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200 flex items-center gap-2">
+        <div role="status" className="p-3 rounded-md bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
           {notice}
         </div>
@@ -254,8 +254,8 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
           <div>
-            <label className="block text-slate-300 mb-1">Connection Display Name</label>
-            <input
+            <label htmlFor="conn-connection-display-name" className="block text-slate-300 mb-1">Connection Display Name</label>
+            <input id="conn-connection-display-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -264,8 +264,8 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
             />
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">Authentication Mode</label>
-            <select
+            <label htmlFor="conn-authentication-mode" className="block text-slate-300 mb-1">Authentication Mode</label>
+            <select id="conn-authentication-mode"
               value={authMode}
               onChange={(e) => setAuthMode(e.target.value)}
               className="w-full rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"
@@ -279,8 +279,8 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
           </div>
           {preset.configFields.map((f) => (
             <div key={f.key}>
-              <label className="block text-slate-400 mb-1">{f.label}</label>
-              <input
+              <label htmlFor={`conn-${f.key}`} className="block text-slate-400 mb-1">{f.label}</label>
+              <input id={`conn-${f.key}`}
                 type="text"
                 value={config[f.key] || ""}
                 onChange={(e) => setConfig({ ...config, [f.key]: e.target.value })}
@@ -294,9 +294,9 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-800">
           {preset.secretFields.map((sf) => (
             <div key={sf.key} className={sf.textarea ? "md:col-span-2" : ""}>
-              <label className="block text-amber-300/90 mb-1">{sf.label} (Encrypted)</label>
+              <label htmlFor={`conn-secret-${sf.key}`} className="block text-amber-300/90 mb-1">{sf.label} (Encrypted)</label>
               {sf.textarea ? (
-                <textarea
+                <textarea id={`conn-secret-${sf.key}`}
                   rows={3}
                   value={secrets[sf.key] || ""}
                   onChange={(e) => setSecrets({ ...secrets, [sf.key]: e.target.value })}
@@ -304,7 +304,7 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
                   className="w-full rounded bg-slate-950 border border-slate-700 px-3 py-1.5 font-mono text-slate-100"
                 />
               ) : (
-                <input
+                <input id={`conn-secret-${sf.key}`}
                   type="password"
                   value={secrets[sf.key] || ""}
                   onChange={(e) => setSecrets({ ...secrets, [sf.key]: e.target.value })}

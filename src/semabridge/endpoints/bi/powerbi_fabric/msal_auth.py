@@ -22,15 +22,16 @@ def format_entra_http_error(resp: httpx.Response) -> str:
     """Extract a concise, human-readable message from an Entra ID / Fabric 401/400 response."""
     try:
         body = resp.json()
-        desc = str(body.get("error_description") or body.get("message") or "").splitlines()[0].strip()
+    except ValueError:
+        body = {}
+    if isinstance(body, dict):
+        desc = (str(body.get("error_description") or body.get("message") or "").splitlines() or [""])[0].strip()
         if "AADSTS7000222" in desc:
             return "Fabric Service Principal client_secret in .env has expired. Click 'Sign in with Microsoft' or update the secret in Settings."
         if "AADSTS7000215" in desc or resp.status_code == 401:
             return "Fabric Service Principal credentials rejected (401 Unauthorized). Click 'Sign in with Microsoft' or update credentials in Settings."
         if desc:
             return desc[:220]
-    except Exception:
-        pass
     return f"Fabric authentication failed (HTTP {resp.status_code}). Click 'Sign in with Microsoft' or check credentials in Settings."
 
 

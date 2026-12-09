@@ -49,7 +49,9 @@ def compute_merkle_snapshot(model: SIRModel) -> SIRMerkleSnapshot:
     """Compute content-addressed Merkle SHA-256 hashes across tables, joins, and metrics."""
     table_hashes: Dict[str, str] = {}
     for tbl in model.tables:
-        table_hashes[tbl.table_id] = _sha256_canonical(tbl.model_dump(mode="json"))
+        # Fields added after hashes were first persisted are omitted while unset, so stored hashes stay valid.
+        unset_new = {"physical_platform"} if tbl.physical_platform is None else None
+        table_hashes[tbl.table_id] = _sha256_canonical(tbl.model_dump(mode="json", exclude=unset_new))
 
     join_hashes: Dict[str, str] = {}
     for j in model.joins:

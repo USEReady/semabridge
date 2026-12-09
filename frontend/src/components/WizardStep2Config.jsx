@@ -1,8 +1,9 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, Info, KeyRound, Sparkles } from "lucide-react";
+import { AlertTriangle, Info, KeyRound, Sparkles, Layers } from "lucide-react";
 import { SchemaForm } from "./SchemaForm";
 import { FabricDeviceLoginButton } from "./FabricDeviceLoginButton";
+import { WizardMultiModelPicker } from "./WizardMultiModelPicker";
 
 export function WizardStep2Config({
   dupResult,
@@ -20,10 +21,22 @@ export function WizardStep2Config({
   targetCfg,
   onChangeTargetCfg,
   sampleFiles = [],
+  isEditing = false,
+  multiMode = false,
+  onToggleMultiMode,
+  selectedModels = [],
+  onChangeSelectedModels,
   busy,
   onBack,
   onSubmitDryRun,
 }) {
+  const srcPid = activeSourceSchema?.plugin_id || "";
+  const canMulti = !isEditing && ["fabric", "powerbi_fabric", "powerbi"].includes(srcPid);
+  const effectiveMulti = canMulti && multiMode;
+  const visibleSourceFields = effectiveMulti
+    ? (activeSourceSchema?.source_fields || []).filter((f) => !["dataset_id", "pbix_path"].includes(f.name))
+    : (activeSourceSchema?.source_fields || []);
+
   return (
     <div className="space-y-4">
       {dupResult?.matches?.length > 0 && (
@@ -63,12 +76,28 @@ export function WizardStep2Config({
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
-            Source: {activeSourceSchema?.display_name}
-          </h2>
+          <div className="flex items-center gap-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+              Source: {activeSourceSchema?.display_name}
+            </h2>
+            {canMulti && (
+              <button
+                type="button"
+                onClick={() => onToggleMultiMode && onToggleMultiMode(!multiMode)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  effectiveMulti
+                    ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                    : "bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                Multi-Model: {effectiveMulti ? "ON" : "OFF"}
+              </button>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
             <KeyRound className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <select
+            <select aria-label="Source account"
               value={sourceAccountId}
               onChange={(e) => onSelectSourceAccount(e.target.value)}
               className="max-w-xs truncate rounded bg-slate-950 border border-slate-700 px-2.5 py-1 text-slate-200"
@@ -90,15 +119,29 @@ export function WizardStep2Config({
             )}
           </div>
         </div>
-        <SchemaForm
-          pluginId={activeSourceSchema?.plugin_id || ""}
-          accountId={sourceAccountId}
-          fields={activeSourceSchema?.source_fields || []}
-          values={sourceCfg}
-          onChange={onChangeSourceCfg}
-          sampleFiles={sampleFiles}
-        />
+        {visibleSourceFields.length > 0 && (
+          <SchemaForm
+            pluginId={srcPid}
+            accountId={sourceAccountId}
+            fields={visibleSourceFields}
+            values={sourceCfg}
+            onChange={onChangeSourceCfg}
+            sampleFiles={sampleFiles}
+          />
+        )}
       </div>
+
+      {effectiveMulti && (
+        <WizardMultiModelPicker
+          sourcePluginId={srcPid}
+          sourceAccountId={sourceAccountId}
+          sourceCfg={sourceCfg}
+          targetPluginId={activeTargetSchema?.plugin_id || ""}
+          sampleFiles={sampleFiles}
+          selectedModels={selectedModels}
+          onChangeSelectedModels={onChangeSelectedModels}
+        />
+      )}
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -107,7 +150,7 @@ export function WizardStep2Config({
           </h2>
           <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
             <KeyRound className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <select
+            <select aria-label="Target account"
               value={targetAccountId}
               onChange={(e) => onSelectTargetAccount(e.target.value)}
               className="max-w-xs truncate rounded bg-slate-950 border border-slate-700 px-2.5 py-1 text-slate-200"
@@ -151,12 +194,16 @@ export function WizardStep2Config({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || (effectiveMulti && selectedModels.length === 0)}
           onClick={onSubmitDryRun}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold disabled:opacity-50"
         >
           <Sparkles className="w-3.5 h-3.5" />
-          {busy ? "Inspecting Ontology & Target..." : "Review Ontology & Target Pre-Check →"}
+          {busy
+            ? "Inspecting Ontology & Target..."
+            : effectiveMulti
+              ? `Review Ontology & Target Pre-Check (${selectedModels.length} Model${selectedModels.length === 1 ? "" : "s"}) →`
+              : "Review Ontology & Target Pre-Check →"}
         </button>
       </div>
     </div>

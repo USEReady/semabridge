@@ -1,4 +1,8 @@
-"""PBIX (.pbix) & TMSL (model.bim) Extractor -> Typed SIRModel."""
+"""PBIX (.pbix) & TMSL (model.bim) Extractor -> Typed SIRModel.
+
+Every construct that cannot be represented faithfully is recorded in the returned
+``PowerBIExtraction.issues`` (and logged) instead of being dropped or faked.
+"""
 
 from __future__ import annotations
 
@@ -6,19 +10,33 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from semabridge.endpoints.bi.powerbi_fabric.extraction_issues import IssueLog, PowerBIExtraction, with_extraction_issues
+from semabridge.endpoints.bi.powerbi_fabric.m_source import (
+    DATABRICKS,
+    SNOWFLAKE,
+    PhysicalLocation,
+    parse_m_source_location,
+)
+from semabridge.endpoints.bi.powerbi_fabric.pbip_reader import read_pbip_as_tmsl
+from semabridge.endpoints.bi.powerbi_fabric.pbix_reader import read_pbix_as_tmsl
 from semabridge.endpoints.bi.powerbi_fabric.report_layout import parse_pbix_report_layout
+from semabridge.endpoints.bi.powerbi_fabric.tmsl_relationships import build_joins
+from semabridge.endpoints.bi.powerbi_fabric.tmsl_semantics import (
+    SynonymKey,
+    exclude_calculation_group,
+    extract_security_policies,
+    linguistic_synonyms,
+    record_perspectives,
+)
 from semabridge.endpoints.data.core.naming import to_snake_identifier
 from semabridge.formula import FormulaToSirCompiler as DaxToSirCompiler
 from semabridge.sir import (
-    CrossFilterDirection,
-    JoinCardinality,
     RowCalc,
     SIRColumn,
     SIRDataType,
     SIRHierarchy,
     SIRHierarchyLevel,
     SIRJoin,
-    SIRJoinKey,
     SIRMetric,
     SIRModel,
     SIRPresentation,
@@ -27,6 +45,10 @@ from semabridge.sir import (
     SynonymOrigin,
     TableKind,
 )
+
+PBIP_SUFFIXES = frozenset({".pbip", ".semanticmodel"})
+_SKIPPED_TABLE_PREFIXES = ("DateTableTemplate_", "LocalDateTable_")
+_CalcColumn = Tuple[str, str, str, str, SIRDataType]  # table_id, column_id, column name, formula, type
 
 
 def _norm_pbi_type(raw: str) -> SIRDataType:
@@ -46,36 +68,152 @@ def _norm_pbi_type(raw: str) -> SIRDataType:
     return SIRDataType.STRING
 
 
-def tmsl_dict_to_sir(
+def _formula(raw: Any) -> str:
+    return "\n".join(str(p) for p in raw) if isinstance(raw, list) else str(raw or "")
+
+
+def _presentation(
+    raw: Mapping[str, Any], label: str, authored: Tuple[str, ...], report_aliases: Tuple[str, ...]
+) -> SIRPresentation:
+    origins = {s: SynonymOrigin.AUTHORED for s in authored}
+    for alias in report_aliases:
+        origins.setdefault(alias, SynonymOrigin.REPORT_ALIAS)
+    return SIRPresentation(
+        label=label,
+        description=str(raw.get("description") or ""),
+        display_folder=str(raw.get("displayFolder") or ""),
+        format_string=str(raw.get("formatString") or ""),
+        is_hidden=bool(raw.get("isHidden", False)),
+        synonyms=SIRPresentation(label=label, synonyms=authored).merged_synonyms(report_aliases),
+        synonym_origins=origins,
+    )
+
+
+def _authored(raw: Mapping[str, Any], linguistic: Mapping[SynonymKey, List[str]], key: SynonymKey) -> Tuple[str, ...]:
+    ordered = [str(s) for s in (raw.get("synonyms") or []) if s]
+    ordered += [t for t in linguistic.get(key, ()) if t not in ordered]
+    return tuple(ordered)
+
+
+def _table_kind(partitions: List[Mapping[str, Any]]) -> TableKind:
+    sources = [p.get("source") or {} for p in partitions]
+    if not any(str(s.get("type") or "").lower() == "calculated" for s in sources):
+        return TableKind.PHYSICAL
+    expr_txt = " ".join(str(s.get("expression") or "") for s in sources)
+    return TableKind.FIELD_PARAMETER if "NAMEOF(" in expr_txt.upper() else TableKind.CALCULATED
+
+
+def _partition_location(partitions: List[Mapping[str, Any]]) -> Optional[PhysicalLocation]:
+    """The single physical object all partitions read from, or None when unknown/ambiguous."""
+    locations = set()
+    for part in partitions:
+        source = part.get("source") or {}
+        stype = str(source.get("type") or "").lower()
+        if stype == "entity" and source.get("entityName"):
+            locations.add(PhysicalLocation(None, source.get("schemaName") or None, str(source["entityName"]), "fabric_entity"))
+        elif stype in {"m", "query", ""} and source.get("expression"):
+            locations.add(parse_m_source_location(_formula(source["expression"])))
+        else:
+            return None
+    return locations.pop() if len(locations) == 1 else None
+
+
+def _warehouse_location(
+    tid: str, tname: str, location: Optional[PhysicalLocation], log: IssueLog
+) -> Optional[PhysicalLocation]:
+    """Keep a partition's physical object only when it already lives on a deployable warehouse platform.
+
+    SIR has no source-platform field yet, so a SQL Server / Fabric name is never passed on as a
+    Snowflake/Databricks location; the target configuration supplies database and schema instead.
+    """
+    if location is None or location.platform in {SNOWFLAKE, DATABRICKS}:
+        return location
+    qualified = ".".join(p for p in (location.database, location.schema, location.table) if p)
+    log.add("table", tid, tname, "source_location_not_portable",
+            f"Source object {qualified} lives on {location.platform}, not on a deployable warehouse; the target "
+            "configuration's database/schema and the table name are used instead.", disposition="excluded_by_design")
+    return None
+
+
+def _hierarchies(rt: Mapping[str, Any], tid: str) -> List[SIRHierarchy]:
+    out: List[SIRHierarchy] = []
+    for rh in rt.get("hierarchies") or []:
+        hname = str(rh.get("name") or "Hierarchy")
+        lvls = [
+            SIRHierarchyLevel(
+                level_id=to_snake_identifier(str(lv.get("name") or lv.get("column"))),
+                column_id=to_snake_identifier(str(lv.get("column") or lv.get("name"))),
+                label=str(lv.get("name") or ""),
+            )
+            for lv in (rh.get("levels") or [])
+            if lv.get("column") or lv.get("name")
+        ]
+        if lvls:
+            out.append(SIRHierarchy(hierarchy_id=f"{tid}_{to_snake_identifier(hname)}", table_id=tid, label=hname, levels=tuple(lvls)))
+    return out
+
+
+def _resolve_calculated_columns(
+    tables: Dict[str, SIRTable],
+    joins: List[SIRJoin],
+    measure_ids: Mapping[str, str],
+    calc_cols: List[_CalcColumn],
+    log: IssueLog,
+) -> Dict[str, SIRTable]:
+    """Compile calculated columns; untranslatable ones are removed from the table (never kept as physical)."""
+    pending = list(calc_cols)
+    while True:
+        compiler = DaxToSirCompiler(tables, tuple(joins), measure_ids)
+        compiled: Dict[str, List[RowCalc]] = {}
+        failed: List[Tuple[_CalcColumn, str]] = []
+        for entry in pending:
+            tid, cid, _, formula, dtype = entry
+            try:
+                expr = compiler.compile_scalar(formula, tid)
+            except ValueError as exc:
+                failed.append((entry, str(exc)))
+                continue
+            compiled.setdefault(tid, []).append(
+                RowCalc(column_id=cid, table_id=tid, expr=expr, data_type=dtype, source_formula=formula)
+            )
+        if not failed:
+            return {
+                tid: t.model_copy(update={"calculated_columns": tuple(compiled.get(tid, ()))}) for tid, t in tables.items()
+            }
+        for (tid, cid, cname, formula, _), reason in failed:
+            log.add("calculated_column", f"{tid}.{cid}", f"{tables[tid].source_name}[{cname}]",
+                    "calculated_column_untranslatable", reason, raw_formula=formula)
+            tbl = tables[tid]
+            tables[tid] = tbl.model_copy(update={"columns": tuple(c for c in tbl.columns if c.column_id != cid)})
+        failed_entries = {entry for entry, _ in failed}
+        pending = [entry for entry in pending if entry not in failed_entries]
+
+
+def tmsl_dict_to_sir_with_issues(
     tmsl: Mapping[str, Any],
     *,
     model_id: str = "tmsl_model",
     visual_bindings: Tuple[SIRVisualBinding, ...] = (),
     visual_aliases: Optional[Mapping[Tuple[str, str], List[str]]] = None,
-) -> SIRModel:
-    """Compile a TMSL model.bim dictionary into a complete typed SIRModel."""
+    log: Optional[IssueLog] = None,
+) -> PowerBIExtraction:
+    """Compile a TMSL model.bim dictionary into a typed SIRModel plus its extraction issues."""
+    log = log if log is not None else IssueLog()
     alias_lookup = dict(visual_aliases or {})
-    model_body = tmsl.get("model") if isinstance(tmsl.get("model"), Mapping) else tmsl
-    raw_tables = list((model_body or {}).get("tables") or [])
-    raw_rels = list((model_body or {}).get("relationships") or [])
+    model_body: Mapping[str, Any] = tmsl.get("model") if isinstance(tmsl.get("model"), Mapping) else tmsl
+    linguistic = linguistic_synonyms(model_body, log)
 
-    prelim_tables: Dict[str, SIRTable] = {}
-    raw_calc_cols: List[Tuple[str, str, str, SIRDataType]] = []
-    raw_measures: List[Tuple[str, Dict[str, Any]]] = []
+    tables: Dict[str, SIRTable] = {}
+    calc_cols: List[_CalcColumn] = []
+    raw_measures: List[Tuple[str, Mapping[str, Any]]] = []
     hierarchies: List[SIRHierarchy] = []
-    measure_name_to_id: Dict[str, str] = {}
+    measure_ids: Dict[str, str] = {}
 
-    for rt in raw_tables:
+    for rt in model_body.get("tables") or []:
         tname = str(rt.get("name") or "").strip()
-        if not tname or tname.startswith(("DateTableTemplate_", "LocalDateTable_")):
+        if not tname or tname.startswith(_SKIPPED_TABLE_PREFIXES) or exclude_calculation_group(rt, log):
             continue
         tid = to_snake_identifier(tname)
-        partitions = rt.get("partitions") or []
-        kind = TableKind.PHYSICAL
-        if any(str((p.get("source") or {}).get("type") or "").lower() == "calculated" for p in partitions):
-            expr_txt = " ".join(str((p.get("source") or {}).get("expression") or "") for p in partitions)
-            kind = TableKind.FIELD_PARAMETER if "NAMEOF(" in expr_txt.upper() else TableKind.CALCULATED
-
         cols: List[SIRColumn] = []
         for rc in rt.get("columns") or []:
             cname = str(rc.get("name") or "").strip()
@@ -84,242 +222,125 @@ def tmsl_dict_to_sir(
             cid = to_snake_identifier(cname)
             dtype = _norm_pbi_type(str(rc.get("dataType") or "string"))
             if str(rc.get("type") or "").lower() == "calculated" and rc.get("expression"):
-                expr_val = rc["expression"]
-                expr_str = "\n".join(expr_val) if isinstance(expr_val, list) else str(expr_val)
-                raw_calc_cols.append((tid, cid, expr_str, dtype))
-                cols.append(SIRColumn(column_id=cid, source_name=cname, data_type=dtype))
-                continue
-
-            authored_syns = tuple(str(s) for s in (rc.get("synonyms") or []) if s)
-            rep_syns = tuple(alias_lookup.get((tid, cid), ()))
-            origins = {s: SynonymOrigin.AUTHORED for s in authored_syns}
-            for rs in rep_syns:
-                origins.setdefault(rs, SynonymOrigin.REPORT_ALIAS)
-            pres = SIRPresentation(
-                label=cname,
-                description=str(rc.get("description") or ""),
-                display_folder=str(rc.get("displayFolder") or ""),
-                format_string=str(rc.get("formatString") or ""),
-                is_hidden=bool(rc.get("isHidden", False)),
-                synonyms=SIRPresentation(label=cname, synonyms=authored_syns).merged_synonyms(rep_syns),
-                synonym_origins=origins,
-            )
+                calc_cols.append((tid, cid, cname, _formula(rc["expression"]), dtype))
+            authored = _authored(rc, linguistic, (tname.casefold(), cname.casefold()))
+            pres = _presentation(rc, cname, authored, tuple(alias_lookup.get((tid, cid), ())))
             cols.append(
-                SIRColumn(
-                    column_id=cid,
-                    source_name=cname,
-                    data_type=dtype,
-                    is_key=bool(rc.get("isKey", False)),
-                    presentation=pres,
-                )
+                SIRColumn(column_id=cid, source_name=cname, data_type=dtype, is_key=bool(rc.get("isKey", False)), presentation=pres)
             )
-
-        for rh in rt.get("hierarchies") or []:
-            hname = str(rh.get("name") or "Hierarchy")
-            lvls = [
-                SIRHierarchyLevel(
-                    level_id=to_snake_identifier(str(lv.get("name") or lv.get("column"))),
-                    column_id=to_snake_identifier(str(lv.get("column") or lv.get("name"))),
-                    label=str(lv.get("name") or ""),
-                )
-                for lv in (rh.get("levels") or [])
-                if lv.get("column") or lv.get("name")
-            ]
-            if lvls:
-                hierarchies.append(
-                    SIRHierarchy(
-                        hierarchy_id=f"{tid}_{to_snake_identifier(hname)}",
-                        table_id=tid,
-                        label=hname,
-                        levels=tuple(lvls),
-                    )
-                )
-
+        hierarchies.extend(_hierarchies(rt, tid))
         for rm in rt.get("measures") or []:
             mname = str(rm.get("name") or "").strip()
             if mname:
                 mid = to_snake_identifier(mname)
-                if mid in measure_name_to_id.values():
-                    mid = f"{tid}_{mid}"
-                measure_name_to_id[mname] = mid
+                measure_ids[mname] = f"{tid}_{mid}" if mid in measure_ids.values() else mid
                 raw_measures.append((tid, rm))
 
-        prelim_tables[tid] = SIRTable(
+        partitions = list(rt.get("partitions") or [])
+        kind = _table_kind(partitions)
+        location = _warehouse_location(tid, tname, _partition_location(partitions), log) if kind == TableKind.PHYSICAL else None
+        table_synonyms = _authored(rt, linguistic, (tname.casefold(), ""))
+        tables[tid] = SIRTable(
             table_id=tid,
             source_name=tname,
             kind=kind,
-            physical_table=tname,
+            physical_database=location.database if location else None,
+            physical_schema=location.schema if location else None,
+            physical_table=location.table if location else None,
             columns=tuple(cols),
             is_fact=bool(rt.get("measures")),
-            presentation=SIRPresentation(label=tname, description=str(rt.get("description") or "")),
+            presentation=SIRPresentation(
+                label=tname,
+                description=str(rt.get("description") or ""),
+                synonyms=table_synonyms,
+                synonym_origins={s: SynonymOrigin.AUTHORED for s in table_synonyms},
+            ),
         )
 
-    joins: List[SIRJoin] = []
-    from_tables: set[str] = set()
-    for idx, rr in enumerate(raw_rels):
-        ft = to_snake_identifier(str(rr.get("fromTable") or ""))
-        tt = to_snake_identifier(str(rr.get("toTable") or ""))
-        fc = to_snake_identifier(str(rr.get("fromColumn") or ""))
-        tc = to_snake_identifier(str(rr.get("toColumn") or ""))
-        if ft in prelim_tables and tt in prelim_tables and fc and tc:
-            from_tables.add(ft)
-            cdir = (
-                CrossFilterDirection.BOTH
-                if "both" in str(rr.get("crossFilteringBehavior") or "").lower()
-                else CrossFilterDirection.SINGLE
-            )
-            card = (
-                JoinCardinality.MANY_TO_MANY
-                if str(rr.get("fromCardinality") or "").lower() == "many"
-                and str(rr.get("toCardinality") or "").lower() == "many"
-                else JoinCardinality.MANY_TO_ONE
-            )
-            joins.append(
-                SIRJoin(
-                    join_id=to_snake_identifier(str(rr.get("name") or f"j_{ft}_{tt}_{idx}")),
-                    from_table_id=ft,
-                    to_table_id=tt,
-                    keys=(SIRJoinKey(from_column_id=fc, to_column_id=tc),),
-                    cardinality=card,
-                    cross_filter=cdir,
-                    is_active=bool(rr.get("isActive", True)),
-                )
-            )
+    joins = build_joins(list(model_body.get("relationships") or []), tables, log)
+    tables = _resolve_calculated_columns(tables, joins, measure_ids, calc_cols, log)
+    surviving = [
+        j for j in joins
+        if tables[j.from_table_id].get_column(j.keys[0].from_column_id) and tables[j.to_table_id].get_column(j.keys[0].to_column_id)
+    ]
+    for dropped in (j for j in joins if j not in surviving):
+        log.add("relationship", dropped.join_id, f"{dropped.from_table_id} -> {dropped.to_table_id}",
+                "relationship_endpoint_missing", "A key column was an untranslatable calculated column.")
+    for join in surviving:
+        if not tables[join.from_table_id].is_fact:
+            tables[join.from_table_id] = tables[join.from_table_id].model_copy(update={"is_fact": True})
 
-    for tid, tbl in list(prelim_tables.items()):
-        if tid in from_tables and not tbl.is_fact:
-            prelim_tables[tid] = tbl.model_copy(update={"is_fact": True})
-
-    compiler = DaxToSirCompiler(prelim_tables, tuple(joins), measure_name_to_id)
-    calcs_by_tbl: Dict[str, List[RowCalc]] = {}
-    for tid, cid, expr_str, dtype in raw_calc_cols:
-        try:
-            sexpr = compiler.compile_scalar(expr_str, tid)
-            calcs_by_tbl.setdefault(tid, []).append(
-                RowCalc(column_id=cid, table_id=tid, expr=sexpr, data_type=dtype, source_formula=expr_str)
-            )
-        except ValueError:
-            pass
-
-    final_tables = tuple(
-        t.model_copy(update={"calculated_columns": tuple(calcs_by_tbl.get(t.table_id, ()))})
-        for t in prelim_tables.values()
-    )
-
+    compiler = DaxToSirCompiler(tables, tuple(surviving), measure_ids)
     metrics: List[SIRMetric] = []
     for tid, rm in raw_measures:
         mname = str(rm["name"]).strip()
-        mid = measure_name_to_id[mname]
-        raw_expr = rm.get("expression")
-        formula = "\n".join(raw_expr) if isinstance(raw_expr, list) else str(raw_expr or "")
-        compiled = compiler.compile_measure(formula, tid)
-        authored_syns = tuple(str(s) for s in (rm.get("synonyms") or []) if s)
-        rep_syns = tuple(alias_lookup.get((tid, mid), ()) + alias_lookup.get(("", mid), ()))
-        origins = {s: SynonymOrigin.AUTHORED for s in authored_syns}
-        for rs in rep_syns:
-            origins.setdefault(rs, SynonymOrigin.REPORT_ALIAS)
-        pres = SIRPresentation(
-            label=mname,
-            description=str(rm.get("description") or ""),
-            display_folder=str(rm.get("displayFolder") or ""),
-            format_string=str(rm.get("formatString") or ""),
-            is_hidden=bool(rm.get("isHidden", False)),
-            synonyms=SIRPresentation(label=mname, synonyms=authored_syns).merged_synonyms(rep_syns),
-            synonym_origins=origins,
-        )
+        mid = measure_ids[mname]
+        formula = _formula(rm.get("expression"))
+        authored = _authored(rm, linguistic, (tables[tid].source_name.casefold(), mname.casefold()))
+        aliases = tuple(alias_lookup.get((tid, mid), ())) + tuple(alias_lookup.get(("", mid), ()))
         metrics.append(
             SIRMetric(
                 metric_id=mid,
                 source_name=mname,
                 home_table_id=tid,
-                expr=compiled,
+                expr=compiler.compile_measure(formula, tid),
                 source_formula=formula,
-                presentation=pres,
+                presentation=_presentation(rm, mname, authored, aliases),
             )
         )
 
-    return SIRModel(
+    policies = extract_security_policies(model_body, compiler, set(tables), log)
+    record_perspectives(model_body, log)
+    model = SIRModel(
         model_id=to_snake_identifier(model_id),
         name=str(tmsl.get("name") or model_id),
         source_kind="powerbi",
-        tables=final_tables,
-        joins=tuple(joins),
+        tables=tuple(tables.values()),
+        joins=tuple(surviving),
         metrics=tuple(metrics),
         hierarchies=tuple(hierarchies),
+        security_policies=policies,
         visual_bindings=visual_bindings,
     ).with_propagated_deployability()
+    issues = log.freeze()
+    return PowerBIExtraction(model=with_extraction_issues(model, issues), issues=issues)
+
+
+def tmsl_dict_to_sir(
+    tmsl: Mapping[str, Any],
+    *,
+    model_id: str = "tmsl_model",
+    visual_bindings: Tuple[SIRVisualBinding, ...] = (),
+    visual_aliases: Optional[Mapping[Tuple[str, str], List[str]]] = None,
+) -> SIRModel:
+    """Compile a TMSL model.bim dictionary into a typed SIRModel (issues ride on model.extraction_issues)."""
+    return tmsl_dict_to_sir_with_issues(
+        tmsl, model_id=model_id, visual_bindings=visual_bindings, visual_aliases=visual_aliases
+    ).model
+
+
+def extract_pbix(pbix_path: str | Path) -> PowerBIExtraction:
+    """Extract a .pbix, .bim/.json TMSL file or PBIP project/.SemanticModel folder into SIR plus issues."""
+    path = Path(pbix_path).expanduser().resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"Power BI file not found: {path}")
+    if path.suffix.lower() in {".bim", ".json"}:
+        return tmsl_dict_to_sir_with_issues(json.loads(path.read_text(encoding="utf-8")), model_id=path.stem)
+    if path.suffix.lower() in PBIP_SUFFIXES:
+        log = IssueLog()
+        tmsl = read_pbip_as_tmsl(path, log)
+        return tmsl_dict_to_sir_with_issues(tmsl, model_id=str(tmsl.get("name") or path.stem), log=log)
+    visual_bindings, visual_aliases = parse_pbix_report_layout(path)
+    log = IssueLog()
+    return tmsl_dict_to_sir_with_issues(
+        read_pbix_as_tmsl(path, log),
+        model_id=path.stem,
+        visual_bindings=tuple(visual_bindings),
+        visual_aliases=visual_aliases,
+        log=log,
+    )
 
 
 def extract_pbix_to_sir(pbix_path: str | Path) -> SIRModel:
     """Extract a .pbix file (or .bim JSON file) into a typed SIRModel."""
-    path = Path(pbix_path).expanduser().resolve()
-    if not path.exists():
-        raise FileNotFoundError(f"Power BI file not found: {path}")
-
-    if path.suffix.lower() in {".bim", ".json"}:
-        tmsl = json.loads(path.read_text(encoding="utf-8"))
-        return tmsl_dict_to_sir(tmsl, model_id=path.stem)
-
-    visual_bindings, visual_aliases = parse_pbix_report_layout(path)
-    from pbixray import PBIXRay
-
-    model_ray = PBIXRay(str(path))
-    schema_df = model_ray.schema
-    tables_dict: Dict[str, Dict[str, Any]] = {}
-    for _, row in schema_df.iterrows():
-        tname = str(row.get("TableName") or "").strip()
-        cname = str(row.get("ColumnName") or "").strip()
-        dtype = str(row.get("PandasDataType") or row.get("DataType") or "string")
-        if not tname or tname.startswith(("DateTableTemplate_", "LocalDateTable_")):
-            continue
-        tentry = tables_dict.setdefault(tname, {"name": tname, "columns": [], "measures": []})
-        if cname:
-            tentry["columns"].append({"name": cname, "dataType": dtype})
-
-    try:
-        for _, mrow in model_ray.dax_measures.iterrows():
-            tname = str(mrow.get("TableName") or "").strip()
-            mname = str(mrow.get("Name") or "").strip()
-            expr = str(mrow.get("Expression") or "").strip()
-            desc = str(mrow.get("Description") or "") if mrow.get("Description") else ""
-            folder = str(mrow.get("DisplayFolder") or "") if mrow.get("DisplayFolder") else ""
-            if tname and mname:
-                tentry = tables_dict.setdefault(tname, {"name": tname, "columns": [], "measures": []})
-                tentry["measures"].append(
-                    {"name": mname, "expression": expr, "description": desc, "displayFolder": folder}
-                )
-    except Exception:
-        pass
-
-    rels_list: List[Dict[str, Any]] = []
-    try:
-        for idx, rrow in model_ray.relationships.iterrows():
-            ft = str(rrow.get("FromTableName") or "").strip()
-            fc = str(rrow.get("FromColumnName") or "").strip()
-            tt = str(rrow.get("ToTableName") or "").strip()
-            tc = str(rrow.get("ToColumnName") or "").strip()
-            if ft and fc and tt and tc:
-                rels_list.append(
-                    {
-                        "name": f"rel_{idx}",
-                        "fromTable": ft,
-                        "fromColumn": fc,
-                        "toTable": tt,
-                        "toColumn": tc,
-                        "isActive": bool(rrow.get("IsActive", True)),
-                        "crossFilteringBehavior": str(rrow.get("CrossFilteringBehavior") or "oneDirection"),
-                    }
-                )
-    except Exception:
-        pass
-
-    synthesized_tmsl = {
-        "name": path.stem,
-        "model": {"tables": list(tables_dict.values()), "relationships": rels_list},
-    }
-    return tmsl_dict_to_sir(
-        synthesized_tmsl,
-        model_id=path.stem,
-        visual_bindings=tuple(visual_bindings),
-        visual_aliases=visual_aliases,
-    )
+    return extract_pbix(pbix_path).model

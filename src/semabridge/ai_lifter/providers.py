@@ -9,7 +9,7 @@ from typing import Any, Dict, Mapping, Optional
 
 import httpx
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_OPENAI_MODEL = "gpt-4o"
 
 

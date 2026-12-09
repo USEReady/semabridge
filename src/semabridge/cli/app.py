@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+from typing import Mapping, Optional
+
 import typer
 import uvicorn
 from rich.console import Console
 from rich.table import Table
 
 from semabridge.api.app import create_app
+from semabridge.api.deps import dev_auth_enabled
 from semabridge.endpoints.bootstrap import register_builtin_endpoints
 from semabridge.engine import SyncEngine, run_worker_loop
+from semabridge.engine.worker import open_control_plane_store
 from semabridge.platform import resolve_host_runtime
-from semabridge.store import ControlPlaneStore
+from semabridge.store import ControlPlaneStore, SettingsService, import_accounts_from_dotenv
 
 cli = typer.Typer(name="semabridge", help="Universal Bidirectional BI <-> Data Semantic Compiler")
 console = Console()
@@ -33,9 +38,30 @@ def cmd_endpoints() -> None:
     console.print(tbl)
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def serve_bind_refusal(host: str, env: Mapping[str, str]) -> Optional[str]:
+    """Why ``serve`` must not bind ``host``: header impersonation (dev auth) exposed beyond loopback
+    without the operator opting in with an explicit ``SEMABRIDGE_DEV_AUTH=1``."""
+    if host in _LOOPBACK_HOSTS or not dev_auth_enabled():
+        return None
+    if str(env.get("SEMABRIDGE_DEV_AUTH") or "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    return (
+        f"Refusing to bind {host}: development header authentication is active (local profile), so anyone "
+        "reaching this port could impersonate any user. Bind 127.0.0.1, configure EasyAuth/JWT auth with "
+        "SEMABRIDGE_ENV=production, or set SEMABRIDGE_DEV_AUTH=1 explicitly to accept the risk."
+    )
+
+
 @cli.command("serve")
-def cmd_serve(host: str = "0.0.0.0", port: int = 8002) -> None:
-    """Start the SemaBridge API and bundled web UI server."""
+def cmd_serve(host: str = "127.0.0.1", port: int = 8002) -> None:
+    """Start the SemaBridge API and bundled web UI server (loopback only by default)."""
+    refusal = serve_bind_refusal(host, os.environ)
+    if refusal:
+        console.print(f"[red]{refusal}[/red]")
+        raise typer.Exit(code=2)
     uvicorn.run(create_app(), host=host, port=port)
 
 
@@ -43,9 +69,10 @@ def cmd_serve(host: str = "0.0.0.0", port: int = 8002) -> None:
 def cmd_worker(worker_id: str = "cli-worker-1") -> None:
     """Start a durable background job queue worker."""
     reg = register_builtin_endpoints()
-    ctx = resolve_host_runtime()
-    store = ControlPlaneStore(ctx.database_url)
-    run_worker_loop(SyncEngine(store=store, registry=reg), worker_id=worker_id)
+    store = open_control_plane_store(resolve_host_runtime())
+    settings = SettingsService(store=store)
+    import_accounts_from_dotenv(settings)
+    run_worker_loop(SyncEngine(store=store, registry=reg, settings=settings), worker_id=worker_id)
 
 
 @cli.command("compile-pbix")

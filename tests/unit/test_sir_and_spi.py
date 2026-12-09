@@ -288,5 +288,6 @@ def test_safe_deploy_coordinator_leases_journal_and_crash_reconcile() -> None:
     reconciled = coord.reconcile(plan, flaky_exec)
     assert reconciled.status == "reconciled"
     assert reconciled.executed_steps == 3
-    assert len(executed) == 3
+    assert "DROP VIEW IF EXISTS main.staging.mv" in executed
+    assert len(executed) == 4
 

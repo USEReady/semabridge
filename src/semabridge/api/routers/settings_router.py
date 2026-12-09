@@ -8,7 +8,11 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from semabridge.api.deps import AppContainer, RequestActor, get_actor
+from semabridge.api.access import require_tenant_admin
+from semabridge.api.deps import AppContainer, RequestActor, dev_auth_enabled, get_actor
+from semabridge.api.device_flows import TooManyDeviceFlowsError, device_flows
+from semabridge.api.errors import external_errors_as_400
+from semabridge.platform import DeploymentProfile
 from semabridge.store import import_accounts_from_dotenv
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -48,11 +52,12 @@ def list_accounts(request: Request, actor: RequestActor = Depends(get_actor)) ->
 
 @router.post("/accounts/import-env")
 def import_env_accounts(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
-    imported = import_accounts_from_dotenv(
-        _container(request).settings,
-        actor=actor.user_id,
-        tenant_id=actor.tenant_id,
-    )
+    """Copy the host's .env credentials into the caller's tenant: local development only, tenant admins only."""
+    c = _container(request)
+    if c.runtime.profile != DeploymentProfile.LOCAL or not dev_auth_enabled() or actor.provider != "local":
+        raise HTTPException(status_code=403, detail="Importing host .env credentials is only available in local development.")
+    require_tenant_admin(actor)
+    imported = import_accounts_from_dotenv(c.settings, actor=actor.user_id, tenant_id=actor.tenant_id)
     return {"imported_count": len(imported), "accounts": imported}
 
 
@@ -61,14 +66,19 @@ def start_plugin_device_oauth(
     plugin_id: str,
     payload: Dict[str, Any],
     request: Request,
+    actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     plugin = _container(request).registry.get(plugin_id)
     if not hasattr(plugin, "start_interactive_auth"):
         raise HTTPException(status_code=400, detail=f"Plugin '{plugin_id}' does not support device OAuth.")
     try:
-        return plugin.start_interactive_auth(payload or {})
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        device_flows.reserve(actor.tenant_id, actor.user_id)
+    except TooManyDeviceFlowsError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    with external_errors_as_400(f"Device OAuth start for {plugin_id}"):
+        started = plugin.start_interactive_auth(payload or {})
+    device_flows.bind(str(started.get("flow_id") or ""), actor.tenant_id, actor.user_id, plugin_id)
+    return started
 
 
 @router.get("/oauth/{plugin_id}/device-poll/{flow_id}")
@@ -82,12 +92,17 @@ def poll_plugin_device_oauth(
     plugin = c.registry.get(plugin_id)
     if not hasattr(plugin, "poll_interactive_auth"):
         raise HTTPException(status_code=400, detail=f"Plugin '{plugin_id}' does not support device OAuth.")
+    device_flows.require_owner(flow_id, actor.tenant_id, actor.user_id, plugin_id)
     try:
         state = plugin.poll_interactive_auth(flow_id)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        device_flows.release(flow_id)
+        raise HTTPException(status_code=404, detail=f"Login flow '{flow_id}' not found.") from exc
 
-    if state.get("status") == "succeeded" and "saved_account" not in state:
+    status = state.get("status", "pending")
+    if status in {"succeeded", "failed"}:
+        device_flows.release(flow_id)
+    if status == "succeeded" and "saved_account" not in state:
         username = str(state.get("username") or "fabric_user")
         saved = c.settings.save_account(
             account_id=f"acc-msal-{username.split('@')[0].lower()[:16]}",
@@ -105,7 +120,7 @@ def poll_plugin_device_oauth(
         return {"status": "succeeded", "username": username, "account": saved}
 
     return {
-        "status": state.get("status", "pending"),
+        "status": status,
         "error": state.get("error", ""),
     }
 
@@ -233,16 +248,17 @@ def get_storage_stats(request: Request, actor: RequestActor = Depends(get_actor)
     total_snaps = sum(len(c.store.list_snapshots(p["project_id"], actor.tenant_id)) for p in projects)
     accounts = c.settings.list_accounts(tenant_id=actor.tenant_id)
     ai_provs = c.settings.list_ai_providers(tenant_id=actor.tenant_id)
-    runs = c.engine.list_runs(tenant_id=actor.tenant_id)
-    drifts = c.lifecycle.list_drift_events(tenant_id=actor.tenant_id)
-    audits = c.store.list_audit_events(tenant_id=actor.tenant_id)
+    visible = {p["project_id"] for p in projects}
+    runs = c.engine.list_runs(tenant_id=actor.tenant_id, project_ids=visible)
+    drifts = [d for d in c.lifecycle.list_drift_events(tenant_id=actor.tenant_id) if d.get("project_id") in visible]
+    audits = c.store.list_audit_events(tenant_id=actor.tenant_id, project_ids=visible)
     uploads_dir = pathlib.Path(".semabridge_runtime") / "uploads"
     upload_bytes = (
         sum(f.stat().st_size for f in uploads_dir.rglob("*") if f.is_file())
         if uploads_dir.exists()
         else 0
     )
-    engine_label = "PostgreSQL" if c.store._is_postgres else "SQLite"
+    engine_label = "PostgreSQL" if c.store.is_postgres else "SQLite"
     return {
         "database_backend": engine_label.lower(),
         "database_engine": engine_label,

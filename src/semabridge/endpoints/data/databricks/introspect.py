@@ -10,8 +10,8 @@ import httpx
 import yaml
 
 from semabridge.endpoints.data.core import to_snake_identifier
-from semabridge.formula import FormulaToSirCompiler as DaxToSirCompiler
 from semabridge.sir import (
+    ColumnRef,
     SIRColumn,
     SIRDataType,
     SIRJoin,
@@ -20,81 +20,196 @@ from semabridge.sir import (
     SIRModel,
     SIRPresentation,
     SIRTable,
+    SemiAdditive,
+    SemiAdditiveMode,
+    TimeShift,
+    TimeWindowKind,
+    UnresolvedExpr,
+    WindowKind,
+    WindowMetric,
 )
 from semabridge.spi import NativeAIResponse, RunCredentials
+from semabridge.sql_ast.sql_to_sir import SqlToSirTranslator
+
+_DATE_TRUNC_DIM_RE = re.compile(
+    r"^DATE_TRUNC\s*\(\s*'(year|quarter|month)'\s*,\s*`?([A-Za-z0-9_]+)`?\s*\)$",
+    re.IGNORECASE,
+)
+_PERIOD_TO_TIME_WINDOW = {
+    "year": TimeWindowKind.YTD,
+    "quarter": TimeWindowKind.QTD,
+    "month": TimeWindowKind.MTD,
+}
+
+
+def _split_fqn(raw: str) -> tuple[str, str, str]:
+    parts = [p.strip('`" ') for p in str(raw or "").split(".") if p.strip('`" ')]
+    if len(parts) >= 3:
+        return parts[-3], parts[-2], parts[-1]
+    if len(parts) == 2:
+        return "", parts[0], parts[1]
+    return "", "", (parts[0] if parts else "fact")
 
 
 def parse_metric_view_yaml_to_sir(yaml_text: str, model_id: str = "databricks_metric_view") -> SIRModel:
     """Reverse Data -> SIR parser for Databricks Unity Catalog Metric View YAML v1.1."""
     doc = yaml.safe_load(yaml_text) or {}
-    src = str(doc.get("source") or "main.default.fact")
-    fact_name = src.split(".")[-1]
+    f_cat, f_sch, fact_name = _split_fqn(str(doc.get("source") or "main.default.fact"))
     fact_tid = to_snake_identifier(fact_name)
 
-    cols_by_tbl: Dict[str, List[SIRColumn]] = {fact_tid: []}
+    tbl_meta: Dict[str, tuple[str, str, str]] = {fact_tid: (f_cat, f_sch, fact_name)}
+    cols_by_tbl: Dict[str, Dict[str, SIRColumn]] = {fact_tid: {}}
+    alias_to_tid: Dict[str, str] = {"source": fact_tid, fact_tid: fact_tid}
     joins: List[SIRJoin] = []
+
+    def _ensure_col(tid: str, cname: str, *, dtype: SIRDataType = SIRDataType.STRING, is_key: bool = False, label: str = "", comment: str = "") -> ColumnRef:
+        cid = to_snake_identifier(cname)
+        cols_by_tbl.setdefault(tid, {})
+        if cid not in cols_by_tbl[tid]:
+            cols_by_tbl[tid][cid] = SIRColumn(
+                column_id=cid,
+                source_name=cname,
+                data_type=dtype,
+                is_key=is_key,
+                presentation=SIRPresentation(label=label or cname, description=comment),
+            )
+        return ColumnRef(table_id=tid, column_id=cid)
+
     for j in doc.get("joins") or []:
-        jname = to_snake_identifier(str(j.get("name") or "dim"))
-        cols_by_tbl.setdefault(jname, [])
-        m = re.search(r"source\.([A-Za-z0-9_]+)\s*=\s*[A-Za-z0-9_]+\.([A-Za-z0-9_]+)", str(j.get("on") or ""))
-        if m:
-            fc, tc = m.group(1), m.group(2)
-            cols_by_tbl[fact_tid].append(SIRColumn(column_id=fc, source_name=fc, data_type=SIRDataType.INTEGER))
-            cols_by_tbl[jname].append(SIRColumn(column_id=tc, source_name=tc, data_type=SIRDataType.INTEGER, is_key=True))
-            joins.append(
-                SIRJoin(
-                    join_id=f"j_{fact_tid}_{jname}",
-                    from_table_id=fact_tid,
-                    to_table_id=jname,
-                    keys=(SIRJoinKey(from_column_id=fc, to_column_id=tc),),
-                )
-            )
+        jalias = to_snake_identifier(str(j.get("name") or "dim"))
+        jc, js, jt = _split_fqn(str(j.get("source") or jalias))
+        jtid = jalias
+        tbl_meta[jtid] = (jc, js, jt)
+        cols_by_tbl.setdefault(jtid, {})
+        alias_to_tid[jalias] = jtid
+        jkeys: List[SIRJoinKey] = []
+        for m in re.finditer(r"`?([A-Za-z0-9_]+)`?\.`?([A-Za-z0-9_]+)`?\s*=\s*`?([A-Za-z0-9_]+)`?\.`?([A-Za-z0-9_]+)`?", str(j.get("on") or "")):
+            la, lc, ra, rc = m.group(1).lower(), m.group(2), m.group(3).lower(), m.group(4)
+            fc, tc = (lc, rc) if la == "source" else (rc, lc)
+            _ensure_col(fact_tid, fc, dtype=SIRDataType.INTEGER)
+            _ensure_col(jtid, tc, dtype=SIRDataType.INTEGER, is_key=True)
+            jkeys.append(SIRJoinKey(from_column_id=to_snake_identifier(fc), to_column_id=to_snake_identifier(tc)))
+        if jkeys:
+            joins.append(SIRJoin(join_id=f"j_{fact_tid}_{jtid}", from_table_id=fact_tid, to_table_id=jtid, keys=tuple(jkeys)))
 
+    dim_name_to_col: Dict[str, ColumnRef] = {}
+    period_dim_map: Dict[str, tuple[str, str]] = {}
     for d in doc.get("dimensions") or []:
-        expr = str(d.get("expr") or "")
+        expr = str(d.get("expr") or "").replace("`", "").strip()
+        dname = str(d.get("name") or "")
+        dkey = to_snake_identifier(dname) if dname else ""
+        trunc_m = _DATE_TRUNC_DIM_RE.match(expr)
+        if trunc_m and dkey:
+            period_dim_map[dkey] = (trunc_m.group(1).lower(), to_snake_identifier(trunc_m.group(2)))
+            continue
+        if "(" in expr or " " in expr:
+            continue
         parts = expr.split(".", 1)
-        owner = fact_tid if parts[0] == "source" or len(parts) == 1 else to_snake_identifier(parts[0])
-        cname = to_snake_identifier(parts[-1] or str(d.get("name") or "dim"))
-        cols_by_tbl.setdefault(owner, [])
-        if cname not in {c.column_id for c in cols_by_tbl[owner]}:
-            cols_by_tbl[owner].append(
-                SIRColumn(
-                    column_id=cname,
-                    source_name=cname,
-                    presentation=SIRPresentation(label=str(d.get("name") or cname)),
-                )
-            )
+        owner = alias_to_tid.get(to_snake_identifier(parts[0]), fact_tid) if len(parts) == 2 else fact_tid
+        cname = parts[-1] or dname or "dim"
+        cref = _ensure_col(owner, cname, label=dname or cname, comment=str(d.get("comment") or ""))
+        if dkey:
+            dim_name_to_col[dkey] = cref
 
-    tables = {
-        tid: SIRTable(table_id=tid, source_name=tid, physical_table=tid, columns=tuple(cols), is_fact=(tid == fact_tid))
-        for tid, cols in cols_by_tbl.items()
-    }
+    def _mark_temporal(cref: ColumnRef) -> ColumnRef:
+        existing = cols_by_tbl.get(cref.table_id, {}).get(cref.column_id)
+        if existing is not None and existing.data_type not in {SIRDataType.DATE, SIRDataType.DATETIME}:
+            cols_by_tbl[cref.table_id][cref.column_id] = existing.model_copy(update={"data_type": SIRDataType.DATE})
+        return cref
+
     raw_ms = list(doc.get("measures") or [])
-    mmap = {str(m.get("name")): to_snake_identifier(str(m.get("name"))) for m in raw_ms if m.get("name")}
-    compiler = DaxToSirCompiler(tables, tuple(joins), mmap)
+    mmap = {to_snake_identifier(str(m.get("name") or "")): to_snake_identifier(str(m.get("name") or "")) for m in raw_ms if m.get("name")}
 
+    def _resolve_col(parts: tuple[str, ...]) -> ColumnRef | None:
+        if len(parts) == 2:
+            owner = alias_to_tid.get(to_snake_identifier(parts[0]))
+            if owner is None:
+                return None
+            return _ensure_col(owner, parts[1], dtype=SIRDataType.DECIMAL)
+        if len(parts) == 1:
+            key = to_snake_identifier(parts[0])
+            if key in dim_name_to_col:
+                return dim_name_to_col[key]
+            return _ensure_col(fact_tid, parts[0], dtype=SIRDataType.DECIMAL)
+        return None
+
+    def _resolve_metric(parts: tuple[str, ...]) -> str | None:
+        return mmap.get(to_snake_identifier(parts[-1])) if parts else None
+
+    translator = SqlToSirTranslator("databricks_sql", fact_tid, _resolve_col, _resolve_metric)
     metrics: List[SIRMetric] = []
     for rm in raw_ms:
         mname = str(rm.get("name") or "metric")
         mid = to_snake_identifier(mname)
-        expr_txt = str(rm.get("expr") or "").replace("`", "")
-        expr_txt = re.sub(r"source\.([A-Za-z0-9_]+)", rf"{fact_tid}[\1]", expr_txt)
-        expr_txt = re.sub(r"MEASURE\(([A-Za-z0-9_]+)\)", r"[\1]", expr_txt, flags=re.IGNORECASE)
+        expr_sql = str(rm.get("expr") or "")
+        expr = translator.metric(expr_sql)
+        windows = rm.get("window") or []
+        if windows and expr.kind != "unresolved_expr":
+            w_list = [w for w in windows if isinstance(w, Mapping)]
+            w0 = w_list[0] if w_list else {}
+            r0 = str(w0.get("range") or "").strip().lower()
+            s0 = str(w0.get("semiadditive") or "").strip().lower()
+            o0 = to_snake_identifier(str(w0.get("order") or "").strip())
+            if len(w_list) == 1 and r0 == "current" and s0 in {"last", "first"} and o0:
+                tcol = _mark_temporal(dim_name_to_col.get(o0) or _ensure_col(fact_tid, o0, dtype=SIRDataType.DATE))
+                mode = SemiAdditiveMode.LAST_NON_BLANK if s0 == "last" else SemiAdditiveMode.FIRST_NON_BLANK
+                expr = SemiAdditive(metric=expr, time_column=tcol, mode=mode)
+            elif len(w_list) == 1 and r0 == "cumulative" and o0:
+                tcol = _mark_temporal(dim_name_to_col.get(o0) or _ensure_col(fact_tid, o0, dtype=SIRDataType.DATE))
+                expr = WindowMetric(window_kind=WindowKind.RUNNING_SUM, metric=expr, order_by=(tcol,))
+            elif (
+                len(w_list) == 2
+                and r0 == "cumulative"
+                and str(w_list[1].get("range") or "").strip().lower() == "current"
+                and o0
+            ):
+                pdim = to_snake_identifier(str(w_list[1].get("order") or "").strip())
+                pinfo = period_dim_map.get(pdim)
+                if pinfo and pinfo[1] == o0 and pinfo[0] in _PERIOD_TO_TIME_WINDOW:
+                    tcol = _mark_temporal(dim_name_to_col.get(o0) or _ensure_col(fact_tid, o0, dtype=SIRDataType.DATE))
+                    expr = TimeShift(window=_PERIOD_TO_TIME_WINDOW[pinfo[0]], metric=expr, date_column=tcol)
+                else:
+                    expr = UnresolvedExpr(
+                        source_dialect="databricks_sql",
+                        raw_formula=expr_sql,
+                        reason_code="unsupported_window_spec",
+                        reason_detail=f"Databricks window reset dimension '{pdim}' is not a recognised calendar DATE_TRUNC of '{o0}'.",
+                    )
+            else:
+                expr = UnresolvedExpr(
+                    source_dialect="databricks_sql",
+                    raw_formula=expr_sql,
+                    reason_code="unsupported_window_spec",
+                    reason_detail=f"Databricks metric-view window specification cannot be represented faithfully in SIR: {windows!r}",
+                )
         metrics.append(
             SIRMetric(
                 metric_id=mid,
                 source_name=mname,
                 home_table_id=fact_tid,
-                expr=compiler.compile_measure(expr_txt, fact_tid),
-                source_formula=str(rm.get("expr") or ""),
+                expr=expr,
+                source_formula=expr_sql,
                 presentation=SIRPresentation(label=mname, description=str(rm.get("comment") or "")),
             )
         )
+
+    tables = [
+        SIRTable(
+            table_id=tid,
+            source_name=tbl_meta.get(tid, ("", "", tid))[2],
+            physical_database=tbl_meta.get(tid, ("", "", tid))[0],
+            physical_schema=tbl_meta.get(tid, ("", "", tid))[1],
+            physical_table=tbl_meta.get(tid, ("", "", tid))[2],
+            columns=tuple(cols.values()),
+            is_fact=(tid == fact_tid),
+        )
+        for tid, cols in cols_by_tbl.items()
+    ]
     return SIRModel(
         model_id=to_snake_identifier(model_id),
         name=model_id,
         source_kind="databricks",
-        tables=tuple(tables.values()),
+        tables=tuple(tables),
         joins=tuple(joins),
         metrics=tuple(metrics),
     ).with_propagated_deployability()

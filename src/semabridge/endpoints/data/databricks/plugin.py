@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from dataclasses import replace
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
@@ -20,17 +21,23 @@ from semabridge.endpoints.data.databricks.discovery import (
     list_existing_databricks_objects,
     make_live_databricks_executor,
 )
+from semabridge.endpoints.data.databricks.genie import (
+    ensure_genie_space_on_deploy,
+    precheck_genie_space,
+)
+from semabridge.endpoints.data.databricks.layout import build_metric_view_layout, databricks_unjoinable_metrics
+from semabridge.endpoints.data.databricks.measures import build_measure_entries
+from semabridge.endpoints.data.databricks.stubs import (
+    DATABRICKS_EXTRA_TARGET_FIELDS,
+    build_databricks_bridge_view_sql,
+    build_databricks_stub_statements,
+    databricks_location,
+)
 from semabridge.endpoints.data.databricks.introspect import (
     call_databricks_genie,
     parse_metric_view_yaml_to_sir,
 )
-from semabridge.sir import (
-    SIRModel,
-    TableKind,
-    TimeShift,
-    WindowMetric,
-    compute_merkle_snapshot,
-)
+from semabridge.sir import SIRModel, compute_merkle_snapshot
 from semabridge.spi import (
     ConfigFieldSpec,
     DiscoveredOption,
@@ -51,6 +58,8 @@ def compile_databricks_plan(
 ) -> DeploymentPlan:
     catalog = str(config.get("catalog") or "main").strip()
     schema = str(config.get("schema") or "default").strip()
+    src_catalog = str(config.get("source_catalog") or catalog).strip()
+    src_schema = str(config.get("source_schema") or schema).strip()
     staging_schema = str(config.get("staging_schema") or "").strip()
     if not staging_schema:
         raise ValueError(
@@ -60,9 +69,8 @@ def compile_databricks_plan(
     project_id = str(config.get("project_id") or model.model_id)
     view_name = to_snake_identifier(str(config.get("view_name") or f"{model.name}_metric_view"))
 
-    physical_tables = [t for t in model.tables if t.kind != TableKind.FIELD_PARAMETER]
-    fact_table = next((t for t in physical_tables if t.is_fact), physical_tables[0] if physical_tables else None)
-    if fact_table is None:
+    layout = build_metric_view_layout(model)
+    if layout is None:
         raise ValueError("SIRModel has no deployable physical tables for Databricks Metric View.")
 
     deployable_metrics = [m for m in model.metrics if m.is_deployable]
@@ -71,117 +79,54 @@ def compile_databricks_plan(
         case_style="snake",
         prior_active_names=prior_names,
     )
-
-    calc_col_ids = {(t.table_id, rc.column_id) for t in physical_tables for rc in t.calculated_columns}
-    tbl_aliases = {
-        t.table_id: ("source" if t.table_id == fact_table.table_id else to_snake_identifier(t.table_id))
-        for t in physical_tables
-    }
-    col_names = {
-        (t.table_id, c.column_id): to_snake_identifier(c.source_name)
-        for t in physical_tables
-        for c in t.columns
-    }
-    for t in physical_tables:
-        for rc in t.calculated_columns:
-            col_names[(t.table_id, rc.column_id)] = to_snake_identifier(rc.column_id)
-
-    renderer = SqlAstRenderer(SqlDialect.DATABRICKS, model=model, table_aliases=tbl_aliases, column_names=col_names)
+    col_names = layout.column_names
+    renderer = SqlAstRenderer(SqlDialect.DATABRICKS, model=model, table_aliases=layout.table_aliases, column_names=col_names)
     statements: List[PlannedStatement] = []
     step = 1
+    if config.get("create_stub_tables"):
+        statements.extend(build_databricks_stub_statements(layout.physical_tables, src_catalog, src_schema, start_step=step))
+        step += len(statements)
 
     physical_fqns: Dict[str, str] = {}
-    for tbl in physical_tables:
-        raw_fqn = qualify_table(
-            tbl.physical_database or catalog,
-            tbl.physical_schema or schema,
-            to_snake_identifier(tbl.physical_table or tbl.source_name),
+    for tbl in layout.physical_tables:
+        raw_tname = to_snake_identifier(tbl.physical_table or tbl.source_name)
+        raw_fqn = qualify_table(*databricks_location(tbl, src_catalog, src_schema), raw_tname, SqlDialect.DATABRICKS)
+        if not tbl.calculated_columns:
+            physical_fqns[tbl.table_id] = raw_fqn
+            continue
+        bridge_name = f"{to_snake_identifier(tbl.source_name)}_enriched"
+        bridge_fqn = qualify_table(catalog, schema, bridge_name, SqlDialect.DATABRICKS)
+        raw_renderer = SqlAstRenderer(
             SqlDialect.DATABRICKS,
+            model=model,
+            table_aliases={tbl.table_id: raw_tname},
+            column_names=col_names,
+            inline_calc_cols=True,
         )
-        if tbl.calculated_columns:
-            bridge_name = f"{to_snake_identifier(tbl.source_name)}_enriched"
-            bridge_fqn = qualify_table(catalog, schema, bridge_name, SqlDialect.DATABRICKS)
-            raw_renderer = SqlAstRenderer(
-                SqlDialect.DATABRICKS,
-                model=model,
-                table_aliases={tbl.table_id: to_snake_identifier(tbl.physical_table or tbl.source_name)},
-                column_names=col_names,
-                inline_calc_cols=True,
-            )
-            bcols = [quote_ident(to_snake_identifier(c.source_name), SqlDialect.DATABRICKS) for c in tbl.columns]
-            ccols = [
-                f"{raw_renderer.render_scalar(rc.expr)} AS {quote_ident(to_snake_identifier(rc.column_id), SqlDialect.DATABRICKS)}"
-                for rc in tbl.calculated_columns
-            ]
-            statements.append(
-                PlannedStatement(
-                    step,
-                    "stage",
-                    bridge_name,
-                    f"CREATE OR REPLACE VIEW {bridge_fqn} AS SELECT {', '.join([*bcols, *ccols])} FROM {raw_fqn}",
-                )
-            )
-            step += 1
-            physical_fqns[tbl.table_id] = f"{catalog}.{schema}.{bridge_name}"
-        else:
-            physical_fqns[tbl.table_id] = f"{catalog}.{schema}.{to_snake_identifier(tbl.physical_table or tbl.source_name)}"
+        bridge_sql = build_databricks_bridge_view_sql(tbl, bridge_fqn, raw_fqn, raw_renderer)
+        statements.append(PlannedStatement(step, "stage", bridge_name, bridge_sql))
+        step += 1
+        physical_fqns[tbl.table_id] = bridge_fqn
 
-    yaml_joins: List[Dict[str, Any]] = []
-    for j in model.joins:
-        if not j.is_active or j.from_table_id != fact_table.table_id or j.to_table_id not in physical_fqns:
-            continue
-        if any(
-            (j.from_table_id, k.from_column_id) in calc_col_ids or (j.to_table_id, k.to_column_id) in calc_col_ids
-            for k in j.keys
-        ):
-            continue
-        dim_alias = tbl_aliases[j.to_table_id]
-        on_clauses = [
-            f"source.{col_names[(j.from_table_id, k.from_column_id)]} = {dim_alias}.{col_names[(j.to_table_id, k.to_column_id)]}"
-            for k in j.keys
-        ]
-        yaml_joins.append({"name": dim_alias, "source": physical_fqns[j.to_table_id], "on": " AND ".join(on_clauses)})
-
-    yaml_dims: List[Dict[str, Any]] = []
-    for tbl in physical_tables:
-        if tbl.table_id != fact_table.table_id and not any(yj["name"] == tbl_aliases[tbl.table_id] for yj in yaml_joins):
-            continue
-        prefix = "source" if tbl.table_id == fact_table.table_id else tbl_aliases[tbl.table_id]
-        for col in tbl.columns:
-            if col.presentation.is_hidden:
-                continue
-            cname = col_names[(tbl.table_id, col.column_id)]
-            dim_name = cname if tbl.table_id == fact_table.table_id else f"{prefix}_{cname}"
-            dentry: Dict[str, Any] = {"name": dim_name, "expr": f"{prefix}.{cname}"}
-            if col.presentation.description or col.presentation.synonyms:
-                syn_note = f" Synonyms: {', '.join(col.presentation.synonyms)}" if col.presentation.synonyms else ""
-                dentry["comment"] = f"{col.presentation.description}{syn_note}".strip()
-            yaml_dims.append(dentry)
-
-    yaml_measures: List[Dict[str, Any]] = []
-    for m in deployable_metrics:
-        m_name = name_plan.active_names[m.metric_id]
-        msql = renderer.render_metric(m.expr, use_native_measure_ref=True)
-        mentry: Dict[str, Any] = {"name": m_name, "expr": msql}
-        if isinstance(m.expr, TimeShift):
-            mentry["window"] = [
-                {
-                    "order": col_names.get((m.expr.date_column.table_id, m.expr.date_column.column_id), m.expr.date_column.column_id),
-                    "range": "cumulative" if m.expr.window.value in {"ytd", "qtd", "mtd"} else "trailing 1 year",
-                }
-            ]
-        elif isinstance(m.expr, WindowMetric) and m.expr.order_by:
-            oc = m.expr.order_by[0]
-            mentry["window"] = [{"order": col_names.get((oc.table_id, oc.column_id), oc.column_id), "range": "cumulative"}]
-        syn_txt = f" Synonyms: {', '.join(m.presentation.synonyms)}" if m.presentation.synonyms else ""
-        mentry["comment"] = f"{m.presentation.description or m.presentation.label}{syn_txt}".strip()
-        yaml_measures.append(mentry)
+    fact_id = layout.fact_table.table_id
+    yaml_joins = [
+        {
+            "name": layout.table_aliases[dim_tid],
+            "source": physical_fqns[dim_tid],
+            "on": " AND ".join(
+                f"source.{col_names[(fact_id, fc)]} = {layout.table_aliases[dim_tid]}.{col_names[(dim_tid, dc)]}"
+                for fc, dc in pairs
+            ),
+        }
+        for dim_tid, pairs in layout.join_pairs.items()
+    ]
+    yaml_measures, deployed_names = build_measure_entries(model, layout, renderer, deployable_metrics, name_plan.active_names)
 
     mv_spec: Dict[str, Any] = {
         "version": 1.1,
-        "source": physical_fqns[fact_table.table_id],
+        "source": physical_fqns[fact_id],
         **({"joins": yaml_joins} if yaml_joins else {}),
-        "dimensions": yaml_dims,
+        "dimensions": layout.dimensions,
         "measures": yaml_measures,
     }
     yaml_body = yaml.safe_dump(mv_spec, sort_keys=False).strip()
@@ -199,15 +144,21 @@ def compile_databricks_plan(
     prod_fqn = qualify_table(catalog, schema, view_name, SqlDialect.DATABRICKS)
     statements.append(PlannedStatement(step, "stage", view_name, _mv_ddl(staging_fqn)))
     statements.append(PlannedStatement(step + 1, "promote", view_name, _mv_ddl(prod_fqn)))
+    safe_pid = project_id.replace("'", "''")
     statements.append(
         PlannedStatement(
             step + 2,
             "tag",
             view_name,
-            f"ALTER VIEW {prod_fqn} SET TAGS ('semabridge_managed' = 'true', 'semabridge_project' = '{project_id}')",
+            f"ALTER VIEW {prod_fqn} SET TAGS ('semabridge_managed' = 'true', 'semabridge_project' = '{safe_pid}')",
         )
     )
 
+    name_plan = replace(
+        name_plan,
+        active_names={**name_plan.active_names, **deployed_names},
+        renames=(*name_plan.renames, *layout.renames),
+    )
     snap = compute_merkle_snapshot(model)
     return DeploymentPlan.build(
         project_id=project_id,
@@ -256,7 +207,17 @@ class DatabricksEndpointPlugin:
                 ConfigFieldSpec(name="catalog", label="Target Catalog", default="main", resource_kind="catalogs"),
                 ConfigFieldSpec(name="schema", label="Target Schema", default="default", resource_kind="schemas", depends_on=("catalog",)),
                 ConfigFieldSpec(name="staging_schema", label="Restricted Staging Schema", default="semabridge_staging", resource_kind="schemas", depends_on=("catalog",)),
-                ConfigFieldSpec(name="genie_space_id", label="AI/BI Genie Space ID (Optional)", required=False),
+                ConfigFieldSpec(name="genie_space_id", label="AI/BI Genie Space ID (Optional)", required=False, placeholder="Leave blank to auto-create when enabled below"),
+                ConfigFieldSpec(
+                    name="create_genie_space",
+                    label="Create / sync AI/BI Genie Space on deploy",
+                    field_type="boolean",
+                    default=False,
+                    required=False,
+                    help_text="Runs a non-destructive Genie readiness check in Dry-Run (warehouse, permissions, payload) and creates/updates the Genie Space after Metric View deploy.",
+                ),
+                ConfigFieldSpec(name="genie_space_title", label="Genie Space Title (Optional)", required=False, placeholder="Defaults to semantic model name"),
+                *DATABRICKS_EXTRA_TARGET_FIELDS,
             ),
         )
 
@@ -265,7 +226,16 @@ class DatabricksEndpointPlugin:
             return parse_metric_view_yaml_to_sir(str(config["metric_view_yaml"]), str(config.get("view_name") or "dbx_view"))
         raise ValueError("Databricks extraction requires 'metric_view_yaml' or a live SQL Warehouse session.")
 
-    def compile_artifacts(self, model: SIRModel, config: Mapping[str, Any], prior_names: Optional[Mapping[str, str]] = None) -> DeploymentPlan:
+    def compile_artifacts(
+        self,
+        model: SIRModel,
+        config: Mapping[str, Any],
+        prior_names: Optional[Mapping[str, str]] = None,
+        *,
+        creds: Optional[RunCredentials] = None,
+    ) -> DeploymentPlan:
+        """``creds`` is accepted for SPI uniformity: the Databricks plan has no live-introspected inputs,
+        so dry-run and deploy always compile the identical plan."""
         return compile_databricks_plan(model, config, prior_names)
 
     def deploy_from_sir(
@@ -276,10 +246,11 @@ class DatabricksEndpointPlugin:
         *,
         sql_executor: Optional[SqlExecutorFn] = None,
         prior_names: Optional[Mapping[str, str]] = None,
+        expected_plan_digest: Optional[str] = None,
     ) -> DeployReceipt:
         eff_exec = sql_executor or make_live_databricks_executor(config, creds)
-        plan = compile_databricks_plan(model, config, prior_names)
-        receipt = default_deploy_coordinator.execute_plan(plan, eff_exec)
+        plan = self.compile_artifacts(model, config, prior_names, creds=creds)
+        receipt = default_deploy_coordinator.execute_plan(plan, eff_exec, expected_plan_digest)
         if receipt.status == "failed":
             raise RuntimeError(f"Databricks deployment failed: {receipt.error}")
         return receipt
@@ -291,6 +262,7 @@ class DatabricksEndpointPlugin:
         dimensions: Sequence[str] = (),
         where_sql: Optional[str] = None,
     ) -> str:
+        """``where_sql`` is trusted, internally generated SQL only (no caller passes end-user text)."""
         measures = [f"MEASURE({quote_ident(m, SqlDialect.DATABRICKS)}) AS {quote_ident(m, SqlDialect.DATABRICKS)}" for m in metric_ids]
         dims = [quote_ident(d, SqlDialect.DATABRICKS) for d in dimensions]
         select_list = ", ".join([*dims, *measures])
@@ -325,11 +297,17 @@ class DatabricksEndpointPlugin:
         return deployed_name
 
     def qualify_dimension_ref(self, model: SIRModel, table_id: str, col_source_name: str) -> str:
-        fact = next((t for t in model.tables if t.is_fact), model.tables[0] if model.tables else None)
-        cname = to_snake_identifier(col_source_name)
-        if fact and table_id == fact.table_id:
-            return cname
-        return f"{to_snake_identifier(table_id)}_{cname}"
+        layout = build_metric_view_layout(model)
+        tbl = model.table_map().get(table_id)
+        col = next((c for c in tbl.columns if c.source_name == col_source_name), None) if tbl else None
+        dim_name = layout.dimension_names.get((table_id, col.column_id)) if (layout and col) else None
+        if dim_name is None:
+            raise ValueError(f"Column '{table_id}.{col_source_name}' is not exposed as a dimension of the deployed metric view.")
+        return dim_name
+
+    def undeployable_metrics(self, model: SIRModel) -> Dict[str, Tuple[str, str]]:
+        """SPI hook for demote_unrenderable_metrics: metrics whose tables the metric view cannot join."""
+        return databricks_unjoinable_metrics(model)
 
     def execute_query(
         self, sql: str, config: Mapping[str, Any], creds: RunCredentials
@@ -338,3 +316,17 @@ class DatabricksEndpointPlugin:
         if executor is None:
             return None
         return executor(sql)
+
+    def precheck_post_deploy(
+        self, model: SIRModel, view_fqn: str, config: Mapping[str, Any], creds: RunCredentials
+    ) -> Optional[Dict[str, Any]]:
+        if not config.get("create_genie_space"):
+            return None
+        return precheck_genie_space(model, view_fqn, config, creds)
+
+    def run_post_deploy(
+        self, model: SIRModel, view_fqn: str, config: Mapping[str, Any], creds: RunCredentials
+    ) -> Optional[Dict[str, Any]]:
+        if not config.get("create_genie_space"):
+            return None
+        return ensure_genie_space_on_deploy(model, view_fqn, config, creds)

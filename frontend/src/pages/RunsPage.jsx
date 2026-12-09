@@ -1,7 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { PlayCircle, Eye, Play, XCircle, RefreshCw, Layers } from "lucide-react";
 import { api } from "../lib/api";
-import { RunDetailInspector, formatRunTime, shortRunTag } from "../components/RunDetailInspector";
+import { activateOnKey } from "../lib/a11y";
+import { isCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
+import { RunDetailInspector } from "../components/RunDetailInspector";
+import { formatRunTime, shortRunTag } from "../lib/runFormat";
 
 export function RunsPage({ activeProjectId, projects = [] }) {
   const [filterProject, setFilterProject] = useState("");
@@ -42,9 +46,9 @@ export function RunsPage({ activeProjectId, projects = [] }) {
     [projectMap]
   );
 
-  const refresh = useCallback(async () => {
+  const refresh = useAbortableLoad(async (signal) => {
     try {
-      const list = await api.listRuns(filterProject);
+      const list = await api.listRuns(filterProject, { signal });
       setRuns(list);
       if (!tabInitialized && list.length > 0) {
         const hasSync = list.some((r) => r.run_kind === "sync");
@@ -55,14 +59,10 @@ export function RunsPage({ activeProjectId, projects = [] }) {
       } else if (list.length > 0 && !selected) {
         setSelected(list[0]);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (!isCancelled(err)) setError(`Could not load runs: ${err?.message || err}`);
     }
-  }, [filterProject, selected, tabInitialized]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  }, filterProject);
 
   const handleTabChange = (nextTab) => {
     setActiveTab(nextTab);
@@ -111,10 +111,10 @@ export function RunsPage({ activeProjectId, projects = [] }) {
   );
 
   return (
-    <div className="max-w-6xl space-y-5">
+    <div className="max-w-7xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2">
             <PlayCircle className="w-5 h-5 text-cyan-400" />
             Runs &amp; Deployment Queue
           </h1>
@@ -124,7 +124,7 @@ export function RunsPage({ activeProjectId, projects = [] }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <select
+          <select aria-label="Filter runs by project"
             value={filterProject}
             onChange={(e) => {
               setFilterProject(e.target.value);
@@ -139,7 +139,7 @@ export function RunsPage({ activeProjectId, projects = [] }) {
               </option>
             ))}
           </select>
-          <select
+          <select aria-label="Filter runs by status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-slate-100"
@@ -171,7 +171,8 @@ export function RunsPage({ activeProjectId, projects = [] }) {
           </button>
           <button
             type="button"
-            onClick={refresh}
+            onClick={() => refresh()}
+            aria-label="Refresh runs"
             className="p-1.5 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
             title="Refresh runs"
           >
@@ -232,7 +233,7 @@ export function RunsPage({ activeProjectId, projects = [] }) {
       </div>
 
       {error && (
-        <div className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+        <div role="alert" className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
           {error}
         </div>
       )}
@@ -255,7 +256,11 @@ export function RunsPage({ activeProjectId, projects = [] }) {
               return (
                 <div
                   key={r.run_id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => setSelected(r)}
+                  onKeyDown={activateOnKey(() => setSelected(r))}
                   className={`p-3.5 cursor-pointer space-y-1.5 transition-colors ${
                     isSelected
                       ? "bg-cyan-500/10 border-l-2 border-l-cyan-400"

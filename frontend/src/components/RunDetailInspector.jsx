@@ -3,27 +3,8 @@ import { Link } from "react-router-dom";
 import { CheckCircle2, AlertTriangle, Clock, Sparkles, Loader2 } from "lucide-react";
 import { api } from "../lib/api";
 import { AiResolutionReviewPanel } from "./AiResolutionReviewPanel";
-
-export function formatRunTime(iso) {
-  if (!iso) return "";
-  try {
-    const dt = new Date(iso);
-    return dt.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
-}
-
-export function shortRunTag(runId) {
-  if (!runId) return "";
-  const raw = String(runId).replace(/^(run|dry|sync)-/, "");
-  return `#${raw.slice(0, 6)}`;
-}
+import { LedgerAdvisories } from "./LedgerAdvisories";
+import { formatRunTime, shortRunTag } from "../lib/runFormat";
 
 export function RunDetailInspector({ selected, projectName, routeLabel, onRunRefreshed }) {
   const [resolvingId, setResolvingId] = useState(null);
@@ -178,6 +159,8 @@ export function RunDetailInspector({ selected, projectName, routeLabel, onRunRef
         onOutcomesChange={setAiOutcomes}
         onDryRunUpdated={(dr) => onRunRefreshed && onRunRefreshed(dr)}
       />
+
+      <LedgerAdvisories advisories={activeSummary.drop_ledger?.advisories} />
 
       {activeSummary.drop_ledger?.entries?.length > 0 && (
         <div className="p-3 rounded bg-slate-950 border border-slate-800 space-y-2">

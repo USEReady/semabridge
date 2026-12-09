@@ -12,20 +12,22 @@ Never emits raw target warehouse SQL:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Set
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Set, Tuple
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from semabridge.sir import MetricExpr, SIRMetric, SIRModel, UnresolvedExpr
 from semabridge.verifier import verify_model_symbolically
 
 _METRIC_ADAPTER = TypeAdapter(MetricExpr)
+_LOG = logging.getLogger(__name__)
 
 _SCHEMA_GUIDE = (
     "Return ONLY one JSON object for MetricExpr. Supported kinds:\n"
-    '- {"kind":"measure_agg","op":"sum|avg|min|max|count|count_distinct|count_rows","table_id":"...","expr":{"kind":"column_ref","table_id":"...","column_id":"..."}}\n'
+    '- {"kind":"measure_agg","op":"sum|avg|min|max|count|count_distinct|count_distinct_no_blank|count_rows","table_id":"...","expr":{"kind":"column_ref","table_id":"...","column_id":"..."}}\n'
     '- {"kind":"metric_ref","metric_id":"..."}\n'
     '- {"kind":"metric_const","value":0.0}\n'
     '- {"kind":"metric_op","op":"+|-|*|floor|ceil|abs|round|coalesce|min_of|max_of|is_null|=|!=|<|<=|>|>=","left":{...},"right":{...}}\n'
@@ -74,27 +76,68 @@ def _extract_json_object(raw_text: str) -> str:
     return txt
 
 
+def make_ai_resolution_entry(expr_json: Mapping[str, Any], *, approved: bool) -> Dict[str, Any]:
+    """Persisted form of one AI resolution: the MetricExpr JSON plus its human-approval flag."""
+    return {"expr": dict(expr_json), "approved": approved}
+
+
+def read_ai_resolution_entry(entry: Mapping[str, Any]) -> Tuple[Mapping[str, Any], bool]:
+    """Return (MetricExpr JSON, approved). Legacy entries are a bare MetricExpr and count as approved."""
+    if "approved" in entry and "expr" in entry:
+        return entry["expr"], bool(entry["approved"])
+    return entry, True
+
+
+def ai_resolution_flags(metric_id: str, resolutions: Mapping[str, Any]) -> Dict[str, bool]:
+    """Report flags for one metric: AI-resolved at all, and still awaiting human approval."""
+    entry = resolutions.get(metric_id)
+    if not isinstance(entry, Mapping):
+        return {"ai_resolved": False, "ai_pending_approval": False}
+    _, approved = read_ai_resolution_entry(entry)
+    return {"ai_resolved": True, "ai_pending_approval": not approved}
+
+
+def _note_rejected_resolution(metric: SIRMetric, error: str) -> SIRMetric:
+    if not isinstance(metric.expr, UnresolvedExpr):
+        return metric
+    detail = f"{metric.expr.reason_detail} | Stored AI resolution rejected: {error}".strip(" |")
+    return metric.model_copy(update={"expr": metric.expr.model_copy(update={"reason_detail": detail})})
+
+
 def apply_ai_resolutions_to_sir(
     model: SIRModel,
     resolutions: Optional[Mapping[str, Any]],
 ) -> SIRModel:
-    """Apply persisted, previously DuckDB-verified AI MetricExpr JSON overrides to a SIRModel."""
+    """Apply persisted, human-approved AI MetricExpr overrides to a SIRModel.
+
+    Unapproved resolutions are ignored (the metric stays a visible loss until approved). A
+    stored resolution that no longer validates is logged and noted on the metric's ledger entry.
+    """
     if not resolutions:
         return model
     updated: List[SIRMetric] = []
     changed = False
     for m in model.metrics:
-        raw_expr = resolutions.get(m.metric_id)
-        if raw_expr:
-            try:
-                expr_obj = _METRIC_ADAPTER.validate_python(raw_expr)
-                if not isinstance(expr_obj, UnresolvedExpr):
-                    updated.append(m.model_copy(update={"expr": expr_obj}))
-                    changed = True
-                    continue
-            except Exception:
-                pass
-        updated.append(m)
+        entry = resolutions.get(m.metric_id)
+        if not entry:
+            updated.append(m)
+            continue
+        raw_expr, approved = read_ai_resolution_entry(entry)
+        if not approved:
+            updated.append(m)
+            continue
+        try:
+            expr_obj = _METRIC_ADAPTER.validate_python(raw_expr)
+        except ValidationError as exc:
+            _LOG.warning("Stored AI resolution for metric '%s' failed validation: %s", m.metric_id, exc)
+            updated.append(_note_rejected_resolution(m, f"invalid MetricExpr JSON ({exc.error_count()} error(s))"))
+            changed = True
+            continue
+        if isinstance(expr_obj, UnresolvedExpr):
+            updated.append(m)
+            continue
+        updated.append(m.model_copy(update={"expr": expr_obj}))
+        changed = True
     if not changed:
         return model
     return model.model_copy(update={"metrics": tuple(updated)}).with_propagated_deployability()

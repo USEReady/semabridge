@@ -3,6 +3,10 @@ import { Link } from "react-router-dom";
 import { Sparkles, Loader2, Pencil } from "lucide-react";
 import { api } from "../lib/api";
 import { AiResolutionReviewPanel } from "./AiResolutionReviewPanel";
+import { GeniePrecheckCard } from "./GeniePrecheckCard";
+import { TargetTablePrecheckCard } from "./TargetTablePrecheckCard";
+import { CompiledPlanPrecheckCard } from "./CompiledPlanPrecheckCard";
+import { LedgerAdvisories } from "./LedgerAdvisories";
 
 export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, onBack, onProceed }) {
   const [resolvingId, setResolvingId] = useState(null); // metric_id | "__all__" | null
@@ -137,6 +141,10 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
         </div>
       </div>
 
+      <CompiledPlanPrecheckCard planValidation={dryRunResult.post_deploy_precheck?.plan_validation} />
+      <TargetTablePrecheckCard targetTables={dryRunResult.post_deploy_precheck?.target_tables} />
+      <GeniePrecheckCard precheck={dryRunResult.post_deploy_precheck} />
+
       {dryRunResult.symbolic_verification?.failed_metrics?.length > 0 && (
         <div className="p-3 rounded-md bg-rose-950/50 border border-rose-700/50 text-xs space-y-1.5">
           <div className="font-semibold text-rose-200">
@@ -201,6 +209,11 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
                       {m.ai_resolved && (
                         <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 text-[9px] font-sans">
                           AI / Edited
+                        </span>
+                      )}
+                      {m.ai_resolved && m.ai_approved === false && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-sans">
+                          Pending approval
                         </span>
                       )}
                     </div>
@@ -271,18 +284,39 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
       </div>
 
       {dryRunResult.name_changes?.length > 0 && (
-        <div className="text-xs space-y-1">
-          <div className="font-semibold text-amber-300">
-            Planner Name Normalizations ({dryRunResult.name_changes.length})
+        <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-3.5 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-amber-300">
+              Target Name Changes &amp; Collision Disambiguations ({dryRunResult.name_changes.length})
+            </div>
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium"
+              >
+                Edit Names in Step 4
+              </button>
+            )}
           </div>
-          <div className="text-[11px] font-mono text-slate-400">
-            {dryRunResult.name_changes
-              .slice(0, 8)
-              .map((r) => `${r.source_name} → ${r.deployed_name}`)
-              .join(" · ")}
+          <div className="space-y-1 max-h-36 overflow-y-auto">
+            {dryRunResult.name_changes.map((r, idx) => (
+              <div
+                key={`${r.logical_id || r.source_name}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded bg-slate-950/60 border border-slate-800/70 px-2.5 py-1 font-mono text-[11px]"
+              >
+                <span className="text-slate-200">
+                  {r.source_name} <span className="text-slate-500">→</span>{" "}
+                  <span className="text-amber-300 font-semibold">{r.deployed_name}</span>
+                </span>
+                <span className="text-[10px] text-slate-400">{r.reason}</span>
+              </div>
+            ))}
           </div>
         </div>
       )}
+
+      <LedgerAdvisories advisories={dryRunResult.drop_ledger?.advisories} />
 
       {entries.length > 0 && (
         <div className="text-xs space-y-2 pt-2 border-t border-slate-800">

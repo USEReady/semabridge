@@ -105,6 +105,8 @@ class SemanticEndpointPlugin(Protocol):
         model: SIRModel,
         config: Mapping[str, Any],
         prior_names: Optional[Mapping[str, str]] = None,
+        *,
+        creds: Optional[RunCredentials] = None,
     ) -> Any: ...
 
     def deploy_from_sir(
@@ -115,6 +117,7 @@ class SemanticEndpointPlugin(Protocol):
         *,
         sql_executor: Optional[SqlExecutorFn] = None,
         prior_names: Optional[Mapping[str, str]] = None,
+        expected_plan_digest: Optional[str] = None,
     ) -> Any: ...
 
     def build_metric_query(

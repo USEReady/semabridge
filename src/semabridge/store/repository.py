@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional
 
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from semabridge.sir import SIRModel
 from semabridge.store.models import (
     AuditEventRow,
-    Base,
     ProjectMemberRow,
     ProjectRole,
     ProjectRow,
     SirSnapshotRow,
 )
-from semabridge.store.schema_upgrade import ensure_schema_columns
+from semabridge.store.migrate import enable_postgres_rls, upgrade_database
+
+logger = logging.getLogger(__name__)
 
 _ROLE_RANK = {
     ProjectRole.VIEWER.value: 1,
@@ -34,54 +36,48 @@ class AccessDeniedError(PermissionError):
     """Raised when a user lacks the required project RBAC role."""
 
 
+class NotFoundError(KeyError):
+    """A tenant-scoped object (project, run, snapshot, account...) does not exist for the caller."""
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else "Not found."
+
+
 class ControlPlaneStore:
     """Database-backed repository enforcing tenant isolation and project RBAC."""
 
-    def __init__(self, database_url: str = "sqlite:///:memory:") -> None:
+    def __init__(self, database_url: str = "sqlite:///:memory:", password_provider: Optional[Callable[[], str]] = None) -> None:
+        """``password_provider`` supplies a fresh password per new connection (short-lived OAuth tokens)."""
         connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-        self.engine: Engine = create_engine(database_url, future=True, connect_args=connect_args)
+        self.engine: Engine = create_engine(database_url, future=True, connect_args=connect_args, pool_pre_ping=True)
+        if password_provider is not None:
+            @event.listens_for(self.engine, "do_connect")
+            def _inject_password(_dialect: Any, _conn_rec: Any, _cargs: Any, cparams: Dict[str, Any]) -> None:
+                cparams["password"] = password_provider()
+
         self._is_postgres = database_url.startswith("postgresql")
         self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False, future=True)
-        Base.metadata.create_all(self.engine)
-        ensure_schema_columns(self.engine)
+        upgrade_database(self.engine)
         if self._is_postgres:
-            self._enable_postgres_rls()
+            enable_postgres_rls(self.engine)
+        logger.info("Control-plane store ready (%s)", "PostgreSQL" if self._is_postgres else self.engine.dialect.name)
 
-    def _enable_postgres_rls(self) -> None:
-        tables = [
-            "sb_saved_accounts",
-            "sb_local_folders",
-            "sb_ai_providers",
-            "sb_workspace_preferences",
-            "sb_projects",
-            "sb_project_members",
-            "sb_sir_snapshots",
-            "sb_run_jobs",
-            "sb_truth_cases",
-            "sb_verified_queries",
-            "sb_evidence_approvals",
-            "sb_canonical_metrics",
-            "sb_drift_schedules",
-            "sb_drift_events",
-            "sb_audit_events",
-        ]
-        with self.engine.begin() as conn:
-            for tbl in tables:
-                conn.execute(text(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY"))
-                conn.execute(
-                    text(
-                        f"DO $$ BEGIN "
-                        f"CREATE POLICY {tbl}_tenant_iso ON {tbl} "
-                        f"USING (tenant_id = current_setting('app.tenant_id', true)); "
-                        f"EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
-                    )
-                )
+    @property
+    def is_postgres(self) -> bool:
+        return self._is_postgres
 
     @contextmanager
-    def session(self, tenant_id: str = "default", user_id: str = "local_admin") -> Iterator[Session]:
+    def session(
+        self,
+        tenant_id: str = "default",
+        user_id: str = "local_admin",
+        *,
+        is_worker: bool = False,
+    ) -> Iterator[Session]:
         sess = self._session_factory()
         try:
             if self._is_postgres:
+                sess.execute(text("SELECT set_config('app.is_worker', :w, true)"), {"w": "true" if is_worker else "false"})
                 sess.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": tenant_id})
                 sess.execute(text("SELECT set_config('app.user_id', :uid, true)"), {"uid": user_id})
             yield sess
@@ -168,7 +164,7 @@ class ControlPlaneStore:
                 object_id=pid,
                 diff={"source": source_plugin, "target": target_plugin},
             )
-            return self._project_dict(row)
+            return self.get_project_dict(row)
 
     def require_role(
         self,
@@ -185,7 +181,7 @@ class ControlPlaneStore:
                 )
             )
             if proj is None:
-                raise KeyError(f"Project '{project_id}' not found.")
+                raise NotFoundError(f"Project '{project_id}' not found.")
             if proj.owner_id == user_id:
                 return proj
             member = sess.scalar(
@@ -255,7 +251,7 @@ class ControlPlaneStore:
                 )
                 .order_by(ProjectRow.updated_at.desc())
             ).all()
-            return [self._project_dict(r) for r in rows]
+            return [self.get_project_dict(r) for r in rows]
 
     def check_duplicate_model_sync(
         self,
@@ -360,16 +356,22 @@ class ControlPlaneStore:
             ).all()
             return [{"snapshot_id": r.snapshot_id, "version": r.version_tag, "model_hash": r.model_hash, "created_by": r.created_by, "created_at": r.created_at.isoformat()} for r in rows]
 
-    def list_audit_events(self, project_id: str = "", tenant_id: str = "default", limit: int = 100) -> List[Dict[str, Any]]:
+    def list_audit_events(
+        self, project_id: str = "", tenant_id: str = "default", limit: int = 100, project_ids: Optional[Collection[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """``project_ids`` restricts to those projects plus tenant-level events (no project)."""
         with self.session(tenant_id) as sess:
             stmt = select(AuditEventRow).where(AuditEventRow.tenant_id == tenant_id)
             if project_id:
                 stmt = stmt.where(AuditEventRow.project_id == project_id)
+            if project_ids is not None:
+                stmt = stmt.where(AuditEventRow.project_id.in_([*project_ids, ""]))
             rows = sess.scalars(stmt.order_by(AuditEventRow.created_at.desc()).limit(limit)).all()
             return [{"audit_id": r.audit_id, "project_id": r.project_id, "actor": r.actor, "action": r.action, "object_type": r.object_type, "object_id": r.object_id, "diff": json.loads(r.diff_json or "{}"), "created_at": r.created_at.isoformat()} for r in rows]
 
     @staticmethod
-    def _project_dict(row: ProjectRow) -> Dict[str, Any]:
+    def get_project_dict(row: ProjectRow) -> Dict[str, Any]:
+        """Public, JSON-ready view of a project row."""
         return {
             "project_id": row.project_id,
             "tenant_id": row.tenant_id,
@@ -390,3 +392,5 @@ class ControlPlaneStore:
             "updated_at": row.updated_at.isoformat() if row.updated_at else datetime.now(timezone.utc).isoformat(),
         }
 
+    # Deprecated alias kept until API/governance callers migrate to get_project_dict().
+    _project_dict = get_project_dict

@@ -5,4 +5,6 @@ env:
     value: databricks_app
   - name: SEMABRIDGE_PLATFORM_AUTH
     value: "true"
-
+  # Shared Fernet vault key from the bundle's secret resource (required outside local dev).
+  - name: SEMABRIDGE_ENCRYPTION_KEY
+    valueFrom: encryption-key

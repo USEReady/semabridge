@@ -21,7 +21,7 @@ export function BlastRadiusPanel({ activeProjectId, ontology }) {
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
       <div className="flex flex-wrap gap-2">
-        <select
+        <select aria-label="Blast radius object type"
           value={blastType}
           onChange={(e) => {
             setBlastType(e.target.value);
@@ -36,7 +36,7 @@ export function BlastRadiusPanel({ activeProjectId, ontology }) {
         </select>
 
         {ontology?.synced ? (
-          <select
+          <select aria-label="Blast radius target"
             value={
               blastType === "column" && blastTableId
                 ? `${blastTableId}::${blastTarget}`
@@ -81,7 +81,7 @@ export function BlastRadiusPanel({ activeProjectId, ontology }) {
               ))}
           </select>
         ) : (
-          <input
+          <input aria-label="Blast radius target"
             type="text"
             value={blastTarget}
             onChange={(e) => setBlastTarget(e.target.value)}

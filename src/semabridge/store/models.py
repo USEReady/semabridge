@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -16,6 +16,10 @@ def _utc_now() -> datetime:
 
 class Base(DeclarativeBase):
     pass
+
+
+ACTIVE_RUN_STATUSES: tuple[str, ...] = ("queued", "running")
+ACTIVE_RUN_PREDICATE = "status IN ('queued', 'running')"
 
 
 class ProjectRole(str, Enum):
@@ -29,8 +33,9 @@ class SavedAccountRow(Base):
 
     __tablename__ = "sb_saved_accounts"
 
+    # Account ids are only unique within a tenant (composite key, migration 0004).
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True, default="default")
     account_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     plugin_id: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
     auth_mode: Mapped[str] = mapped_column(String(48), default="pat")
@@ -136,7 +141,17 @@ class SirSnapshotRow(Base):
 
 class RunJobRow(Base):
     __tablename__ = "sb_run_jobs"
-    __table_args__ = (Index("ix_run_jobs_status_created", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_run_jobs_status_created", "status", "created_at"),
+        # At most one queued/running run per project (race-safe on SQLite and PostgreSQL).
+        Index(
+            "uq_run_jobs_active_project",
+            "project_id",
+            unique=True,
+            sqlite_where=text(ACTIVE_RUN_PREDICATE),
+            postgresql_where=text(ACTIVE_RUN_PREDICATE),
+        ),
+    )
 
     run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
@@ -199,8 +214,9 @@ class EvidenceApprovalRow(Base):
 class CanonicalMetricRow(Base):
     __tablename__ = "sb_canonical_metrics"
 
+    # One canonical definition per metric id *per tenant* (composite key, migration 0004).
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True, default="default")
     metric_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
     label: Mapped[str] = mapped_column(String(160))
     canonical_expr_hash: Mapped[str] = mapped_column(String(64))
     source_project_id: Mapped[str] = mapped_column(String(64))
@@ -253,4 +269,43 @@ class AuditEventRow(Base):
     object_type: Mapped[str] = mapped_column(String(48))
     object_id: Mapped[str] = mapped_column(String(128))
     diff_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class DeployLeaseRow(Base):
+    """Cross-process deployment mutual-exclusion lease (epoch-second expiry)."""
+
+    __tablename__ = "sb_deploy_leases"
+
+    scope: Mapped[str] = mapped_column(String(128), primary_key=True)
+    holder: Mapped[str] = mapped_column(String(128), nullable=False)
+    acquired_at: Mapped[float] = mapped_column(Float, nullable=False)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class DeployJournalRow(Base):
+    """Append-only statement journal of executed deployment plan steps."""
+
+    __tablename__ = "sb_deploy_journal"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    step_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    phase: Mapped[str] = mapped_column(String(24), nullable=False)
+    object_name: Mapped[str] = mapped_column(String(255), default="")
+    sql_text: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    recorded_at: Mapped[float] = mapped_column(Float, nullable=False)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class AdvisorAssessmentRow(Base):
+    """Persisted Migration Advisor workspace assessment (JSON payload), shared by every replica."""
+
+    __tablename__ = "sb_advisor_assessments"
+    __table_args__ = (Index("ix_advisor_tenant_created", "tenant_id", "created_at"),)
+
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="default")
+    assessment_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)

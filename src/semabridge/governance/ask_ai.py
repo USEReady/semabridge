@@ -109,7 +109,7 @@ def execute_semantic_ai_question(
 ) -> Dict[str, Any]:
     """Resolve SQL via Verified Queries -> Native AI -> SIR Compiler, then execute live on warehouse."""
     row = store.require_role(project_id, actor_id, ProjectRole.VIEWER, tenant_id)
-    proj = store._project_dict(row)
+    proj = store.get_project_dict(row)
     snap = store.get_latest_snapshot(project_id, tenant_id)
     if snap is None:
         raise ValueError("Sync the project once before querying Ask AI.")

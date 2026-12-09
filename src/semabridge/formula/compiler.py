@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Optional, Set, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from semabridge.formula.parser import (
     DaxAst,
@@ -16,10 +16,15 @@ from semabridge.formula.parser import (
     DaxVarBlock,
     parse_dax_formula,
 )
+from semabridge.formula.negation import negate_metric
+from semabridge.formula.semi_additive import SEMI_ADDITIVE_CALLS, Calculate, ResolveColumn, ToMetric, is_semi_additive_modifier
+from semabridge.formula.semi_additive import compile_semi_additive_call, compile_semi_additive_calculate
 from semabridge.formula.scalar import (
+    UnresolvableReferenceError,
     ast_to_scalar,
-    detect_rolling_period_predicate,
+    dates_period_year_end,
     detect_ui_exclusion,
+    parse_year_end_month,
     resolve_column,
     resolve_table,
     scan_referenced_metrics,
@@ -36,13 +41,7 @@ from semabridge.sir import (
     Literal,
     LocalVarRef,
     MeasureAgg,
-    MetricBinaryOperator,
-    MetricCase,
-    MetricConst,
-    MetricExpr,
-    MetricOp,
-    MetricRef,
-    MetricWhenBranch,
+    MetricBinaryOperator, MetricCase, MetricConst, MetricExpr, MetricOp, MetricRef, MetricWhenBranch,
     Ratio,
     RelationshipScope,
     SIRDataType,
@@ -52,15 +51,11 @@ from semabridge.sir import (
     ScalarExpr,
     ScalarNullCheck,
     ScalarWhenBranch,
-    SemiAdditive,
-    SemiAdditiveMode,
     StatAgg,
     StatOp,
     TimeShift,
     TimeWindowKind,
     UnresolvedExpr,
-    WindowKind,
-    WindowMetric,
 )
 
 _SIMPLE_AGGS: Dict[str, AggOp] = {
@@ -72,7 +67,7 @@ _SIMPLE_AGGS: Dict[str, AggOp] = {
     "COUNT": AggOp.COUNT,
     "COUNTA": AggOp.COUNT,
     "DISTINCTCOUNT": AggOp.COUNT_DISTINCT,
-    "DISTINCTCOUNTNOBLANK": AggOp.COUNT_DISTINCT,
+    "DISTINCTCOUNTNOBLANK": AggOp.COUNT_DISTINCT_NO_BLANK,
 }
 
 _ITERATOR_AGGS: Dict[str, AggOp] = {
@@ -137,7 +132,15 @@ class DaxToSirCompiler:
             return exclusion
 
         try:
-            return self._ast_to_metric(ast, home_table_id, local_vars=set())
+            return self._ast_to_metric(ast, home_table_id, local_vars={})
+        except UnresolvableReferenceError as exc:
+            return UnresolvedExpr(
+                source_dialect="dax",
+                raw_formula=clean,
+                reason_code=exc.reason_code,
+                reason_detail=str(exc),
+                referenced_metrics=tuple(sorted(ref_metrics)),
+            )
         except ValueError as exc:
             return UnresolvedExpr(
                 source_dialect="dax",
@@ -147,7 +150,7 @@ class DaxToSirCompiler:
                 referenced_metrics=tuple(sorted(ref_metrics)),
             )
 
-    def _ast_to_metric(self, node: DaxAst, home_table_id: str, local_vars: Set[str]) -> MetricExpr:
+    def _ast_to_metric(self, node: DaxAst, home_table_id: str, local_vars: Mapping[str, MetricExpr]) -> MetricExpr:
         if isinstance(node, DaxLit):
             if node.value is None:
                 return MetricConst(value=None)
@@ -169,14 +172,18 @@ class DaxToSirCompiler:
                 tbl = self._tables_by_key.get(node.table.strip().casefold())
                 if tbl is None or tbl.get_column(node.column) is None:
                     return MetricRef(metric_id=mid)
+            home = self._tables_by_key.get(home_table_id.casefold())
+            if node.table is None and (home is None or home.get_column(node.column) is None):
+                raise UnresolvableReferenceError("unknown_measure", f"Unknown measure reference [{node.column}].")
             raise ValueError(f"Bare column reference [{node.column}] without aggregation")
         if isinstance(node, DaxVarBlock):
-            new_vars = set(local_vars)
+            new_vars: Dict[str, MetricExpr] = dict(local_vars)
             let_vars: List[LetVar] = []
             for vname, vexpr in node.bindings:
                 key = vname.casefold()
-                let_vars.append(LetVar(name=key, expr=self._ast_to_metric(vexpr, home_table_id, new_vars)))
-                new_vars.add(key)
+                bound = self._ast_to_metric(vexpr, home_table_id, new_vars)
+                let_vars.append(LetVar(name=key, expr=bound))
+                new_vars[key] = bound
             return LetBinding(bindings=tuple(let_vars), body=self._ast_to_metric(node.body, home_table_id, new_vars))
         if isinstance(node, DaxUnOp) and node.op == "-":
             return MetricOp(
@@ -185,11 +192,7 @@ class DaxToSirCompiler:
                 right=self._ast_to_metric(node.operand, home_table_id, local_vars),
             )
         if isinstance(node, DaxUnOp) and node.op == "NOT":
-            return MetricOp(
-                op=MetricBinaryOperator.EQ,
-                left=self._ast_to_metric(node.operand, home_table_id, local_vars),
-                right=MetricConst(value=0.0),
-            )
+            return negate_metric(self._ast_to_metric(node.operand, home_table_id, local_vars), local_vars)
         if isinstance(node, DaxBinOp):
             if node.op == "/":
                 return Ratio(
@@ -221,8 +224,10 @@ class DaxToSirCompiler:
             return self._call_to_metric(node, home_table_id, local_vars)
         raise ValueError(f"Unsupported DAX AST node {type(node).__name__}")
 
-    def _call_to_metric(self, call: DaxCall, home_table_id: str, local_vars: Set[str]) -> MetricExpr:
+    def _call_to_metric(self, call: DaxCall, home_table_id: str, local_vars: Mapping[str, MetricExpr]) -> MetricExpr:
         fn = call.func
+        if fn == "NOT" and len(call.args) == 1:
+            return negate_metric(self._ast_to_metric(call.args[0], home_table_id, local_vars), local_vars)
         if fn == "ISBLANK" and len(call.args) == 1:
             return MetricOp(op=MetricBinaryOperator.IS_NULL, left=self._ast_to_metric(call.args[0], home_table_id, local_vars), right=MetricConst(value=0.0))
         if fn == "COUNTBLANK" and len(call.args) == 1 and isinstance(call.args[0], DaxColRef):
@@ -284,24 +289,30 @@ class DaxToSirCompiler:
         if fn == "CALCULATE" and len(call.args) >= 1:
             return self._compile_calculate(call.args[0], call.args[1:], home_table_id, local_vars)
         if fn in {"TOTALYTD", "TOTALQTD", "TOTALMTD"} and len(call.args) >= 2 and isinstance(call.args[1], DaxColRef):
-            inner = self._ast_to_metric(call.args[0], home_table_id, local_vars)
-            dcol = self._resolve_col(call.args[1], home_table_id)
-            wmap = {"TOTALYTD": TimeWindowKind.YTD, "TOTALQTD": TimeWindowKind.QTD, "TOTALMTD": TimeWindowKind.MTD}
-            fy_end = 12
-            if len(call.args) >= 3 and isinstance(call.args[-1], DaxLit) and isinstance(call.args[-1].value, str):
-                parts = call.args[-1].value.replace("-", "/").split("/")
-                if parts and parts[0].isdigit():
-                    fy_end = max(1, min(12, int(parts[0])))
-            return TimeShift(metric=inner, window=wmap[fn], date_column=dcol, offset=0, fiscal_year_end_month=fy_end)
-        if fn in {"CLOSINGBALANCEMONTH", "CLOSINGBALANCEQUARTER", "CLOSINGBALANCEYEAR"} and len(call.args) >= 2 and isinstance(call.args[1], DaxColRef):
-            inner = self._ast_to_metric(call.args[0], home_table_id, local_vars)
-            dcol = self._resolve_col(call.args[1], home_table_id)
-            return SemiAdditive(metric=inner, time_column=dcol, mode=SemiAdditiveMode.LAST_NON_BLANK)
+            return self._compile_period_to_date(fn, call.args, home_table_id, local_vars)
+        if fn in SEMI_ADDITIVE_CALLS:
+            to_metric, _, resolve = self._semi_additive_hooks(home_table_id, local_vars)
+            return compile_semi_additive_call(call, to_metric, resolve)
         if fn == "RANKX" and len(call.args) >= 2:
-            return WindowMetric(metric=self._ast_to_metric(call.args[1], home_table_id, local_vars), window_kind=WindowKind.RANK)
+            raise ValueError("RANKX with table expression cannot be lowered faithfully to flat SQL.")
         raise ValueError(f"Unsupported DAX function '{fn}'")
 
-    def _compile_iterator(self, fn: str, tbl_arg: DaxAst, expr_arg: DaxAst, home_table_id: str, local_vars: Set[str]) -> MetricExpr:
+    def _compile_period_to_date(
+        self, fn: str, args: Tuple[DaxAst, ...], home_table_id: str, local_vars: Mapping[str, MetricExpr]
+    ) -> MetricExpr:
+        """TOTALxTD(expr, dates [, filter] [, year_end_date]); the filter is kept as a CALCULATE filter."""
+        extra = list(args[2:])
+        fy_end = 12
+        if fn == "TOTALYTD" and extra and isinstance(extra[-1], DaxLit) and isinstance(extra[-1].value, str):
+            fy_end = parse_year_end_month(extra.pop().value)
+        if len(extra) > 1:
+            raise ValueError(f"{fn}() with more than one filter argument is not supported")
+        inner = self._compile_calculate(args[0], tuple(extra), home_table_id, local_vars)
+        window = {"TOTALYTD": TimeWindowKind.YTD, "TOTALQTD": TimeWindowKind.QTD, "TOTALMTD": TimeWindowKind.MTD}[fn]
+        dcol = self._resolve_col(args[1], home_table_id)  # type: ignore[arg-type]
+        return TimeShift(metric=inner, window=window, date_column=dcol, offset=0, fiscal_year_end_month=fy_end)
+
+    def _compile_iterator(self, fn: str, tbl_arg: DaxAst, expr_arg: DaxAst, home_table_id: str, local_vars: Mapping[str, MetricExpr]) -> MetricExpr:
         agg_op = _ITERATOR_AGGS[fn]
         if isinstance(tbl_arg, DaxIdent):
             tbl = self._resolve_table(tbl_arg.name, home_table_id)
@@ -320,7 +331,16 @@ class DaxToSirCompiler:
             )
         raise ValueError(f"Unsupported table expression in {fn}()")
 
-    def _compile_calculate(self, base_arg: DaxAst, modifiers: Tuple[DaxAst, ...], home_table_id: str, local_vars: Set[str]) -> MetricExpr:
+    def _semi_additive_hooks(self, home: str, local_vars: Mapping[str, MetricExpr]) -> Tuple[ToMetric, Calculate, ResolveColumn]:
+        return (
+            lambda node: self._ast_to_metric(node, home, local_vars),
+            lambda base, mods: self._compile_calculate(base, mods, home, local_vars),
+            lambda ref: self._resolve_col(ref, home),
+        )
+
+    def _compile_calculate(self, base_arg: DaxAst, modifiers: Tuple[DaxAst, ...], home_table_id: str, local_vars: Mapping[str, MetricExpr]) -> MetricExpr:
+        if any(is_semi_additive_modifier(m) for m in modifiers):
+            return compile_semi_additive_calculate(base_arg, modifiers, *self._semi_additive_hooks(home_table_id, local_vars))
         result = self._ast_to_metric(base_arg, home_table_id, local_vars)
         add_filters: List[ScalarExpr] = []
         clear_cols: List[ColumnRef] = []
@@ -344,12 +364,7 @@ class DaxToSirCompiler:
                     ftbl_id, f_ccols, f_ctbls = unwrap_filter_target(mod.args[0], home_table_id, self._tables_by_key)
                     clear_cols.extend(f_ccols)
                     clear_tables.extend(f_ctbls)
-                    rolling = detect_rolling_period_predicate(mod.args[1], ftbl_id, self._tables_by_key)
-                    if rolling is not None:
-                        rcol, roffset = rolling
-                        result = TimeShift(metric=result, window=TimeWindowKind.ROLLING_MONTHS, date_column=rcol, offset=roffset)
-                    else:
-                        add_filters.append(self._scalar(mod.args[1], ftbl_id))
+                    add_filters.append(self._scalar(mod.args[1], ftbl_id))
                     continue
                 if mfn == "USERELATIONSHIP" and len(mod.args) == 2 and isinstance(mod.args[0], DaxColRef) and isinstance(mod.args[1], DaxColRef):
                     c1, c2 = self._resolve_col(mod.args[0], home_table_id), self._resolve_col(mod.args[1], home_table_id)
@@ -364,7 +379,13 @@ class DaxToSirCompiler:
                     continue
                 if mfn in {"DATESYTD", "DATESQTD", "DATESMTD"} and len(mod.args) >= 1 and isinstance(mod.args[0], DaxColRef):
                     wmap = {"DATESYTD": TimeWindowKind.YTD, "DATESQTD": TimeWindowKind.QTD, "DATESMTD": TimeWindowKind.MTD}
-                    result = TimeShift(metric=result, window=wmap[mfn], date_column=self._resolve_col(mod.args[0], home_table_id), offset=0)
+                    result = TimeShift(
+                        metric=result,
+                        window=wmap[mfn],
+                        date_column=self._resolve_col(mod.args[0], home_table_id),
+                        offset=0,
+                        fiscal_year_end_month=dates_period_year_end(mfn, mod.args[1:]),
+                    )
                     continue
             add_filters.append(self._scalar(mod, home_table_id))
 

@@ -13,6 +13,7 @@ from semabridge.spi.endpoint import (
     SemanticEndpointPlugin,
     SqlExecutorFn,
 )
+from semabridge.spi.file_access import WATCH_DIRS_KEY, readable_roots, resolve_read_path, write_text_guarded
 from semabridge.spi.registry import (
     EndpointRegistry,
     InvalidSyncPairError,
@@ -33,6 +34,10 @@ __all__ = [
     "SemanticEndpointPlugin",
     "SqlExecutorFn",
     "UnknownEndpointError",
+    "WATCH_DIRS_KEY",
     "endpoint_registry",
+    "readable_roots",
+    "resolve_read_path",
+    "write_text_guarded",
 ]
 

@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from semabridge.sir import SIRModel, compute_merkle_snapshot
 from semabridge.spi import EndpointRegistry, SqlExecutorFn, endpoint_registry
-from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, TruthCaseRow
+from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole, TruthCaseRow
 from semabridge.verifier import verify_model_symbolically
 
 
@@ -20,12 +20,13 @@ def build_parity_preview(
     store: ControlPlaneStore,
     *,
     project_id: str,
+    actor: str,
     tenant_id: str = "default",
     registry: Optional[EndpointRegistry] = None,
 ) -> Dict[str, Any]:
     """Generate exact target SQL queries that actually run (MEASURE() vs SEMANTIC_VIEW())."""
     reg = registry or endpoint_registry
-    proj = store._project_dict(store.require_role(project_id, "local_admin", tenant_id=tenant_id))
+    proj = store.get_project_dict(store.require_role(project_id, actor, tenant_id=tenant_id))
     snap = store.get_latest_snapshot(project_id, tenant_id)
     if snap is None:
         raise ValueError(f"Project '{project_id}' has no synced SIR snapshot yet.")
@@ -75,18 +76,19 @@ def compare_deployed_projects(
     *,
     left_project_id: str,
     right_project_id: str,
+    actor: str,
     tenant_id: str = "default",
     registry: Optional[EndpointRegistry] = None,
 ) -> Dict[str, Any]:
     """Compare two deployed projects (e.g. Snowflake vs Databricks from one BI source) measure by measure."""
     reg = registry or endpoint_registry
+    left_proj = store.get_project_dict(store.require_role(left_project_id, actor, tenant_id=tenant_id))
+    right_proj = store.get_project_dict(store.require_role(right_project_id, actor, tenant_id=tenant_id))
     left_snap = store.get_latest_snapshot(left_project_id, tenant_id)
     right_snap = store.get_latest_snapshot(right_project_id, tenant_id)
     if not left_snap or not right_snap:
         raise ValueError("Both projects must have at least one synced snapshot to compare.")
 
-    left_proj = store._project_dict(store.require_role(left_project_id, "local_admin", tenant_id=tenant_id))
-    right_proj = store._project_dict(store.require_role(right_project_id, "local_admin", tenant_id=tenant_id))
     left_m = SIRModel.model_validate_json(left_snap.sir_json)
     right_m = SIRModel.model_validate_json(right_snap.sir_json)
 
@@ -121,16 +123,17 @@ def generate_bi_truth_cases(
     store: ControlPlaneStore,
     *,
     project_id: str,
+    actor: str,
     source_values: Optional[Mapping[str, float]] = None,
     tenant_id: str = "default",
     registry: Optional[EndpointRegistry] = None,
 ) -> List[Dict[str, Any]]:
     """Generate BI-Truth benchmark questions and persist evaluated BI baseline numbers."""
     reg = registry or endpoint_registry
+    proj = store.get_project_dict(store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id=tenant_id))
     snap = store.get_latest_snapshot(project_id, tenant_id)
     if snap is None:
         raise ValueError(f"Project '{project_id}' has no synced SIR snapshot.")
-    proj = store._project_dict(store.require_role(project_id, "local_admin", tenant_id=tenant_id))
     model = SIRModel.model_validate_json(snap.sir_json)
     tgt = reg.get(proj["target_plugin"])
 
@@ -184,11 +187,13 @@ def evaluate_bi_truth_suite(
     store: ControlPlaneStore,
     *,
     project_id: str,
+    actor: str,
     target_executor: Optional[SqlExecutorFn] = None,
     tolerance: float = 1e-4,
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
-    """Compare stored BI baseline numbers against target warehouse numbers."""
+    """Compare stored BI baseline numbers against target warehouse numbers (persists results: EDITOR)."""
+    store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
     snap = store.get_latest_snapshot(project_id, tenant_id)
     sym_map: Dict[str, float] = {}
     if snap and target_executor is None:
@@ -249,7 +254,10 @@ def approve_evidence_pack(
     notes: str = "",
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
-    """Persist evidence approval in the shared relational store (visible to every replica)."""
+    """Persist evidence approval in the shared relational store (visible to every replica).
+
+    ``approved_by`` is the authenticated actor and must hold EDITOR (or higher) on the project."""
+    store.require_role(project_id, approved_by, ProjectRole.EDITOR, tenant_id)
     snap = store.get_latest_snapshot(project_id, tenant_id)
     snap_hash = snap.model_hash if snap else "unversioned"
     aid = f"appr-{uuid.uuid4().hex[:10]}"
@@ -277,7 +285,10 @@ def approve_evidence_pack(
     return {"approval_id": aid, "project_id": project_id, "snapshot_hash": snap_hash, "approved_by": approved_by}
 
 
-def list_evidence_approvals(store: ControlPlaneStore, project_id: str, tenant_id: str = "default") -> List[Dict[str, Any]]:
+def list_evidence_approvals(
+    store: ControlPlaneStore, project_id: str, actor: str, tenant_id: str = "default"
+) -> List[Dict[str, Any]]:
+    store.require_role(project_id, actor, ProjectRole.VIEWER, tenant_id)
     with store.session(tenant_id) as sess:
         rows = sess.scalars(
             select(EvidenceApprovalRow)
@@ -316,12 +327,13 @@ def _sheet_xml(rows: List[List[Any]]) -> str:
 def export_evidence_xlsx_bytes(
     store: ControlPlaneStore,
     project_id: str,
+    actor: str,
     tenant_id: str = "default",
     registry: Optional[EndpointRegistry] = None,
 ) -> bytes:
     """Build a valid OOXML Excel (.xlsx) evidence workbook with zero native dependencies."""
-    parity = build_parity_preview(store, project_id=project_id, tenant_id=tenant_id, registry=registry)
-    approvals = list_evidence_approvals(store, project_id, tenant_id)
+    parity = build_parity_preview(store, project_id=project_id, actor=actor, tenant_id=tenant_id, registry=registry)
+    approvals = list_evidence_approvals(store, project_id, actor, tenant_id)
     rows1 = [["Metric ID", "Source Name", "Target Kind", "Source Query", "Target Query"]] + [
         [c["metric_id"], c["source_name"], c["target_kind"], c["source_query"], c["target_query"]]
         for c in parity["checks"]

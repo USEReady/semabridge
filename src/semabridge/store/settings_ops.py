@@ -17,7 +17,7 @@ from semabridge.store.models import (
     SavedAccountRow,
     WorkspacePreferenceRow,
 )
-from semabridge.store.repository import ControlPlaneStore
+from semabridge.store.repository import ControlPlaneStore, NotFoundError
 from semabridge.store.vault import SecretVault, mask_secret
 
 DEFAULT_PREFERENCES: Dict[str, Any] = {
@@ -121,7 +121,7 @@ class SettingsService:
                 )
             )
             if row is None:
-                raise KeyError(f"Account '{account_id}' not found.")
+                raise NotFoundError(f"Account '{account_id}' not found.")
             cfg = json.loads(row.config_json or "{}")
             sec = self.vault.decrypt_dict(row.encrypted_secrets)
 

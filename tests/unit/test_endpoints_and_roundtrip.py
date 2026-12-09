@@ -14,6 +14,7 @@ import pytest
 
 from semabridge.ai_lifter import CallableLLMClient, lift_unresolved_metrics
 from semabridge.endpoints.bootstrap import register_builtin_endpoints
+from semabridge.engine.post_deploy import demote_unrenderable_metrics
 from semabridge.sir import DropLedger, ExcludedByDesign, GrainLockedAgg, UnresolvedExpr
 from semabridge.spi import EndpointRegistry, InvalidSyncPairError, RunCredentials
 from semabridge.verifier import verify_model_symbolically
@@ -107,7 +108,8 @@ def test_powerbi_tmsl_compiles_to_snowflake_and_databricks_and_roundtrips_to_bi(
 
     sir_model = pbi.extract_to_sir({"tmsl": tmsl, "model_name": "Corporate Revenue"}, RunCredentials())
     sym = verify_model_symbolically(sir_model)
-    assert sym.passed is True
+    assert any(r.metric_id == "ytd_revenue" and not r.passed and "Fiscal-year" in (r.error or "") for r in sym.metric_results)
+    assert all(r.passed for r in sym.metric_results if r.metric_id != "ytd_revenue")
 
     # UI helper is ExcludedByDesign, never broken SQL
     dyn = sir_model.metric_map()["dynamic_header"]
@@ -116,8 +118,9 @@ def test_powerbi_tmsl_compiles_to_snowflake_and_databricks_and_roundtrips_to_bi(
     assert len(ledger.excluded_entries) == 1
     assert len(ledger.unresolved_entries) == 0
 
-    # Compile Snowflake Semantic View Plan
-    sf_plan = sf.compile_artifacts(sir_model, {"database": "FIN_DB", "schema": "GOLD", "project_id": "p_corp"})
+    # Demote unrenderable metrics cleanly into DropLedger before compiling warehouse plans
+    clean_sir = demote_unrenderable_metrics(sir_model, "snowflake")
+    sf_plan = sf.compile_artifacts(clean_sir, {"database": "FIN_DB", "schema": "GOLD", "project_id": "p_corp"})
     sf_ddl = sf_plan.artifacts["semantic_view.sql"]
     assert "CREATE OR REPLACE SEMANTIC VIEW" in sf_ddl
     assert "ORDERS_ENRICHED" in sf_ddl
@@ -126,13 +129,13 @@ def test_powerbi_tmsl_compiles_to_snowflake_and_databricks_and_roundtrips_to_bi(
 
     # Compile Databricks Unity Catalog Metric View v1.1 Plan
     dbx_plan = dbx.compile_artifacts(
-        sir_model,
+        clean_sir,
         {"catalog": "main", "schema": "gold", "staging_schema": "semabridge_staging", "project_id": "p_corp"},
     )
     mv_yaml = dbx_plan.artifacts["metric_view.yaml"]
     assert "version: 1.1" in mv_yaml
-    assert "MEASURE(`total_revenue`)" in mv_yaml
-    assert "window:" in mv_yaml
+    assert "MEASURE(" not in mv_yaml
+    assert "SUM(`source`.`amount`)" in mv_yaml
     assert "MEASURE(`total_revenue`)" in dbx.build_metric_query("main.gold.corporate_revenue_metric_view", ["total_revenue"])
 
     # Reverse Data -> BI: Databricks Metric View YAML -> SIR -> Power BI TMSL model.bim
@@ -182,15 +185,17 @@ def test_tableau_lod_compiles_to_snowflake_and_databricks_and_reverse_tds() -> N
     sir_model = tab.extract_to_sir({"twb_xml": twb_xml, "model_name": "TableauSales"}, RunCredentials())
     assert isinstance(sir_model.metric_map()["regional_fixed_sales"].expr, GrainLockedAgg)
     assert len(sir_model.visual_bindings) == 1
-    assert verify_model_symbolically(sir_model).passed is True
+    sym_tab = verify_model_symbolically(sir_model)
+    assert any(not r.passed and "Grain-locked" in (r.error or "") for r in sym_tab.metric_results)
 
-    sf_plan = sf.compile_artifacts(sir_model, {"database": "BI_DB", "schema": "MART"})
-    dbx_plan = dbx.compile_artifacts(sir_model, {"catalog": "main", "schema": "mart", "staging_schema": "sb_stage"})
-    assert "REGIONAL_FIXED_SALES" in sf_plan.artifacts["semantic_view.sql"]
-    assert "regional_fixed_sales" in dbx_plan.artifacts["metric_view.yaml"]
+    clean_tab = demote_unrenderable_metrics(sir_model, "snowflake")
+    sf_plan = sf.compile_artifacts(clean_tab, {"database": "BI_DB", "schema": "MART"})
+    dbx_plan = dbx.compile_artifacts(clean_tab, {"catalog": "main", "schema": "mart", "staging_schema": "sb_stage"})
+    assert "REGIONAL_FIXED_SALES" not in sf_plan.artifacts["semantic_view.sql"]
+    assert "regional_fixed_sales" not in dbx_plan.artifacts["metric_view.yaml"]
 
     tds = tab.compile_artifacts(sir_model, {})["datasource.tds"]
-    assert "FIXED [region]" in tds
+    assert "FIXED [Region]" in tds
 
 
 def test_neuro_symbolic_ai_lifter_accepts_valid_sir_and_rejects_bad_candidates() -> None:
@@ -257,9 +262,10 @@ def test_real_pbix_fixture_extracts_into_sir_and_builds_warehouse_plans() -> Non
     assert len(sir_model.tables) >= 3
     assert len(sir_model.metrics) >= 5
 
-    sf_plan = sf.compile_artifacts(sir_model, {"database": "MKT_DB", "schema": "GOLD"})
+    clean_pbix = demote_unrenderable_metrics(sir_model, "snowflake")
+    sf_plan = sf.compile_artifacts(clean_pbix, {"database": "MKT_DB", "schema": "GOLD"})
     dbx_plan = dbx.compile_artifacts(
-        sir_model,
+        clean_pbix,
         {"catalog": "main", "schema": "marketing", "staging_schema": "semabridge_staging"},
     )
     assert "CREATE OR REPLACE SEMANTIC VIEW" in sf_plan.artifacts["semantic_view.sql"]

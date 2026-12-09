@@ -25,6 +25,11 @@ resources:
           serving_endpoint:
             name: ${var.llm_endpoint}
             permission: CAN_QUERY
+        - name: encryption-key
+          secret:
+            scope: ${var.secret_scope}
+            key: ${var.encryption_key_name}
+            permission: READ
 
 variables:
   warehouse_id:
@@ -33,6 +38,12 @@ variables:
   llm_endpoint:
     description: "Mosaic AI Serving Endpoint for Neuro-Symbolic SIR lifting."
     default: "databricks-meta-llama-3-3-70b-instruct"
+  secret_scope:
+    description: "Secret scope holding the SemaBridge Fernet vault key."
+    default: "semabridge"
+  encryption_key_name:
+    description: "Secret key name of the Fernet vault key (Fernet.generate_key())."
+    default: "encryption-key"
 
 targets:
   prod:

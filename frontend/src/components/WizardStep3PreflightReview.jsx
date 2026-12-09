@@ -7,6 +7,7 @@ import {
   Sparkles,
   Info,
 } from "lucide-react";
+import { WizardStep3OntologyPreview } from "./WizardStep3OntologyPreview";
 
 export function WizardStep3PreflightReview({
   review,
@@ -235,6 +236,8 @@ export function WizardStep3PreflightReview({
           ))}
         </div>
       )}
+
+      <WizardStep3OntologyPreview ontology={review.ontology} />
 
       {review.conflicts?.length === 0 && review.governed_matches?.length > 0 && (
         <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-950/20 text-emerald-200 flex items-center gap-2">

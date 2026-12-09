@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Plug, Cpu, Sliders, Database, Shield } from "lucide-react";
 import { api } from "../lib/api";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { ConnectionsTab } from "../components/settings/ConnectionsTab";
 import { AiProvidersTab } from "../components/settings/AiProvidersTab";
 import { PreferencesAndStorageTab } from "../components/settings/PreferencesAndStorageTab";
@@ -22,15 +23,16 @@ export function SettingsPage({ runtime }) {
   const [storage, setStorage] = useState(null);
   const [endpoints, setEndpoints] = useState([]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useAbortableLoad(async (signal) => {
     try {
+      const options = { signal };
       const [accs, flds, provs, prefs, stor, eps] = await Promise.all([
-        api.listAccounts(),
-        api.listLocalFolders(),
-        api.listAiProviders(),
-        api.getPreferences(),
-        api.getStorageSummary(),
-        api.getEndpoints(),
+        api.listAccounts(options),
+        api.listLocalFolders(options),
+        api.listAiProviders(options),
+        api.getPreferences(options),
+        api.getStorageSummary(options),
+        api.getEndpoints(options),
       ]);
       setAccounts(accs);
       setFolders(flds);
@@ -39,19 +41,15 @@ export function SettingsPage({ runtime }) {
       setStorage(stor);
       setEndpoints(eps.endpoints || []);
     } catch {
-      // ignore offline
+      // Offline or cancelled: keep the last loaded settings.
     }
-  }, []);
-
-  useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+  }, "settings");
 
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100">
             Workspace Settings &amp; Encrypted Account Vault
           </h1>
           <p className="text-xs text-slate-400">

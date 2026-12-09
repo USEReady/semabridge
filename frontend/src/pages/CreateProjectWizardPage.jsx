@@ -1,12 +1,23 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Check } from "lucide-react";
 import { api } from "../lib/api";
+import { isCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
+import { useDuplicateSyncCheck } from "../hooks/useDuplicateSyncCheck";
+import {
+  runBatchPreflight,
+  runBatchMappings,
+  runBatchDryRuns,
+  runBatchDeploys,
+  multiModelScope,
+} from "../lib/wizardBatch";
 import { WizardStep1Endpoints } from "../components/WizardStep1Endpoints";
 import { WizardStep2Config } from "../components/WizardStep2Config";
 import { WizardStep3PreflightReview } from "../components/WizardStep3PreflightReview";
 import { WizardStep4FieldMappings } from "../components/WizardStep4FieldMappings";
 import { DryRunSummaryCard } from "../components/DryRunSummaryCard";
+import { WizardBatchSwitcher } from "../components/WizardBatchSwitcher";
 
 const STEPS = [
   { num: 1, title: "Endpoints" },
@@ -30,16 +41,20 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
   const [name, setName] = useState("");
   const [sourceId, setSourceId] = useState("powerbi");
   const [targetId, setTargetId] = useState("snowflake");
-  const [sourceAccountId, setSourceAccountId] = useState("");
-  const [targetAccountId, setTargetAccountId] = useState("");
+  // "" means "not chosen yet": the first matching account is used as the default.
+  const [chosenSourceAccountId, setSourceAccountId] = useState("");
+  const [chosenTargetAccountId, setTargetAccountId] = useState("");
   const [sourceCfg, setSourceCfg] = useState({});
   const [targetCfg, setTargetCfg] = useState({});
 
-  const [dupResult, setDupResult] = useState(null);
   const [createdProject, setCreatedProject] = useState(null);
   const [preflightReview, setPreflightReview] = useState(null);
   const [mappingData, setMappingData] = useState(null);
   const [dryRunResult, setDryRunResult] = useState(null);
+  const [multiMode, setMultiMode] = useState(false);
+  const [modelSelection, setModelSelection] = useState({ scope: "", models: [] });
+  const [batchItems, setBatchItems] = useState([]);
+  const [activeBatchIdx, setActiveBatchIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -48,12 +63,18 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
     setAccounts(accs);
   };
 
-  useEffect(() => {
-    Promise.all([
-      api.getEndpoints(),
-      api.listAccounts().catch(() => []),
-      api.listLocalFolders().catch(() => []),
-    ]).then(([epRes, accs, folders]) => {
+  useAbortableLoad(async (signal) => {
+    const options = { signal };
+    const orEmpty = (err) => {
+      if (isCancelled(err)) throw err;
+      return [];
+    };
+    try {
+      const [epRes, accs, folders] = await Promise.all([
+        api.getEndpoints(options),
+        api.listAccounts(options).catch(orEmpty),
+        api.listLocalFolders(options).catch(orEmpty),
+      ]);
       setEndpoints(epRes.endpoints || []);
       const folderFiles = folders.flatMap((f) => f.discovered_files || []);
       setSampleFiles(Array.from(new Set([...(epRes.sample_files || []), ...folderFiles])));
@@ -61,8 +82,10 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
       if (runtime?.auto_bound_endpoint) {
         setTargetId(runtime.auto_bound_endpoint);
       }
-    });
-  }, [runtime]);
+    } catch (err) {
+      if (!isCancelled(err)) setError(`Could not load endpoints: ${err?.message || err}`);
+    }
+  }, runtime?.auto_bound_endpoint || "");
 
   const biPlugins = useMemo(() => endpoints.filter((e) => e.role === "bi"), [endpoints]);
   const dataPlugins = useMemo(() => endpoints.filter((e) => e.role === "data"), [endpoints]);
@@ -78,17 +101,14 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
     (a) => a.plugin_id === targetId || (targetId === "powerbi" && a.plugin_id === "fabric")
   );
 
-  useEffect(() => {
-    if (!sourceAccountId && sourceAccounts.length > 0) {
-      setSourceAccountId(sourceAccounts[0].account_id);
-    }
-  }, [sourceId, sourceAccounts.length]);
+  // A model selection only applies to the source it was made in (derived, no reset effect).
+  const selectionScope = multiModelScope(sourceId, sourceCfg);
+  const selectedModels =
+    selectionScope && modelSelection.scope === selectionScope ? modelSelection.models : [];
+  const setSelectedModels = (models) => setModelSelection({ scope: selectionScope, models });
 
-  useEffect(() => {
-    if (!targetAccountId && targetAccounts.length > 0) {
-      setTargetAccountId(targetAccounts[0].account_id);
-    }
-  }, [targetId, targetAccounts.length]);
+  const sourceAccountId = chosenSourceAccountId || sourceAccounts[0]?.account_id || "";
+  const targetAccountId = chosenTargetAccountId || targetAccounts[0]?.account_id || "";
 
   const handleDirectionChange = (nextDir) => {
     setDirection(nextDir);
@@ -110,77 +130,61 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
     sourceCfg.view_name ||
     "";
 
-  useEffect(() => {
+  useAbortableLoad(async (signal) => {
     if (!routeProjectId) return;
-    api
-      .getProject(routeProjectId)
-      .then((proj) => {
-        setCreatedProject(proj);
-        setName(proj.name || "");
-        setSourceId(proj.source_plugin);
-        setTargetId(proj.target_plugin);
-        setDirection(["snowflake", "databricks"].includes(proj.source_plugin) ? "data_to_bi" : "bi_to_data");
-        setSourceAccountId(proj.source_account_id || "");
-        setTargetAccountId(proj.target_account_id || "");
-        setSourceCfg(proj.source_config || {});
-        setTargetCfg(proj.target_config || {});
-        setDupResult(null);
-        setStep(2);
-        setMaxUnlocked(2);
-      })
-      .catch((e) => setError(e.message));
-  }, [routeProjectId]);
-
-  useEffect(() => {
-    if (!modelKey || !targetId) {
-      setDupResult(null);
-      return;
+    try {
+      const proj = await api.getProject(routeProjectId, { signal });
+      setCreatedProject(proj);
+      setName(proj.name || "");
+      setSourceId(proj.source_plugin);
+      setTargetId(proj.target_plugin);
+      setDirection(["snowflake", "databricks"].includes(proj.source_plugin) ? "data_to_bi" : "bi_to_data");
+      setSourceAccountId(proj.source_account_id || "");
+      setTargetAccountId(proj.target_account_id || "");
+      setSourceCfg(proj.source_config || {});
+      setTargetCfg(proj.target_config || {});
+      setStep(2);
+      setMaxUnlocked(2);
+    } catch (e) {
+      if (!isCancelled(e)) setError(e.message);
     }
-    const excludeId = createdProject?.project_id || routeProjectId || "";
-    api
-      .checkDuplicateSync({
-        source_model_key: modelKey,
-        target_plugin: targetId,
-        exclude_project_id: excludeId,
-      })
-      .then(setDupResult)
-      .catch(() => setDupResult(null));
-  }, [modelKey, targetId, createdProject?.project_id, routeProjectId]);
+  }, routeProjectId);
+
+  const dupResult = useDuplicateSyncCheck(
+    modelKey,
+    targetId,
+    createdProject?.project_id || routeProjectId || ""
+  );
 
   const advanceTo = (nextStep) => {
     setStep(nextStep);
     setMaxUnlocked((prev) => Math.max(prev, nextStep));
   };
 
+  const selectBatchModel = (idx) => {
+    const it = batchItems[idx];
+    if (!it) return;
+    setActiveBatchIdx(idx);
+    setCreatedProject(it.project);
+    setPreflightReview(it.preflightReview || null);
+    setMappingData(it.mappingData || null);
+    setDryRunResult(it.dryRunResult || null);
+  };
+
   const handleInspectOntologyAndTarget = async () => {
     setBusy(true);
     setError("");
     try {
-      const cleanSourceCfg = { ...sourceCfg };
-      const cleanTargetCfg = { ...targetCfg };
-      (activeTargetSchema?.target_fields || []).forEach((f) => {
-        if (cleanTargetCfg[f.name] === undefined && f.default !== null && f.default !== undefined) {
-          cleanTargetCfg[f.name] = f.default;
-        }
+      const built = await runBatchPreflight({
+        name, sourceId, targetId, sourceAccountId, targetAccountId,
+        sourceCfg, targetCfg, activeTargetSchema, modelKey,
+        multiMode, selectedModels, createdProject,
       });
-
-      const payload = {
-        name: name.trim() || `${sourceId.toUpperCase()} to ${targetId.toUpperCase()}`,
-        source_plugin: sourceId,
-        target_plugin: targetId,
-        source_account_id: sourceAccountId,
-        target_account_id: targetAccountId,
-        source_model_key: modelKey,
-        source_config: cleanSourceCfg,
-        target_config: cleanTargetCfg,
-      };
-      const proj = createdProject
-        ? await api.updateProject(createdProject.project_id, payload)
-        : await api.createProject(payload);
-      setCreatedProject(proj);
-      const rev = await api.runPreflightReview(proj.project_id);
-      setPreflightReview(rev);
-      await onCreated(proj.project_id);
+      setBatchItems(built);
+      setActiveBatchIdx(0);
+      setCreatedProject(built[0].project);
+      setPreflightReview(built[0].preflightReview);
+      await onCreated(built[0].project.project_id);
       advanceTo(3);
     } catch (err) {
       setError(err.message);
@@ -190,13 +194,14 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
   };
 
   const handleSaveOntologyAndCheckColumns = async (overrides) => {
-    if (!createdProject) return;
+    const activeList = batchItems.length > 0 ? batchItems : createdProject ? [{ project: createdProject, preflightReview }] : [];
+    if (!activeList.length) return;
     setBusy(true);
     setError("");
     try {
-      await api.savePreflightOverrides(createdProject.project_id, overrides);
-      const maps = await api.inspectFieldMappings(createdProject.project_id);
-      setMappingData(maps);
+      const next = await runBatchMappings(activeList, activeBatchIdx, overrides);
+      setBatchItems(next);
+      setMappingData(next[activeBatchIdx]?.mappingData || next[0].mappingData);
       advanceTo(4);
     } catch (err) {
       setError(err.message);
@@ -206,13 +211,14 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
   };
 
   const handleSaveFieldMappingsAndDryRun = async (fieldEdits) => {
-    if (!createdProject) return;
+    const activeList = batchItems.length > 0 ? batchItems : createdProject ? [{ project: createdProject, preflightReview, mappingData }] : [];
+    if (!activeList.length) return;
     setBusy(true);
     setError("");
     try {
-      await api.saveFieldOverrides(createdProject.project_id, fieldEdits);
-      const dry = await api.triggerRun({ project_id: createdProject.project_id, run_kind: "dry_run" });
-      setDryRunResult(dry);
+      const next = await runBatchDryRuns(activeList, activeBatchIdx, fieldEdits);
+      setBatchItems(next);
+      setDryRunResult(next[activeBatchIdx]?.dryRunResult || next[0].dryRunResult);
       advanceTo(5);
     } catch (err) {
       setError(err.message);
@@ -222,12 +228,13 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
   };
 
   const handleDeploySync = async () => {
-    if (!createdProject) return;
+    const activeList = batchItems.length > 0 ? batchItems : createdProject ? [{ project: createdProject }] : [];
+    if (!activeList.length) return;
     setBusy(true);
     setError("");
     try {
-      await api.triggerRun({ project_id: createdProject.project_id, run_kind: "sync" });
-      await onCreated(createdProject.project_id);
+      await runBatchDeploys(activeList);
+      await onCreated(activeList[0].project.project_id);
       navigate("/projects");
     } catch (err) {
       setError(err.message);
@@ -237,10 +244,10 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
   };
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">Create Semantic Sync Project</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100">Create Semantic Sync Project</h1>
           <p className="text-xs text-slate-400">
             Ontology review · Column &amp; target match · Collision check · 50ms DuckDB verification
           </p>
@@ -279,7 +286,7 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
       </div>
 
       {error && (
-        <div className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+        <div role="alert" className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
           {error}
         </div>
       )}
@@ -325,11 +332,18 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
           targetCfg={targetCfg}
           onChangeTargetCfg={setTargetCfg}
           sampleFiles={sampleFiles}
+          isEditing={Boolean(createdProject || routeProjectId)}
+          multiMode={multiMode}
+          onToggleMultiMode={setMultiMode}
+          selectedModels={selectedModels}
+          onChangeSelectedModels={setSelectedModels}
           busy={busy}
           onBack={() => setStep(1)}
           onSubmitDryRun={handleInspectOntologyAndTarget}
         />
       )}
+
+      {step >= 3 && <WizardBatchSwitcher items={batchItems} activeIdx={activeBatchIdx} onSelect={selectBatchModel} />}
 
       {step === 3 && preflightReview && (
         <WizardStep3PreflightReview
@@ -364,13 +378,14 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
           <h2 className="text-sm font-semibold text-slate-100">Ready for Staged Warehouse Deployment</h2>
           <p className="text-xs text-slate-400">
             SemaBridge will acquire an exclusive project lease, stage objects in the restricted staging schema, verify definitions, promote to production, apply ownership tags, and record a versioned SIR snapshot.
+            {targetCfg.create_genie_space ? " Post-promotion, SemaBridge will also create/sync the AI/BI Genie Space and auto-link its Space ID for Ask AI." : ""}
           </p>
           <div className="flex justify-between pt-2">
             <button type="button" onClick={() => setStep(5)} className="px-3.5 py-2 rounded-md bg-slate-800 text-slate-200 text-xs">
               Back to Dry-Run
             </button>
             <button type="button" disabled={busy} onClick={handleDeploySync} className="px-5 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold">
-              {busy ? "Deploying..." : "Execute Staged Sync Now"}
+              {busy ? "Deploying..." : batchItems.length > 1 ? `Execute Staged Sync (${batchItems.length} Models) Now` : "Execute Staged Sync Now"}
             </button>
           </div>
         </div>

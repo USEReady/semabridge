@@ -1,19 +1,31 @@
-import React, { useEffect, useState } from "react";
-import { BookOpen, Award, Search, Layers, AlertCircle } from "lucide-react";
+import React, { useState } from "react";
+import { BookOpen, Award, Search, Layers, AlertCircle, ArrowLeftRight, GitBranch } from "lucide-react";
 import { api } from "../lib/api";
+import { unlessCancelled } from "../lib/requestOptions";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
 export function OntologyExplorerPage({ activeProjectId }) {
   const [data, setData] = useState(null);
   const [merges, setMerges] = useState([]);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState("metrics");
+  const [viewSide, setViewSide] = useState("source"); // "source" | "target"
   const [msg, setMsg] = useState("");
+  // Load errors are tagged with the project they belong to so switching projects hides stale ones.
+  const [loadErrorState, setLoadErrorState] = useState({ projectId: "", message: "" });
+  const loadError = loadErrorState.projectId === activeProjectId ? loadErrorState.message : "";
+  const setLoadError = (message) => setLoadErrorState({ projectId: activeProjectId, message });
 
-  useEffect(() => {
+  useAbortableLoad(async (signal) => {
     if (!activeProjectId) return;
-    api.getOntology(activeProjectId).then(setData).catch(() => setData(null));
-    api.getMergeSuggestions().then((r) => setMerges(r.suggestions || [])).catch(() => {});
-  }, [activeProjectId]);
+    await Promise.all([
+      api.getOntology(activeProjectId, { signal }).then(setData, unlessCancelled(() => setData(null))),
+      api.getMergeSuggestions({ signal }).then(
+        (r) => setMerges(r.suggestions || []),
+        unlessCancelled((err) => setLoadError(`Merge suggestions unavailable: ${err?.message || err}`))
+      ),
+    ]);
+  }, activeProjectId);
 
   const handlePromote = async (metricId) => {
     if (!activeProjectId) return;
@@ -30,34 +42,71 @@ export function OntologyExplorerPage({ activeProjectId }) {
   }
 
   const q = query.trim().toLowerCase();
+  const isTarget = viewSide === "target";
+  const srcLabel = (data.source_plugin || "Source").toUpperCase();
+  const tgtLabel = (data.target_plugin || "Target").toUpperCase();
   const filteredMetrics = (data.metrics || []).filter(
     (m) =>
       !q ||
       m.name.toLowerCase().includes(q) ||
+      (m.target_name || "").toLowerCase().includes(q) ||
       m.synonyms.some((s) => s.toLowerCase().includes(q)) ||
-      (m.formula || "").toLowerCase().includes(q)
+      (m.formula || "").toLowerCase().includes(q) ||
+      (m.target_formula || "").toLowerCase().includes(q)
   );
   const filteredTables = (data.tables || []).filter(
     (t) =>
       !q ||
       t.name.toLowerCase().includes(q) ||
-      t.columns.some((c) => c.name.toLowerCase().includes(q))
+      (t.target_name || "").toLowerCase().includes(q) ||
+      t.columns.some(
+        (c) => c.name.toLowerCase().includes(q) || (c.target_name || "").toLowerCase().includes(q)
+      )
   );
 
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-cyan-400" />
             Semantic Layer Explorer &amp; 12-Rule Quality Linter
           </h1>
           <p className="text-xs text-slate-400">
-            Model: <span className="font-mono text-slate-200">{data.model_name}</span> · Inspect business concepts, visual report synonyms, and AI readiness score.
+            Model: <span className="font-mono text-slate-200">{data.model_name}</span>
+            {isTarget && data.deployed_view_fqn ? (
+              <>
+                {" · "}Deployed View:{" "}
+                <span className="font-mono text-cyan-300">{data.deployed_view_fqn}</span>
+              </>
+            ) : (
+              " · Inspect business concepts, visual report synonyms, and AI readiness score."
+            )}
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewSide("source")}
+              className={`px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                !isTarget ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Source ({srcLabel})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewSide("target")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                isTarget ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <ArrowLeftRight className="w-3 h-3" />
+              Target ({tgtLabel})
+            </button>
+          </div>
           <div className="px-3.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs">
             Semantic Quality Score:{" "}
             <span className="font-mono font-bold text-emerald-300">{data.quality_score}/100</span>
@@ -65,8 +114,13 @@ export function OntologyExplorerPage({ activeProjectId }) {
         </div>
       </div>
 
+      {loadError && (
+        <div role="alert" className="p-2.5 rounded bg-rose-950/50 border border-rose-600/40 text-xs text-rose-200">
+          {loadError}
+        </div>
+      )}
       {msg && (
-        <div className="p-2.5 rounded bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
+        <div role="status" className="p-2.5 rounded bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
           {msg}
         </div>
       )}
@@ -75,7 +129,7 @@ export function OntologyExplorerPage({ activeProjectId }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[240px]">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-          <input
+          <input aria-label="Filter ontology"
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -87,6 +141,7 @@ export function OntologyExplorerPage({ activeProjectId }) {
           {[
             ["metrics", `Metrics (${filteredMetrics.length})`],
             ["tables", `Tables & Columns (${filteredTables.length})`],
+            ["joins", `Relationships (${(data.joins || []).length})`],
             ["linter", `Quality Linter (${data.lint_findings.length})`],
             ["merges", `Merge Suggestions (${merges.length})`],
           ].map(([id, label]) => (
@@ -113,9 +168,14 @@ export function OntologyExplorerPage({ activeProjectId }) {
             >
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <span className="font-semibold text-slate-100">{m.name}</span>
+                  <span className="font-semibold text-slate-100">
+                    {isTarget ? m.target_name || m.name : m.name}
+                  </span>
+                  {isTarget && m.target_name && m.target_name !== m.name && (
+                    <span className="ml-2 text-[10px] text-slate-400">from {m.name}</span>
+                  )}
                   <span className="ml-2 px-2 py-0.5 rounded bg-slate-800 font-mono text-[10px] text-cyan-300">
-                    {m.kind}
+                    {isTarget ? (m.deployable ? tgtLabel : "not deployed") : m.kind}
                   </span>
                 </div>
                 {m.deployable && (
@@ -129,11 +189,15 @@ export function OntologyExplorerPage({ activeProjectId }) {
                   </button>
                 )}
               </div>
-              {m.formula && (
+              {(isTarget ? m.target_formula : m.formula) ? (
                 <div className="p-2 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 overflow-x-auto">
-                  {m.formula}
+                  {isTarget ? m.target_formula : m.formula}
                 </div>
-              )}
+              ) : isTarget && !m.deployable ? (
+                <div className="p-2 rounded bg-slate-950/60 border border-slate-800/70 text-[11px] text-slate-500 italic">
+                  Excluded from target warehouse ({m.kind === "excluded_by_design" ? "UI text helper" : "unresolved formula"}).
+                </div>
+              ) : null}
               {m.synonyms.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {m.synonyms.map((syn) => (
@@ -160,7 +224,10 @@ export function OntologyExplorerPage({ activeProjectId }) {
             >
               <div className="flex items-center justify-between">
                 <div className="font-semibold text-slate-100">
-                  {t.name}{" "}
+                  {isTarget ? t.target_name || t.name : t.name}{" "}
+                  {isTarget && t.target_name && t.target_name !== t.name && (
+                    <span className="text-[11px] font-normal text-slate-400">({t.name})</span>
+                  )}{" "}
                   <span className="ml-2 px-2 py-0.5 rounded bg-slate-800 font-mono text-[10px] text-amber-300">
                     {t.is_fact ? "FACT" : "DIMENSION"}
                   </span>
@@ -172,15 +239,39 @@ export function OntologyExplorerPage({ activeProjectId }) {
               <div className="flex flex-wrap gap-1.5">
                 {t.columns.map((c) => (
                   <span
-                    key={c.column_id}
+                    key={`${t.table_id}-${c.column_id}-${c.name}`}
                     className="px-2 py-1 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300"
                   >
-                    {c.name} <span className="text-slate-500">({c.data_type})</span>
+                    {isTarget ? c.target_name || c.name : c.name}{" "}
+                    <span className="text-slate-500">({c.data_type})</span>
                   </span>
                 ))}
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {tab === "joins" && (
+        <div className="rounded-lg border border-slate-800 bg-slate-900/40 divide-y divide-slate-800 text-xs">
+          {(data.joins || []).length === 0 ? (
+            <div className="p-5 text-slate-400">No relationships / joins defined in this semantic model.</div>
+          ) : (
+            (data.joins || []).map((j, idx) => (
+              <div key={idx} className="p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-mono text-slate-200">
+                  <GitBranch className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="font-semibold">{j.from_table}</span>
+                  <span className="text-slate-500">→</span>
+                  <span className="font-semibold">{j.to_table}</span>
+                  <span className="text-slate-400">({(j.keys || []).join(", ")})</span>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-[10px] text-cyan-300">
+                  {j.cardinality} · {j.is_active ? "ACTIVE" : "INACTIVE"}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       )}
 

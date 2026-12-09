@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
-import pathlib
+import logging
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -16,6 +17,9 @@ from semabridge.endpoints.bi.powerbi_fabric.msal_auth import (
     resolve_fabric_token_from_creds,
 )
 from semabridge.spi import DiscoveredOption, RunCredentials
+from semabridge.spi.file_access import readable_roots
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_fabric_bearer_token(
@@ -72,8 +76,8 @@ def fetch_fabric_model_bim(ws_id: str, ds_id: str, token: str) -> Dict[str, Any]
             try:
                 plat = json.loads(base64.b64decode(part["payload"]).decode("utf-8"))
                 display_name = str(((plat.get("metadata") or {}).get("displayName")) or "").strip()
-            except Exception:
-                pass
+            except (ValueError, binascii.Error) as exc:
+                logger.warning("Fabric .platform part unreadable; display name falls back to API metadata: %s", exc)
     if bim_dict is None:
         raise RuntimeError(f"Fabric semanticModel {ds_id} returned no model.bim payload.")
     if not display_name:
@@ -85,36 +89,26 @@ def fetch_fabric_model_bim(ws_id: str, ds_id: str, token: str) -> Dict[str, Any]
             )
             if meta_r.status_code == 200:
                 display_name = str(meta_r.json().get("displayName") or "").strip()
-        except Exception:
-            pass
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Fabric semantic model display name lookup failed; keeping model.bim name: %s", exc)
     if display_name:
         bim_dict["name"] = display_name
     return bim_dict
 
 
 def discover_powerbi_files(config: Mapping[str, Any]) -> List[DiscoveredOption]:
-    """List local .pbix and .bim model files across workspace Examples and uploads."""
-    roots = [pathlib.Path("Examples"), pathlib.Path(".semabridge_runtime") / "uploads"]
-    for d in config.get("watch_dirs") or []:
-        roots.append(pathlib.Path(str(d)))
-
+    """List local Power BI models under exactly the roots the read guard accepts for this caller."""
     seen: set[str] = set()
     options: List[DiscoveredOption] = []
-    for root in roots:
+    for root in readable_roots(config):
         if not root.exists():
             continue
         for f in sorted(root.rglob("*")):
-            if f.is_file() and f.suffix.lower() in {".pbix", ".bim"}:
-                resolved = str(f)
-                if resolved not in seen:
-                    seen.add(resolved)
-                    options.append(
-                        DiscoveredOption(
-                            value=resolved,
-                            label=f"{f.name} ({root.name}/)",
-                            description=resolved,
-                        )
-                    )
+            is_model_file = f.is_file() and f.suffix.lower() in {".pbix", ".bim", ".pbip"}
+            is_model_dir = f.is_dir() and f.suffix.lower() == ".semanticmodel"
+            if (is_model_file or is_model_dir) and str(f) not in seen:
+                seen.add(str(f))
+                options.append(DiscoveredOption(value=str(f), label=f"{f.name} ({root.name}/)", description=str(f)))
     return options
 
 

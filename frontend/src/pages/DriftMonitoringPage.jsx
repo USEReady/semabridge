@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   Activity,
   Bell,
@@ -10,6 +10,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
 export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
   const [events, setEvents] = useState([]);
@@ -24,22 +25,18 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
-  const refresh = useCallback(async () => {
+  const refresh = useAbortableLoad(async (signal) => {
     try {
       const [evts, scheds] = await Promise.all([
-        api.listDriftEvents(activeProjectId || ""),
-        api.listDriftSchedules(activeProjectId || ""),
+        api.listDriftEvents(activeProjectId || "", { signal }),
+        api.listDriftSchedules(activeProjectId || "", { signal }),
       ]);
       setEvents(evts);
       setSchedules(scheds);
     } catch {
-      // ignore offline
+      // Offline or cancelled: keep the last loaded events.
     }
-  }, [activeProjectId]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  }, activeProjectId);
 
   const handleCheckNow = async () => {
     if (!activeProjectId) return;
@@ -85,10 +82,10 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
   const activeProj = projects.find((p) => p.project_id === activeProjectId);
 
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2">
             <Activity className="w-5 h-5 text-cyan-400" />
             Bidirectional Drift Monitoring &amp; Alerts
           </h1>
@@ -98,7 +95,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
         </div>
 
         <div className="flex items-center gap-2 text-xs">
-          <select
+          <select aria-label="Drift check direction"
             value={direction}
             onChange={(e) => setDirection(e.target.value)}
             className="rounded-md bg-slate-900 border border-slate-700 px-3 py-2 text-slate-100"
@@ -119,12 +116,12 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
       </div>
 
       {error && (
-        <div className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
+        <div role="alert" className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
           {error}
         </div>
       )}
       {msg && (
-        <div className="p-3 rounded-md bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
+        <div role="status" className="p-3 rounded-md bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
           {msg}
         </div>
       )}
@@ -147,8 +144,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-300 mb-1">Cron Schedule</label>
-              <select
+              <label htmlFor="drift-cron-schedule" className="block text-slate-300 mb-1">Cron Schedule</label>
+              <select id="drift-cron-schedule"
                 value={cronExpr}
                 onChange={(e) => setCronExpr(e.target.value)}
                 className="w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 font-mono text-slate-100"
@@ -160,8 +157,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
               </select>
             </div>
             <div>
-              <label className="block text-slate-300 mb-1">Direction</label>
-              <select
+              <label htmlFor="drift-direction" className="block text-slate-300 mb-1">Direction</label>
+              <select id="drift-direction"
                 value={schedDir}
                 onChange={(e) => setSchedDir(e.target.value)}
                 className="w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-100"
@@ -173,8 +170,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
             </div>
           </div>
           <div>
-            <label className="block text-slate-400 mb-1">Slack Incoming Webhook URL (optional)</label>
-            <input
+            <label htmlFor="drift-slack-incoming-webhook-url-optional" className="block text-slate-400 mb-1">Slack Incoming Webhook URL (optional)</label>
+            <input id="drift-slack-incoming-webhook-url-optional"
               type="text"
               value={slackUrl}
               onChange={(e) => setSlackUrl(e.target.value)}
@@ -184,8 +181,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-400 mb-1">PagerDuty / Generic Webhook URL</label>
-              <input
+              <label htmlFor="drift-pagerduty-generic-webhook-url" className="block text-slate-400 mb-1">PagerDuty / Generic Webhook URL</label>
+              <input id="drift-pagerduty-generic-webhook-url"
                 type="text"
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
@@ -194,8 +191,8 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
               />
             </div>
             <div>
-              <label className="block text-slate-400 mb-1">Notification Email</label>
-              <input
+              <label htmlFor="drift-notification-email" className="block text-slate-400 mb-1">Notification Email</label>
+              <input id="drift-notification-email"
                 type="text"
                 value={emailTo}
                 onChange={(e) => setEmailTo(e.target.value)}
@@ -293,6 +290,40 @@ export function DriftMonitoringPage({ activeProjectId, projects = [] }) {
                     )}
                   </div>
                   <div className="text-slate-200">{ev.summary}</div>
+                  {ev.details && (
+                    <div className="flex flex-wrap gap-2 pt-1.5">
+                      {[
+                        ["dirty_metrics", "Changed / Altered Metrics", "bg-amber-500/15 text-amber-300 border-amber-500/30"],
+                        ["removed_metrics", "Removed Metrics", "bg-rose-500/15 text-rose-300 border-rose-500/30"],
+                        ["changed_tables", "Changed Tables", "bg-cyan-500/15 text-cyan-300 border-cyan-500/30"],
+                        ["removed_tables", "Removed Tables", "bg-rose-500/15 text-rose-300 border-rose-500/30"],
+                        ["changed_joins", "Altered Joins", "bg-violet-500/15 text-violet-300 border-violet-500/30"],
+                      ].map(([key, label, cls]) => {
+                        const items = ev.details[key] || [];
+                        if (!items.length) return null;
+                        return (
+                          <div
+                            key={key}
+                            className="w-full rounded border border-slate-800 bg-slate-950/60 px-2.5 py-2 space-y-1"
+                          >
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              {label} ({items.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {items.map((item) => (
+                                <span
+                                  key={item}
+                                  className={`px-2 py-0.5 rounded border font-mono text-[11px] ${cls}`}
+                                >
+                                  {item}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 {!ev.resolved && ev.severity !== "clean" && (
                   <button

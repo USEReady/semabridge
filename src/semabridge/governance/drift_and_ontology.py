@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import select
 
 from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models
-from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, ProjectRow
+from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, NotFoundError, ProjectRole, ProjectRow
 
 
 def detect_and_alert_drift(
@@ -113,11 +113,12 @@ def detect_and_alert_drift(
 def suggest_merging_views(
     store: ControlPlaneStore,
     *,
+    user_id: str,
     overlap_threshold: float = 0.5,
     tenant_id: str = "default",
 ) -> List[Dict[str, Any]]:
-    """Recommend merging deployed semantic/metric views whose tables & metrics overlap past threshold."""
-    projects = store.list_projects(tenant_id=tenant_id)
+    """Recommend merging deployed views whose tables & metrics overlap (only projects ``user_id`` can see)."""
+    projects = store.list_projects(user_id=user_id, tenant_id=tenant_id)
     loaded: List[tuple[Dict[str, Any], SIRModel]] = []
     for p in projects:
         snap = store.get_latest_snapshot(p["project_id"], tenant_id)
@@ -164,14 +165,15 @@ def promote_canonical_metric(
     actor: str = "local_admin",
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
-    """Mark a project's metric definition as the enterprise canonical KPI across all projects."""
+    """Mark a project's metric definition as the enterprise canonical KPI across all projects (EDITOR on source)."""
+    store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
     snap = store.get_latest_snapshot(project_id, tenant_id)
     if snap is None:
         raise ValueError(f"Project '{project_id}' has no snapshot.")
     model = SIRModel.model_validate_json(snap.sir_json)
     m = model.metric_map().get(metric_id)
     if m is None:
-        raise KeyError(f"Metric '{metric_id}' not found in project '{project_id}'.")
+        raise NotFoundError(f"Metric '{metric_id}' not found in project '{project_id}'.")
     expr_hash = compute_merkle_snapshot(model).metric_hashes[metric_id]
 
     with store.session(tenant_id, actor) as sess:
@@ -212,15 +214,19 @@ def promote_canonical_metric(
 def check_enterprise_metric_conformance(
     store: ControlPlaneStore,
     *,
+    user_id: str,
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
-    """Audit all projects against canonical enterprise metrics + check for duplicate model domains."""
+    """Audit the projects ``user_id`` can see against canonical metrics + check for duplicate model domains."""
+    visible = {p["project_id"] for p in store.list_projects(user_id=user_id, tenant_id=tenant_id)}
     with store.session(tenant_id) as sess:
         canonicals = {
             c.metric_id: c
             for c in sess.scalars(select(CanonicalMetricRow).where(CanonicalMetricRow.tenant_id == tenant_id)).all()
         }
-        all_projects = sess.scalars(select(ProjectRow).where(ProjectRow.tenant_id == tenant_id)).all()
+        all_projects = sess.scalars(
+            select(ProjectRow).where(ProjectRow.tenant_id == tenant_id, ProjectRow.project_id.in_(visible))
+        ).all()
 
     divergences: List[Dict[str, Any]] = []
     by_model_and_target: Dict[tuple[str, str], List[str]] = {}

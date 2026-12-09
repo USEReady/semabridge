@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Sequence
 
 from semabridge.sir.types import SIRDataType
 
@@ -94,8 +95,20 @@ def render_literal(value: str | int | float | bool | None, dtype: SIRDataType, d
     return f"'{escaped}'"
 
 
-def safe_date_sql(expr_sql: str, dialect: SqlDialect) -> str:
-    """Safely coerce DATE, TIMESTAMP, or VARCHAR date strings to DATE per dialect."""
+_TEMPORAL_TYPES = frozenset({SIRDataType.DATE, SIRDataType.DATETIME})
+_DATETIME_RESULT_FUNCS = frozenset({"date_add", "date_trunc"})
+
+
+def safe_date_sql(expr_sql: str, dialect: SqlDialect, data_type: SIRDataType | None = None) -> str:
+    """Coerce an expression to DATE using its known SIR type.
+
+    DATE columns are emitted bare and DATETIME values are CAST to DATE. Only values of unknown
+    type (e.g. VARCHAR date strings) get the dialect's tolerant parse wrapper.
+    """
+    if data_type == SIRDataType.DATE:
+        return expr_sql
+    if data_type == SIRDataType.DATETIME:
+        return f"CAST({expr_sql} AS DATE)"
     if dialect == SqlDialect.SNOWFLAKE:
         return f"TRY_TO_DATE(TO_VARCHAR({expr_sql}))"
     if dialect == SqlDialect.DATABRICKS:
@@ -103,50 +116,51 @@ def safe_date_sql(expr_sql: str, dialect: SqlDialect) -> str:
     return f"CAST({expr_sql} AS DATE)"
 
 
-def shift_date_sql(unit: str, amount: int, base_sql: str, dialect: SqlDialect) -> str:
-    u = unit.lower()
-    if dialect == SqlDialect.DATABRICKS:
-        return f"TIMESTAMPADD({u.upper()}, {amount}, {base_sql})"
-    if dialect == SqlDialect.DUCKDB:
-        return f"CAST(({base_sql} + ({amount}) * INTERVAL '1 {u}') AS DATE)"
-    return f"DATEADD({u}, {amount}, {base_sql})"
-
-
-def is_date_scalar(expr: object, model: object | None) -> bool:
-    from semabridge.sir.scalar import ColumnRef, Literal, RelatedColumnRef
+def scalar_temporal_type(expr: object, model: object | None) -> SIRDataType | None:
+    """Return DATE/DATETIME when a scalar is known to be temporal, else None (unknown or non-date)."""
+    from semabridge.sir.scalar import ColumnRef, Literal, RelatedColumnRef, ScalarFunc, ScalarOp
 
     if isinstance(expr, Literal):
-        return expr.data_type in {SIRDataType.DATE, SIRDataType.DATETIME}
+        return expr.data_type if expr.data_type in _TEMPORAL_TYPES else None
+    if isinstance(expr, ScalarFunc):
+        if expr.func.value == "cast":
+            return expr.cast_type if expr.cast_type in _TEMPORAL_TYPES else None
+        # Date arithmetic results are DATE or TIMESTAMP depending on dialect; CAST(.. AS DATE) is safe for both.
+        return SIRDataType.DATETIME if expr.func.value in _DATETIME_RESULT_FUNCS else None
+    if isinstance(expr, ScalarOp) and expr.op.value in {"+", "-"}:
+        left = scalar_temporal_type(expr.left, model)
+        right = scalar_temporal_type(expr.right, model)
+        return SIRDataType.DATETIME if left is not None and right is None else None
     if model is None:
-        return False
+        return None
     tmap = model.table_map()  # type: ignore[attr-defined]
     if isinstance(expr, ColumnRef):
-        tbl = tmap.get(expr.table_id)
-        col = tbl.get_column(expr.column_id) if tbl else None
-        return bool(col and col.data_type in {SIRDataType.DATE, SIRDataType.DATETIME})
-    if isinstance(expr, RelatedColumnRef):
-        tbl = tmap.get(expr.target_table_id)
-        col = tbl.get_column(expr.target_column_id) if tbl else None
-        return bool(col and col.data_type in {SIRDataType.DATE, SIRDataType.DATETIME})
-    return False
+        table_id, column_id = expr.table_id, expr.column_id
+    elif isinstance(expr, RelatedColumnRef):
+        table_id, column_id = expr.target_table_id, expr.target_column_id
+    else:
+        return None
+    tbl = tmap.get(table_id)
+    col = tbl.get_column(column_id) if tbl else None
+    return col.data_type if col is not None and col.data_type in _TEMPORAL_TYPES else None
 
 
 def render_date_binary_op(
     op: str,
     left_sql: str,
     right_sql: str,
-    left_is_date: bool,
-    right_is_date: bool,
+    left_type: SIRDataType | None,
+    right_type: SIRDataType | None,
     dialect: SqlDialect,
 ) -> str | None:
     """Lower DAX date arithmetic (Date1 - Date2 -> days; Date +/- N -> shifted date) per SQL dialect."""
-    if op == "-" and left_is_date and right_is_date:
-        l_dt, r_dt = safe_date_sql(left_sql, dialect), safe_date_sql(right_sql, dialect)
+    if op == "-" and left_type is not None and right_type is not None:
+        l_dt, r_dt = safe_date_sql(left_sql, dialect, left_type), safe_date_sql(right_sql, dialect, right_type)
         if dialect == SqlDialect.DATABRICKS:
             return f"DATEDIFF({l_dt}, {r_dt})"
         return f"DATEDIFF('day', {r_dt}, {l_dt})"
-    if op in {"+", "-"} and left_is_date and not right_is_date:
-        l_dt = safe_date_sql(left_sql, dialect)
+    if op in {"+", "-"} and left_type is not None and right_type is None:
+        l_dt = safe_date_sql(left_sql, dialect, left_type)
         signed = right_sql if op == "+" else f"(-({right_sql}))"
         if dialect == SqlDialect.DATABRICKS:
             return f"DATE_ADD({l_dt}, CAST({signed} AS INT))"
@@ -156,8 +170,18 @@ def render_date_binary_op(
     return None
 
 
-def render_scalar_func_sql(func_name: str, args: list[str], dialect: SqlDialect) -> str:
-    """Render portable scalar functions including 2-arg DAX CEILING/FLOOR and VARCHAR-safe date funcs."""
+def render_scalar_func_sql(
+    func_name: str,
+    args: list[str],
+    dialect: SqlDialect,
+    arg_types: Sequence[SIRDataType | None] = (),
+) -> str:
+    """Render portable scalar functions including 2-arg DAX CEILING/FLOOR and type-aware date funcs."""
+    types = [*arg_types, *([None] * (len(args) - len(arg_types)))]
+
+    def _as_date(idx: int) -> str:
+        return safe_date_sql(args[idx], dialect, types[idx])
+
     if func_name in {"ceil", "floor"} and len(args) >= 2:
         val, sig = args[0], args[1]
         fn_upper = func_name.upper()
@@ -165,16 +189,16 @@ def render_scalar_func_sql(func_name: str, args: list[str], dialect: SqlDialect)
             return f"{fn_upper}({val})"
         return f"({fn_upper}(CAST({val} AS DOUBLE) / NULLIF(CAST({sig} AS DOUBLE), 0)) * {sig})"
     if func_name in {"year", "quarter", "month", "day"} and len(args) >= 1:
-        return f"{func_name.upper()}({safe_date_sql(args[0], dialect)})"
+        return f"{func_name.upper()}({_as_date(0)})"
     if func_name == "date_trunc" and len(args) >= 2:
-        return f"DATE_TRUNC({args[0]}, {safe_date_sql(args[1], dialect)})"
+        return f"DATE_TRUNC({args[0]}, {_as_date(1)})"
     if func_name == "date_diff" and len(args) >= 3:
-        unit, start, end = args[0].strip("'").upper(), safe_date_sql(args[1], dialect), safe_date_sql(args[2], dialect)
+        unit, start, end = args[0].strip("'").upper(), _as_date(1), _as_date(2)
         if dialect == SqlDialect.DATABRICKS:
             return f"TIMESTAMPDIFF({unit}, {start}, {end})"
         return f"DATEDIFF('{unit.lower()}', {start}, {end})"
     if func_name == "date_add" and len(args) >= 3:
-        unit, amount, base = args[0].strip("'").upper(), args[1], safe_date_sql(args[2], dialect)
+        unit, amount, base = args[0].strip("'").upper(), args[1], _as_date(2)
         if dialect == SqlDialect.DATABRICKS:
             return f"TIMESTAMPADD({unit}, {amount}, {base})"
         if dialect == SqlDialect.DUCKDB:

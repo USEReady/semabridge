@@ -7,19 +7,21 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from semabridge.api.access import require_project, visible_project_ids
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
+from semabridge.api.errors import external_errors_as_400
 from semabridge.governance import (
     approve_evidence_pack, build_parity_preview, check_enterprise_metric_conformance,
     compare_deployed_projects, evaluate_bi_truth_suite, execute_semantic_ai_question,
     export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
-    get_metric_definition, list_evidence_approvals, promote_canonical_metric,
-    resolve_unresolved_metrics_with_ai, revert_ai_resolved_metric, simulate_blast_radius,
-    suggest_merging_views, update_ai_resolved_metric,
+    list_evidence_approvals, promote_canonical_metric, simulate_blast_radius, suggest_merging_views,
 )
 from semabridge.sir import SIRModel
-from semabridge.store import AccessDeniedError, ProjectRole
+from semabridge.store import ProjectRole
 
 router = APIRouter(prefix="/api", tags=["operations_and_governance"])
+
+INLINE_HTTP_OWNER = "inline-http"
 
 
 class TriggerRunPayload(BaseModel):
@@ -57,14 +59,6 @@ class AskAIPayload(BaseModel):
     allow_local_fallback: bool = True
 
 
-class AiResolvePayload(BaseModel):
-    metric_ids: Optional[List[str]] = None
-
-
-class AiEditMetricPayload(BaseModel):
-    expr: Dict[str, Any]
-
-
 def _container(request: Request) -> AppContainer:
     return request.app.state.container
 
@@ -76,7 +70,7 @@ def trigger_run(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    try:
+    with external_errors_as_400(f"Run of project {payload.project_id}"):
         if payload.async_queue:
             return c.engine.enqueue_run(
                 project_id=payload.project_id,
@@ -84,24 +78,14 @@ def trigger_run(
                 actor=actor.user_id,
                 tenant_id=actor.tenant_id,
             )
-        queued = c.engine.enqueue_run(
+        return c.engine.run_inline(
             project_id=payload.project_id,
             run_kind=payload.run_kind,
             actor=actor.user_id,
             tenant_id=actor.tenant_id,
-        )
-        return c.engine.execute_run(
-            project_id=payload.project_id,
-            run_kind=payload.run_kind,
-            run_id=queued["run_id"],
-            actor=actor.user_id,
-            tenant_id=actor.tenant_id,
+            owner=INLINE_HTTP_OWNER,
             creds=actor.creds,
         )
-    except AccessDeniedError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/runs")
@@ -110,7 +94,11 @@ def list_runs(
     request: Request = None,  # type: ignore[assignment]
     actor: RequestActor = Depends(get_actor),
 ) -> List[Dict[str, Any]]:
-    return _container(request).engine.list_runs(project_id=project_id, tenant_id=actor.tenant_id)
+    c = _container(request)
+    if project_id:
+        require_project(c, actor, project_id, ProjectRole.VIEWER)
+        return c.engine.list_runs(project_id=project_id, tenant_id=actor.tenant_id)
+    return c.engine.list_runs(tenant_id=actor.tenant_id, project_ids=visible_project_ids(c, actor))
 
 
 @router.post("/runs/{run_id}/cancel")
@@ -129,10 +117,7 @@ def get_parity_queries(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    try:
-        return build_parity_preview(c.store, project_id=project_id, tenant_id=actor.tenant_id, registry=c.registry)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return build_parity_preview(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id, registry=c.registry)
 
 
 @router.post("/governance/parity/{project_id}/live-values")
@@ -140,18 +125,19 @@ def get_live_parity_values(
     project_id: str,
     request: Request,
     refresh: bool = False,
+    parity_dimension: Optional[str] = None,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    """Compute all deployed metric values in one batched warehouse query (cached per snapshot)."""
+    """Compute all deployed metric values in one batched warehouse query (cached per snapshot).
+
+    ``parity_dimension`` ('table_id.column_id') additionally compares source vs target per member."""
     c = _container(request)
-    try:
+    with external_errors_as_400(f"Live parity values of project {project_id}"):
         return fetch_live_metric_values(
             c.store, c.settings, c.registry,
-            project_id=project_id, tenant_id=actor.tenant_id,
-            actor_creds=actor.creds, refresh=refresh,
+            project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id,
+            actor_creds=actor.creds, refresh=refresh, parity_dimension=parity_dimension,
         )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/governance/cross-compare")
@@ -161,16 +147,14 @@ def cross_compare_projects(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    try:
-        return compare_deployed_projects(
-            c.store,
-            left_project_id=payload.left_project_id,
-            right_project_id=payload.right_project_id,
-            tenant_id=actor.tenant_id,
-            registry=c.registry,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return compare_deployed_projects(
+        c.store,
+        left_project_id=payload.left_project_id,
+        right_project_id=payload.right_project_id,
+        actor=actor.user_id,
+        tenant_id=actor.tenant_id,
+        registry=c.registry,
+    )
 
 
 @router.post("/governance/bi-truth/{project_id}/generate")
@@ -180,7 +164,9 @@ def generate_truth_suite(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    cases = generate_bi_truth_cases(c.store, project_id=project_id, tenant_id=actor.tenant_id, registry=c.registry)
+    cases = generate_bi_truth_cases(
+        c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id, registry=c.registry
+    )
     return {"project_id": project_id, "generated_count": len(cases), "cases": cases}
 
 
@@ -191,7 +177,7 @@ def run_truth_suite(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    return evaluate_bi_truth_suite(c.store, project_id=project_id, tenant_id=actor.tenant_id)
+    return evaluate_bi_truth_suite(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
 
 
 @router.post("/governance/blast-radius")
@@ -201,8 +187,7 @@ def run_blast_radius(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
-    proj = c.store._project_dict(row)
+    proj = c.store.get_project_dict(require_project(c, actor, payload.project_id, ProjectRole.VIEWER))
     snap = c.store.get_latest_snapshot(payload.project_id, actor.tenant_id)
     if snap is None:
         raise HTTPException(status_code=400, detail="Sync the project once before simulating Blast Radius.")
@@ -234,7 +219,7 @@ def get_merge_suggestions(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    return {"suggestions": suggest_merging_views(c.store, overlap_threshold=overlap_threshold, tenant_id=actor.tenant_id)}
+    return {"suggestions": suggest_merging_views(c.store, user_id=actor.user_id, overlap_threshold=overlap_threshold, tenant_id=actor.tenant_id)}
 
 
 @router.post("/governance/canonical-metrics")
@@ -255,7 +240,7 @@ def mark_canonical_metric(
 
 @router.get("/governance/conformance")
 def get_conformance_report(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
-    return check_enterprise_metric_conformance(_container(request).store, tenant_id=actor.tenant_id)
+    return check_enterprise_metric_conformance(_container(request).store, user_id=actor.user_id, tenant_id=actor.tenant_id)
 
 
 @router.post("/governance/evidence/approve")
@@ -279,7 +264,7 @@ def get_evidence_approvals(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> List[Dict[str, Any]]:
-    return list_evidence_approvals(_container(request).store, project_id, tenant_id=actor.tenant_id)
+    return list_evidence_approvals(_container(request).store, project_id, actor.user_id, tenant_id=actor.tenant_id)
 
 
 @router.get("/governance/evidence/{project_id}/export.xlsx")
@@ -288,7 +273,7 @@ def download_evidence_xlsx(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Response:
-    xlsx = export_evidence_xlsx_bytes(_container(request).store, project_id, tenant_id=actor.tenant_id)
+    xlsx = export_evidence_xlsx_bytes(_container(request).store, project_id, actor.user_id, tenant_id=actor.tenant_id)
     return Response(
         content=xlsx,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -302,7 +287,11 @@ def list_audit_trail(
     request: Request = None,  # type: ignore[assignment]
     actor: RequestActor = Depends(get_actor),
 ) -> List[Dict[str, Any]]:
-    return _container(request).store.list_audit_events(project_id=project_id, tenant_id=actor.tenant_id)
+    c = _container(request)
+    if project_id:
+        require_project(c, actor, project_id, ProjectRole.VIEWER)
+        return c.store.list_audit_events(project_id=project_id, tenant_id=actor.tenant_id)
+    return c.store.list_audit_events(tenant_id=actor.tenant_id, project_ids=visible_project_ids(c, actor))
 
 
 @router.post("/ai/ask")
@@ -313,7 +302,7 @@ def ask_semantic_ai(
 ) -> Dict[str, Any]:
     """Route natural-language questions to Cortex Analyst / Databricks Genie first, with live SQL execution."""
     c = _container(request)
-    try:
+    with external_errors_as_400(f"Ask AI on project {payload.project_id}"):
         return execute_semantic_ai_question(
             store=c.store,
             lifecycle=c.lifecycle,
@@ -326,73 +315,3 @@ def ask_semantic_ai(
             tenant_id=actor.tenant_id,
             actor_creds=actor.creds,
         )
-    except AccessDeniedError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.post("/projects/{project_id}/ai-resolve")
-def ai_resolve_unresolved_metrics(
-    project_id: str,
-    payload: AiResolvePayload,
-    request: Request,
-    actor: RequestActor = Depends(get_actor),
-) -> Dict[str, Any]:
-    """Resolve one or all unresolved Dry-Run metrics using Claude (default) + DuckDB guardrails."""
-    c = _container(request)
-    try:
-        return resolve_unresolved_metrics_with_ai(
-            store=c.store, settings=c.settings, registry=c.registry, engine=c.engine,
-            project_id=project_id, metric_ids=payload.metric_ids,
-            actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
-        )
-    except AccessDeniedError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/projects/{project_id}/metrics/{metric_id}/definition")
-def get_metric_definition_route(
-    project_id: str, metric_id: str, request: Request, actor: RequestActor = Depends(get_actor)
-) -> Dict[str, Any]:
-    c = _container(request)
-    try:
-        return get_metric_definition(
-            store=c.store, settings=c.settings, registry=c.registry, project_id=project_id,
-            metric_id=metric_id, actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.put("/projects/{project_id}/ai-resolve/{metric_id}")
-def edit_ai_resolved_metric_route(
-    project_id: str, metric_id: str, payload: AiEditMetricPayload, request: Request, actor: RequestActor = Depends(get_actor)
-) -> Dict[str, Any]:
-    c = _container(request)
-    try:
-        return update_ai_resolved_metric(
-            store=c.store, settings=c.settings, registry=c.registry, engine=c.engine,
-            project_id=project_id, metric_id=metric_id, expr_json=payload.expr,
-            actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.delete("/projects/{project_id}/ai-resolve/{metric_id}")
-def revert_ai_resolved_metric_route(
-    project_id: str, metric_id: str, request: Request, actor: RequestActor = Depends(get_actor)
-) -> Dict[str, Any]:
-    c = _container(request)
-    try:
-        return revert_ai_resolved_metric(
-            store=c.store, settings=c.settings, registry=c.registry, engine=c.engine,
-            project_id=project_id, metric_id=metric_id,
-            actor_id=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-

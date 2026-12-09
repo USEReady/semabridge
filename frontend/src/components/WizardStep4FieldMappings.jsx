@@ -8,6 +8,10 @@ import {
   Wand2,
 } from "lucide-react";
 import { TableColumnBindingCard } from "./TableColumnBindingCard";
+import {
+  buildResolveAllEdits,
+  computeEffectiveMappingRows,
+} from "../lib/fieldMappingHelpers";
 
 const FILTERS = [
   ["all", "All Fields"],
@@ -35,46 +39,10 @@ export function WizardStep4FieldMappings({
     return init;
   });
 
-  const effectiveRows = useMemo(() => {
-    const baseRows = mappingData?.rows || [];
-    const tPlugin = mappingData?.target_plugin || "snowflake";
-    const updated = baseRows.map((r) => {
-      const ov = edits[r.row_id];
-      if (ov !== undefined && ov.trim() !== "" && ov.trim() !== r.default_target_field) {
-        return {
-          ...r,
-          target_field: ov.trim(),
-          is_manual: true,
-          status: "manual",
-          collision_reason: "",
-        };
-      }
-      return { ...r, target_field: r.default_target_field, is_manual: false };
-    });
-
-    const buckets = {};
-    updated.forEach((r) => {
-      const key =
-        tPlugin === "databricks"
-          ? `flat::${r.target_field.toLowerCase()}`
-          : r.entity_kind === "column"
-          ? `col::${r.table_id}::${r.target_field.toLowerCase()}`
-          : `met::${r.target_field.toLowerCase()}`;
-      (buckets[key] = buckets[key] || []).push(r);
-    });
-    Object.values(buckets).forEach((grp) => {
-      if (grp.length > 1) {
-        grp.slice(1).forEach((dup, idx) => {
-          dup.status = "collision";
-          dup.collision_reason = `Target identifier '${dup.target_field}' collides with ${grp[0].table_name}.${grp[0].source_field}.`;
-          if (!dup.suggested_target_field) {
-            dup.suggested_target_field = `${dup.target_field}_${idx + 2}`;
-          }
-        });
-      }
-    });
-    return updated;
-  }, [mappingData, edits]);
+  const effectiveRows = useMemo(
+    () => computeEffectiveMappingRows(mappingData, edits),
+    [mappingData, edits]
+  );
 
   const collisionCount = effectiveRows.filter((r) => r.status === "collision").length;
   const sharedCount = effectiveRows.filter(
@@ -108,14 +76,20 @@ export function WizardStep4FieldMappings({
     });
   }, [effectiveRows, filter, query]);
 
-  const handleAutoFixCollisions = () => {
-    const next = { ...edits };
-    effectiveRows.forEach((r) => {
-      if (r.status === "collision" && r.suggested_target_field) {
-        next[r.row_id] = r.suggested_target_field;
-      }
-    });
-    setEdits(next);
+  const resolvableCount = effectiveRows.filter(
+    (r) =>
+      r.status === "collision" ||
+      ((r.shared_name_tables?.length > 0 || r.same_name_as_metric) && !r.is_manual)
+  ).length;
+
+  const handleResolveAll = () => {
+    setEdits(
+      buildResolveAllEdits(
+        effectiveRows,
+        edits,
+        mappingData?.target_plugin || "snowflake"
+      )
+    );
   };
 
   if (!mappingData) return null;
@@ -189,20 +163,32 @@ export function WizardStep4FieldMappings({
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
-          {collisionCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {resolvableCount > 0 && (
             <button
               type="button"
-              onClick={handleAutoFixCollisions}
+              onClick={handleResolveAll}
+              title="Prefix colliding & same-name columns with TableName_ColumnName (still editable inline)"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold"
             >
               <Wand2 className="w-3.5 h-3.5" />
-              Auto-Resolve {collisionCount} Collision(s)
+              Resolve All ({resolvableCount}) with Table_Column
+            </button>
+          )}
+          {manualCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setEdits({})}
+              title="Revert all inline overrides back to defaults"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-medium"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset ({manualCount})
             </button>
           )}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-            <input
+            <input aria-label="Filter field mappings"
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -247,7 +233,7 @@ export function WizardStep4FieldMappings({
                 </td>
                 <td className="p-2.5">
                   <div className="flex items-center gap-1.5">
-                    <input
+                    <input aria-label={`Target field name for ${r.source_field}`}
                       type="text"
                       value={edits[r.row_id] ?? r.target_field}
                       onChange={(e) => setEdits({ ...edits, [r.row_id]: e.target.value })}

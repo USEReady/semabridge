@@ -145,8 +145,8 @@ export function PreferencesAndStorageTab({
         </label>
 
         <div>
-          <label className="block text-slate-300 mb-1">Snowflake Identifier Case</label>
-          <select
+          <label htmlFor="prefs-snowflake-identifier-case" className="block text-slate-300 mb-1">Snowflake Identifier Case</label>
+          <select id="prefs-snowflake-identifier-case"
             value={form.snowflake_identifier_case || "UPPER"}
             onChange={(e) => setForm({ ...form, snowflake_identifier_case: e.target.value })}
             className="w-full rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"
@@ -157,8 +157,8 @@ export function PreferencesAndStorageTab({
         </div>
 
         <div>
-          <label className="block text-slate-300 mb-1">Databricks Identifier Case</label>
-          <select
+          <label htmlFor="prefs-databricks-identifier-case" className="block text-slate-300 mb-1">Databricks Identifier Case</label>
+          <select id="prefs-databricks-identifier-case"
             value={form.databricks_identifier_case || "snake_case"}
             onChange={(e) => setForm({ ...form, databricks_identifier_case: e.target.value })}
             className="w-full rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"
@@ -169,8 +169,8 @@ export function PreferencesAndStorageTab({
         </div>
 
         <div>
-          <label className="block text-slate-300 mb-1">Default Numeric Parity Tolerance</label>
-          <input
+          <label htmlFor="prefs-default-numeric-parity-tolerance" className="block text-slate-300 mb-1">Default Numeric Parity Tolerance</label>
+          <input id="prefs-default-numeric-parity-tolerance"
             type="number"
             step="0.0001"
             value={form.default_parity_tolerance ?? 0.0001}
@@ -182,8 +182,8 @@ export function PreferencesAndStorageTab({
         </div>
 
         <div>
-          <label className="block text-slate-300 mb-1">SIR Snapshot Retention Limit</label>
-          <input
+          <label htmlFor="prefs-sir-snapshot-retention-limit" className="block text-slate-300 mb-1">SIR Snapshot Retention Limit</label>
+          <input id="prefs-sir-snapshot-retention-limit"
             type="number"
             value={form.snapshot_retention_limit ?? 50}
             onChange={(e) =>

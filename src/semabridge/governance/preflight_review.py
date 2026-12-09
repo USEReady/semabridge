@@ -65,17 +65,20 @@ def build_preflight_review(
 ) -> Dict[str, Any]:
     """Inspect source SIR ontology, duplicates, conflicts & target warehouse table/view existence."""
     row = store.require_role(project_id, actor, tenant_id=tenant_id)
-    proj = store._project_dict(row)
+    proj = store.get_project_dict(row)
     src_plugin, tgt_plugin = registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
 
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
     tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    src_cfg = {**src_acc_cfg, **proj["source_config"]}
+    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
+    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
     tgt_cfg = {**tgt_acc_cfg, **proj["target_config"], "project_id": project_id}
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
     tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
 
     sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
+    from semabridge.engine.post_deploy import demote_for_target  # local: engine imports governance
+    sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin)
     renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=sir_model)
 
     # 1. Canonical SQL signature per deployable metric -> detect Duplicate Formulas
@@ -173,7 +176,7 @@ def build_preflight_review(
                 )
 
     # 3. Target Warehouse Object Existence Pre-Check (Physical Tables + Semantic/Metric View)
-    compiled = tgt_plugin.compile_artifacts(sir_model, tgt_cfg, prior_names=proj["active_names"])
+    compiled = tgt_plugin.compile_artifacts(sir_model, tgt_cfg, prior_names=proj["active_names"], creds=tgt_creds)
     planned_view_name = getattr(compiled, "primary_view_name", "") or str(tgt_cfg.get("view_name") or f"{sir_model.name}_view")
     target_ns = getattr(compiled, "target_namespace", "") or proj["target_plugin"].upper()
 
@@ -221,6 +224,52 @@ def build_preflight_review(
     described_count = sum(1 for m in deployable_metrics if m.presentation.description or m.presentation.synonyms)
     glossary_pct = round((described_count / len(deployable_metrics)) * 100, 1) if deployable_metrics else 100.0
 
+    table_name_by_id = {t.table_id: t.source_name for t in sir_model.tables}
+    ontology_metrics: List[Dict[str, Any]] = []
+    for m in sir_model.metrics:
+        sql_preview = ""
+        if m.is_deployable:
+            try:
+                sql_preview = renderer.render_metric(m.expr)
+            except Exception:
+                sql_preview = ""
+        ontology_metrics.append(
+            {
+                "metric_id": m.metric_id,
+                "name": m.source_name,
+                "home_table": table_name_by_id.get(m.home_table_id, m.home_table_id),
+                "formula": m.source_formula or "",
+                "sql_preview": sql_preview,
+                "description": m.presentation.description or "",
+                "synonyms": list(m.presentation.synonyms),
+                "display_folder": m.presentation.display_folder or "",
+                "status": "deployable" if m.is_deployable else ("excluded_ui" if m.expr.kind == "excluded_by_design" else "unresolved"),
+            }
+        )
+
+    ontology_joins = [
+        {
+            "from_table": table_name_by_id.get(j.from_table_id, j.from_table_id),
+            "to_table": table_name_by_id.get(j.to_table_id, j.to_table_id),
+            "keys": [f"{k.from_column_id} = {k.to_column_id}" for k in j.keys],
+            "cardinality": j.cardinality.value if hasattr(j.cardinality, "value") else str(j.cardinality),
+            "is_active": bool(j.is_active),
+        }
+        for j in sir_model.joins
+    ]
+
+    ontology_tables = [
+        {
+            "table_id": t.table_id,
+            "name": t.source_name,
+            "is_fact": bool(t.is_fact),
+            "column_count": len(t.columns),
+            "calculated_columns": len(t.calculated_columns),
+            "sample_columns": [c.source_name for c in t.columns[:12]],
+        }
+        for t in physical_tables
+    ]
+
     return {
         "project_id": project_id,
         "model_name": sir_model.name,
@@ -239,6 +288,11 @@ def build_preflight_review(
             "view_already_exists": view_exists,
             "live_warehouse_inspected": live_objects is not None,
             "tables": table_checks,
+        },
+        "ontology": {
+            "tables": ontology_tables,
+            "joins": ontology_joins,
+            "metrics": ontology_metrics,
         },
         "duplicate_groups": duplicate_groups,
         "conflicts": conflicts,

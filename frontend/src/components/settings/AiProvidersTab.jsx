@@ -30,7 +30,7 @@ const PROVIDER_KINDS = [
   {
     id: "anthropic",
     label: "Anthropic Claude",
-    models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+    models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
   },
   {
     id: "ollama",
@@ -42,7 +42,7 @@ const PROVIDER_KINDS = [
 export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
   const [providerKind, setProviderKind] = useState("anthropic");
   const [displayName, setDisplayName] = useState("");
-  const [modelName, setModelName] = useState("claude-sonnet-4-20250514");
+  const [modelName, setModelName] = useState("claude-sonnet-5-5");
   const [customModel, setCustomModel] = useState(false);
   const [endpointUrl, setEndpointUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -94,7 +94,7 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
       </div>
 
       {msg && (
-        <div className="p-2.5 rounded bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
+        <div role="status" className="p-2.5 rounded bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">
           {msg}
         </div>
       )}
@@ -150,8 +150,8 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
-            <label className="block text-slate-300 mb-1">Provider Kind</label>
-            <select
+            <label htmlFor="aiprov-provider-kind" className="block text-slate-300 mb-1">Provider Kind</label>
+            <select id="aiprov-provider-kind"
               value={providerKind}
               onChange={(e) => handleProviderChange(e.target.value)}
               className="w-full rounded bg-slate-950 border border-slate-700 px-3 py-1.5 text-slate-100"
@@ -164,8 +164,8 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
             </select>
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">Display Name</label>
-            <input
+            <label htmlFor="aiprov-display-name" className="block text-slate-300 mb-1">Display Name</label>
+            <input id="aiprov-display-name"
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
@@ -174,9 +174,9 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
             />
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">Model</label>
+            <label htmlFor="aiprov-model" className="block text-slate-300 mb-1">Model</label>
             {!customModel ? (
-              <select
+              <select id="aiprov-model"
                 value={modelName}
                 onChange={(e) => {
                   if (e.target.value === "__custom__") {
@@ -197,7 +197,7 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
               </select>
             ) : (
               <div className="flex gap-2">
-                <input
+                <input id="aiprov-model"
                   type="text"
                   value={modelName}
                   onChange={(e) => setModelName(e.target.value)}
@@ -218,8 +218,8 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
             )}
           </div>
           <div>
-            <label className="block text-slate-300 mb-1">Endpoint URL (optional)</label>
-            <input
+            <label htmlFor="aiprov-endpoint-url-optional" className="block text-slate-300 mb-1">Endpoint URL (optional)</label>
+            <input id="aiprov-endpoint-url-optional"
               type="text"
               value={endpointUrl}
               onChange={(e) => setEndpointUrl(e.target.value)}
@@ -228,8 +228,8 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
             />
           </div>
           <div className="md:col-span-2">
-            <label className="block text-amber-300/90 mb-1">API Key / Token (Fernet Encrypted)</label>
-            <input
+            <label htmlFor="aiprov-api-key-token-fernet-encrypted" className="block text-amber-300/90 mb-1">API Key / Token (Fernet Encrypted)</label>
+            <input id="aiprov-api-key-token-fernet-encrypted"
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
