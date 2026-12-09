@@ -12,7 +12,7 @@ from semabridge.api.access import require_project
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.governance.ai_impact import evaluate_description_ai_impact
 from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
-from semabridge.governance.bi_truth_windows import create_windowed_truth_case, inject_verified_truth_cases
+from semabridge.governance.bi_truth_windows import create_windowed_truth_case, inject_verified_truth_cases, list_windowed_truth_cases
 from semabridge.governance.evidence_pdf import export_evidence_pdf_bytes
 from semabridge.governance.golden_dataset import (
     capture_golden_dataset,
@@ -73,6 +73,16 @@ def get_truth_gate(
     c = _container(request)
     require_project(c, actor, project_id, ProjectRole.VIEWER)
     return evaluate_bi_truth_gate(c.store, project_id=project_id, tenant_id=actor.tenant_id)
+
+
+@router.get("/governance/bi-truth/{project_id}/window-case")
+def get_windowed_truth_cases(
+    project_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> List[Dict[str, Any]]:
+    c = _container(request)
+    return list_windowed_truth_cases(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
 
 
 @router.post("/governance/bi-truth/{project_id}/window-case")

@@ -147,6 +147,14 @@ export const api = {
     get(`/api/governance/bi-truth/${enc(projectId)}/gate`, options),
   addWindowTruthCase: (projectId, payload, options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/window-case`, payload, options),
+  listWindowTruthCases: (projectId, options) =>
+    get(`/api/governance/bi-truth/${enc(projectId)}/window-case`, options),
+  listGoldenDatasets: (projectId, options) =>
+    get(`/api/governance/golden-dataset/${enc(projectId)}`, options),
+  captureGoldenDataset: (projectId, payload, options) =>
+    send("POST", `/api/governance/golden-dataset/${enc(projectId)}/capture`, payload, long(options)),
+  compareGoldenDataset: (projectId, payload, options) =>
+    send("POST", `/api/governance/golden-dataset/${enc(projectId)}/compare`, payload, long(options)),
   injectTruthCases: (projectId, caseIds = [], options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/inject`, { case_ids: caseIds }, options),
   runDueDriftSchedules: (projectId = "", options) =>

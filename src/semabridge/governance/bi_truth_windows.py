@@ -10,6 +10,37 @@ from sqlalchemy import select
 from semabridge.store import ControlPlaneStore, LifecycleStoreService, ProjectRole, TruthCaseRow
 
 
+def list_windowed_truth_cases(
+    store: ControlPlaneStore,
+    *,
+    project_id: str,
+    actor: str,
+    tenant_id: str = "default",
+) -> List[Dict[str, Any]]:
+    """List saved period-scoped BI-Truth window cases for ``project_id``."""
+    store.require_role(project_id, actor, ProjectRole.VIEWER, tenant_id=tenant_id)
+    with store.session(tenant_id) as sess:
+        rows = sess.scalars(
+            select(TruthCaseRow).where(
+                TruthCaseRow.project_id == project_id,
+                TruthCaseRow.tenant_id == tenant_id,
+                TruthCaseRow.question.contains("["),
+            )
+        ).all()
+        return [
+            {
+                "case_id": r.case_id,
+                "metric_id": r.metric_id,
+                "question": r.question,
+                "expected_source_value": r.expected_source_value,
+                "last_target_value": r.last_target_value,
+                "last_passed": r.last_passed,
+                "status": r.status,
+            }
+            for r in rows
+        ]
+
+
 def create_windowed_truth_case(
     store: ControlPlaneStore,
     *,
