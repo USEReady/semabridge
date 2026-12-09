@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from semabridge.api.access import require_project
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
+from semabridge.governance.ai_impact import evaluate_description_ai_impact
 from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
 from semabridge.governance.bi_truth_windows import create_windowed_truth_case, inject_verified_truth_cases
 from semabridge.governance.linter import lint_sir_model
@@ -28,6 +29,13 @@ class WindowTruthCasePayload(BaseModel):
 
 class InjectTruthPayload(BaseModel):
     case_ids: List[str] = []
+
+
+class AIImpactPayload(BaseModel):
+    project_id: str
+    metric_id: str
+    new_description: str
+    sample_questions: List[str] = []
 
 
 def _container(request: Request) -> AppContainer:
@@ -111,3 +119,23 @@ def get_sir_security_policies(
         return {"project_id": project_id, "policies": []}
     model = SIRModel.model_validate_json(snap.sir_json)
     return {"project_id": project_id, "policies": [p.model_dump(mode="json") for p in model.security_policies]}
+
+
+@router.post("/governance/ai-impact")
+def simulate_ai_impact(
+    payload: AIImpactPayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    require_project(c, actor, payload.project_id, ProjectRole.VIEWER)
+    snap = c.store.get_latest_snapshot(payload.project_id, actor.tenant_id)
+    if snap is None:
+        raise HTTPException(status_code=400, detail="Sync the project once before evaluating AI impact.")
+    model = SIRModel.model_validate_json(snap.sir_json)
+    return evaluate_description_ai_impact(
+        model,
+        metric_id=payload.metric_id,
+        new_description=payload.new_description,
+        sample_questions=payload.sample_questions,
+    )

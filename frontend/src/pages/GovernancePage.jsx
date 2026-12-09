@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { isCancelled, unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { BlastRadiusPanel } from "../components/BlastRadiusPanel";
-import { ComparatorTabs } from "../components/ComparatorTabs";
+import { BiTruthGateBadge, ComparatorTabs } from "../components/ComparatorTabs";
 import { ParityMetricCard } from "../components/ParityMetricCard";
 import { ParityBatchErrors } from "../components/parity/ParityBatchErrors";
 
@@ -25,6 +25,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
   const [parity, setParity] = useState(null);
   const [approvals, setApprovals] = useState([]);
   const [truthEval, setTruthEval] = useState(null);
+  const [truthGate, setTruthGate] = useState(null);
   const [ontology, setOntology] = useState(null);
   const [compareRightId, setCompareRightId] = useState("");
   const [compareResult, setCompareResult] = useState(null);
@@ -56,6 +57,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
         setConformance,
         unlessCancelled((err) => setLoadError(`Conformance report unavailable: ${err?.message || err}`))
       ),
+      api.getBiTruthGate(activeProjectId, options).then(setTruthGate, unlessCancelled(() => setTruthGate(null))),
     ]);
   }, activeProjectId);
 
@@ -67,7 +69,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
     setLiveLoading(Boolean(liveKey));
     if (!liveKey) return;
     try {
-      setLive(await api.getLiveParityValues(activeProjectId, refresh, { signal }));
+      setLive(await api.getLiveParityValues(activeProjectId, refresh, "", { signal }));
     } catch (e) {
       if (isCancelled(e)) return;
       setLive(null);
@@ -259,9 +261,10 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
         <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">
-                Stored-Baseline BI-Truth Benchmark
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-100">Stored-Baseline BI-Truth Benchmark</h2>
+                <BiTruthGateBadge gate={truthGate} />
+              </div>
               <p className="text-xs text-slate-400">
                 Persists evaluated BI baseline numbers per generated question in the shared store and verifies warehouse equivalence.
               </p>

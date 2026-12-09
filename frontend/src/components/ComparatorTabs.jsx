@@ -10,6 +10,18 @@ const TABS = [
   ["access_policy", "Access Policy"],
 ];
 
+export function BiTruthGateBadge({ gate }) {
+  if (!gate) return null;
+  const cls =
+    gate.verdict === "PASS"
+      ? "bg-emerald-500/20 text-emerald-300"
+      : gate.verdict === "FAIL"
+      ? "bg-rose-500/20 text-rose-300"
+      : "bg-slate-800 text-slate-300";
+  return <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold ${cls}`}>GATE: {gate.verdict}</span>;
+}
+
+
 export function ComparatorTabs({ activeProjectId, ontology, live, onRefreshSlice }) {
   const [subTab, setSubTab] = useState("metric_parity");
   const [sliceDim, setSliceDim] = useState("");

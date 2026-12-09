@@ -144,6 +144,7 @@ def get_live_parity_values(
 def cross_compare_projects(
     payload: CompareProjectsPayload,
     request: Request,
+    include_live: bool = False,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
@@ -154,6 +155,9 @@ def cross_compare_projects(
         actor=actor.user_id,
         tenant_id=actor.tenant_id,
         registry=c.registry,
+        include_live=include_live,
+        settings=c.settings,
+        actor_creds=actor.creds,
     )
 
 

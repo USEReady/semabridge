@@ -72,14 +72,19 @@ def build_parity_preview(
     }
 
 
+def _exec_single_scalar(plugin: Any, sql: str, proj: Mapping[str, Any], settings: Any, creds: Any, tenant_id: str) -> Any:
+    if not sql or not hasattr(plugin, "execute_query"):
+        return None
+    acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
+    eff = acc_creds if acc_creds.auth_mode != "none" else creds
+    rows = plugin.execute_query(sql, {**acc_cfg, **proj["target_config"]}, eff)
+    return next(iter(rows[0].values())) if rows else None
+
+
 def compare_deployed_projects(
-    store: ControlPlaneStore,
-    *,
-    left_project_id: str,
-    right_project_id: str,
-    actor: str,
-    tenant_id: str = "default",
-    registry: Optional[EndpointRegistry] = None,
+    store: ControlPlaneStore, *, left_project_id: str, right_project_id: str, actor: str,
+    tenant_id: str = "default", registry: Optional[EndpointRegistry] = None,
+    include_live: bool = False, settings: Optional[Any] = None, actor_creds: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Compare two deployed projects (e.g. Snowflake vs Databricks from one BI source) measure by measure."""
     reg = registry or endpoint_registry
@@ -89,34 +94,27 @@ def compare_deployed_projects(
     right_snap = store.get_latest_snapshot(right_project_id, tenant_id)
     if not left_snap or not right_snap:
         raise ValueError("Both projects must have at least one synced snapshot to compare.")
+    left_hashes = compute_merkle_snapshot(SIRModel.model_validate_json(left_snap.sir_json)).metric_hashes
+    right_hashes = compute_merkle_snapshot(SIRModel.model_validate_json(right_snap.sir_json)).metric_hashes
+    left_tgt, right_tgt = reg.get(left_proj["target_plugin"]), reg.get(right_proj["target_plugin"])
 
-    left_m = SIRModel.model_validate_json(left_snap.sir_json)
-    right_m = SIRModel.model_validate_json(right_snap.sir_json)
-
-    left_hashes = compute_merkle_snapshot(left_m).metric_hashes
-    right_hashes = compute_merkle_snapshot(right_m).metric_hashes
-    left_tgt = reg.get(left_proj["target_plugin"])
-    right_tgt = reg.get(right_proj["target_plugin"])
-
-    all_ids = sorted(set(left_hashes) | set(right_hashes))
     rows: List[Dict[str, Any]] = []
-    for mid in all_ids:
+    for mid in sorted(set(left_hashes) | set(right_hashes)):
         lh, rh = left_hashes.get(mid), right_hashes.get(mid)
         status = "equivalent" if (lh and rh and lh == rh) else ("missing_on_one_side" if not (lh and rh) else "diverged")
-        rows.append(
-            {
-                "metric_id": mid,
-                "status": status,
-                "left_query": left_tgt.build_metric_query(left_proj["deployed_view_fqn"] or "left_view", [mid]) if lh else "",
-                "right_query": right_tgt.build_metric_query(right_proj["deployed_view_fqn"] or "right_view", [mid]) if rh else "",
-            }
-        )
+        lq = left_tgt.build_metric_query(left_proj["deployed_view_fqn"] or "left_view", [mid]) if lh else ""
+        rq = right_tgt.build_metric_query(right_proj["deployed_view_fqn"] or "right_view", [mid]) if rh else ""
+        row: Dict[str, Any] = {"metric_id": mid, "status": status, "left_query": lq, "right_query": rq}
+        if include_live and settings is not None and lq and rq:
+            lv = _exec_single_scalar(left_tgt, lq, left_proj, settings, actor_creds, tenant_id)
+            rv = _exec_single_scalar(right_tgt, rq, right_proj, settings, actor_creds, tenant_id)
+            comp = compare_values(lv, rv)
+            row.update(left_value=lv, right_value=rv, live_verdict=comp.verdict.value, live_reason=comp.reason)
+        rows.append(row)
     return {
-        "left_project": left_proj["name"],
-        "right_project": right_proj["name"],
+        "left_project": left_proj["name"], "right_project": right_proj["name"],
         "equivalent_count": sum(1 for r in rows if r["status"] == "equivalent"),
-        "total_metrics": len(rows),
-        "comparisons": rows,
+        "total_metrics": len(rows), "comparisons": rows,
     }
 
 
