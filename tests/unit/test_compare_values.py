@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from semabridge.governance.compare_values import Verdict, compare_values
-from semabridge.governance.live_results import _compute_verdict, _rows_to_values
+from semabridge.governance.live_results import _compute_verdict, _rows_to_values_with_counts
 
 
 def test_compare_values_edge_case_table() -> None:
@@ -37,8 +37,8 @@ def test_compare_values_edge_case_table() -> None:
 
 def test_live_results_preserves_row_counts_and_uses_compare_values() -> None:
     specs = [("m1", "M1", "M1")]
-    vals_a, rc_a = _rows_to_values([{"M1": 100}] * 12, specs, None)
-    vals_b, rc_b = _rows_to_values([{"M1": 100}] * 9, specs, None)
+    vals_a, rc_a = _rows_to_values_with_counts([{"M1": 100}] * 12, specs, None)
+    vals_b, rc_b = _rows_to_values_with_counts([{"M1": 100}] * 9, specs, None)
     assert rc_a["m1"]["__total__"] == 12
     assert rc_b["m1"]["__total__"] == 9
     verdict = _compute_verdict(

@@ -114,26 +114,16 @@ def _direct_fact_joins(
 
 
 def _claim_dimensions(layout: MetricViewLayout) -> None:
-    bare_counts: Dict[str, int] = {}
-    for tbl in layout.physical_tables:
-        if tbl.table_id not in layout.joined_table_ids:
-            continue
-        for col in tbl.columns:
-            if col.presentation.is_hidden:
-                continue
-            cname = layout.column_names[(tbl.table_id, col.column_id)]
-            bare_counts[cname] = bare_counts.get(cname, 0) + 1
-
     for tbl in layout.physical_tables:
         if tbl.table_id not in layout.joined_table_ids:
             continue
         prefix = layout.field_prefix(tbl.table_id)
+        is_fact = tbl.table_id == layout.fact_table.table_id
         for col in tbl.columns:
             if col.presentation.is_hidden:
                 continue
             cname = layout.column_names[(tbl.table_id, col.column_id)]
-            collides = bare_counts.get(cname, 0) > 1
-            raw_dim = cname if (not collides or cname.startswith(f"{prefix}_")) else f"{prefix}_{cname}"
+            raw_dim = cname if (is_fact or cname == prefix or cname.startswith(f"{prefix}_")) else f"{prefix}_{cname}"
             dim_name = layout.names.claim(raw_dim)
             if dim_name != raw_dim:
                 layout.renames.append(

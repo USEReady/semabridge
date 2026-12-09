@@ -202,12 +202,6 @@ def save_verified_query(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    for url in (payload.webhook_url, payload.slack_webhook_url):
-        if (url or "").strip():
-            try:
-                validate_webhook_url(url)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
     return c.lifecycle.save_verified_query(
         payload.project_id, payload.question, payload.sql_text, actor=actor.user_id, tenant_id=actor.tenant_id

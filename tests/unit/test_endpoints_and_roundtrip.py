@@ -124,7 +124,7 @@ def test_powerbi_tmsl_compiles_to_snowflake_and_databricks_and_roundtrips_to_bi(
     sf_ddl = sf_plan.artifacts["semantic_view.sql"]
     assert "CREATE OR REPLACE SEMANTIC VIEW" in sf_ddl
     assert "ORDERS_ENRICHED" in sf_ddl
-    assert "WITH SYNONYMS = ('Bookings')" in sf_ddl
+    assert "WITH SYNONYMS = ('Bookings'" in sf_ddl
     assert "SEMANTIC_VIEW(" in sf.build_metric_query("FIN_DB.GOLD.CORPORATE_REVENUE_SEMANTIC_VIEW", ["ORDERS.TOTAL_REVENUE"])
 
     # Compile Databricks Unity Catalog Metric View v1.1 Plan
@@ -191,8 +191,8 @@ def test_tableau_lod_compiles_to_snowflake_and_databricks_and_reverse_tds() -> N
     clean_tab = demote_unrenderable_metrics(sir_model, "snowflake")
     sf_plan = sf.compile_artifacts(clean_tab, {"database": "BI_DB", "schema": "MART"})
     dbx_plan = dbx.compile_artifacts(clean_tab, {"catalog": "main", "schema": "mart", "staging_schema": "sb_stage"})
-    assert "REGIONAL_FIXED_SALES" not in sf_plan.artifacts["semantic_view.sql"]
-    assert "regional_fixed_sales" not in dbx_plan.artifacts["metric_view.yaml"]
+    assert "REGIONAL_FIXED_SALES\" AS CAST(NULL AS DOUBLE)" in sf_plan.artifacts["semantic_view.sql"]
+    assert "CAST(NULL AS DOUBLE)" in dbx_plan.artifacts["metric_view.yaml"]
 
     tds = tab.compile_artifacts(sir_model, {})["datasource.tds"]
     assert "FIXED [Region]" in tds

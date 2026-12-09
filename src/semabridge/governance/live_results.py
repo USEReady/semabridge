@@ -131,7 +131,7 @@ def _compute_verdict(
     return out
 
 
-def _rows_to_values(
+def _rows_to_values_with_counts(
     rows: List[Mapping[str, Any]], specs: List[MetricSpec], dim_pick: Optional[str]
 ) -> Tuple[GroupedValues, GroupedRowCounts]:
     """Map query rows to ({metric_id: {group_key: value}}, {metric_id: {group_key: row_count}})."""
@@ -152,6 +152,11 @@ def _rows_to_values(
     return values, row_counts
 
 
+def _rows_to_values(rows: List[Mapping[str, Any]], specs: List[MetricSpec], dim_pick: Optional[str]) -> GroupedValues:
+    values, _ = _rows_to_values_with_counts(rows, specs, dim_pick)
+    return values
+
+
 def _fetch_side(
     plugin: Any,
     view_ref: str,
@@ -161,19 +166,16 @@ def _fetch_side(
     scope: Tuple[str, str],
     refresh: bool,
     dimension: Optional[str] = None,
-) -> Tuple[str, GroupedValues, GroupedRowCounts, Dict[str, str], bool, int, float]:
-    """Run batched query with per-metric fallback; returns (status, values, row_counts, errors, from_cache, q_count, ts).
-
-    ``dimension`` is the endpoint's qualified dimension ref; when given, values are grouped per member.
-    """
+    row_counts_out: Optional[GroupedRowCounts] = None,
+) -> Tuple[str, GroupedValues, Dict[str, str], bool, int, float]:
+    """Run batched query with per-metric fallback; returns (status, values, errors, from_cache, q_count, ts)."""
     if not hasattr(plugin, "execute_query"):
-        return "unsupported", {}, {}, {}, True, 0, time.time()
+        return "unsupported", {}, {}, True, 0, time.time()
     if not metric_specs:
-        return "succeeded", {}, {}, {}, True, 0, time.time()
+        return "succeeded", {}, {}, True, 0, time.time()
 
     dims = [dimension] if dimension else []
     values: GroupedValues = {}
-    row_counts: GroupedRowCounts = {}
     errors: Dict[str, str] = {}
     from_cache = True
     queries_run = 0
@@ -183,29 +185,32 @@ def _fetch_side(
     try:
         rows, hit, fetched_at = cached_execute(plugin, batch_sql, cfg, creds, cache_scope=scope, refresh=refresh)
         if rows is None:
-            return "offline", {}, {}, {}, True, 0, fetched_at
+            return "offline", {}, {}, True, 0, fetched_at
         from_cache = hit
         queries_run += 0 if hit else 1
-        values, row_counts = _rows_to_values(rows, metric_specs, dimension)
+        values, rcs = _rows_to_values_with_counts(rows, metric_specs, dimension)
+        if row_counts_out is not None:
+            row_counts_out.update(rcs)
     except Exception as batch_exc:
         for spec in metric_specs:
             sql = plugin.build_metric_query(view_ref, [spec[2]], dimensions=dims)
             try:
                 rows, hit, fetched_at = cached_execute(plugin, sql, cfg, creds, cache_scope=scope, refresh=refresh)
                 if rows is None:
-                    return "offline", {}, {}, {}, True, 0, fetched_at
+                    return "offline", {}, {}, True, 0, fetched_at
                 from_cache = from_cache and hit
                 queries_run += 0 if hit else 1
-                v_one, rc_one = _rows_to_values(rows, [spec], dimension)
+                v_one, rc_one = _rows_to_values_with_counts(rows, [spec], dimension)
                 values.update(v_one)
-                row_counts.update(rc_one)
+                if row_counts_out is not None:
+                    row_counts_out.update(rc_one)
             except Exception as exc:
                 errors[spec[0]] = str(exc)[:300]
         if not values and errors:
             errors["_batch"] = str(batch_exc)[:300]
 
     status = "succeeded" if not errors else ("partial" if values else "error")
-    return status, values, row_counts, errors, from_cache, queries_run, fetched_at
+    return status, values, errors, from_cache, queries_run, fetched_at
 
 
 def _worst(verdicts: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -304,11 +309,13 @@ def fetch_live_metric_values(
     metric_ids = [mid for mid, _, _ in tgt_specs]
 
     t0 = time.perf_counter()
-    tgt_status, tgt_vals, tgt_rcs, tgt_errs, tgt_hit, tgt_q, tgt_ts = _fetch_side(
-        tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh
+    tgt_rcs: GroupedRowCounts = {}
+    src_rcs: GroupedRowCounts = {}
+    tgt_status, tgt_vals, tgt_errs, tgt_hit, tgt_q, tgt_ts = _fetch_side(
+        tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh, row_counts_out=tgt_rcs
     )
-    src_status, src_vals, src_rcs, src_errs, src_hit, src_q, _ = _fetch_side(
-        src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh
+    src_status, src_vals, src_errs, src_hit, src_q, _ = _fetch_side(
+        src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh, row_counts_out=src_rcs
     )
     tgt_totals = {mid: g.get(_TOTAL) for mid, g in tgt_vals.items()}
     src_totals = {mid: g.get(_TOTAL) for mid, g in src_vals.items()}
@@ -330,11 +337,13 @@ def fetch_live_metric_values(
         dim_error, src_dim, tgt_dim = _resolve_dimension(model, src, tgt, parity_dimension)
         dimension_parity = {"dimension": parity_dimension, "status": "unsupported", "message": dim_error or ""}
         if dim_error is None:
-            _, tgt_grouped, tgt_grcs, _, _, tq, _ = _fetch_side(
-                tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh, tgt_dim
+            tgt_grcs: GroupedRowCounts = {}
+            src_grcs: GroupedRowCounts = {}
+            _, tgt_grouped, _, _, tq, _ = _fetch_side(
+                tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh, tgt_dim, row_counts_out=tgt_grcs
             )
-            _, src_grouped, src_grcs, _, _, sq, _ = _fetch_side(
-                src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh, src_dim
+            _, src_grouped, _, _, sq, _ = _fetch_side(
+                src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh, src_dim, row_counts_out=src_grcs
             )
             tgt_q, src_q = tgt_q + tq, src_q + sq
             grouped = _grouped_verdicts(src_grouped, tgt_grouped, metric_ids, src_grcs, tgt_grcs)
