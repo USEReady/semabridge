@@ -7,20 +7,27 @@ export function BlastRadiusPanel({ activeProjectId, ontology }) {
   const [blastTarget, setBlastTarget] = useState("");
   const [blastTableId, setBlastTableId] = useState("");
   const [blastReport, setBlastReport] = useState(null);
+  const [blastError, setBlastError] = useState("");
 
   const handleBlast = async () => {
     if (!activeProjectId || !blastTarget.trim()) return;
-    const res = await api.runBlastRadius({
-      project_id: activeProjectId,
-      object_type: blastType,
-      target_id: blastTarget.trim(),
-      table_id: blastType === "column" && blastTableId ? blastTableId : null,
-    });
-    setBlastReport(res);
+    setBlastError("");
+    try {
+      const res = await api.runBlastRadius({
+        project_id: activeProjectId,
+        object_type: blastType,
+        target_id: blastTarget.trim(),
+        table_id: blastType === "column" && blastTableId ? blastTableId : null,
+      });
+      setBlastReport(res);
+    } catch (err) {
+      setBlastError(err?.message || String(err));
+    }
   };
 
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
+      {blastError && <div role="alert" className="p-2.5 rounded bg-rose-950/50 border border-rose-600/40 text-xs text-rose-200">{blastError}</div>}
       <div className="flex flex-wrap gap-2">
         <select aria-label="Blast radius object type"
           value={blastType}

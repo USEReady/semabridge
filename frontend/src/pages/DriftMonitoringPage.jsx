@@ -186,8 +186,13 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
             busy={busy}
             onRunDue={handleRunDue}
             onDelete={async (id) => {
-              await api.deleteDriftSchedule(id);
-              await refresh();
+              setError("");
+              try {
+                await api.deleteDriftSchedule(id);
+                await refresh();
+              } catch (err) {
+                setError(err?.message || String(err));
+              }
             }}
           />
         </div>
@@ -245,18 +250,33 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
           <DriftFindingsList
             events={events}
             onAcknowledge={async (id) => {
-              await api.acknowledgeDriftEvent(id);
-              await refresh();
+              setError("");
+              try {
+                await api.acknowledgeDriftEvent(id);
+                await refresh();
+              } catch (err) {
+                setError(err?.message || String(err));
+              }
             }}
             onResolve={async (id) => {
-              await api.resolveDriftEvent(id);
-              await refresh();
+              setError("");
+              try {
+                await api.resolveDriftEvent(id);
+                await refresh();
+              } catch (err) {
+                setError(err?.message || String(err));
+              }
             }}
             onReviewFinding={async (findingId, action) => {
-              if (action === "acknowledge") await api.acknowledgeDriftFinding(findingId);
-              else if (action === "approve_warehouse_change") await api.approveWarehouseChangeFinding(findingId);
-              else if (action === "ignore") await api.ignoreDriftFinding(findingId);
-              await refresh();
+              setError("");
+              try {
+                if (action === "acknowledge") await api.acknowledgeDriftFinding(findingId);
+                else if (action === "approve_warehouse_change") await api.approveWarehouseChangeFinding(findingId);
+                else if (action === "ignore") await api.ignoreDriftFinding(findingId);
+                await refresh();
+              } catch (err) {
+                setError(err?.message || String(err));
+              }
             }}
           />
         )}

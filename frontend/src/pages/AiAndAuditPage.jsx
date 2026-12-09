@@ -63,15 +63,20 @@ export function AiAndAuditPage({ activeProjectId }) {
 
   const handleSaveVerified = async () => {
     if (!activeProjectId || !answer?.generated_sql || !canSaveVerified) return;
-    await api.saveVerifiedQuery({
-      project_id: activeProjectId,
-      question: answer.askedQuestion || question,
-      sql_text: answer.generated_sql,
-      execution_status: answer.execution_status,
-      execution_error: answer.execution_error || "",
-    });
-    setSavedMsg("Saved to Verified Queries Library for Cortex Analyst & Genie grounding.");
-    await loadContext();
+    setError("");
+    try {
+      await api.saveVerifiedQuery({
+        project_id: activeProjectId,
+        question: answer.askedQuestion || question,
+        sql_text: answer.generated_sql,
+        execution_status: answer.execution_status,
+        execution_error: answer.execution_error || "",
+      });
+      setSavedMsg("Saved to Verified Queries Library for Cortex Analyst & Genie grounding.");
+      await loadContext();
+    } catch (err) {
+      setError(err?.message || String(err));
+    }
   };
 
   const resultCols = answer?.columns || [];
