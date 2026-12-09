@@ -245,6 +245,24 @@ def execute_semantic_ai_question(
     draft_sql = tgt.build_metric_query(view_fqn, [qual_m], dimensions=qual_dims)
     exec_info = _run_live_sql(tgt, draft_sql, merged_tcfg, eff_creds, scope)
     ran_live = exec_info["execution_status"] == "succeeded"
+    exec_failed = exec_info["execution_status"] == "error"
+    stale_note = ""
+    if exec_failed:
+        from semabridge.engine.readiness import clear_deployed_state, is_stale_deployment_error
+
+        if is_stale_deployment_error(exec_info.get("execution_error")):
+            clear_deployed_state(store, project_id, tenant_id, actor_id, new_status="ready")
+            stale_note = " Deployed view appears stale against current base tables; readiness demoted — re-run Sync."
+
+    explanation = (
+        f"Compiled governed SIR metric '{chosen.source_name}' and executed live against '{view_fqn}'."
+        if ran_live
+        else (
+            f"Live SQL execution failed on '{view_fqn}': {exec_info.get('execution_error') or 'Unknown SQL error'}.{stale_note}"
+            if exec_failed
+            else f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})"
+        )
+    )
     return {
         "answered": True,
         "source": (
@@ -255,11 +273,7 @@ def execute_semantic_ai_question(
         "is_offline_draft": not ran_live,
         "matched_metric": chosen.source_name,
         "generated_sql": draft_sql,
-        "explanation": (
-            f"Compiled governed SIR metric '{chosen.source_name}' and executed live against '{view_fqn}'."
-            if ran_live
-            else f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})"
-        ),
+        "explanation": explanation,
         "deployed_view": view_fqn,
         **exec_info,
     }

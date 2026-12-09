@@ -44,6 +44,8 @@ class SaveVerifiedQueryPayload(BaseModel):
     project_id: str
     question: str
     sql_text: str
+    execution_status: str | None = None
+    execution_error: str = ""
 
 
 class SnapshotComparePayload(BaseModel):
@@ -124,13 +126,11 @@ def trigger_drift_check(
         if early is not None:
             return early
     except Exception as exc:
-        msg = str(exc).lower()
-        if payload.direction == "data_side" and any(
-            tok in msg for tok in ("does not exist", "not found", "002003", "42s02", "unknown object")
-        ):
-            from semabridge.engine.readiness import clear_deployed_state
+        if payload.direction == "data_side":
+            from semabridge.engine.readiness import clear_deployed_state, is_stale_deployment_error
 
-            clear_deployed_state(c.store, payload.project_id, actor.tenant_id, actor.user_id, new_status="ready")
+            if is_stale_deployment_error(exc):
+                clear_deployed_state(c.store, payload.project_id, actor.tenant_id, actor.user_id, new_status="ready")
         raise HTTPException(status_code=400, detail=f"Live drift extraction failed: {exc}") from exc
 
     return detect_and_alert_drift(
@@ -222,6 +222,10 @@ def save_verified_query(
 ) -> Dict[str, Any]:
     c = _container(request)
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
+    if payload.execution_status is not None and payload.execution_status.strip().lower() != "succeeded":
+        raise HTTPException(status_code=400, detail="Cannot save verified query: SQL execution did not succeed.")
+    if payload.execution_error.strip():
+        raise HTTPException(status_code=400, detail=f"Cannot save verified query: SQL execution failed ({payload.execution_error}).")
     return c.lifecycle.save_verified_query(
         payload.project_id, payload.question, payload.sql_text, actor=actor.user_id, tenant_id=actor.tenant_id
     )

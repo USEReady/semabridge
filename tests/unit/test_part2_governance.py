@@ -709,3 +709,71 @@ def test_blast_radius_excludes_seed_metric_from_consumers() -> None:
     assert res_base.severity == "moderate"
     assert len(res_base.impacted_consumers) == 1
     assert res_base.impacted_consumers[0].name == "Derived Metric"
+
+
+def test_ask_ai_stale_000904_explanation_and_verified_query_refuses_failed_sql(tmp_path, monkeypatch) -> None:
+    from semabridge.governance.ask_ai import execute_semantic_ai_question
+    from semabridge.store import ProjectRow
+
+    container = build_container(f"sqlite:///{tmp_path / 'ask_stale.db'}")
+    proj = container.store.create_project(
+        name="AskStale", source_plugin="powerbi", target_plugin="snowflake",
+        source_config={}, target_config={"database": "DB", "schema": "SCH"}, owner_id="u1",
+    )
+    tbl = SIRTable(
+        table_id="bu", source_name="BU", is_fact=True,
+        columns=(SIRColumn(column_id="bu", source_name="BU", data_type=SIRDataType.STRING),),
+    )
+    m1 = SIRMetric(
+        metric_id="count_of_bu", source_name="Count of BU", home_table_id="bu",
+        expr=MeasureAgg(op=AggOp.COUNT, table_id="bu", expr=ColumnRef(table_id="bu", column_id="bu")),
+    )
+    sir = SIRModel(model_id="m", name="AskStale", tables=(tbl,), metrics=(m1,))
+    container.store.save_snapshot(
+        project_id=proj["project_id"], model=sir, model_hash="h1",
+        drop_ledger={"entries": []}, artifacts={"v.sql": "SELECT 1"}, actor="u1",
+    )
+    with container.store.session("default", "u1") as sess:
+        row = sess.get(ProjectRow, proj["project_id"])
+        row.readiness_status = "deployed"
+        row.deployed_view_fqn = "DB.SCH.ASKSTALE_SEMANTIC_VIEW"
+
+    sf_plugin = container.registry.get("snowflake")
+    monkeypatch.setattr(
+        sf_plugin, "execute_query",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("000904 (42000): invalid identifier 'BU.BU_BU'")),
+    )
+    res = execute_semantic_ai_question(
+        store=container.store,
+        lifecycle=container.lifecycle,
+        settings=container.settings,
+        registry=container.registry,
+        project_id=proj["project_id"],
+        question="What is Count of BU?",
+        allow_local_fallback=True,
+        actor_id="u1",
+        tenant_id="default",
+        actor_creds=RunCredentials(),
+    )
+    assert res["execution_status"] == "error"
+    assert "000904" in res["explanation"]
+    assert "OAuth" not in res["explanation"]
+    after = container.store.get_project_dict(container.store.require_role(proj["project_id"], "u1"))
+    assert after["readiness_status"] != "deployed"
+    assert after["deployed_view_fqn"] == ""
+
+    app = FastAPI()
+    app.include_router(drift_router)
+    app.state.container = container
+    app.dependency_overrides[get_actor] = lambda: RequestActor(
+        user_id="u1", display_name="u1", provider="local", creds=RunCredentials(), tenant_id="default"
+    )
+    client = TestClient(app)
+    bad_save = client.post("/api/ai/verified-queries", json={
+        "project_id": proj["project_id"],
+        "question": "What is Count of BU?",
+        "sql_text": res["generated_sql"],
+        "execution_status": "error",
+        "execution_error": res["execution_error"],
+    })
+    assert bad_save.status_code == 400

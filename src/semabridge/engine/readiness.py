@@ -13,6 +13,22 @@ from semabridge.store import ControlPlaneStore, ProjectRow
 
 READINESS_MAX_AGE = timedelta(hours=24)
 
+STALE_DEPLOYMENT_TOKENS = (
+    "does not exist",
+    "not found",
+    "002003",
+    "42s02",
+    "unknown object",
+    "000904",
+    "invalid identifier",
+)
+
+
+def is_stale_deployment_error(err_or_msg: Any) -> bool:
+    """Return True when a warehouse error indicates a dropped or stale deployed view."""
+    msg = str(err_or_msg or "").lower()
+    return any(tok in msg for tok in STALE_DEPLOYMENT_TOKENS)
+
 
 class SyncReadinessGateError(RuntimeError):
     """Sync blocked because Dry-Run failed or readiness fingerprint is stale."""

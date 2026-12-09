@@ -59,12 +59,16 @@ export function AiAndAuditPage({ activeProjectId }) {
     await runQuestion(question);
   };
 
+  const canSaveVerified = answer?.execution_status === "succeeded";
+
   const handleSaveVerified = async () => {
-    if (!activeProjectId || !answer?.generated_sql) return;
+    if (!activeProjectId || !answer?.generated_sql || !canSaveVerified) return;
     await api.saveVerifiedQuery({
       project_id: activeProjectId,
       question: answer.askedQuestion || question,
       sql_text: answer.generated_sql,
+      execution_status: answer.execution_status,
+      execution_error: answer.execution_error || "",
     });
     setSavedMsg("Saved to Verified Queries Library for Cortex Analyst & Genie grounding.");
     await loadContext();
@@ -177,8 +181,10 @@ export function AiAndAuditPage({ activeProjectId }) {
                 {answer.generated_sql && (
                   <button
                     type="button"
+                    disabled={!canSaveVerified}
                     onClick={handleSaveVerified}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px]"
+                    title={canSaveVerified ? "Save to Verified Queries Library" : "Cannot certify: live SQL execution must succeed first"}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-45 disabled:cursor-not-allowed border border-emerald-500/40 text-emerald-300 text-[11px]"
                   >
                     <BookmarkCheck className="w-3.5 h-3.5" />
                     Save as Verified Query
