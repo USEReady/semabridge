@@ -32,6 +32,11 @@ from semabridge.governance.parity_and_truth import (
     list_evidence_approvals,
 )
 from semabridge.governance.evidence_pdf import export_evidence_pdf_bytes
+from semabridge.governance.golden_dataset import (
+    capture_golden_dataset,
+    compare_golden_dataset,
+    list_golden_datasets,
+)
 from semabridge.governance.preflight_review import (
     apply_ontology_overrides,
     build_preflight_review,
@@ -56,6 +61,9 @@ __all__ = [
     "execute_semantic_ai_question",
     "export_evidence_pdf_bytes",
     "export_evidence_xlsx_bytes",
+    "capture_golden_dataset",
+    "compare_golden_dataset",
+    "list_golden_datasets",
     "fetch_live_metric_values",
     "generate_bi_truth_cases",
     "get_metric_definition",

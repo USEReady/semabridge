@@ -309,3 +309,26 @@ class AdvisorAssessmentRow(Base):
     assessment_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class GoldenDatasetRow(Base):
+    """Version-pinned reference dataset for a deployed metric/slice."""
+
+    __tablename__ = "sb_golden_datasets"
+    __table_args__ = (Index("ix_golden_proj_metric", "project_id", "metric_id", "version"),)
+
+    dataset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
+    project_id: Mapped[str] = mapped_column(String(64), index=True)
+    metric_id: Mapped[str] = mapped_column(String(128))
+    dimension_key: Mapped[str] = mapped_column(String(160), default="")
+    name: Mapped[str] = mapped_column(String(160), default="")
+    snapshot_hash: Mapped[str] = mapped_column(String(128), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    headers_json: Mapped[str] = mapped_column(Text, default="[]")
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    duplicate_keys_count: Mapped[int] = mapped_column(Integer, default=0)
+    null_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(128), default="local_admin")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)

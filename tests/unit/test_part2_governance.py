@@ -567,3 +567,100 @@ def test_blast_radius_ai_consumer_lookup_and_unknown_fallback() -> None:
         target_plugin_obj=_KnownPlugin(),
     )
     assert any(c.name == "Genie Space (Sales)" and c.impact_level == "transitive" for c in r_known.impacted_consumers)
+
+
+def test_golden_dataset_capture_pin_and_compare(tmp_path) -> None:
+    from semabridge.governance.golden_dataset import compare_golden_dataset
+
+    container = build_container(f"sqlite:///{tmp_path / 'golden.db'}")
+    app = FastAPI()
+    app.include_router(governance_ext_router)
+    app.state.container = container
+    app.dependency_overrides[get_actor] = lambda: RequestActor(
+        user_id="u1", display_name="u1", provider="local", creds=RunCredentials(), tenant_id="default"
+    )
+    client = TestClient(app)
+
+    proj = container.store.create_project(
+        name="GoldenProj",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={"database": "DB", "schema": "SCH"},
+        owner_id="u1",
+    )
+    sir = SIRModel(
+        model_id="m1",
+        name="M1",
+        tables=(
+            SIRTable(
+                table_id="fact",
+                source_name="Fact",
+                is_fact=True,
+                columns=(
+                    SIRColumn(column_id="region", source_name="Region", data_type=SIRDataType.STRING),
+                    SIRColumn(column_id="amt", source_name="Amt", data_type=SIRDataType.FLOAT),
+                ),
+            ),
+        ),
+        metrics=(
+            SIRMetric(
+                metric_id="total_amt",
+                source_name="Total Amt",
+                home_table_id="fact",
+                expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+            ),
+        ),
+    )
+    container.store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h_gd_1",
+        drop_ledger={"entries": []},
+        artifacts={"v": "1"},
+        actor="u1",
+    )
+
+    cap = client.post(
+        f"/api/governance/golden-dataset/{proj['project_id']}/capture",
+        json={
+            "metric_id": "total_amt",
+            "dimension_key": "fact.Region",
+            "raw_content": "Region,Total Amt\nNorth,100.0\nSouth,250.5\n",
+        },
+    )
+    assert cap.status_code == 200
+    gd = cap.json()
+    assert gd["version"] == 1
+    assert gd["snapshot_hash"] == "h_gd_1"
+    assert gd["total_rows"] == 2
+
+    listed = client.get(f"/api/governance/golden-dataset/{proj['project_id']}").json()
+    assert len(listed) == 1
+
+    # Compare against matching live executor
+    res_pass = compare_golden_dataset(
+        container.store,
+        container.settings,
+        container.registry,
+        project_id=proj["project_id"],
+        dataset_id=gd["dataset_id"],
+        actor="u1",
+        target_executor=lambda sql: [{"REGION": "North", "TOTAL_AMT": 100.0}, {"REGION": "South", "TOTAL_AMT": 250.5}],
+    )
+    assert res_pass["verdict"] == "PASS"
+    assert res_pass["matched_rows"] == 2
+    assert "SEMANTIC_VIEW" in res_pass["executed_sql"]
+
+    # Compare against mismatched live executor
+    res_fail = compare_golden_dataset(
+        container.store,
+        container.settings,
+        container.registry,
+        project_id=proj["project_id"],
+        dataset_id=gd["dataset_id"],
+        actor="u1",
+        target_executor=lambda sql: [{"REGION": "North", "TOTAL_AMT": 999.0}, {"REGION": "South", "TOTAL_AMT": 250.5}],
+    )
+    assert res_fail["verdict"] == "FAIL"
+    assert res_fail["mismatched_rows"] == 1

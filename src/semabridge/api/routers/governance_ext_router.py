@@ -14,6 +14,11 @@ from semabridge.governance.ai_impact import evaluate_description_ai_impact
 from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
 from semabridge.governance.bi_truth_windows import create_windowed_truth_case, inject_verified_truth_cases
 from semabridge.governance.evidence_pdf import export_evidence_pdf_bytes
+from semabridge.governance.golden_dataset import (
+    capture_golden_dataset,
+    compare_golden_dataset,
+    list_golden_datasets,
+)
 from semabridge.governance.linter import lint_sir_model
 from semabridge.sir import SIRModel
 from semabridge.store import ProjectRole
@@ -38,6 +43,21 @@ class AIImpactPayload(BaseModel):
     metric_id: str
     new_description: str
     sample_questions: List[str] = []
+
+
+class GoldenCapturePayload(BaseModel):
+    metric_id: str
+    dimension_key: str = ""
+    name: str = ""
+    raw_content: str = ""
+    metric_column: str = ""
+    dimension_column: str = ""
+
+
+class GoldenComparePayload(BaseModel):
+    dataset_id: str
+    tolerance_pct: float = 0.01
+    floor: float = 1e-6
 
 
 def _container(request: Request) -> AppContainer:
@@ -157,3 +177,49 @@ def export_evidence_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{project_id}_evidence.pdf"'},
     )
+
+
+@router.get("/governance/golden-dataset/{project_id}")
+def get_golden_datasets(project_id: str, request: Request, actor: RequestActor = Depends(get_actor)) -> List[Dict[str, Any]]:
+    c = _container(request)
+    require_project(c, actor, project_id, ProjectRole.VIEWER)
+    return list_golden_datasets(c.store, project_id, tenant_id=actor.tenant_id)
+
+
+@router.post("/governance/golden-dataset/{project_id}/capture")
+def capture_golden(
+    project_id: str,
+    payload: GoldenCapturePayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    try:
+        return capture_golden_dataset(
+            c.store, c.settings, c.registry,
+            project_id=project_id, metric_id=payload.metric_id, dimension_key=payload.dimension_key,
+            name=payload.name, raw_content=payload.raw_content,
+            metric_column=payload.metric_column, dimension_column=payload.dimension_column,
+            actor=actor.user_id, tenant_id=actor.tenant_id, actor_creds=actor.creds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/governance/golden-dataset/{project_id}/compare")
+def compare_golden(
+    project_id: str,
+    payload: GoldenComparePayload,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    try:
+        return compare_golden_dataset(
+            c.store, c.settings, c.registry,
+            project_id=project_id, dataset_id=payload.dataset_id,
+            actor=actor.user_id, tenant_id=actor.tenant_id,
+            tolerance_pct=payload.tolerance_pct, floor=payload.floor, actor_creds=actor.creds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
