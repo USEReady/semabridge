@@ -7,6 +7,8 @@ import { BlastRadiusPanel } from "../components/BlastRadiusPanel";
 import { BiTruthGateBadge, ComparatorTabs } from "../components/ComparatorTabs";
 import { ParityMetricCard } from "../components/ParityMetricCard";
 import { ParityBatchErrors } from "../components/parity/ParityBatchErrors";
+import BiTruthPanel from "../components/bitruth/BiTruthPanel";
+import MetricComparisonPanel from "../components/comparison/MetricComparisonPanel";
 
 function formatFetchedAt(iso) {
   if (!iso) return "";
@@ -259,59 +261,16 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
 
       {/* TAB 2: BI-TRUTH */}
       {tab === "truth" && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-100">Stored-Baseline BI-Truth Benchmark</h2>
-                <BiTruthGateBadge gate={truthGate} />
-              </div>
-              <p className="text-xs text-slate-400">
-                Persists evaluated BI baseline numbers per generated question in the shared store and verifies warehouse equivalence.
-              </p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await api.injectTruthCases(activeProjectId, []);
-                  setMsg(`Injected ${res.injected_count} verified query(ies) into Verified Queries.`);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
-              >
-                Inject Passing to Verified Queries
-              </button>
-              <button
-                type="button"
-                onClick={handleRunTruth}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                Generate &amp; Evaluate Suite
-              </button>
-            </div>
-          </div>
-          {truthEval && (
-            <div className="space-y-2">
-              <div className="text-xs font-mono text-emerald-300">
-                Accuracy: {truthEval.accuracy_pct}% ({truthEval.passed_cases}/{truthEval.total_cases} passed)
-              </div>
-              <div className="divide-y divide-slate-800 border border-slate-800 rounded text-xs">
-                {truthEval.results.map((r) => (
-                  <div key={r.case_id} className="p-2.5 flex items-center justify-between">
-                    <span>{r.question}</span>
-                    <span className="font-mono text-[11px] text-slate-300">
-                      BI={r.expected_source_value} vs Target={r.target_value} ·{" "}
-                      <b className={r.passed ? "text-emerald-400" : "text-rose-400"}>
-                        {r.passed ? "MATCH" : "DIFF"}
-                      </b>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <BiTruthPanel
+          activeProjectId={activeProjectId}
+          project={projects.find((p) => p.project_id === activeProjectId)}
+          parity={parity}
+          ontology={ontology}
+          truthGate={truthGate}
+          truthEval={truthEval}
+          onRunTruth={handleRunTruth}
+          onMessage={setMsg}
+        />
       )}
 
       {/* TAB 3: BLAST RADIUS */}
@@ -350,8 +309,13 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               </button>
             </div>
             {compareResult && (
-              <div className="text-xs font-mono text-emerald-300">
-                {compareResult.equivalent_count}/{compareResult.total_metrics} metrics mathematically equivalent between {compareResult.left_project} and {compareResult.right_project}.
+              <div className="space-y-2">
+                <div className="text-xs font-mono text-emerald-300">
+                  {compareResult.equivalent_count}/{compareResult.total_metrics} metrics mathematically equivalent between {compareResult.left_project} and {compareResult.right_project}.
+                </div>
+                {Array.isArray(compareResult.comparisons) && (
+                  <MetricComparisonPanel comparisons={compareResult.comparisons} />
+                )}
               </div>
             )}
           </div>
