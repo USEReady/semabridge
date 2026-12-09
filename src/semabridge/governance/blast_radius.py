@@ -100,15 +100,16 @@ def simulate_blast_radius(
             )
             continue
         all_impacted_metrics.add(cur)
-        lvl = "direct" if cur in direct_metrics else "transitive"
-        impacts.append(
-            ConsumerImpact(
-                name=m_obj.source_name if m_obj else cur,
-                consumer_type="metric",
-                impact_level=lvl,
-                detail=f"{lvl.capitalize()} metric dependency ({cur}).",
+        if not (otype == "metric" and cur in direct_metrics):
+            lvl = "direct" if cur in direct_metrics else "transitive"
+            impacts.append(
+                ConsumerImpact(
+                    name=m_obj.source_name if m_obj else cur,
+                    consumer_type="metric",
+                    impact_level=lvl,
+                    detail=f"{lvl.capitalize()} metric dependency ({cur}).",
+                )
             )
-        )
         for child_id in downstream_adj.get(cur, ()):
             if child_id not in seen_metrics:
                 seen_metrics.add(child_id)

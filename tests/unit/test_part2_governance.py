@@ -664,3 +664,48 @@ def test_golden_dataset_capture_pin_and_compare(tmp_path) -> None:
     )
     assert res_fail["verdict"] == "FAIL"
     assert res_fail["mismatched_rows"] == 1
+
+
+def test_blast_radius_excludes_seed_metric_from_consumers() -> None:
+    from semabridge.governance.blast_radius import simulate_blast_radius
+    from semabridge.sir import MetricConst, MetricOp, MetricRef
+    from semabridge.sir.types import MetricBinaryOperator
+
+    tbl = SIRTable(
+        table_id="fact",
+        source_name="Fact",
+        is_fact=True,
+        columns=(SIRColumn(column_id="amt", source_name="Amt", data_type=SIRDataType.FLOAT),),
+    )
+    m_lonely = SIRMetric(
+        metric_id="m_lonely",
+        source_name="Lonely Metric",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+    )
+    m_base = SIRMetric(
+        metric_id="m_base",
+        source_name="Base Metric",
+        home_table_id="fact",
+        expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+    )
+    m_derived = SIRMetric(
+        metric_id="m_derived",
+        source_name="Derived Metric",
+        home_table_id="fact",
+        expr=MetricOp(
+            op=MetricBinaryOperator.MUL,
+            left=MetricRef(metric_id="m_base"),
+            right=MetricConst(value=2.0),
+        ),
+    )
+    sir = SIRModel(model_id="m", name="BR", tables=(tbl,), metrics=(m_lonely, m_base, m_derived))
+
+    res_lonely = simulate_blast_radius(sir, target_id="m_lonely", object_type="metric")
+    assert res_lonely.severity == "safe"
+    assert len(res_lonely.impacted_consumers) == 0
+
+    res_base = simulate_blast_radius(sir, target_id="m_base", object_type="metric")
+    assert res_base.severity == "moderate"
+    assert len(res_base.impacted_consumers) == 1
+    assert res_base.impacted_consumers[0].name == "Derived Metric"
