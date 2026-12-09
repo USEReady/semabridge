@@ -184,12 +184,13 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Approve Evidence ({approvals.length})
                   </button>
-                  <a
-                    href={api.evidenceExportUrl(activeProjectId)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200"
-                  >
+                  <a href={api.evidenceExportUrl(activeProjectId)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">
                     <Download className="w-3.5 h-3.5 text-cyan-400" />
                     Export .xlsx Pack
+                  </a>
+                  <a href={api.evidencePdfExportUrl(activeProjectId)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">
+                    <Download className="w-3.5 h-3.5 text-amber-400" />
+                    Export .pdf Pack
                   </a>
                 </div>
               </div>

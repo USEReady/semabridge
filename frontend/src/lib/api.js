@@ -171,6 +171,7 @@ export const api = {
   listEvidenceApprovals: (projectId, options) =>
     get(`/api/governance/evidence/${enc(projectId)}/approvals`, options),
   evidenceExportUrl: (projectId) => `/api/governance/evidence/${enc(projectId)}/export.xlsx`,
+  evidencePdfExportUrl: (projectId) => `/api/governance/evidence/${enc(projectId)}/export.pdf`,
 
   // Audit & Ask AI
   listAudit: (projectId = "", options) => get(withProjectFilter("/api/audit", projectId), options),

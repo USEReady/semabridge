@@ -31,6 +31,7 @@ from semabridge.governance.parity_and_truth import (
     generate_bi_truth_cases,
     list_evidence_approvals,
 )
+from semabridge.governance.evidence_pdf import export_evidence_pdf_bytes
 from semabridge.governance.preflight_review import (
     apply_ontology_overrides,
     build_preflight_review,
@@ -53,6 +54,7 @@ __all__ = [
     "detect_and_alert_drift",
     "evaluate_bi_truth_suite",
     "execute_semantic_ai_question",
+    "export_evidence_pdf_bytes",
     "export_evidence_xlsx_bytes",
     "fetch_live_metric_values",
     "generate_bi_truth_cases",

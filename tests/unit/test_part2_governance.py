@@ -216,3 +216,56 @@ def test_dry_run_does_not_demote_deployed_project(tmp_path) -> None:
     reloaded = store.get_project_dict(store.require_role(p["project_id"], "u1"))
     assert reloaded["readiness_status"] == "deployed"
     assert reloaded["deployed_view_fqn"] == "DB.SCH.V"
+
+
+def test_evidence_pdf_export_endpoint(tmp_path) -> None:
+    container = build_container(f"sqlite:///{tmp_path / 'pdf.db'}")
+    app = FastAPI()
+    app.include_router(governance_ext_router)
+    app.state.container = container
+    app.dependency_overrides[get_actor] = lambda: RequestActor(
+        user_id="u1", display_name="u1", provider="local", creds=RunCredentials(), tenant_id="default"
+    )
+    client = TestClient(app)
+    proj = container.store.create_project(
+        name="PDFProj",
+        source_plugin="powerbi",
+        target_plugin="snowflake",
+        source_config={},
+        target_config={},
+        owner_id="u1",
+    )
+    sir = SIRModel(
+        model_id="m1",
+        name="M1",
+        tables=(
+            SIRTable(
+                table_id="ds",
+                source_name="ds",
+                is_fact=True,
+                columns=(SIRColumn(column_id="col", source_name="col", data_type=SIRDataType.FLOAT),),
+            ),
+        ),
+        metrics=(
+            SIRMetric(
+                metric_id="m_one",
+                source_name="One",
+                home_table_id="ds",
+                expr=MeasureAgg(op=AggOp.SUM, table_id="ds", expr=ColumnRef(table_id="ds", column_id="col")),
+            ),
+        ),
+    )
+    container.store.save_snapshot(
+        project_id=proj["project_id"],
+        model=sir,
+        model_hash="h_pdf",
+        drop_ledger={"entries": []},
+        artifacts={"v": "1"},
+        actor="u1",
+    )
+    res = client.get(f"/api/governance/evidence/{proj['project_id']}/export.pdf")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("application/pdf")
+    assert res.content.startswith(b"%PDF-1.4")
+    assert b"SemaBridge Governance Evidence Pack" in res.content
+    assert b"%%EOF" in res.content

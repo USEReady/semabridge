@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from semabridge.api.access import require_project
@@ -12,6 +13,7 @@ from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.governance.ai_impact import evaluate_description_ai_impact
 from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
 from semabridge.governance.bi_truth_windows import create_windowed_truth_case, inject_verified_truth_cases
+from semabridge.governance.evidence_pdf import export_evidence_pdf_bytes
 from semabridge.governance.linter import lint_sir_model
 from semabridge.sir import SIRModel
 from semabridge.store import ProjectRole
@@ -138,4 +140,20 @@ def simulate_ai_impact(
         metric_id=payload.metric_id,
         new_description=payload.new_description,
         sample_questions=payload.sample_questions,
+    )
+
+
+@router.get("/governance/evidence/{project_id}/export.pdf")
+def export_evidence_pdf(
+    project_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Response:
+    c = _container(request)
+    require_project(c, actor, project_id, ProjectRole.VIEWER)
+    pdf = export_evidence_pdf_bytes(c.store, project_id, actor.user_id, tenant_id=actor.tenant_id)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{project_id}_evidence.pdf"'},
     )
