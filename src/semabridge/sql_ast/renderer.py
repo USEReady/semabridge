@@ -174,7 +174,7 @@ class SqlAstRenderer:
         if isinstance(expr, StatAgg):
             return self._render_stat_agg(expr, active_filters)
         if isinstance(expr, MetricOp):
-            return self._render_metric_op(expr.op, sub(expr.left), sub(expr.right))
+            return self._render_metric_op(expr.op, sub(expr.left), sub(expr.right), blank_as_zero=expr.blank_as_zero)
         if isinstance(expr, MetricCase):
             parts = ["CASE"]
             for br in expr.branches:
@@ -272,7 +272,10 @@ class SqlAstRenderer:
         return f"{agg.op.value.upper()}({inner})"
 
     @staticmethod
-    def _render_metric_op(op: MetricBinaryOperator, left: str, right: str) -> str:
+    def _render_metric_op(op: MetricBinaryOperator, left: str, right: str, *, blank_as_zero: bool = False) -> str:
+        if blank_as_zero and op in {MetricBinaryOperator.ADD, MetricBinaryOperator.SUB}:
+            sql_op = "+" if op == MetricBinaryOperator.ADD else "-"
+            return f"(CASE WHEN ({left}) IS NULL AND ({right}) IS NULL THEN NULL ELSE COALESCE({left}, 0) {sql_op} COALESCE({right}, 0) END)"
         if op == MetricBinaryOperator.COALESCE:
             return f"COALESCE({left}, {right})"
         if op == MetricBinaryOperator.MIN_OF:

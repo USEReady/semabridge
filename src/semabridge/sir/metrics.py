@@ -68,6 +68,7 @@ class MetricOp(_ImmutableMetric):
     op: MetricBinaryOperator
     left: "MetricExpr"
     right: "MetricExpr"
+    blank_as_zero: bool = False
 
 
 class MetricWhenBranch(_ImmutableMetric):

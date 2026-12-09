@@ -230,6 +230,7 @@ class DaxToSirCompiler:
                 op=mop,
                 left=self._ast_to_metric(node.left, home_table_id, local_vars),
                 right=self._ast_to_metric(node.right, home_table_id, local_vars),
+                blank_as_zero=mop in {MetricBinaryOperator.ADD, MetricBinaryOperator.SUB},
             )
         if isinstance(node, DaxCall):
             return self._call_to_metric(node, home_table_id, local_vars)
