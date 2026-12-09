@@ -16,6 +16,7 @@ from semabridge.governance import (
     build_preflight_review,
     detect_and_alert_drift,
 )
+from semabridge.governance.drift.webhook import validate_webhook_url
 from semabridge.store import ProjectRole, ProjectRow
 
 router = APIRouter(prefix="/api", tags=["drift_ontology_and_history"])
@@ -87,6 +88,12 @@ def trigger_drift_check(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    for url in (payload.webhook_url, payload.slack_webhook_url):
+        if (url or "").strip():
+            try:
+                validate_webhook_url(url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
     proj = c.store.get_project_dict(row)
 
@@ -147,6 +154,12 @@ def create_drift_schedule(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    for url in (payload.webhook_url, payload.slack_webhook_url):
+        if (url or "").strip():
+            try:
+                validate_webhook_url(url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
     return c.lifecycle.save_drift_schedule(
         project_id=payload.project_id,
@@ -189,6 +202,12 @@ def save_verified_query(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    for url in (payload.webhook_url, payload.slack_webhook_url):
+        if (url or "").strip():
+            try:
+                validate_webhook_url(url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
     return c.lifecycle.save_verified_query(
         payload.project_id, payload.question, payload.sql_text, actor=actor.user_id, tenant_id=actor.tenant_id

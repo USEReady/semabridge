@@ -140,6 +140,12 @@ export const api = {
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/generate`, undefined, options),
   evaluateBiTruth: (projectId, options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/evaluate`, undefined, options),
+  getBiTruthGate: (projectId, options) =>
+    get(`/api/governance/bi-truth/${enc(projectId)}/gate`, options),
+  getSirLinter: (projectId, options) =>
+    get(`/api/governance/linter/${enc(projectId)}`, options),
+  getSecurityPolicies: (projectId, options) =>
+    get(`/api/governance/security/${enc(projectId)}`, options),
   runBlastRadius: (payload, options) =>
     send("POST", "/api/governance/blast-radius", payload, options),
   getMergeSuggestions: (options) => get("/api/governance/merge-suggestions", options),

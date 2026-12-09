@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { api } from "../lib/api";
+import { BlastRadiusGraph } from "./BlastRadiusGraph";
 
 export function BlastRadiusPanel({ activeProjectId, ontology }) {
   const [blastType, setBlastType] = useState("column");
@@ -106,6 +107,7 @@ export function BlastRadiusPanel({ activeProjectId, ontology }) {
             <span className="uppercase text-amber-300 font-mono">{blastReport.severity}</span> (
             {blastReport.impacted_consumers.length} downstream consumers)
           </div>
+          <BlastRadiusGraph targetObject={blastReport.target_object} edges={blastReport.edges} />
           <div className="divide-y divide-slate-800 border border-slate-800 rounded text-xs">
             {blastReport.impacted_consumers.map((c, idx) => (
               <div key={idx} className="p-2.5 flex items-center justify-between">

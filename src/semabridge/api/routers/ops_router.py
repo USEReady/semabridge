@@ -16,6 +16,8 @@ from semabridge.governance import (
     export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
     list_evidence_approvals, promote_canonical_metric, simulate_blast_radius, suggest_merging_views,
 )
+from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
+from semabridge.governance.linter import lint_sir_model
 from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.store import ProjectRole
 
@@ -216,6 +218,46 @@ def run_truth_suite(
         target_executor=target_exec,
         tenant_id=actor.tenant_id,
     )
+
+
+@router.get("/governance/bi-truth/{project_id}/gate")
+def get_truth_gate(
+    project_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    require_project(c, actor, project_id, ProjectRole.VIEWER)
+    return evaluate_bi_truth_gate(c.store, project_id=project_id, tenant_id=actor.tenant_id)
+
+
+@router.get("/governance/linter/{project_id}")
+def get_sir_linter(
+    project_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    require_project(c, actor, project_id, ProjectRole.VIEWER)
+    snap = c.store.get_latest_snapshot(project_id, actor.tenant_id)
+    if snap is None:
+        raise HTTPException(status_code=400, detail="Sync the project once before linting.")
+    return lint_sir_model(SIRModel.model_validate_json(snap.sir_json))
+
+
+@router.get("/governance/security/{project_id}")
+def get_sir_security_policies(
+    project_id: str,
+    request: Request,
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    require_project(c, actor, project_id, ProjectRole.VIEWER)
+    snap = c.store.get_latest_snapshot(project_id, actor.tenant_id)
+    if snap is None:
+        return {"project_id": project_id, "policies": []}
+    model = SIRModel.model_validate_json(snap.sir_json)
+    return {"project_id": project_id, "policies": [p.model_dump(mode="json") for p in model.security_policies]}
 
 
 @router.post("/governance/blast-radius")
