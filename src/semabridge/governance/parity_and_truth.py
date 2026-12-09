@@ -8,7 +8,7 @@ import xml.sax.saxutils as saxutils
 import zipfile
 from typing import Any, Dict, List, Mapping, Optional
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from semabridge.governance.compare_values import (
     DEFAULT_FLOOR, DEFAULT_TOLERANCE_PCT, Comparison, Verdict, compare_values,
@@ -130,6 +130,14 @@ def compare_deployed_projects(
     }
 
 
+def clear_bi_truth_cases(store: ControlPlaneStore, *, project_id: str, actor: str, tenant_id: str = "default") -> Dict[str, Any]:
+    """Delete all stored BI-Truth cases for a project."""
+    store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
+    with store.session(tenant_id) as sess:
+        res = sess.execute(delete(TruthCaseRow).where(TruthCaseRow.project_id == project_id, TruthCaseRow.tenant_id == tenant_id))
+        return {"project_id": project_id, "deleted_count": int(res.rowcount or 0)}
+
+
 def generate_bi_truth_cases(
     store: ControlPlaneStore,
     *,
@@ -138,6 +146,7 @@ def generate_bi_truth_cases(
     source_values: Optional[Mapping[str, float]] = None,
     tenant_id: str = "default",
     registry: Optional[EndpointRegistry] = None,
+    replace: bool = True,
 ) -> List[Dict[str, Any]]:
     """Generate BI-Truth benchmark questions and persist evaluated BI baseline numbers."""
     reg = registry or endpoint_registry
@@ -162,6 +171,8 @@ def generate_bi_truth_cases(
     unresolved = unresolved_metric_ids(getattr(snap, "drop_ledger_json", None))
     created: List[Dict[str, Any]] = []
     with store.session(tenant_id) as sess:
+        if replace:
+            sess.execute(delete(TruthCaseRow).where(TruthCaseRow.project_id == project_id, TruthCaseRow.tenant_id == tenant_id))
         for m in model.metrics:
             if not m.is_deployable or m.metric_id in unresolved:
                 continue
@@ -176,20 +187,11 @@ def generate_bi_truth_cases(
             baseline = provided.get(m.metric_id, sym_vals.get(m.metric_id))
             question = f"What is the total {m.presentation.label or m.source_name}?"
             row = TruthCaseRow(
-                case_id=cid,
-                tenant_id=tenant_id,
-                project_id=project_id,
-                metric_id=m.metric_id,
-                question=question,
-                expected_source_value=baseline,
-                expected_sql=q_sql,
-                status="approved",
+                case_id=cid, tenant_id=tenant_id, project_id=project_id, metric_id=m.metric_id,
+                question=question, expected_source_value=baseline, expected_sql=q_sql, status="approved",
             )
             sess.add(row)
-            created.append({
-                "case_id": cid, "metric_id": m.metric_id, "question": question,
-                "expected_source_value": baseline, "expected_sql": q_sql, "status": "approved",
-            })
+            created.append({"case_id": cid, "metric_id": m.metric_id, "question": question, "expected_source_value": baseline, "expected_sql": q_sql, "status": "approved"})
     return created
 
 
@@ -215,11 +217,9 @@ def evaluate_bi_truth_suite(
     results: List[Dict[str, Any]] = []
     with store.session(tenant_id) as sess:
         cases = sess.scalars(
-            select(TruthCaseRow).where(
-                TruthCaseRow.project_id == project_id,
-                TruthCaseRow.tenant_id == tenant_id,
-                TruthCaseRow.status == "approved",
-            )
+            select(TruthCaseRow)
+            .where(TruthCaseRow.project_id == project_id, TruthCaseRow.tenant_id == tenant_id, TruthCaseRow.status == "approved")
+            .order_by(TruthCaseRow.created_at.desc())
         ).all()
         eff_floor = tolerance if tolerance is not None else floor
         for c in cases:
@@ -249,8 +249,8 @@ def evaluate_bi_truth_suite(
             results.append({
                 "case_id": c.case_id, "metric_id": c.metric_id, "question": c.question,
                 "expected_source_value": c.expected_source_value, "target_value": actual,
-                "passed": comp.passed, "verdict": comp.verdict.value, "reason": comp.reason,
-                "used_absolute_rule": comp.used_absolute_rule,
+                "expected_sql": c.expected_sql, "created_at": c.created_at.isoformat() if c.created_at else "",
+                "passed": comp.passed, "verdict": comp.verdict.value, "reason": comp.reason, "used_absolute_rule": comp.used_absolute_rule,
             })
     passed_cnt = sum(1 for r in results if r["passed"])
     return {

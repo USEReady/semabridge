@@ -838,3 +838,11 @@ def test_ask_ai_stale_000904_explanation_and_verified_query_refuses_failed_sql(t
     )
     assert res_undeployed["execution_status"] == "not_deployed"
     assert "not deployed" in res_undeployed["explanation"].lower()
+
+    # F8: generate_bi_truth_cases replaces prior cases by default, and clear_bi_truth_cases deletes all
+    from semabridge.governance.parity_and_truth import clear_bi_truth_cases, generate_bi_truth_cases
+    first = generate_bi_truth_cases(container.store, project_id=proj["project_id"], actor="u1", registry=container.registry)
+    second = generate_bi_truth_cases(container.store, project_id=proj["project_id"], actor="u1", registry=container.registry)
+    assert len(first) == len(second) == 1
+    cleared = clear_bi_truth_cases(container.store, project_id=proj["project_id"], actor="u1")
+    assert cleared["deleted_count"] == 1

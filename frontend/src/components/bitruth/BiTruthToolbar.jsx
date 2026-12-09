@@ -1,10 +1,12 @@
 import React from "react";
-import { Zap, History, Calendar } from "lucide-react";
+import { Zap, History, Calendar, Trash2 } from "lucide-react";
 
 export default function BiTruthToolbar({
   filter,
   onFilterChange,
   onRun,
+  onClear,
+  hasCases = false,
   onOpenInject,
   onOpenHistory,
   onOpenWindow,
@@ -17,6 +19,7 @@ export default function BiTruthToolbar({
           ["all", "All"],
           ["passed", "Passed"],
           ["failed", "Failed"],
+          ["errored", "Errored"],
         ].map(([k, lbl]) => (
           <button
             key={k}
@@ -29,6 +32,17 @@ export default function BiTruthToolbar({
         ))}
       </div>
       <div className="flex flex-wrap gap-2">
+        {onClear && (
+          <button
+            type="button"
+            disabled={busy || !hasCases}
+            onClick={onClear}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+            Clear cases
+          </button>
+        )}
         {onOpenHistory && (
           <button type="button" onClick={onOpenHistory} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200">
             <History className="w-3.5 h-3.5 text-slate-400" />

@@ -157,6 +157,8 @@ export const api = {
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/generate`, undefined, options),
   evaluateBiTruth: (projectId, options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/evaluate`, undefined, options),
+  clearBiTruthCases: (projectId, options) =>
+    send("DELETE", `/api/governance/bi-truth/${enc(projectId)}/cases`, undefined, options),
   getBiTruthGate: (projectId, options) =>
     get(`/api/governance/bi-truth/${enc(projectId)}/gate`, options),
   addWindowTruthCase: (projectId, payload, options) =>

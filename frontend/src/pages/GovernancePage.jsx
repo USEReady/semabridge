@@ -299,6 +299,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
           truthGate={truthGate}
           truthEval={truthEval}
           onRunTruth={handleRunTruth}
+          onClearTruth={() => setTruthEval(null)}
           onMessage={setMsg}
         />
       )}

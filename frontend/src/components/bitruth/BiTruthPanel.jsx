@@ -10,7 +10,7 @@ import BiTruthHistoryModal from "./BiTruthHistoryModal";
 import InjectDialog from "./InjectDialog";
 import TimeWindowEditor from "./TimeWindowEditor";
 
-export default function BiTruthPanel({ activeProjectId, project, parity, ontology, truthGate, truthEval, onRunTruth, onMessage }) {
+export default function BiTruthPanel({ activeProjectId, project, parity, ontology, truthGate, truthEval, onRunTruth, onClearTruth, onMessage }) {
   const [filter, setFilter] = useState("all");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [injectOpen, setInjectOpen] = useState(false);
@@ -23,6 +23,18 @@ export default function BiTruthPanel({ activeProjectId, project, parity, ontolog
     setBusy(true);
     try {
       await onRunTruth();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClear = async () => {
+    if (!activeProjectId) return;
+    setBusy(true);
+    try {
+      const res = await api.clearBiTruthCases(activeProjectId);
+      if (onClearTruth) onClearTruth();
+      if (onMessage) onMessage(`Cleared ${res.deleted_count ?? 0} BI-Truth case(s).`);
     } finally {
       setBusy(false);
     }
@@ -47,6 +59,8 @@ export default function BiTruthPanel({ activeProjectId, project, parity, ontolog
         filter={filter}
         onFilterChange={setFilter}
         onRun={handleRun}
+        onClear={handleClear}
+        hasCases={Boolean((truthEval?.results || []).length)}
         onOpenInject={() => setInjectOpen(true)}
         onOpenHistory={() => setHistoryOpen(true)}
         onOpenWindow={() => setWindowOpen(true)}

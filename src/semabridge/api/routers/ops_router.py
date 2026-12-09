@@ -16,6 +16,7 @@ from semabridge.governance import (
     export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
     list_evidence_approvals, promote_canonical_metric, simulate_blast_radius, suggest_merging_views,
 )
+from semabridge.governance.parity_and_truth import clear_bi_truth_cases
 from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.store import ProjectRole
 
@@ -194,6 +195,12 @@ def generate_truth_suite(
         registry=c.registry,
     )
     return {"project_id": project_id, "generated_count": len(cases), "cases": cases}
+
+
+@router.delete("/governance/bi-truth/{project_id}/cases")
+def delete_truth_cases(project_id: str, request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
+    c = _container(request)
+    return clear_bi_truth_cases(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
 
 
 @router.post("/governance/bi-truth/{project_id}/evaluate")
