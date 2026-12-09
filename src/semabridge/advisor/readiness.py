@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from semabridge.advisor.formula_check import extract_target_metric_entry, has_sir_formula_drift
+from semabridge.advisor.formula_check import compare_sir_formulas, extract_target_metric_entry, has_sir_formula_drift
 from semabridge.advisor.sir_parts import (
     extract_sir_parts as _extract_sir_parts,
     match_column as _match_column,
@@ -265,20 +265,25 @@ def analyze_sir_workspace(
                 deployed_count += 1
 
             has_conflict = False
-            if is_synced and has_sir_formula_drift(
-                msr.get("sir_metric"), tgt_sir_metric, msr["expression"], tgt_expr, normalize_expression
-            ):
-                has_conflict = True
-                conflicts.append(ConflictItem(
-                    id=_make_conflict_id(m_id, "Formula Drift", msr["name"]),
-                    type="Formula Drift",
-                    item=msr["name"],
-                    detail="Deployed target metric SIR expression diverges from source SIR definition.",
-                    source_expression=msr["expression"],
-                    target_expression=tgt_expr,
-                ))
+            comp_status = "not_comparable" if is_unresolved else "comparable"
+            if is_synced and comp_status == "comparable":
+                cmp_res = compare_sir_formulas(
+                    msr.get("sir_metric"), tgt_sir_metric, msr["expression"], tgt_expr, normalize_expression
+                )
+                if cmp_res == "not_comparable":
+                    comp_status = "not_comparable"
+                elif cmp_res == "drift":
+                    has_conflict = True
+                    conflicts.append(ConflictItem(
+                        id=_make_conflict_id(m_id, "Formula Drift", msr["name"]),
+                        type="Formula Drift",
+                        item=msr["name"],
+                        detail="Deployed target metric SIR expression diverges from source SIR definition.",
+                        source_expression=msr["expression"],
+                        target_expression=tgt_expr,
+                    ))
 
-            # AST comparison when both SIRMetrics exist; normalize_expression only for string-only fixtures.
+            # AST comparison when both SIRMetrics exist; normalize_expression only for string-only test fixtures.
             peers = [
                 (pid, pname, pexpr)
                 for pid, pname, pexpr, psir in cross_model_index.get(m_norm, [])
@@ -304,6 +309,7 @@ def analyze_sir_workspace(
                 status="synced" if (is_synced and is_deployable) else "pending",
                 target_expression=tgt_expr,
                 has_conflict=has_conflict,
+                comparison_status=comp_status,
                 is_deployable=is_deployable,
                 referenced_columns=refs_by_metric.get(msr["name"], []),
             ))

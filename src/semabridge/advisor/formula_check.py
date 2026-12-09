@@ -42,6 +42,35 @@ def extract_target_metric_entry(entry: Any) -> Tuple[Optional[str], Optional[SIR
     return str(entry), None
 
 
+def compare_sir_formulas(
+    src_metric: Optional[SIRMetric],
+    tgt_metric: Optional[SIRMetric],
+    src_formula: str,
+    tgt_formula: Optional[str],
+    normalize_expression_fn: Any,
+) -> str:
+    """Return 'equivalent', 'drift', or 'not_comparable' for source vs target/peer formulas.
+
+    UnresolvedExpr metrics are 'not_comparable' (never flagged as a conflict and never a silent pass).
+    The normalize_expression_fn fallback applies only to string-only unit-test fixtures without SIRMetrics.
+    """
+    if (
+        (src_metric is not None and isinstance(src_metric.expr, UnresolvedExpr))
+        or (tgt_metric is not None and isinstance(tgt_metric.expr, UnresolvedExpr))
+    ):
+        return "not_comparable"
+
+    if src_metric is not None and tgt_metric is not None:
+        src_ast = _canonical_sir_expr(src_metric.expr.model_dump(mode="json"))
+        tgt_ast = _canonical_sir_expr(tgt_metric.expr.model_dump(mode="json"))
+        return "drift" if src_ast != tgt_ast else "equivalent"
+
+    # String-only fallback for fixtures without SIRMetrics
+    if tgt_formula and src_formula:
+        return "drift" if normalize_expression_fn(src_formula) != normalize_expression_fn(tgt_formula) else "equivalent"
+    return "not_comparable"
+
+
 def has_sir_formula_drift(
     src_metric: Optional[SIRMetric],
     tgt_metric: Optional[SIRMetric],
@@ -49,27 +78,8 @@ def has_sir_formula_drift(
     tgt_formula: Optional[str],
     normalize_expression_fn: Any,
 ) -> bool:
-    """Compare source and target metrics using SIR ASTs when available.
-
-    UnresolvedExpr metrics are not comparable (never flagged as a formula conflict).
-    The normalize_expression_fn fallback applies only when a SIRMetric is unavailable
-    (e.g. string-only test fixtures).
-    """
-    if (
-        (src_metric is not None and isinstance(src_metric.expr, UnresolvedExpr))
-        or (tgt_metric is not None and isinstance(tgt_metric.expr, UnresolvedExpr))
-    ):
-        return False
-
-    if src_metric is not None and tgt_metric is not None:
-        src_ast = _canonical_sir_expr(src_metric.expr.model_dump(mode="json"))
-        tgt_ast = _canonical_sir_expr(tgt_metric.expr.model_dump(mode="json"))
-        return src_ast != tgt_ast
-
-    # String-only fallback for fixtures without a target SIRMetric
-    if tgt_formula and src_formula:
-        return normalize_expression_fn(src_formula) != normalize_expression_fn(tgt_formula)
-    return False
+    """Return True only when formulas are comparable and their SIR ASTs diverge."""
+    return compare_sir_formulas(src_metric, tgt_metric, src_formula, tgt_formula, normalize_expression_fn) == "drift"
 
 
 def is_deployed_metric_map(value: Any) -> bool:

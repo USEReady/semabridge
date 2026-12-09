@@ -770,3 +770,4 @@ def test_describe_rows_wrong_shape_raises_and_unresolved_never_overlap() -> None
         target_schema_columns={"T": {"X"}}, target_objects=set(), deployed_metrics_by_model={}, existing_projects={},
     )
     assert all(c.type != "Cross-Model Overlap" for m in a.models for c in m.conflicts)
+    assert all(m.all_measures[0].comparison_status == "not_comparable" for m in a.models)

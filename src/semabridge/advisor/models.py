@@ -32,6 +32,7 @@ class MeasureReadiness(BaseModel):
     status: Literal["synced", "pending"] = "pending"
     target_expression: Optional[str] = None
     has_conflict: bool = False
+    comparison_status: Literal["comparable", "not_comparable"] = "comparable"
     is_deployable: bool = True
     referenced_columns: List[str] = Field(default_factory=list)
 

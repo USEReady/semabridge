@@ -269,15 +269,22 @@ export function AdvisorModelInspector({
                         <span className="font-mono font-medium truncate" style={{ color: "var(--text-primary)" }}>{ms.name}</span>
                         {ms.table && <span className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>({ms.table})</span>}
                       </div>
-                      <span
-                        className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
-                        style={{
-                          background: ms.status === "synced" ? "var(--color-success-bg)" : "var(--color-warning-bg)",
-                          color: ms.status === "synced" ? "var(--color-success)" : "var(--color-warning)",
-                        }}
-                      >
-                        {ms.status === "synced" ? "Synced" : "Pending"}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ms.comparison_status === "not_comparable" && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium" style={{ background: "var(--bg-surface)", color: "var(--text-tertiary)", border: "1px solid var(--border-main)" }}>
+                            Not Comparable
+                          </span>
+                        )}
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{
+                            background: ms.status === "synced" ? "var(--color-success-bg)" : "var(--color-warning-bg)",
+                            color: ms.status === "synced" ? "var(--color-success)" : "var(--color-warning)",
+                          }}
+                        >
+                          {ms.status === "synced" ? "Synced" : "Pending"}
+                        </span>
+                      </div>
                     </button>
                     {isOpen && (
                       <div className="px-3 pb-3 pt-2 space-y-2" style={{ borderTop: "1px solid var(--border-main)" }}>
