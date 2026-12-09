@@ -138,11 +138,13 @@ def execute_semantic_ai_question(
 
     model = SIRModel.model_validate_json(snap.sir_json)
     tgt = registry.get(proj["target_plugin"])
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
-
     acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
     merged_tcfg = {**acc_cfg, **proj["target_config"]}
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor_creds
+    deployed_fqn = str(proj.get("deployed_view_fqn") or "").strip()
+    db_name = str(merged_tcfg.get("database") or "").strip()
+    sch_name = str(merged_tcfg.get("schema") or "").strip()
+    view_fqn = deployed_fqn or (f"{db_name}.{sch_name}.{model.model_id}_view" if db_name and sch_name else f"{model.model_id}_view")
     scope = (project_id, snap.model_hash)
 
     # 1. Verified Queries Library takes top precedence
@@ -243,7 +245,14 @@ def execute_semantic_ai_question(
         for tid, cname in matched_dims
     ]
     draft_sql = tgt.build_metric_query(view_fqn, [qual_m], dimensions=qual_dims)
-    exec_info = _run_live_sql(tgt, draft_sql, merged_tcfg, eff_creds, scope)
+    if not deployed_fqn:
+        exec_info = {
+            "execution_status": "not_deployed",
+            "execution_error": "Project is not deployed yet — run Sync first.",
+            "rows": [],
+        }
+    else:
+        exec_info = _run_live_sql(tgt, draft_sql, merged_tcfg, eff_creds, scope)
     ran_live = exec_info["execution_status"] == "succeeded"
     exec_failed = exec_info["execution_status"] == "error"
     stale_note = ""
@@ -258,9 +267,13 @@ def execute_semantic_ai_question(
         f"Compiled governed SIR metric '{chosen.source_name}' and executed live against '{view_fqn}'."
         if ran_live
         else (
-            f"Live SQL execution failed on '{view_fqn}': {exec_info.get('execution_error') or 'Unknown SQL error'}.{stale_note}"
-            if exec_failed
-            else f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})"
+            f"Project is not deployed yet (or deployment was demoted) — run Sync before executing live SQL against '{view_fqn}'."
+            if not deployed_fqn
+            else (
+                f"Live SQL execution failed on '{view_fqn}': {exec_info.get('execution_error') or 'Unknown SQL error'}.{stale_note}"
+                if exec_failed
+                else f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})"
+            )
         )
     )
     return {

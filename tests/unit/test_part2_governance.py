@@ -801,3 +801,19 @@ def test_ask_ai_stale_000904_explanation_and_verified_query_refuses_failed_sql(t
         "execution_error": res["execution_error"],
     })
     assert bad_save.status_code == 400
+
+    # Once deployed_view_fqn was cleared, Ask AI must not execute live SQL against an unqualified draft view
+    res_undeployed = execute_semantic_ai_question(
+        store=container.store,
+        lifecycle=container.lifecycle,
+        settings=container.settings,
+        registry=container.registry,
+        project_id=proj["project_id"],
+        question="What is Count of BU?",
+        allow_local_fallback=True,
+        actor_id="u1",
+        tenant_id="default",
+        actor_creds=RunCredentials(),
+    )
+    assert res_undeployed["execution_status"] == "not_deployed"
+    assert "not deployed" in res_undeployed["explanation"].lower()
