@@ -69,6 +69,9 @@ export function ParityMetricCard({ check, live, liveLoading, onPromoteCanonical 
           Mark Canonical Enterprise KPI
         </button>
       </div>
+      {!liveLoading && verdict?.reason && (
+        <div className="text-[11px] font-mono text-slate-400">{verdict.reason}</div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] font-mono">
         <div className="min-w-0 p-2.5 rounded bg-slate-950 border border-slate-800 space-y-2">

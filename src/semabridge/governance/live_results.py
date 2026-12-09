@@ -116,12 +116,17 @@ def _compute_verdict(
             status = "empty_target"
         elif src_val is None:
             status = "empty_source"
+        elif isinstance(src_val, (int, float)) and isinstance(tgt_val, (int, float)) and src_val > 0 and tgt_val == 0:
+            status = "zero_target"
         else:
             status = "diff"
+    reason = comp.reason
+    if status == "zero_target":
+        reason = f"{reason} (source has data, target returned 0 — check if target column is empty/NULL)"
     out: Dict[str, Any] = {
         "status": status,
         "verdict": comp.verdict.value,
-        "reason": comp.reason,
+        "reason": reason,
         "used_absolute_rule": comp.used_absolute_rule,
     }
     if comp.absolute_difference is not None:

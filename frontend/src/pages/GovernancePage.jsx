@@ -13,7 +13,16 @@ import MetricComparisonPanel from "../components/comparison/MetricComparisonPane
 function formatFetchedAt(iso) {
   if (!iso) return "";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
+  if (Number.isNaN(d.getTime())) return iso;
+  const mins = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+  const age = mins < 1 ? "just now" : mins < 60 ? `${mins}m ago` : `${Math.round(mins / 60)}h ago`;
+  return `${age} (${d.toLocaleTimeString()})`;
+}
+
+function isStaleCache(iso) {
+  if (!iso) return false;
+  const t = Date.parse(iso);
+  return !Number.isNaN(t) && Date.now() - t > 3600_000;
 }
 
 export function GovernancePage({ activeProjectId, projects = [], initialTab = "parity" }) {
@@ -214,7 +223,12 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
                       {live.warehouse_queries_executed} warehouse quer
                       {live.warehouse_queries_executed === 1 ? "y" : "ies"}
                       {" · "}
-                      fetched {formatFetchedAt(live.fetched_at)}
+                      warehouse last queried {formatFetchedAt(live.fetched_at)}
+                      {isStaleCache(live.fetched_at) && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
+                          Stale (&gt;1h)
+                        </span>
+                      )}
                       {" · "}
                       {live.elapsed_ms} ms
                       {live.status === "partial" && (
