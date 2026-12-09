@@ -13,6 +13,48 @@ from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models, u
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, NotFoundError, ProjectRole, ProjectRow
 
 
+from datetime import datetime, timezone
+from semabridge.governance.drift.counts import count_drift_categories, format_drift_summary
+from semabridge.governance.drift.findings_lifecycle import sync_drift_findings
+
+
+def _dispatch_drift_alerts(
+    *,
+    alert_payload: Dict[str, Any],
+    severity: str,
+    summary: str,
+    webhook_url: str,
+    slack_webhook_url: str,
+    notifier: Optional[Callable[[Dict[str, Any]], None]],
+) -> Dict[str, Dict[str, Any]]:
+    results: Dict[str, Dict[str, Any]] = {}
+    if notifier is not None:
+        try:
+            notifier(alert_payload)
+            results["notifier"] = {"sent": True, "error": None}
+        except Exception as exc:
+            results["notifier"] = {"sent": False, "error": str(exc)}
+    if webhook_url:
+        try:
+            resp = httpx.post(webhook_url, json=alert_payload, timeout=10.0)
+            resp.raise_for_status()
+            results["webhook"] = {"sent": True, "error": None}
+        except Exception as exc:
+            results["webhook"] = {"sent": False, "error": str(exc)}
+    if slack_webhook_url:
+        try:
+            resp = httpx.post(
+                slack_webhook_url,
+                json={"text": f"*SemaBridge Drift Alert* [{severity.upper()}]: {summary}"},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            results["slack"] = {"sent": True, "error": None}
+        except Exception as exc:
+            results["slack"] = {"sent": False, "error": str(exc)}
+    return results
+
+
 def detect_and_alert_drift(
     store: ControlPlaneStore,
     *,
@@ -24,54 +66,37 @@ def detect_and_alert_drift(
     notifier: Optional[Callable[[Dict[str, Any]], None]] = None,
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
-    """Compare live BI or Warehouse SIR against latest synced snapshot and dispatch alerts."""
+    """Compare live BI or Warehouse SIR against latest synced snapshot, sync findings, and dispatch alerts."""
     latest = store.get_latest_snapshot(project_id, tenant_id)
     if latest is None:
         return {
             "project_id": project_id,
             "drifted": False,
-            "severity": "info",
-            "summary": "No deployed SIR baseline snapshot yet — run Sync first.",
+            "has_baseline": False,
+            "direction": direction,
+            "severity": "no_deploy_baseline",
+            "status": "NO_DEPLOY_BASELINE",
+            "summary": "No deploy baseline - run Sync first.",
             "reason": "no_baseline_snapshot",
         }
 
     baseline = SIRModel.model_validate_json(latest.sir_json)
     unresolved = unresolved_metric_ids(getattr(latest, "drop_ledger_json", None))
     diff = diff_sir_models(baseline, live_model)
-    dirty_metrics = sorted(m for m in diff.dirty_metrics if m not in unresolved)
-    removed_metrics = sorted(m for m in diff.removed_metrics if m not in unresolved)
-    is_clean = (
-        not diff.changed_tables
-        and not diff.removed_tables
-        and not diff.changed_joins
-        and not dirty_metrics
-        and not removed_metrics
-    )
-    if is_clean:
-        eid = f"drift-{uuid.uuid4().hex[:10]}"
-        clean_summary = f"Zero drift ({direction}) — live model matches deployed SIR snapshot v{latest.version_tag}."
-        with store.session(tenant_id) as sess:
-            sess.add(
-                DriftEventRow(
-                    event_id=eid,
-                    tenant_id=tenant_id,
-                    project_id=project_id,
-                    direction=direction,
-                    severity="clean",
-                    summary=clean_summary,
-                    details_json="{}",
-                    resolved=True,
-                )
-            )
+    if not diff.has_baseline:
         return {
-            "event_id": eid,
             "project_id": project_id,
             "drifted": False,
+            "has_baseline": False,
             "direction": direction,
-            "severity": "clean",
-            "summary": clean_summary,
+            "severity": "no_deploy_baseline",
+            "status": "NO_DEPLOY_BASELINE",
+            "summary": "No deploy baseline - run Sync first.",
+            "reason": "no_baseline_snapshot",
         }
 
+    dirty_metrics = sorted(m for m in diff.dirty_metrics if m not in unresolved)
+    removed_metrics = sorted(m for m in diff.removed_metrics if m not in unresolved)
     details = {
         "changed_tables": sorted(diff.changed_tables),
         "removed_tables": sorted(diff.removed_tables),
@@ -79,45 +104,76 @@ def detect_and_alert_drift(
         "dirty_metrics": dirty_metrics,
         "removed_metrics": removed_metrics,
     }
+    counts = count_drift_categories(details)
+    is_clean = counts["total"] == 0
+    if is_clean:
+        eid = f"drift-{uuid.uuid4().hex[:10]}"
+        clean_summary = f"Zero drift ({direction}) — live model matches deployed SIR snapshot v{latest.version_tag}."
+        lifecycle = sync_drift_findings(
+            store, tenant_id=tenant_id, project_id=project_id, direction=direction, event_id=eid,
+            baseline=baseline, live_model=live_model, diff=diff,
+            dirty_metrics=dirty_metrics, removed_metrics=removed_metrics,
+        )
+        with store.session(tenant_id) as sess:
+            prev_ev = sess.scalar(
+                select(DriftEventRow)
+                .where(DriftEventRow.tenant_id == tenant_id, DriftEventRow.project_id == project_id, DriftEventRow.direction == direction)
+                .order_by(DriftEventRow.created_at.desc())
+            )
+            if prev_ev is not None and prev_ev.severity == "clean":
+                eid = prev_ev.event_id
+                prev_ev.summary = clean_summary
+                prev_ev.created_at = datetime.now(timezone.utc)
+            else:
+                sess.add(DriftEventRow(
+                    event_id=eid, tenant_id=tenant_id, project_id=project_id,
+                    direction=direction, severity="clean", summary=clean_summary,
+                    details_json="{}", resolved=True,
+                ))
+        return {
+            "event_id": eid, "project_id": project_id, "drifted": False, "has_baseline": True,
+            "direction": direction, "severity": "clean", "summary": clean_summary,
+            "counts": counts, "lifecycle": lifecycle,
+        }
+
     severity = "critical" if (diff.removed_tables or removed_metrics) else "warning"
-    summary = (
-        f"Drift detected ({direction}): {len(dirty_metrics)} changed metric(s), "
-        f"{len(removed_metrics)} removed metric(s), {len(diff.changed_tables)} changed table(s)."
+    summary = format_drift_summary(direction, details)
+    eid = f"drift-{uuid.uuid4().hex[:10]}"
+
+    # 1. Persist event and lifecycle findings BEFORE dispatching alerts
+    with store.session(tenant_id) as sess:
+        sess.add(DriftEventRow(
+            event_id=eid, tenant_id=tenant_id, project_id=project_id,
+            direction=direction, severity=severity, summary=summary,
+            details_json=json.dumps(details), alert_sent=False,
+        ))
+    lifecycle = sync_drift_findings(
+        store, tenant_id=tenant_id, project_id=project_id, direction=direction, event_id=eid,
+        baseline=baseline, live_model=live_model, diff=diff,
+        dirty_metrics=dirty_metrics, removed_metrics=removed_metrics,
     )
 
-    alert_dispatched = False
+    # 2. Dispatch alerts per channel without ever failing the drift check
     alert_payload = {
-        "project_id": project_id,
-        "direction": direction,
-        "severity": severity,
-        "summary": summary,
-        "details": details,
+        "event_id": eid, "project_id": project_id, "direction": direction,
+        "severity": severity, "summary": summary, "details": details, "counts": counts,
     }
-    if notifier is not None:
-        notifier(alert_payload)
-        alert_dispatched = True
-    if webhook_url:
-        httpx.post(webhook_url, json=alert_payload, timeout=10.0)
-        alert_dispatched = True
-    if slack_webhook_url:
-        httpx.post(slack_webhook_url, json={"text": f"*SemaBridge Drift Alert* [{severity.upper()}]: {summary}"}, timeout=10.0)
-        alert_dispatched = True
+    alert_results = _dispatch_drift_alerts(
+        alert_payload=alert_payload, severity=severity, summary=summary,
+        webhook_url=webhook_url, slack_webhook_url=slack_webhook_url, notifier=notifier,
+    )
+    alert_dispatched = any(r["sent"] for r in alert_results.values())
+    if alert_results:
+        with store.session(tenant_id) as sess:
+            erow = sess.get(DriftEventRow, eid)
+            if erow is not None:
+                erow.alert_sent = alert_dispatched
+                erow.details_json = json.dumps({**details, "_alert_results": alert_results})
 
-    eid = f"drift-{uuid.uuid4().hex[:10]}"
-    with store.session(tenant_id) as sess:
-        sess.add(
-            DriftEventRow(
-                event_id=eid,
-                tenant_id=tenant_id,
-                project_id=project_id,
-                direction=direction,
-                severity=severity,
-                summary=summary,
-                details_json=json.dumps(details),
-                alert_sent=alert_dispatched,
-            )
-        )
-    return {"event_id": eid, **alert_payload, "drifted": True, "alert_sent": alert_dispatched}
+    return {
+        **alert_payload, "drifted": True, "has_baseline": True,
+        "alert_sent": alert_dispatched, "alert_results": alert_results, "lifecycle": lifecycle,
+    }
 
 
 def suggest_merging_views(

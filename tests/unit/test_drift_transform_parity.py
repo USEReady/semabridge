@@ -96,6 +96,11 @@ def test_drift_after_clean_sync_is_clean_and_directions_branch(tmp_path) -> None
         artifacts={"view.sql": "SELECT 1"},
         actor="u1",
     )
+    from semabridge.store import ProjectRow
+    with store.session("default", "u1") as sess:
+        prow = sess.get(ProjectRow, proj["project_id"])
+        prow.readiness_status = "deployed"
+        prow.deployed_view_fqn = "DB.SCH.DRIFT_MODEL_SEMANTIC_VIEW"
 
     app = FastAPI()
     app.include_router(drift_router)

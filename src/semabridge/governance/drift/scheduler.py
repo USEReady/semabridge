@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from sqlalchemy import select
 
-from semabridge.engine.model_build import build_comparable_model
+from semabridge.governance.drift.extractor import extract_live_drift_model
 from semabridge.governance.drift_and_ontology import detect_and_alert_drift
 from semabridge.spi import EndpointRegistry, RunCredentials
 from semabridge.store import ControlPlaneStore, DriftScheduleRow, ProjectRow, SettingsService
@@ -55,15 +55,12 @@ def run_due_drift_schedules(
         dirs = ("bi_side", "data_side") if item["direction"] == "both" else (item["direction"],)
         for d in dirs:
             try:
-                if d == "data_side":
-                    acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-                    cfg = {**acc_cfg, **proj["target_config"], "project_id": pid, "_tenant_id": tenant_id}
-                    plugin = tgt_plugin
-                else:
-                    acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
-                    cfg = {**acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
-                    plugin = registry.get(proj["source_plugin"])
-                live_model, _ = build_comparable_model(proj, plugin, cfg, acc_creds or RunCredentials(), target_plugin_obj=tgt_plugin)
+                live_model, early = extract_live_drift_model(
+                    proj=proj, direction=d, settings=settings, registry=registry, tenant_id=tenant_id,
+                )
+                if early is not None:
+                    executed.append({"schedule_id": item["schedule_id"], "project_id": pid, "direction": d, "drifted": False, "status": early.get("status")})
+                    continue
                 res = detect_and_alert_drift(
                     store,
                     project_id=pid,

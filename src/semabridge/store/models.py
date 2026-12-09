@@ -257,6 +257,37 @@ class DriftEventRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
+class DriftFindingRow(Base):
+    """Per-object SIR drift finding with lifecycle state and review audit."""
+
+    __tablename__ = "sb_drift_findings"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "project_id", "direction", "object_kind", "object_id",
+            name="ux_drift_finding_identity",
+        ),
+    )
+
+    finding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
+    project_id: Mapped[str] = mapped_column(String(64), index=True)
+    event_id: Mapped[str] = mapped_column(String(64), index=True, default="")
+    direction: Mapped[str] = mapped_column(String(24))
+    object_kind: Mapped[str] = mapped_column(String(16))  # metric | table | join
+    object_id: Mapped[str] = mapped_column(String(255))
+    category: Mapped[str] = mapped_column(String(32))  # MODIFIED | REMOVED | JOIN_CHANGED
+    severity: Mapped[str] = mapped_column(String(24), default="warning")
+    baseline_hash: Mapped[str] = mapped_column(String(128), default="")
+    live_hash: Mapped[str] = mapped_column(String(128), default="")
+    detail_json: Mapped[str] = mapped_column(Text, default="{}")
+    state: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    review_actor: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    review_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str] = mapped_column(Text, default="")
+
+
 class AuditEventRow(Base):
     __tablename__ = "sb_audit_events"
     __table_args__ = (Index("ix_audit_proj_created", "project_id", "created_at"),)

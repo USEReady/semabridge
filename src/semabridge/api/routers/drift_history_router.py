@@ -28,6 +28,7 @@ class DriftCheckPayload(BaseModel):
     direction: str = "bi_side"  # "bi_side" | "data_side"
     webhook_url: str = ""
     slack_webhook_url: str = ""
+    force_refresh: bool = False
 
 
 class DriftSchedulePayload(BaseModel):
@@ -62,11 +63,19 @@ def _container(request: Request) -> AppContainer:
 @router.get("/drift/events")
 def list_drift_events(
     project_id: str = "",
+    category: str = "",
+    state: str = "",
+    limit: int = 50,
+    offset: int = 0,
     request: Request = None,  # type: ignore[assignment]
     actor: RequestActor = Depends(get_actor),
 ) -> List[Dict[str, Any]]:
     c = _container(request)
-    return scoped_rows(c, actor, project_id, c.lifecycle.list_drift_events(project_id=project_id, tenant_id=actor.tenant_id))
+    rows = c.lifecycle.list_drift_events(
+        project_id=project_id, tenant_id=actor.tenant_id,
+        category=category, state=state, limit=limit, offset=offset,
+    )
+    return scoped_rows(c, actor, project_id, rows)
 
 
 @router.post("/drift/events/{event_id}/resolve")
@@ -78,7 +87,8 @@ def resolve_drift_event(
 ) -> Dict[str, str]:
     c = _container(request)
     require_project(c, actor, c.lifecycle.owning_project("drift_event", event_id, actor.tenant_id), ProjectRole.EDITOR)
-    c.lifecycle.resolve_drift_event(event_id, tenant_id=actor.tenant_id)
+    act = "acknowledge" if request.url.path.endswith("/acknowledge") else "resolve"
+    c.lifecycle.resolve_drift_event(event_id, tenant_id=actor.tenant_id, action=act)
     return {"status": "acknowledged"}
 
 
@@ -98,32 +108,21 @@ def trigger_drift_check(
     row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
     proj = c.store.get_project_dict(row)
 
-    # Re-extract live model via the exact same transform chain as Sync
-    tgt_plugin = c.registry.get(proj["target_plugin"])
+    # Re-extract live model via the exact same transform chain as Sync (cached + deployed_view_fqn wired)
     try:
-        from semabridge.engine.model_build import build_comparable_model
+        from semabridge.governance.drift.extractor import extract_live_drift_model
 
-        if payload.direction == "data_side":
-            acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
-            merged_cfg = {
-                **acc_cfg,
-                **proj["target_config"],
-                "project_id": payload.project_id,
-                "_tenant_id": actor.tenant_id,
-            }
-            creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
-            live_model, _ = build_comparable_model(
-                proj, tgt_plugin, merged_cfg, creds, target_plugin_obj=tgt_plugin
-            )
-        else:
-            src_plugin = c.registry.get(proj["source_plugin"])
-            acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj["source_account_id"], actor.tenant_id)
-            watch_dirs = [f["folder_path"] for f in c.settings.list_local_folders(actor.tenant_id)]
-            merged_cfg = {**acc_cfg, **proj["source_config"], "_tenant_id": actor.tenant_id, "_watch_dirs": watch_dirs}
-            creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
-            live_model, _ = build_comparable_model(
-                proj, src_plugin, merged_cfg, creds, target_plugin_obj=tgt_plugin
-            )
+        live_model, early = extract_live_drift_model(
+            proj=proj,
+            direction=payload.direction,
+            settings=c.settings,
+            registry=c.registry,
+            tenant_id=actor.tenant_id,
+            fallback_creds=actor.creds,
+            force_refresh=payload.force_refresh,
+        )
+        if early is not None:
+            return early
     except Exception as exc:
         msg = str(exc).lower()
         if payload.direction == "data_side" and any(

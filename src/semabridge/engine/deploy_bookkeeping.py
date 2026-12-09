@@ -13,6 +13,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from sqlalchemy import select
 
+from semabridge.governance.drift.introspection_cache import invalidate_project_cache
 from semabridge.sir import SIRModel
 from semabridge.store import ControlPlaneStore, ProjectRow
 
@@ -46,6 +47,7 @@ def record_deployment(
                 prow.readiness_fingerprint = fingerprint
                 prow.deployed_view_fqn = view_fqn
                 prow.active_names_json = json.dumps(dict(active_names))
+        invalidate_project_cache(project_id)
     except Exception as exc:  # any store failure here must not turn a real deploy into "failed"
         logger.exception("Deploy of %s succeeded but control-plane bookkeeping failed for project %s", view_fqn, project_id)
         return None, (
