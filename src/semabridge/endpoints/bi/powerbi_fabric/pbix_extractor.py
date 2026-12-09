@@ -7,6 +7,7 @@ Every construct that cannot be represented faithfully is recorded in the returne
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -72,11 +73,31 @@ def _formula(raw: Any) -> str:
     return "\n".join(str(p) for p in raw) if isinstance(raw, list) else str(raw or "")
 
 
+def derive_name_synonyms(label: str) -> Tuple[str, ...]:
+    """Deterministically derive label, UPPER_SNAKE, and lowercase space-separated synonyms."""
+    clean = str(label or "").strip()
+    if not clean:
+        return ()
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", clean)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", spaced) if w]
+    if not words:
+        return (clean,)
+    upper_snake = "_".join(w.upper() for w in words)
+    lower_space = " ".join(w.lower() for w in words)
+    out: List[str] = []
+    for cand in (clean, upper_snake, lower_space):
+        if cand not in out:
+            out.append(cand)
+    return tuple(out)
+
+
 def _presentation(
     raw: Mapping[str, Any], label: str, authored: Tuple[str, ...], report_aliases: Tuple[str, ...]
 ) -> SIRPresentation:
+    derived = derive_name_synonyms(label)
     origins = {s: SynonymOrigin.AUTHORED for s in authored}
-    for alias in report_aliases:
+    for alias in (*report_aliases, *derived):
         origins.setdefault(alias, SynonymOrigin.REPORT_ALIAS)
     return SIRPresentation(
         label=label,
@@ -84,7 +105,7 @@ def _presentation(
         display_folder=str(raw.get("displayFolder") or ""),
         format_string=str(raw.get("formatString") or ""),
         is_hidden=bool(raw.get("isHidden", False)),
-        synonyms=SIRPresentation(label=label, synonyms=authored).merged_synonyms(report_aliases),
+        synonyms=SIRPresentation(label=label, synonyms=authored).merged_synonyms((*report_aliases, *derived)),
         synonym_origins=origins,
     )
 
