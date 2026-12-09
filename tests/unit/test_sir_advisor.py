@@ -517,3 +517,37 @@ def test_advisor_formula_drift_uses_sir_ast_not_token_overlap() -> None:
     m = assessment.models[0]
     conflict_items = {c.item for c in m.conflicts if c.type == "Formula Drift"}
     assert conflict_items == {"M_AB", "M_DIFF", "M_IF"}
+
+
+def test_advisor_scanner_deployed_view_fqn_priority_and_missing_warning() -> None:
+    from semabridge.advisor.scanner import _extract_target_deployed_metrics
+    from semabridge.spi import EndpointCapabilities, RunCredentials
+
+    seen_fqns: list[str] = []
+
+    class _StubTarget:
+        def capabilities(self):
+            return EndpointCapabilities(supports_extract=True)
+
+        def extract_to_sir(self, cfg, creds):
+            seen_fqns.append(cfg["semantic_view"])
+            return _sample_sir("tgt", "Tgt", "FACT", ["A"], 1)
+
+    warnings: list[str] = []
+    res = _extract_target_deployed_metrics(
+        _StubTarget(),
+        {"database": "DB", "schema": "SCH"},
+        RunCredentials(),
+        target_objects={"OTHER_VIEW"},
+        entries=[
+            {"id": "ds-1", "name": "Custom Named Model"},
+            {"id": "ds-2", "name": "Unmatched Model"},
+        ],
+        warnings=warnings,
+        existing_deployed_fqns={"custom named model": "DB.CUSTOM_SCH.CUSTOM_DEPLOYED_VIEW"},
+    )
+    assert seen_fqns == ["DB.CUSTOM_SCH.CUSTOM_DEPLOYED_VIEW"]
+    assert "custom named model" in res
+    assert len(warnings) == 1
+    assert "Unmatched Model" in warnings[0]
+    assert "UNMATCHED_MODEL_SEMANTIC_VIEW" in warnings[0]

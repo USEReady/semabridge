@@ -332,6 +332,22 @@ export function AdvisorModelInspector({
                   </button>
                 </div>
                 <div style={{ color: "var(--text-secondary)" }}>{cf.detail}</div>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <select
+                    disabled
+                    value={cf.canonical_choice || ""}
+                    aria-label={`Canonical choice for ${cf.item}`}
+                    className="rounded px-2 py-1 opacity-60 cursor-not-allowed"
+                    style={{ background: "var(--bg-surface)", color: "var(--text-secondary)", border: "1px solid var(--border-main)" }}
+                  >
+                    <option value="">Canonical override unavailable</option>
+                    <option value="source">Use Source</option>
+                    <option value="target">Use Target</option>
+                  </select>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    Unavailable: canonical_choice is not yet wired to SyncEngine deployment.
+                  </span>
+                </div>
               </div>
             ))
           )}

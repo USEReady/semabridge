@@ -46,14 +46,15 @@ def _load_existing_projects(
     container: Any,
     user_id: str,
     tenant_id: str,
-) -> Dict[str, str]:
-    """Index existing SIR projects by lowercase name / dataset_id / model_key."""
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Index existing SIR projects and their deployed_view_fqn by name / dataset_id / model_key."""
     project_index: Dict[str, str] = {}
+    deployed_fqns: Dict[str, str] = {}
     try:
         projects = container.store.list_projects(user_id=user_id, tenant_id=tenant_id)
     except Exception as exc:
         logger.debug("Could not list SIR projects: %s", exc)
-        return project_index
+        return project_index, deployed_fqns
 
     for proj in projects:
         pid = str(proj.get("project_id") or "")
@@ -61,11 +62,14 @@ def _load_existing_projects(
         src_cfg = proj.get("source_config") if isinstance(proj.get("source_config"), dict) else {}
         ds_id = str(src_cfg.get("dataset_id") or src_cfg.get("pbix_path") or "").strip().lower()
         model_key = str(proj.get("source_model_key") or "").strip().lower()
+        fqn = str(proj.get("deployed_view_fqn") or "").strip()
 
         for key in (pname, ds_id, model_key):
             if key and pid:
                 project_index[key] = pid
-    return project_index
+                if fqn:
+                    deployed_fqns[key] = fqn
+    return project_index, deployed_fqns
 
 
 def _extract_target_deployed_metrics(
@@ -75,8 +79,9 @@ def _extract_target_deployed_metrics(
     target_objects: Set[str],
     entries: List[Dict[str, Any]],
     warnings: List[str],
+    existing_deployed_fqns: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Dict[str, Optional[str]]]:
-    """Build {model_key: {NORM_METRIC_NAME: target_sql_or_None}} from the target plugin."""
+    """Build {model_key: {NORM_METRIC_NAME: target_info}} from the target plugin."""
     deployed_metrics: Dict[str, Dict[str, Optional[str]]] = {}
     caps = tgt_plugin.capabilities() if hasattr(tgt_plugin, "capabilities") else None
     if not (getattr(caps, "supports_extract", False) and hasattr(tgt_plugin, "extract_to_sir")):
@@ -84,24 +89,30 @@ def _extract_target_deployed_metrics(
 
     db = str(tgt_cfg.get("database") or tgt_cfg.get("catalog") or "").strip()
     sch = str(tgt_cfg.get("schema") or "").strip()
+    fqn_map = existing_deployed_fqns or {}
     for entry in entries:
         m_name = str(entry.get("name") or "").strip()
         if not m_name:
             continue
-        norm_model = normalize_identifier(m_name)
-        candidates = (
-            f"{norm_model}_SEMANTIC_VIEW",
-            f"{norm_model}_METRIC_VIEW",
-            norm_model,
-        )
-        matched_obj = next((c for c in candidates if c in target_objects), None)
-        if not matched_obj:
-            if target_objects:
+        m_id = str(entry.get("id") or "").strip().lower()
+        recorded_fqn = fqn_map.get(m_name.lower()) or (fqn_map.get(m_id) if m_id else "") or ""
+        if recorded_fqn:
+            fqn = recorded_fqn
+            matched_obj = recorded_fqn.split(".")[-1].upper()
+        else:
+            norm_model = normalize_identifier(m_name)
+            candidates = (
+                f"{norm_model}_SEMANTIC_VIEW",
+                f"{norm_model}_METRIC_VIEW",
+                norm_model,
+            )
+            matched_obj = next((c for c in candidates if c in target_objects), None)
+            if not matched_obj:
                 warnings.append(
                     f"No target view matched expected names {candidates} for model '{m_name}'."
                 )
-            continue
-        fqn = ".".join(p for p in (db, sch, matched_obj) if p)
+                continue
+            fqn = ".".join(p for p in (db, sch, matched_obj) if p)
         obj_cfg = {**tgt_cfg, "view_name": matched_obj, "semantic_view": fqn, "metric_view": fqn}
         try:
             tgt_sir = tgt_plugin.extract_to_sir(obj_cfg, tgt_creds)
@@ -264,9 +275,10 @@ def scan_workspace_sir(
         except Exception as exc:
             warnings.append(f"Target object introspection failed: {exc}")
 
-    existing_projects = _load_existing_projects(container, user_id=user_id, tenant_id=tenant_id)
+    existing_projects, existing_deployed_fqns = _load_existing_projects(container, user_id=user_id, tenant_id=tenant_id)
     deployed_metrics = _extract_target_deployed_metrics(
-        tgt_plugin, tgt_cfg, tgt_creds, target_objects, extracted_entries, warnings
+        tgt_plugin, tgt_cfg, tgt_creds, target_objects, extracted_entries, warnings,
+        existing_deployed_fqns=existing_deployed_fqns,
     )
 
     assessment = analyze_sir_workspace(
