@@ -17,8 +17,17 @@ from semabridge.formula.parser import (
     parse_dax_formula,
 )
 from semabridge.formula.negation import negate_metric
-from semabridge.formula.semi_additive import SEMI_ADDITIVE_CALLS, Calculate, ResolveColumn, ToMetric, is_semi_additive_modifier
-from semabridge.formula.semi_additive import compile_semi_additive_call, compile_semi_additive_calculate
+from semabridge.formula.semi_additive import (
+    SEMI_ADDITIVE_CALLS,
+    Calculate,
+    ResolveColumn,
+    ToMetric,
+    compile_semi_additive_calculate,
+    compile_semi_additive_call,
+    extract_hasonevalue_col,
+    is_semi_additive_guarded,
+    is_semi_additive_modifier,
+)
 from semabridge.formula.scalar import (
     UnresolvableReferenceError,
     ast_to_scalar,
@@ -44,6 +53,7 @@ from semabridge.sir import (
     MetricBinaryOperator, MetricCase, MetricConst, MetricExpr, MetricOp, MetricRef, MetricWhenBranch,
     Ratio,
     RelationshipScope,
+    SemiAdditive,
     SIRDataType,
     SIRJoin,
     SIRTable,
@@ -127,9 +137,10 @@ class DaxToSirCompiler:
             )
 
         ref_metrics = scan_referenced_metrics(ast, self._measures)
-        exclusion = detect_ui_exclusion(ast, clean, ref_metrics)
-        if exclusion is not None:
-            return exclusion
+        if not is_semi_additive_guarded(ast):
+            exclusion = detect_ui_exclusion(ast, clean, ref_metrics)
+            if exclusion is not None:
+                return exclusion
 
         try:
             return self._ast_to_metric(ast, home_table_id, local_vars={})
@@ -280,6 +291,10 @@ class DaxToSirCompiler:
                 right=self._ast_to_metric(call.args[1], home_table_id, local_vars),
             )
         if fn == "IF" and len(call.args) >= 2:
+            if extract_hasonevalue_col(call.args[0]) is not None:
+                guarded = self._ast_to_metric(call.args[1], home_table_id, local_vars)
+                if isinstance(guarded, SemiAdditive):
+                    return guarded
             cond = self._ast_to_metric(call.args[0], home_table_id, local_vars)
             res = self._ast_to_metric(call.args[1], home_table_id, local_vars)
             els = self._ast_to_metric(call.args[2], home_table_id, local_vars) if len(call.args) > 2 else MetricConst(value=None)
