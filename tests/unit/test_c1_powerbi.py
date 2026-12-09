@@ -190,3 +190,54 @@ def test_pbip_drop_ledger_lists_unsupported_tmdl_objects(tmp_path: Path) -> None
     (tmp_path / "Shop.SemanticModel" / "definition" / "extra.tmdl").write_text("queryGroup G\n\tannotation a = 1\n")
     model = extract_pbix(pbip).model
     assert DropLedger.from_model(model) is not None
+
+
+def test_auto_date_relationships_skipped_and_dax_call_scalar_lowering() -> None:
+    from semabridge.endpoints.bi.powerbi_fabric.extraction_issues import IssueLog
+    from semabridge.endpoints.bi.powerbi_fabric.tmsl_relationships import build_joins
+    from semabridge.formula import parse_formula
+    from semabridge.formula.scalar import ast_to_scalar
+    from semabridge.sir import (
+        SIRColumn,
+        SIRDataType,
+        SIRTable,
+        ScalarCase,
+        ScalarFunc,
+        ScalarFuncName,
+        ScalarOp,
+    )
+
+    tbl = SIRTable(
+        table_id="t_emp",
+        source_name="Employee",
+        columns=(
+            SIRColumn(column_id="hiredate", source_name="HireDate", data_type=SIRDataType.DATE),
+            SIRColumn(column_id="termdate", source_name="TermDate", data_type=SIRDataType.DATE),
+            SIRColumn(column_id="code", source_name="Code", data_type=SIRDataType.STRING),
+            SIRColumn(column_id="name", source_name="Name", data_type=SIRDataType.STRING),
+        ),
+    )
+    log = IssueLog()
+    joins = build_joins(
+        [
+            {"fromTable": "Employee", "fromColumn": "HireDate", "toTable": "LocalDateTable_abc123", "toColumn": "Date"},
+            {"fromTable": "DateTableTemplate_xyz", "fromColumn": "Date", "toTable": "Employee", "toColumn": "TermDate"},
+        ],
+        {"t_emp": tbl},
+        log,
+    )
+    assert joins == []
+    assert [i for i in log.entries if i.reason_code == "relationship_endpoint_missing"] == []
+
+    tables_by_key = {"employee": tbl, "t_emp": tbl}
+    for expr_text, expected_cls in (
+        ("CONCATENATE(Employee[Code], Employee[Name])", ScalarOp),
+        ('SWITCH(Employee[Code], "A", "Alpha", "Other")', ScalarCase),
+        ("DATEDIFF(Employee[HireDate], Employee[TermDate], DAY)", ScalarFunc),
+        ("LEFT(Employee[Code], 3)", ScalarFunc),
+        ("MID(Employee[Name], 2, 4)", ScalarFunc),
+    ):
+        sc = ast_to_scalar(parse_formula(expr_text), "t_emp", tables_by_key, ())
+        assert isinstance(sc, expected_cls)
+    dd = ast_to_scalar(parse_formula("DATEDIFF(Employee[HireDate], Employee[TermDate], DAY)"), "t_emp", tables_by_key, ())
+    assert dd.func == ScalarFuncName.DATE_DIFF

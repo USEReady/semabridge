@@ -215,6 +215,57 @@ def ast_to_scalar(
                 left=ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),
                 right=ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
             )
+        if fn == "CONCATENATE" and len(node.args) == 2:
+            return ScalarOp(
+                op=ScalarBinaryOperator.CONCAT,
+                left=ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),
+                right=ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
+            )
+        if fn == "SWITCH" and len(node.args) >= 3:
+            target = node.args[0]
+            is_true_switch = (isinstance(target, DaxLit) and target.value is True) or (
+                isinstance(target, DaxCall) and target.func.upper() == "TRUE" and not target.args
+            )
+            target_expr = None if is_true_switch else ast_to_scalar(target, home_table_id, tables_by_key, joins)
+            pairs = node.args[1:]
+            else_e = ast_to_scalar(pairs[-1], home_table_id, tables_by_key, joins) if len(pairs) % 2 == 1 else None
+            branches = []
+            for i in range(0, len(pairs) - 1, 2):
+                k_expr = ast_to_scalar(pairs[i], home_table_id, tables_by_key, joins)
+                cond = k_expr if target_expr is None else ScalarOp(op=ScalarBinaryOperator.EQ, left=target_expr, right=k_expr)
+                v_expr = ast_to_scalar(pairs[i + 1], home_table_id, tables_by_key, joins)
+                branches.append(ScalarWhenBranch(condition=cond, result=v_expr))
+            if branches:
+                return ScalarCase(branches=tuple(branches), else_expr=else_e)
+        if fn == "DATEDIFF" and len(node.args) == 3:
+            unit_arg = node.args[2]
+            unit_str = unit_arg.name.upper() if isinstance(unit_arg, DaxIdent) else str(getattr(unit_arg, "value", "DAY")).upper()
+            return ScalarFunc(
+                func=ScalarFuncName.DATE_DIFF,
+                args=(
+                    Literal(value=unit_str, data_type=SIRDataType.STRING),
+                    ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),
+                    ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
+                ),
+            )
+        if fn == "LEFT" and len(node.args) == 2:
+            return ScalarFunc(
+                func=ScalarFuncName.SUBSTRING,
+                args=(
+                    ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),
+                    Literal(value=1, data_type=SIRDataType.INTEGER),
+                    ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
+                ),
+            )
+        if fn == "MID" and len(node.args) == 3:
+            return ScalarFunc(
+                func=ScalarFuncName.SUBSTRING,
+                args=(
+                    ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),
+                    ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
+                    ast_to_scalar(node.args[2], home_table_id, tables_by_key, joins),
+                ),
+            )
         scalar_fns = {
             "COALESCE": ScalarFuncName.COALESCE,
             "YEAR": ScalarFuncName.YEAR,
