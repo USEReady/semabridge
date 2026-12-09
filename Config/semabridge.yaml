@@ -1,9 +1,9 @@
 project_name: adfs
 source:
   type: pbix
-  pbix_path: /private/var/folders/fz/8s1kk6f57tggymd0xxv21f2r0000gq/T/semabridge/projects/proj-adfs/780c33e2744745d6837727ec80907275_Competitive
+  pbix_path: C:/Users/manoj.s/OneDrive - USEReady Technology Private Limited/Desktop/Semabridge/semabridge/output/uploads/projects/proj-compe-databricks/7f4751ccaf6649898e72612062197d6e_Competitive
     Marketing Analysis.pbix
-  pbix_file_path: /private/var/folders/fz/8s1kk6f57tggymd0xxv21f2r0000gq/T/semabridge/projects/proj-adfs/780c33e2744745d6837727ec80907275_Competitive
+  pbix_file_path: C:/Users/manoj.s/OneDrive - USEReady Technology Private Limited/Desktop/Semabridge/semabridge/output/uploads/projects/proj-compe-databricks/7f4751ccaf6649898e72612062197d6e_Competitive
     Marketing Analysis.pbix
 targets:
 - type: snowflake
