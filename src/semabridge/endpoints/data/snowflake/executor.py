@@ -10,6 +10,13 @@ from semabridge.endpoints.data.snowflake.discovery import _get_or_create_sf_conn
 from semabridge.spi import RunCredentials
 
 
+_MAX_DATA_ROWS = 10_000
+
+
+def _is_metadata_sql(sql: str) -> bool:
+    return sql.lstrip().upper().startswith(("DESCRIBE ", "SHOW "))
+
+
 def _json_safe_cell(val: Any) -> Any:
     if val is None or isinstance(val, (bool, int, float, str)):
         return val
@@ -47,10 +54,12 @@ def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredential
                 raise RuntimeError(f"Snowflake SQL REST error ({resp.status_code}): {resp.text[:300]}")
             payload = resp.json() if resp.content else {}
             cols = [str(cm.get("name") or f"COL_{i}") for i, cm in enumerate(((payload.get("resultSetMetaData") or {}).get("rowType")) or [])]
-            is_meta = sql.lstrip().upper().startswith(("DESCRIBE ", "SHOW "))
             data_rows = payload.get("data") or []
-            if not is_meta:
-                data_rows = data_rows[:200]
+            if not _is_metadata_sql(sql) and len(data_rows) > _MAX_DATA_ROWS:
+                raise RuntimeError(
+                    f"Snowflake query returned {len(data_rows)} rows (limit {_MAX_DATA_ROWS}); "
+                    "add a filter or LIMIT to avoid partial results."
+                )
             return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in data_rows] if cols else []
 
         return _rest_exec
@@ -76,7 +85,15 @@ def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredential
             if not cur.description:
                 return []
             cols = [str(d[0]) for d in cur.description]
-            rows = cur.fetchall() if sql.lstrip().upper().startswith(("DESCRIBE ", "SHOW ")) else cur.fetchmany(200)
+            if _is_metadata_sql(sql):
+                rows = cur.fetchall()
+            else:
+                rows = cur.fetchmany(_MAX_DATA_ROWS + 1)
+                if len(rows) > _MAX_DATA_ROWS:
+                    raise RuntimeError(
+                        f"Snowflake query exceeded {_MAX_DATA_ROWS} rows; "
+                        "add a filter or LIMIT to avoid partial results."
+                    )
             return [{col: _json_safe_cell(v) for col, v in zip(cols, r)} for r in rows]
         finally:
             cur.close()
