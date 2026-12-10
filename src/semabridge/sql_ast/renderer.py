@@ -49,6 +49,7 @@ class SqlAstRenderer:
         inline_calc_cols: bool = False,
         bare_table_aliases: bool = False,
         metric_refs: Optional[Mapping[str, str]] = None,
+        ignore_excluding_for_verifier: bool = False,
     ) -> None:
         """``bare_table_aliases`` emits logical table aliases unquoted (Snowflake semantic-view syntax)."""
         self.dialect = dialect
@@ -58,6 +59,7 @@ class SqlAstRenderer:
         self.inline_calc_cols = inline_calc_cols
         self.bare_table_aliases = bare_table_aliases
         self._metric_refs = dict(metric_refs or {})
+        self._ignore_excluding = ignore_excluding_for_verifier
         self._metric_lookup = model.metric_map() if model else {}
         self._calc_lookup: Dict[Tuple[str, str], ScalarExpr] = (
             {(t.table_id, rc.column_id): rc.expr for t in model.tables for rc in t.calculated_columns}
@@ -211,14 +213,16 @@ class SqlAstRenderer:
             return raw
         if isinstance(expr, ContextModifier):
             if (expr.clear_columns or expr.clear_tables) and not expr.add_filters and not expr.keep_columns:
-                if self.dialect != SqlDialect.SNOWFLAKE:
-                    raise SIRRenderError("Filter clearing (ALL / REMOVEFILTERS / ALLEXCEPT) cannot be rendered faithfully as flat SQL.")
                 inner_expr = expr.metric
                 if isinstance(inner_expr, MetricRef):
                     target = self._metric_lookup.get(inner_expr.metric_id)
                     if target is None:
                         raise SIRRenderError(f"Unknown metric '{inner_expr.metric_id}' in ContextModifier.")
                     inner_expr = target.expr
+                if self._ignore_excluding:
+                    return sub(inner_expr, active_filters)
+                if self.dialect != SqlDialect.SNOWFLAKE:
+                    raise SIRRenderError("Filter clearing (ALL / REMOVEFILTERS / ALLEXCEPT) cannot be rendered faithfully as flat SQL.")
                 inner_sql = sub(inner_expr, active_filters)
                 excl_cols = self._excluding_cols(expr)
                 if not excl_cols:

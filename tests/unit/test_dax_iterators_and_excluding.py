@@ -149,3 +149,31 @@ def test_dateadd_month_lowers_to_prior_month_timeshift() -> None:
     assert isinstance(expr, TimeShift)
     assert expr.window == TimeWindowKind.PRIOR_MONTH
     assert expr.date_column == ColumnRef(table_id="fact", column_id="dt")
+
+
+def test_duckdb_symbolic_verifier_accepts_partition_by_excluding() -> None:
+    from semabridge.verifier.duckdb_symbolic import verify_model_symbolically
+
+    tables, compiler = _sample_model()
+    pct = compiler.compile_measure("DIVIDE([TotalRows], CALCULATE([TotalRows], ALL(Dim)))", "fact")
+    loo = compiler.compile_measure(
+        "CALCULATE(AVERAGE(Fact[Score]), FILTER(ALL(Fact), Fact[Category] <> SELECTEDVALUE(Fact[Category])))",
+        "fact",
+    )
+    model = SIRModel(
+        model_id="m",
+        name="M",
+        tables=tuple(tables.values()),
+        metrics=(
+            SIRMetric(
+                metric_id="total_rows",
+                source_name="TotalRows",
+                home_table_id="fact",
+                expr=MeasureAgg(op=AggOp.COUNT_ROWS, table_id="fact"),
+            ),
+            SIRMetric(metric_id="pct_dim", source_name="PctDim", home_table_id="fact", expr=pct),
+            SIRMetric(metric_id="loo_avg", source_name="LooAvg", home_table_id="fact", expr=loo),
+        ),
+    )
+    report = verify_model_symbolically(model)
+    assert report.passed, report.failures

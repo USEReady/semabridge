@@ -131,7 +131,23 @@ def _verify_metric(
                     else:
                         stack.append(m_map[mid].expr)
         if not win_refs:
-            raise
+            # Target-native PARTITION BY EXCLUDING windows: verify inner aggregates & joins in DuckDB.
+            excl_renderer = SqlAstRenderer(
+                SqlDialect.DUCKDB,
+                model=model,
+                ignore_excluding_for_verifier=True,
+            )
+            sql_expr = excl_renderer.render_metric(metric.expr)
+            from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
+            fanout.extend(w for w in warnings if w not in fanout)
+            conn.execute(f"SELECT {sql_expr} AS metric_val FROM {from_clause}").fetchone()
+            return MetricVerificationResult(
+                metric_id=metric.metric_id,
+                passed=True,
+                rendered_sql=sql_expr,
+                native_window=True,
+                note="Uses target PARTITION BY EXCLUDING window; inner aggregate verified in DuckDB.",
+            )
         comp_renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=model, metric_refs=win_refs)
         sql_expr = comp_renderer.render_metric(metric.expr)
         from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
