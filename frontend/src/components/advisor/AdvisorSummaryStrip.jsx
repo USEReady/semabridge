@@ -219,7 +219,7 @@ export function AdvisorSummaryStrip({
         </button>
       </div>
       <div className="text-[11px] px-1" style={{ color: "var(--text-tertiary)" }}>
-        Note: Deploying views unlocks live target introspection (additional schemas and deployed formulas), which can surface more missing-column or drift findings across the workspace.
+        Why counts can rise after deploying: each deployed view lets SemaBridge inspect more target schemas and compare more live formulas, so previously unchecked missing columns or formula differences become visible.
       </div>
     </div>
   );
