@@ -142,9 +142,7 @@ def execute_semantic_ai_question(
     merged_tcfg = {**acc_cfg, **proj["target_config"]}
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor_creds
     deployed_fqn = str(proj.get("deployed_view_fqn") or "").strip()
-    db_name = str(merged_tcfg.get("database") or "").strip()
-    sch_name = str(merged_tcfg.get("schema") or "").strip()
-    view_fqn = deployed_fqn or (f"{db_name}.{sch_name}.{model.model_id}_view" if db_name and sch_name else f"{model.model_id}_view")
+    view_fqn: Optional[str] = deployed_fqn or None
     scope = (project_id, snap.model_hash)
 
     # 1. Verified Queries Library takes top precedence
@@ -165,7 +163,7 @@ def execute_semantic_ai_question(
             }
 
     # 2. Native Warehouse AI (Snowflake Cortex Analyst / Databricks AI/BI Genie)
-    native = tgt.ask_native_ai(question, view_fqn, merged_tcfg, eff_creds)
+    native = tgt.ask_native_ai(question, view_fqn or "", merged_tcfg, eff_creds)
     if native.answered:
         exec_info = _run_live_sql(tgt, native.generated_sql, merged_tcfg, eff_creds, scope)
         return {
@@ -214,7 +212,7 @@ def execute_semantic_ai_question(
             "generated_sql": "",
             "explanation": (
                 f"Metric '{matched_unresolved.source_name}' ({matched_unresolved.metric_id}) is unresolved "
-                f"and absent from deployed view '{view_fqn}'."
+                + (f"and absent from deployed view '{view_fqn}'." if view_fqn else "and the project has no deployed view.")
             ),
             "deployed_view": view_fqn,
             "execution_status": "refused",
@@ -244,7 +242,7 @@ def execute_semantic_ai_question(
         tgt.qualify_dimension_ref(model, tid, cname) if hasattr(tgt, "qualify_dimension_ref") else cname
         for tid, cname in matched_dims
     ]
-    draft_sql = tgt.build_metric_query(view_fqn, [qual_m], dimensions=qual_dims)
+    draft_sql = tgt.build_metric_query(view_fqn, [qual_m], dimensions=qual_dims) if view_fqn else ""
     if not deployed_fqn:
         exec_info = {
             "execution_status": "not_deployed",
@@ -267,7 +265,7 @@ def execute_semantic_ai_question(
         f"Compiled governed SIR metric '{chosen.source_name}' and executed live against '{view_fqn}'."
         if ran_live
         else (
-            f"Project is not deployed yet (or deployment was demoted) — run Sync before executing live SQL against '{view_fqn}'."
+            "Project is not deployed yet (or deployment was demoted) — run Sync before executing live SQL."
             if not deployed_fqn
             else (
                 f"Live SQL execution failed on '{view_fqn}': {exec_info.get('execution_error') or 'Unknown SQL error'}.{stale_note}"

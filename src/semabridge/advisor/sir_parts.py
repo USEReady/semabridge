@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from semabridge.sir.graph import SIRModel
 from semabridge.sir.types import TableKind
@@ -43,8 +43,23 @@ def resolve_target_table(
     return None, "missing", []
 
 
-def match_column(col_name: str, target_cols: Set[str], norm_cols: Set[str]) -> bool:
-    return col_name.upper() in target_cols or normalize_identifier(col_name) in norm_cols
+def match_column(
+    col_name: str,
+    target_cols: Set[str],
+    norm_cols: Set[str],
+    col_alias_map: Optional[Mapping[str, str]] = None,
+) -> bool:
+    upper = col_name.upper()
+    norm = normalize_identifier(col_name)
+    if upper in target_cols or norm in norm_cols:
+        return True
+    if f"COL_{norm}" in norm_cols:
+        return True
+    if col_alias_map:
+        aliased = col_alias_map.get(norm)
+        if aliased and (aliased.upper() in target_cols or normalize_identifier(aliased) in norm_cols):
+            return True
+    return False
 
 
 def extract_sir_parts(

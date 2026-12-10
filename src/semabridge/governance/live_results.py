@@ -294,7 +294,7 @@ def fetch_live_metric_values(
     model = SIRModel.model_validate_json(snap.sir_json)
     src = registry.get(proj["source_plugin"])
     tgt = registry.get(proj["target_plugin"])
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
+    view_fqn = str(proj.get("deployed_view_fqn") or "").strip()
     active_names = proj["active_names"] or {}
 
     tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
@@ -361,7 +361,7 @@ def fetch_live_metric_values(
     return {
         "project_id": project_id,
         "status": tgt_status,
-        "deployed_view": view_fqn,
+        "deployed_view": view_fqn or None,
         "values": tgt_totals,
         "errors": tgt_errs,
         "source_status": src_status,

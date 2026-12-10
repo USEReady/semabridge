@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Mapping, Optional, Tuple
 
+from semabridge.formula import calculate_helpers as _calc_helpers
 from semabridge.formula.parser import (
     DaxAst,
     DaxBinOp,
@@ -54,6 +55,7 @@ _ITERATOR_AGGS: Dict[str, AggOp] = {
     "MINX": AggOp.MIN,
     "MAXX": AggOp.MAX,
     "COUNTX": AggOp.COUNT,
+    "COUNTAX": AggOp.COUNT,
 }
 
 
@@ -268,6 +270,8 @@ class DaxToSirCompiler:
             res = self._ast_to_metric(call.args[1], home_table_id, local_vars)
             els = self._ast_to_metric(call.args[2], home_table_id, local_vars) if len(call.args) > 2 else MetricConst(value=None)
             return MetricCase(branches=(MetricWhenBranch(condition=cond, result=res),), else_expr=els)
+        if fn == "MROUND" and len(call.args) == 2:
+            return _calc_helpers.compile_mround_metric(self._ast_to_metric(call.args[0], home_table_id, local_vars), self._ast_to_metric(call.args[1], home_table_id, local_vars))
         if fn in _ITERATOR_AGGS and len(call.args) == 2:
             return self._compile_iterator(fn, call.args[0], call.args[1], home_table_id, local_vars)
         if fn == "CALCULATE" and len(call.args) >= 1:
@@ -307,12 +311,16 @@ class DaxToSirCompiler:
                 grain_dimensions=(self._resolve_col(tbl_arg.args[0], home_table_id),),
                 outer_agg=agg_op,
             )
-        if isinstance(tbl_arg, DaxCall) and tbl_arg.func == "FILTER" and len(tbl_arg.args) == 2 and isinstance(tbl_arg.args[0], DaxIdent):
-            tbl = self._resolve_table(tbl_arg.args[0].name, home_table_id)
-            return ContextModifier(
-                metric=MeasureAgg(op=agg_op, table_id=tbl.table_id, expr=self._scalar(expr_arg, tbl.table_id)),
-                add_filters=(self._scalar(tbl_arg.args[1], tbl.table_id),),
-            )
+        if isinstance(tbl_arg, DaxCall) and tbl_arg.func == "FILTER" and len(tbl_arg.args) == 2:
+            inner_tbl = tbl_arg.args[0]
+            if isinstance(inner_tbl, DaxCall) and inner_tbl.func == "KEEPFILTERS" and len(inner_tbl.args) == 1:
+                inner_tbl = inner_tbl.args[0]
+            if isinstance(inner_tbl, DaxIdent):
+                tbl = self._resolve_table(inner_tbl.name, home_table_id)
+                return ContextModifier(
+                    metric=MeasureAgg(op=agg_op, table_id=tbl.table_id, expr=self._scalar(expr_arg, tbl.table_id)),
+                    add_filters=(self._scalar(tbl_arg.args[1], tbl.table_id),),
+                )
         raise ValueError(f"Unsupported table expression in {fn}()")
 
     def _semi_additive_hooks(self, home: str, local_vars: Mapping[str, MetricExpr]) -> Tuple[ToMetric, Calculate, ResolveColumn]:
@@ -326,6 +334,10 @@ class DaxToSirCompiler:
         if any(is_semi_additive_modifier(m) for m in modifiers):
             return compile_semi_additive_calculate(base_arg, modifiers, *self._semi_additive_hooks(home_table_id, local_vars))
         result = self._ast_to_metric(base_arg, home_table_id, local_vars)
+        if len(modifiers) == 1 and isinstance(modifiers[0], DaxCall) and isinstance(result, MeasureAgg) and result.op == AggOp.AVG:
+            excl_col = _calc_helpers.match_selectedvalue_exclusion(modifiers[0], home_table_id, self._tables_by_key, self._resolve_col)
+            if excl_col is not None:
+                return _calc_helpers.compile_selectedvalue_exclusion(result, excl_col)
         add_filters: List[ScalarExpr] = []
         clear_cols: List[ColumnRef] = []
         clear_tables: List[str] = []
@@ -370,6 +382,9 @@ class DaxToSirCompiler:
                         offset=0,
                         fiscal_year_end_month=dates_period_year_end(mfn, mod.args[1:]),
                     )
+                    continue
+                if mfn == "DATEADD" and len(mod.args) == 3 and isinstance(mod.args[0], DaxColRef):
+                    result = _calc_helpers.compile_dateadd_timeshift(result, mod, home_table_id, self._resolve_col)
                     continue
             add_filters.append(self._scalar(mod, home_table_id))
 

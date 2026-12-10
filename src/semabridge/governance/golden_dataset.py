@@ -89,7 +89,9 @@ def _build_metric_sql(
     metric_id: str,
     dimension_key: str,
 ) -> str:
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
+    view_fqn = str(proj.get("deployed_view_fqn") or "").strip()
+    if not view_fqn:
+        return ""
     active_names = proj.get("active_names") or {}
     dep_m = active_names.get(metric_id, metric_id)
     qual_m = tgt.qualify_metric_ref(model, metric_id, dep_m) if hasattr(tgt, "qualify_metric_ref") else dep_m

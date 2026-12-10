@@ -248,6 +248,18 @@ def ast_to_scalar(
                     ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
                 ),
             )
+        if fn == "VALUE" and len(node.args) == 1:
+            return ScalarFunc(
+                func=ScalarFuncName.CAST,
+                args=(ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),),
+                cast_type=SIRDataType.FLOAT,
+            )
+        if fn == "MROUND" and len(node.args) == 2:
+            val_e = ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins)
+            mult_e = ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins)
+            quotient = ScalarOp(op=ScalarBinaryOperator.DIV, left=val_e, right=mult_e)
+            rounded = ScalarFunc(func=ScalarFuncName.ROUND, args=(quotient,))
+            return ScalarOp(op=ScalarBinaryOperator.MUL, left=rounded, right=mult_e)
         if fn == "LEFT" and len(node.args) == 2:
             return ScalarFunc(
                 func=ScalarFuncName.SUBSTRING,

@@ -63,11 +63,7 @@ def generate_bi_truth_cases(
     tgt = reg.get(proj["target_plugin"])
 
     provided = dict(source_values or {})
-    tcfg = proj.get("target_config") or {}
-    db_n, sch_n = str(tcfg.get("database") or "").strip(), str(tcfg.get("schema") or "").strip()
-    view_fqn = (proj.get("deployed_view_fqn") or "").strip() or (
-        f"{db_n}.{sch_n}.{model.model_id}_view" if db_n and sch_n else f"{model.model_id}_view"
-    )
+    view_fqn = (proj.get("deployed_view_fqn") or "").strip()
     active_names = proj["active_names"] or {}
 
     unresolved = unresolved_metric_ids(getattr(snap, "drop_ledger_json", None))
@@ -98,7 +94,7 @@ def generate_bi_truth_cases(
                 if hasattr(tgt, "qualify_metric_ref")
                 else (f"{m.home_table_id.upper()}.{deployed_m}" if proj["target_plugin"] == "snowflake" else deployed_m)
             )
-            q_sql = tgt.build_metric_query(view_fqn, [qual])
+            q_sql = tgt.build_metric_query(view_fqn, [qual]) if view_fqn else ""
             baseline = provided.get(m.metric_id)
             case_status = "approved" if baseline is not None else "awaiting_source"
             question = f"What is the total {m.presentation.label or m.source_name}?"

@@ -210,6 +210,20 @@ class SqlAstRenderer:
                 return f"(CASE WHEN COALESCE({den}, 0) = 0 THEN {sub(expr.alternate)} ELSE {raw} END)"
             return raw
         if isinstance(expr, ContextModifier):
+            if (expr.clear_columns or expr.clear_tables) and not expr.add_filters and not expr.keep_columns:
+                if self.dialect != SqlDialect.SNOWFLAKE:
+                    raise SIRRenderError("Filter clearing (ALL / REMOVEFILTERS / ALLEXCEPT) cannot be rendered faithfully as flat SQL.")
+                inner_expr = expr.metric
+                if isinstance(inner_expr, MetricRef):
+                    target = self._metric_lookup.get(inner_expr.metric_id)
+                    if target is None:
+                        raise SIRRenderError(f"Unknown metric '{inner_expr.metric_id}' in ContextModifier.")
+                    inner_expr = target.expr
+                inner_sql = sub(inner_expr, active_filters)
+                excl_cols = self._excluding_cols(expr)
+                if not excl_cols:
+                    raise SIRRenderError("PARTITION BY EXCLUDING requires at least one declared dimension column.")
+                return f"({inner_sql} OVER (PARTITION BY EXCLUDING {', '.join(excl_cols)}))"
             return sub(expr.metric, self._context_filters(expr, active_filters))
         if isinstance(expr, RelationshipScope):
             raise SIRRenderError(f"USERELATIONSHIP ('{expr.join_id}') cannot be rendered faithfully via active join path.")
@@ -234,6 +248,29 @@ class SqlAstRenderer:
                 "evaluated after grouping and its partitions would not follow the query's dimensions."
             )
         raise SIRRenderError(f"Unsupported metric node: {type(expr).__name__}")
+
+    def _excluding_cols(self, expr: ContextModifier) -> List[str]:
+        cols: List[str] = []
+        seen: set[Tuple[str, str]] = set()
+        for c in expr.clear_columns:
+            key = (c.table_id, c.column_id)
+            if key not in seen:
+                seen.add(key)
+                cols.append(self._col_sql(c.table_id, c.column_id))
+        if expr.clear_tables and self.model is not None:
+            tmap = self.model.table_map()
+            for tid in expr.clear_tables:
+                tbl = tmap.get(tid)
+                if tbl is None:
+                    continue
+                for col in tbl.columns:
+                    key = (tbl.table_id, col.column_id)
+                    if self.column_names and key not in self.column_names:
+                        continue
+                    if key not in seen:
+                        seen.add(key)
+                        cols.append(self._col_sql(tbl.table_id, col.column_id))
+        return cols
 
     @staticmethod
     def _context_filters(expr: ContextModifier, active_filters: Tuple[ScalarExpr, ...]) -> Tuple[ScalarExpr, ...]:
