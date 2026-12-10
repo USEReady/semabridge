@@ -235,6 +235,9 @@ class SettingsService:
         is_default: bool = True,
         tenant_id: str = "default",
     ) -> Dict[str, Any]:
+        from semabridge.ai_lifter.providers import normalize_llm_endpoint_url
+
+        clean_endpoint = normalize_llm_endpoint_url(endpoint_url, default_url="")
         pid = f"llm-{uuid.uuid4().hex[:8]}"
         enc_key = self.vault.encrypt_dict({"api_key": api_key}) if api_key else ""
         with self.store.session(tenant_id) as sess:
@@ -247,7 +250,7 @@ class SettingsService:
                 provider_kind=provider_kind,
                 display_name=display_name,
                 model_name=model_name,
-                endpoint_url=endpoint_url,
+                endpoint_url=clean_endpoint,
                 encrypted_api_key=enc_key,
                 is_default=is_default,
             )

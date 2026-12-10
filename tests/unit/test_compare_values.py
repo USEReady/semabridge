@@ -188,3 +188,21 @@ def test_decimal_zero_target_severity_none_none_and_error_isolation(tmp_path) ->
     assert "000904" in by_id["tc-1"]["reason"]
     assert by_id["tc-2"]["verdict"] == "PASS"
     assert by_id["tc-2"]["passed"] is True
+
+    # Stub Tables Mode annotates TARGET_EMPTY with SEMABRIDGE_STUB = TRUE explanation
+    stub_proj = store.create_project(
+        name="StubProj", source_plugin="powerbi", target_plugin="snowflake",
+        source_config={}, target_config={"create_stub_tables": True}, owner_id="u1",
+    )
+    with store.session() as sess:
+        sess.add(TruthCaseRow(
+            case_id="tc-stub", tenant_id="default", project_id=stub_proj["project_id"],
+            metric_id="m_stub", question="Qstub", expected_sql="SELECT STUB",
+            expected_source_value=50.0, status="approved",
+        ))
+    ev_stub = evaluate_bi_truth_suite(
+        store, project_id=stub_proj["project_id"], actor="u1", target_executor=lambda _sql: [{"V": None}]
+    )
+    assert ev_stub["results"][0]["verdict"] in ("FAIL", "NOT_COMPARABLE")
+    assert ev_stub["results"][0]["stub_tables_mode"] is True
+    assert "SEMABRIDGE_STUB = TRUE" in ev_stub["results"][0]["reason"]

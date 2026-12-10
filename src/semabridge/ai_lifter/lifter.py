@@ -61,6 +61,7 @@ class LiftOutcome:
     provider: str
     error: Optional[str] = None
     rendered_sql: str = ""
+    transport_error: bool = False
     lifted_expr: Optional[Dict[str, Any]] = None
 
 
@@ -169,7 +170,7 @@ def lift_unresolved_metrics(
         and (target_metric_ids is None or m.metric_id in target_metric_ids)
     ]
 
-    for metric in targets:
+    for idx, metric in enumerate(targets):
         user_prompt = json.dumps(
             {
                 "dialect": metric.expr.source_dialect,
@@ -183,7 +184,32 @@ def lift_unresolved_metrics(
             }
         )
         try:
-            raw_json = _extract_json_object(llm_client.complete_json(system_prompt, user_prompt))
+            raw_reply = llm_client.complete_json(system_prompt, user_prompt)
+        except Exception as exc:
+            err_text = str(exc)
+            outcomes.append(
+                LiftOutcome(
+                    metric_id=metric.metric_id,
+                    lifted=False,
+                    provider=llm_client.provider_name,
+                    error=err_text,
+                    transport_error=True,
+                )
+            )
+            for rem in targets[idx + 1 :]:
+                outcomes.append(
+                    LiftOutcome(
+                        metric_id=rem.metric_id,
+                        lifted=False,
+                        provider=llm_client.provider_name,
+                        error=f"Not attempted (AI provider unreachable: {err_text})",
+                        transport_error=True,
+                    )
+                )
+            break
+
+        try:
+            raw_json = _extract_json_object(raw_reply)
             candidate_expr = _METRIC_ADAPTER.validate_json(raw_json)
             if isinstance(candidate_expr, UnresolvedExpr):
                 raise ValueError("LLM returned an UnresolvedExpr")

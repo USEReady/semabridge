@@ -108,3 +108,44 @@ def test_build_llm_client_defaults_to_anthropic_claude() -> None:
     client = build_llm_client({"provider_kind": "anthropic", "api_key": "sk-ant-test-key"})
     assert isinstance(client, AnthropicClaudeClient)
     assert "Anthropic Claude" in client.provider_name
+
+
+def test_provider_endpoint_normalization_and_transport_error(monkeypatch, tmp_path) -> None:
+    import pytest
+    from semabridge.ai_lifter.providers import OpenAICompatClient, normalize_llm_endpoint_url
+    from semabridge.api.deps import build_container
+
+    # Scheme-less hostnames normalize to https:// for both Anthropic and OpenAI
+    ant = build_llm_client({"provider_kind": "anthropic", "api_key": "k", "endpoint_url": "api.anthropic.com/v1/messages"})
+    oai = build_llm_client({"provider_kind": "openai", "api_key": "k", "endpoint_url": "api.openai.com/v1"})
+    assert ant.endpoint_url == "https://api.anthropic.com/v1/messages"
+    assert oai.endpoint_url == "https://api.openai.com/v1"
+
+    # Bare UUID / non-host endpoint is rejected at save time and normalization time
+    with pytest.raises(ValueError, match="Invalid AI provider endpoint URL"):
+        normalize_llm_endpoint_url("not-a-valid-host-uuid")
+    settings = build_container(f"sqlite:///{tmp_path / 's.db'}").settings
+    with pytest.raises(ValueError, match="Invalid AI provider endpoint URL"):
+        settings.save_ai_provider(
+            provider_kind="anthropic", display_name="Bad", model_name="m", endpoint_url="bad-uuid", api_key="k"
+        )
+
+    # Transport error short-circuits remaining metrics as transport_error=True ("Not attempted")
+    called = []
+
+    class _BoomClient:
+        provider_name = "TestLLM"
+
+        def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+            called.append(1)
+            raise RuntimeError("Request URL missing protocol")
+
+    tbl = SIRTable(table_id="t", source_name="T", is_fact=True, columns=(SIRColumn(column_id="x", source_name="X", data_type=SIRDataType.FLOAT),))
+    u1 = SIRMetric(metric_id="m1", source_name="M1", home_table_id="t", expr=UnresolvedExpr(source_dialect="dax", raw_formula="X", reason_code="r", reason_detail="d"))
+    u2 = SIRMetric(metric_id="m2", source_name="M2", home_table_id="t", expr=UnresolvedExpr(source_dialect="dax", raw_formula="X", reason_code="r", reason_detail="d"))
+    model = SIRModel(model_id="m", name="M", tables=(tbl,), metrics=(u1, u2))
+    _, outcomes = lift_unresolved_metrics(model, _BoomClient())
+    assert len(called) == 1
+    assert len(outcomes) == 2
+    assert all(o.transport_error is True and not o.lifted for o in outcomes)
+    assert "Not attempted" in outcomes[1].error

@@ -6,11 +6,34 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
+from urllib.parse import urlparse
 
 import httpx
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_OPENAI_MODEL = "gpt-4o"
+
+
+def normalize_llm_endpoint_url(url: str, default_url: str = "") -> str:
+    """Validate and normalize an AI provider endpoint URL, prefixing https:// if scheme is missing."""
+    raw = str(url or "").strip()
+    if not raw:
+        return default_url
+    candidate = raw
+    if "://" not in candidate:
+        host_part = candidate.split("/", 1)[0]
+        if "." in host_part or ":" in host_part or host_part.lower() == "localhost":
+            candidate = f"https://{candidate}"
+        else:
+            raise ValueError(
+                f"Invalid AI provider endpoint URL '{raw}': must include http:// or https:// and a valid host."
+            )
+    parsed = urlparse(candidate)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(
+            f"Invalid AI provider endpoint URL '{raw}': must use http:// or https:// with a valid host."
+        )
+    return candidate
 
 
 def _read_dotenv_vars() -> Dict[str, str]:
@@ -45,8 +68,9 @@ class AnthropicClaudeClient:
         return f"Anthropic Claude ({self.model_name})"
 
     def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        url = normalize_llm_endpoint_url(self.endpoint_url, "https://api.anthropic.com/v1/messages")
         resp = httpx.post(
-            self.endpoint_url or "https://api.anthropic.com/v1/messages",
+            url,
             headers={
                 "x-api-key": self.api_key,
                 "anthropic-version": "2023-06-01",
@@ -80,7 +104,7 @@ class OpenAICompatClient:
         return f"OpenAI ({self.model_name})"
 
     def complete_json(self, system_prompt: str, user_prompt: str) -> str:
-        url = (self.endpoint_url or "https://api.openai.com/v1/chat/completions").rstrip("/")
+        url = normalize_llm_endpoint_url(self.endpoint_url, "https://api.openai.com/v1/chat/completions").rstrip("/")
         if not url.endswith("/chat/completions"):
             url = f"{url}/chat/completions"
         model = self.model_name or DEFAULT_OPENAI_MODEL
@@ -120,13 +144,13 @@ def build_llm_client(provider_cfg: Optional[Mapping[str, Any]] = None) -> Option
                 return AnthropicClaudeClient(
                     api_key=api_key,
                     model_name=model or DEFAULT_CLAUDE_MODEL,
-                    endpoint_url=endpoint or "https://api.anthropic.com/v1/messages",
+                    endpoint_url=normalize_llm_endpoint_url(endpoint, "https://api.anthropic.com/v1/messages"),
                 )
             if kind in {"openai", "azure_openai"}:
                 return OpenAICompatClient(
                     api_key=api_key,
                     model_name=model or DEFAULT_OPENAI_MODEL,
-                    endpoint_url=endpoint or "https://api.openai.com/v1/chat/completions",
+                    endpoint_url=normalize_llm_endpoint_url(endpoint, "https://api.openai.com/v1/chat/completions"),
                 )
 
     dotenv = _read_dotenv_vars()

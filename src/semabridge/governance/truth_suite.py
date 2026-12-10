@@ -146,7 +146,8 @@ def evaluate_bi_truth_suite(
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
     """Compare stored BI baseline numbers against target warehouse numbers (persists results: EDITOR)."""
-    store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
+    proj = store.get_project_dict(store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id))
+    stub_mode = bool((proj.get("target_config") or {}).get("create_stub_tables"))
 
     results: List[Dict[str, Any]] = []
     with store.session(tenant_id) as sess:
@@ -178,6 +179,15 @@ def evaluate_bi_truth_suite(
                     expected_row_count=1 if c.expected_source_value is not None else None,
                     actual_row_count=actual_rc,
                 )
+                if stub_mode and actual in (None, 0, 0.0):
+                    comp = Comparison(
+                        verdict=comp.verdict,
+                        expected=comp.expected,
+                        actual=comp.actual,
+                        variance_pct=comp.variance_pct,
+                        used_absolute_rule=comp.used_absolute_rule,
+                        reason=f"{comp.reason} (Stub Tables Mode: SEMABRIDGE_STUB = TRUE — real data not loaded)",
+                    )
             except Exception as exc:
                 stale = is_stale_deployment_error(exc)
                 if stale:
@@ -201,6 +211,7 @@ def evaluate_bi_truth_suite(
                 "target_value": actual,
                 "expected_sql": c.expected_sql,
                 "case_status": c.status,
+                "stub_tables_mode": stub_mode,
                 "created_at": c.created_at.isoformat() if c.created_at else "",
                 "passed": comp.passed,
                 "verdict": comp.verdict.value,
