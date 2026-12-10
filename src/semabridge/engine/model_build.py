@@ -6,6 +6,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 
 from semabridge.ai_lifter import apply_ai_resolutions_to_sir
 from semabridge.engine.post_deploy import demote_for_target
+from semabridge.engine.window_lowering import lower_window_operands
 from semabridge.governance.field_mapping import apply_field_overrides_to_sir
 from semabridge.governance.preflight_review import apply_ontology_overrides
 from semabridge.sir import DropEntry, SIRModel
@@ -31,5 +32,6 @@ def build_comparable_model(
     sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
     sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
     sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
+    sir_model = lower_window_operands(sir_model)
     sir_model = demote_for_target(sir_model, str(project.get("target_plugin") or ""), target_plugin_obj)
     return demote_failing_calculated_columns(sir_model)

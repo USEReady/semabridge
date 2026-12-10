@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -22,6 +23,7 @@ from semabridge.endpoints.data.snowflake.discovery import (
 )
 from semabridge.endpoints.data.snowflake.executor import make_live_snowflake_executor
 from semabridge.endpoints.data.snowflake.topology import (
+    demote_rejected_metrics_from_error,
     resolve_snowflake_dim_ref,
     resolve_snowflake_metric_ref,
     snowflake_unreachable_metrics,
@@ -279,11 +281,25 @@ class SnowflakeEndpointPlugin:
         expected_plan_digest: Optional[str] = None,
     ) -> DeployReceipt:
         eff_executor = sql_executor or make_live_snowflake_executor(config, creds)
-        plan = self.compile_artifacts(model, config, prior_names, creds=creds)
-        receipt = default_deploy_coordinator.execute_plan(plan, eff_executor, expected_plan_digest)
-        if receipt.status == "failed":
-            raise RuntimeError(f"Snowflake deployment failed: {receipt.error}")
-        return receipt
+        eff_model = model
+        digest = expected_plan_digest
+        receipt: Optional[DeployReceipt] = None
+        for attempt in range(2):
+            plan = self.compile_artifacts(eff_model, config, prior_names, creds=creds)
+            receipt = default_deploy_coordinator.execute_plan(plan, eff_executor, digest)
+            if receipt.status != "failed":
+                return replace(receipt, effective_model=eff_model) if eff_model is not model else receipt
+            if attempt == 0:
+                demoted = demote_rejected_metrics_from_error(
+                    eff_model, plan.name_plan.active_names, receipt.error or ""
+                )
+                if demoted is not None:
+                    eff_model = demoted
+                    digest = None
+                    continue
+            break
+        assert receipt is not None
+        raise RuntimeError(f"Snowflake deployment failed: {receipt.error}")
 
     def undeployable_metrics(self, model: SIRModel) -> Dict[str, Tuple[str, str]]:
         """SPI hook for demote_unrenderable_metrics: metrics no semantic-view table can own."""

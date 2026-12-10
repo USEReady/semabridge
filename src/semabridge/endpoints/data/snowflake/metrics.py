@@ -111,7 +111,15 @@ def compile_metrics(
         if m_home is not None:
             dep_name = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
             metric_refs[m.metric_id] = f"{aliases[m_home]}.{quote_ident(dep_name, SqlDialect.SNOWFLAKE)}"
-    renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=names.sem_col_names, bare_table_aliases=True, metric_refs=metric_refs)
+    renderer = SqlAstRenderer(
+        SqlDialect.SNOWFLAKE,
+        model=model,
+        table_aliases=aliases,
+        column_names=names.sem_col_names,
+        bare_table_aliases=True,
+        metric_refs=metric_refs,
+        dimension_keys=names.dimension_keys,
+    )
     physical_renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=physical_col_names, bare_table_aliases=True)
     out = CompiledMetrics(clauses=[], view_metrics=[], yaml_omissions=[])
     for m in metrics:
@@ -132,7 +140,7 @@ def compile_metrics(
                 f"Metric '{m.metric_id}' references tables with no shared join path; it must be demoted "
                 "(unreachable_join_path) before compiling the semantic view."
             )
-        spec = native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE)
+        spec = native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE, supports_window_metrics=False)
         body = spec.inner if spec else m.expr
         non_add_sql, non_add_yaml = _non_additive(spec, names) if spec else ("", None)
         deployed = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
@@ -149,7 +157,7 @@ def compile_metrics(
         dep_mids, _, _, _ = collect_lineage(body)
         m_map = model.metric_map()
         refs_window = any(
-            mid in m_map and native_window_spec(model, m_map[mid].expr, SqlDialect.SNOWFLAKE) is not None
+            mid in m_map and native_window_spec(model, m_map[mid].expr, SqlDialect.SNOWFLAKE, supports_window_metrics=False) is not None
             for mid in dep_mids
         )
         if tables <= {home} and not refs_window:

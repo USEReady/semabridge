@@ -35,6 +35,7 @@ from semabridge.engine.run_heartbeat import RunCancelledError, RunGuard, RunOwne
 from semabridge.governance.field_mapping import apply_field_overrides_to_sir
 from semabridge.governance.live_results import invalidate_project_results
 from semabridge.governance.preflight_review import apply_ontology_overrides
+from semabridge.engine.window_lowering import build_mappings_preview, demote_failed_symbolic_metrics, recompile_demoted_plan
 from semabridge.sir import DropLedger, SIRModel, compute_merkle_snapshot, diff_sir_models
 from semabridge.spi import EndpointRegistry, RunCredentials, SqlExecutorFn, endpoint_registry
 from semabridge.store import (
@@ -261,25 +262,9 @@ class SyncEngine:
         elif isinstance(compiled, dict):
             artifacts = {k: str(v) for k, v in compiled.items()}
 
-        prior_metric_ids = {pm.metric_id for pm in prior_model.metrics} if prior_model else set()
-        mappings_preview = [
-            {
-                "metric_id": m.metric_id,
-                "source_name": m.source_name,
-                "target_field": active_names.get(m.metric_id, m.source_name),
-                "home_table": m.home_table_id,
-                "status": "ready" if m.is_deployable else ("excluded" if m.expr.kind == "excluded_by_design" else "dropped"),
-                "change_state": (
-                    "new"
-                    if m.metric_id not in prior_metric_ids
-                    else ("modified" if m.metric_id in merkle_diff.dirty_metrics else "unchanged")
-                ),
-                "dirty": m.metric_id in merkle_diff.dirty_metrics,
-                **ai_resolution_flags(m.metric_id, target_cfg.get("ai_resolved_metrics") or {}),
-                "synonyms": list(m.presentation.synonyms),
-            }
-            for m in sir_model.metrics
-        ]
+        mappings_preview = build_mappings_preview(
+            sir_model, prior_model, active_names, merkle_diff.dirty_metrics, target_cfg.get("ai_resolved_metrics") or {}
+        )
 
         if run_kind == "dry_run":
             post_precheck = run_target_post_deploy_precheck(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, compiled)
@@ -316,11 +301,18 @@ class SyncEngine:
             self._finalize_job(run_id, tenant_id, owner, summary["status"], summary, "")
             return summary
 
-        # Plan-Once Honest Readiness Gate for Sync!
+        # Demote metrics that fail symbolic verification rather than blocking the entire sync.
         if not symbolic.passed:
-            failed = [f"{r.metric_id}: {r.error}" for r in symbolic.metric_results if not r.passed]
-            detail = "; ".join(failed[:3]) or "Circular metric dependency detected"
-            raise SyncReadinessGateError(f"Sync blocked: Dry-Run symbolic verification failed ({detail}).")
+            demoted_sir = demote_failed_symbolic_metrics(sir_model, symbolic)
+            if demoted_sir is not sir_model:
+                sir_model = demoted_sir
+                (
+                    drop_ledger, merkle_snap, merkle_diff, compiled,
+                    plan_digest, fingerprint, active_names, artifacts, primary_view_fqn,
+                ) = recompile_demoted_plan(
+                    sir_model, prior_model, calc_col_drops, tgt_plugin,
+                    src_cfg, target_cfg, proj["active_names"], tgt_creds,
+                )
         assert_sync_ready(self.store, project_id, tenant_id, actor, fingerprint)
 
         guard.check(verify_ownership=True)
@@ -330,6 +322,11 @@ class SyncEngine:
                 sir_model, target_cfg, tgt_creds, sql_executor=sql_executor, prior_names=proj["active_names"],
                 expected_plan_digest=getattr(compiled, "plan_digest", None),
             )
+        if getattr(receipt, "effective_model", None) is not None:
+            sir_model = receipt.effective_model
+            drop_ledger = DropLedger.from_model(sir_model, extra=calc_col_drops)
+            merkle_snap = compute_merkle_snapshot(sir_model)
+            merkle_diff = diff_sir_models(prior_model, sir_model)
         deploy_status = getattr(receipt, "status", receipt.get("status") if isinstance(receipt, dict) else "deployed")
         if deploy_status != "deployed":
             err_detail = getattr(receipt, "error", None) or f"Target deployment did not complete (status='{deploy_status}'). Connect live target credentials."

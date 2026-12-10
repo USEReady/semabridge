@@ -34,9 +34,23 @@ def target_dialect(target_plugin: str) -> SqlDialect:
     return dialect
 
 
-def _render_issue(renderer: SqlAstRenderer, model: SIRModel, expr: MetricExpr, dialect: SqlDialect) -> Optional[Tuple[str, str]]:
+def _render_issue(
+    renderer: SqlAstRenderer,
+    model: SIRModel,
+    expr: MetricExpr,
+    dialect: SqlDialect,
+    *,
+    supports_window_metrics: Optional[bool] = None,
+    supports_semi_additive: Optional[bool] = None,
+) -> Optional[Tuple[str, str]]:
     """Return (reason_code, detail) when the metric cannot be deployed faithfully on this dialect."""
-    window = native_window_spec(model, expr, dialect)
+    window = native_window_spec(
+        model,
+        expr,
+        dialect,
+        supports_window_metrics=supports_window_metrics,
+        supports_semi_additive=supports_semi_additive,
+    )
     try:
         renderer.render_metric(window.inner if window else expr)
     except SIRWindowRenderError as exc:
@@ -77,6 +91,9 @@ def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any
       target layout, so the hook is re-applied until it reports nothing new.
     """
     dialect = target_dialect(target_plugin)
+    caps = plugin.capabilities() if plugin is not None and hasattr(plugin, "capabilities") else None
+    sup_win = bool(caps.native_window_metrics) if caps is not None else (dialect != SqlDialect.SNOWFLAKE)
+    sup_semi = bool(caps.native_semi_additive) if caps is not None else True
     metric_refs: Dict[str, str] = {}
     if dialect == SqlDialect.SNOWFLAKE:
         base_renderer = SqlAstRenderer(dialect, model=model)
@@ -87,7 +104,7 @@ def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any
             for m in model.metrics:
                 if not m.is_deployable or m.metric_id in metric_refs:
                     continue
-                if _render_issue(r, model, m.expr, dialect) is None:
+                if _render_issue(r, model, m.expr, dialect, supports_window_metrics=sup_win, supports_semi_additive=sup_semi) is None:
                     metric_refs[m.metric_id] = f'{m.home_table_id.upper()}."{m.metric_id.upper()}"'
                     added = True
             if not added:
@@ -97,7 +114,7 @@ def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
         if m.is_deployable:
-            issue = _render_issue(renderer, model, m.expr, dialect)
+            issue = _render_issue(renderer, model, m.expr, dialect, supports_window_metrics=sup_win, supports_semi_additive=sup_semi)
             if issue is not None:
                 issues[m.metric_id] = issue
     current = _demote(model, issues) if issues else model

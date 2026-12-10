@@ -177,3 +177,70 @@ def test_duckdb_symbolic_verifier_accepts_partition_by_excluding() -> None:
     )
     report = verify_model_symbolically(model)
     assert report.passed, report.failures
+
+
+def test_lower_window_operands_and_failure_policy_demotion() -> None:
+    from semabridge.engine.window_lowering import demote_failed_symbolic_metrics, lower_window_operands
+    from semabridge.endpoints.data.snowflake.topology import demote_rejected_metrics_from_error
+    from semabridge.sql_ast import native_window_spec
+
+    tables, compiler = _sample_model()
+    loo = compiler.compile_measure(
+        "CALCULATE(AVERAGE(Fact[Score]), FILTER(ALL(Fact), Fact[Category] <> SELECTEDVALUE(Fact[Category])))",
+        "fact",
+    )
+    model = SIRModel(
+        model_id="m",
+        name="M",
+        tables=tuple(tables.values()),
+        metrics=(
+            SIRMetric(metric_id="loo_avg", source_name="LooAvg", home_table_id="fact", expr=loo),
+            SIRMetric(
+                metric_id="ok_sum",
+                source_name="OkSum",
+                home_table_id="fact",
+                expr=MeasureAgg(op=AggOp.SUM, table_id="fact", expr=ColumnRef(table_id="fact", column_id="amt")),
+            ),
+        ),
+    )
+    lowered = lower_window_operands(model)
+    hidden = [m for m in lowered.metrics if m.presentation.is_hidden]
+    assert len(hidden) == 2
+    assert all(m.home_table_id == "fact" for m in hidden)
+
+    # Capabilities-driven native_window_spec
+    ts = TimeShift(
+        metric=MeasureAgg(op=AggOp.COUNT_ROWS, table_id="fact"),
+        window=TimeWindowKind.YTD,
+        date_column=ColumnRef(table_id="fact", column_id="dt"),
+    )
+    assert native_window_spec(model, ts, supports_window_metrics=False) is None
+    assert native_window_spec(model, ts, supports_window_metrics=True) is not None
+
+    # Symbolic failure demotes only failing metric
+    class _FakeRes:
+        def __init__(self, metric_id: str, passed: bool, error: str = "") -> None:
+            self.metric_id = metric_id
+            self.passed = passed
+            self.error = error
+
+    class _FakeReport:
+        metric_results = [_FakeRes("loo_avg", False, "bad window"), _FakeRes("ok_sum", True)]
+
+    demoted_sym = demote_failed_symbolic_metrics(model, _FakeReport())
+    by_id = {m.metric_id: m for m in demoted_sym.metrics}
+    assert not by_id["loo_avg"].is_deployable
+    assert by_id["loo_avg"].expr.reason_code == "symbolic_verification_failed"
+    assert by_id["ok_sum"].is_deployable
+
+    # Snowflake 010256 demotes only rejected metric
+    demoted_sf = demote_rejected_metrics_from_error(
+        model,
+        {"loo_avg": "LOO_AVG", "ok_sum": "OK_SUM"},
+        "010256 (42000): Invalid semantic view: window function in metric FACT.LOO_AVG",
+    )
+    assert demoted_sf is not None
+    sf_by_id = {m.metric_id: m for m in demoted_sf.metrics}
+    assert not sf_by_id["loo_avg"].is_deployable
+    assert sf_by_id["loo_avg"].expr.reason_code == "target_rejected_metric"
+    assert sf_by_id["ok_sum"].is_deployable

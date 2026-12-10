@@ -124,6 +124,7 @@ class DeployReceipt:
     cleanup_errors: Tuple[str, ...] = ()
     rollback_note: str = ""
     plan_digest: str = ""  # digest of the plan actually executed (pinned to the reviewed dry-run plan)
+    effective_model: Optional[Any] = None  # populated when target staging demoted rejected metrics
 
 
 def _record(plan: DeploymentPlan, stmt: PlannedStatement, status: str, error: Optional[str] = None) -> JournalRecord:

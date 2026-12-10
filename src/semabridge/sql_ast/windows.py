@@ -40,8 +40,6 @@ _PERIOD_OF_WINDOW = {
     TimeWindowKind.MTD: "month",
 }
 _ADDITIVE_OPS = frozenset({AggOp.SUM, AggOp.COUNT, AggOp.COUNT_ROWS})
-# Targets only support native windows of these kinds; ``None`` (dialect-agnostic) accepts every shape.
-_SEMI_ADDITIVE_ONLY = frozenset({SqlDialect.SNOWFLAKE})
 _LAST_MODES = frozenset({SemiAdditiveMode.LAST_NON_BLANK, SemiAdditiveMode.LAST_VALUE})
 _FACT_DATE_MODES = frozenset({SemiAdditiveMode.LAST_VALUE, SemiAdditiveMode.FIRST_VALUE})
 
@@ -63,12 +61,17 @@ class NativeWindowSpec:
 
 
 def native_window_spec(
-    model: SIRModel, expr: MetricExpr, dialect: Optional[SqlDialect] = None
+    model: SIRModel,
+    expr: MetricExpr,
+    dialect: Optional[SqlDialect] = None,
+    *,
+    supports_window_metrics: Optional[bool] = None,
+    supports_semi_additive: Optional[bool] = None,
 ) -> Optional[NativeWindowSpec]:
     """Return the native window shape of a top-level metric expression, or None if ineligible.
 
-    ``dialect`` restricts the shapes to what that target deploys natively (Snowflake: semi-additive
-    only); ``None`` accepts every shape any target supports (used by the target-neutral verifier).
+    ``supports_window_metrics`` / ``supports_semi_additive`` are supplied from the target
+    plugin's ``capabilities()``; ``None`` (dialect-agnostic) accepts every shape any target supports.
 
     Eligible shapes:
     * ``TimeShift`` YTD/QTD/MTD on a calendar year (fiscal_year_end_month == 12) over a DATE/DATETIME column
@@ -77,24 +80,25 @@ def native_window_spec(
       whose inner metric is additive (so summing per-date values equals aggregating all prior rows).
     * ``SemiAdditive`` over a DATE/DATETIME column (see ``_semi_additive_spec``).
     """
-    if isinstance(expr, SemiAdditive):
-        return _semi_additive_spec(model, expr)
-    if (
-        isinstance(expr, ContextModifier)
-        and not (expr.clear_columns or expr.clear_tables or expr.keep_columns)
-        and isinstance(expr.metric, MetricRef)
-    ):
-        target = model.metric_map().get(expr.metric.metric_id)
-        if target is not None and isinstance(target.expr, SemiAdditive):
-            inner_spec = _semi_additive_spec(model, target.expr)
-            if inner_spec is not None:
-                return NativeWindowSpec(
-                    inner=ContextModifier(metric=inner_spec.inner, add_filters=expr.add_filters),
-                    order_column=inner_spec.order_column,
-                    period=None,
-                    semiadditive=inner_spec.semiadditive,
-                )
-    if dialect in _SEMI_ADDITIVE_ONLY:
+    if supports_semi_additive is not False:
+        if isinstance(expr, SemiAdditive):
+            return _semi_additive_spec(model, expr)
+        if (
+            isinstance(expr, ContextModifier)
+            and not (expr.clear_columns or expr.clear_tables or expr.keep_columns)
+            and isinstance(expr.metric, MetricRef)
+        ):
+            target = model.metric_map().get(expr.metric.metric_id)
+            if target is not None and isinstance(target.expr, SemiAdditive):
+                inner_spec = _semi_additive_spec(model, target.expr)
+                if inner_spec is not None:
+                    return NativeWindowSpec(
+                        inner=ContextModifier(metric=inner_spec.inner, add_filters=expr.add_filters),
+                        order_column=inner_spec.order_column,
+                        period=None,
+                        semiadditive=inner_spec.semiadditive,
+                    )
+    if supports_window_metrics is False:
         return None
     if isinstance(expr, TimeShift):
         period = _PERIOD_OF_WINDOW.get(expr.window)

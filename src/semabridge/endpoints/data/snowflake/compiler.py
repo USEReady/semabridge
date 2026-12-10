@@ -158,7 +158,7 @@ def compile_snowflake_plan(
         (spec.order_column.table_id, spec.order_column.column_id)
         for m in included_metrics
         if m.is_deployable
-        for spec in (native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE),)
+        for spec in (native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE, supports_window_metrics=False),)
         if spec is not None
     }
     calendar_tables = (

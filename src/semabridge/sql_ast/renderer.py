@@ -50,6 +50,7 @@ class SqlAstRenderer:
         bare_table_aliases: bool = False,
         metric_refs: Optional[Mapping[str, str]] = None,
         ignore_excluding_for_verifier: bool = False,
+        dimension_keys: Optional[Set[Tuple[str, str]]] = None,
     ) -> None:
         """``bare_table_aliases`` emits logical table aliases unquoted (Snowflake semantic-view syntax)."""
         self.dialect = dialect
@@ -60,6 +61,7 @@ class SqlAstRenderer:
         self.bare_table_aliases = bare_table_aliases
         self._metric_refs = dict(metric_refs or {})
         self._ignore_excluding = ignore_excluding_for_verifier
+        self._dimension_keys = set(dimension_keys) if dimension_keys is not None else None
         self._metric_lookup = model.metric_map() if model else {}
         self._calc_lookup: Dict[Tuple[str, str], ScalarExpr] = (
             {(t.table_id, rc.column_id): rc.expr for t in model.tables for rc in t.calculated_columns}
@@ -214,16 +216,22 @@ class SqlAstRenderer:
         if isinstance(expr, ContextModifier):
             if (expr.clear_columns or expr.clear_tables) and not expr.add_filters and not expr.keep_columns:
                 inner_expr = expr.metric
-                if isinstance(inner_expr, MetricRef):
-                    target = self._metric_lookup.get(inner_expr.metric_id)
-                    if target is None:
-                        raise SIRRenderError(f"Unknown metric '{inner_expr.metric_id}' in ContextModifier.")
-                    inner_expr = target.expr
                 if self._ignore_excluding:
+                    if isinstance(inner_expr, MetricRef):
+                        target = self._metric_lookup.get(inner_expr.metric_id)
+                        inner_expr = target.expr if target is not None else inner_expr
                     return sub(inner_expr, active_filters)
                 if self.dialect != SqlDialect.SNOWFLAKE:
                     raise SIRRenderError("Filter clearing (ALL / REMOVEFILTERS / ALLEXCEPT) cannot be rendered faithfully as flat SQL.")
-                inner_sql = sub(inner_expr, active_filters)
+                if isinstance(inner_expr, MetricRef) and inner_expr.metric_id in self._metric_refs:
+                    inner_sql = f"SUM({self._metric_refs[inner_expr.metric_id]})"
+                else:
+                    if isinstance(inner_expr, MetricRef):
+                        target = self._metric_lookup.get(inner_expr.metric_id)
+                        if target is None:
+                            raise SIRRenderError(f"Unknown metric '{inner_expr.metric_id}' in ContextModifier.")
+                        inner_expr = target.expr
+                    inner_sql = sub(inner_expr, active_filters)
                 excl_cols = self._excluding_cols(expr)
                 if not excl_cols:
                     raise SIRRenderError("PARTITION BY EXCLUDING requires at least one declared dimension column.")
@@ -269,6 +277,8 @@ class SqlAstRenderer:
                     continue
                 for col in tbl.columns:
                     key = (tbl.table_id, col.column_id)
+                    if self._dimension_keys is not None and key not in self._dimension_keys:
+                        continue
                     if self.column_names and key not in self.column_names:
                         continue
                     if key not in seen:
