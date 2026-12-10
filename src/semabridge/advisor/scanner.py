@@ -28,10 +28,23 @@ def resolve_plugin_account(
         aliases = {plugin_id.lower()}
         if plugin_id.lower() in {"powerbi_fabric", "powerbi", "fabric"}:
             aliases.update({"powerbi_fabric", "powerbi", "fabric"})
-        for acc in accounts:
-            if str(acc.get("plugin_id") or "").lower() in aliases:
-                aid = str(acc.get("account_id") or "")
-                break
+        candidates = [
+            str(acc.get("account_id") or "")
+            for acc in accounts
+            if str(acc.get("plugin_id") or "").lower() in aliases and acc.get("account_id")
+        ]
+        fallback_res: Optional[Tuple[str, Dict[str, Any], RunCredentials]] = None
+        for cand_id in candidates:
+            try:
+                cfg, creds = container.settings.resolve_account_credentials(cand_id, tenant_id=tenant_id)
+                has_secret = bool(creds.private_key_pem or creds.password or creds.access_token or creds.client_secret)
+                if has_secret:
+                    return cand_id, dict(cfg or {}), creds
+                if fallback_res is None:
+                    fallback_res = (cand_id, dict(cfg or {}), creds)
+            except Exception as exc:
+                logger.warning("Could not decrypt credentials for account %s: %s", cand_id, exc)
+        return fallback_res or ("", {}, RunCredentials())
     if not aid:
         return "", {}, RunCredentials()
     try:
