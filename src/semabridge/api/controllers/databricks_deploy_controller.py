@@ -177,7 +177,7 @@ def _plan(project_id: str, model_subdir: Optional[str], cache_project_id: Option
 
     active = active_plans.active_location(project_id, model_subdir)
     if active is None and active_plans.has_registry(project_id):
-        raise HTTPException(status_code=404, detail="No current plan for this model: run the check in Check & plan.")
+        raise HTTPException(status_code=404, detail="No current plan for this model: run the check in Check and plan.")
     if active is not None:
         # The project's ACTIVE plan (latest valid plan from the saved settings) -- never a
         # wizard plan that was not saved, whatever cache id the page passed.

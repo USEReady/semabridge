@@ -1,7 +1,9 @@
 /**
- * Check & plan: "Databricks SQL" -- one tab per planned view; each measure or field is a
- * closed row that opens to its Power BI DAX next to the Databricks SQL, plus the view's
- * full definition. Read-only; built from the plan and check already on the page.
+ * Check and plan: "Databricks SQL" -- one tab per planned view; each measure or field is a
+ * closed row. A measure (or calculated column) opens to its Power BI DAX next to the
+ * Databricks SQL; a plain column opens to its Power BI name and type next to the Databricks
+ * field, the real column it reads, the join it comes through and why the name changed.
+ * Read-only; built from the plan and check already on the page.
  */
 import { useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react';
@@ -44,6 +46,63 @@ function Formula({ title, text, empty }) {
   );
 }
 
+function Line({ label, children }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '70px minmax(0, 1fr)', gap: 8, fontSize: 12, alignItems: 'baseline' }}>
+      <span style={{ ...faint, fontSize: 11 }}>{label}</span>
+      <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{children}</span>
+    </div>
+  );
+}
+
+function Side({ title, children }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+      <span style={{ ...lbl, fontSize: 10.5 }}>{title}</span>
+      {children}
+    </div>
+  );
+}
+
+/** Name change, synonyms and description: shown under any opened row that has them. */
+function Notes({ r }) {
+  const synonyms = r.synonyms || [];
+  if (!r.nameChange && !synonyms.length && !r.description) return null;
+  return (
+    <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {r.nameChange && <Line label="Name">{r.nameChange}</Line>}
+      {synonyms.length > 0 && <Line label="Synonyms">{synonyms.join(', ')}</Line>}
+      {r.description && <Line label="Description">{r.description}</Line>}
+    </div>
+  );
+}
+
+/** A plain column: old name vs new name, and where Databricks really reads it. */
+function ColumnDetail({ r }) {
+  const via = r.via || [];
+  return (
+    <>
+      <Side title="Power BI">
+        <Line label="Column"><code style={CODE}>{r.powerBi}</code></Line>
+        {r.powerBiType && <Line label="Type">{r.powerBiType}</Line>}
+      </Side>
+      <Side title="Databricks">
+        <Line label="Field"><code style={CODE}>{r.name}</code></Line>
+        <Line label="Reads">
+          {r.reads ? <code style={CODE}>{r.reads}</code> : <code style={{ ...CODE, color: 'var(--text-secondary)' }}>{r.expr}</code>}
+          {r.readsType ? <span style={faint}> ({r.readsType})</span> : null}
+          {r.tableState ? <span style={{ color: 'var(--color-warning)' }}> · {r.tableState}</span> : null}
+        </Line>
+        <Line label="From">
+          {via.length === 0
+            ? <span>the view&apos;s own table{r.viewTable ? ` (${r.viewTable})` : ''}</span>
+            : <span>{[r.viewTable || 'view table', ...via.map((j) => `${j.table}${j.on ? ` on ${j.on}` : ''}`)].join(', then ')}</span>}
+        </Line>
+      </Side>
+    </>
+  );
+}
+
 function Row({ r, open, onToggle }) {
   const Icon = open ? ChevronDown : ChevronRight;
   return (
@@ -60,9 +119,13 @@ function Row({ r, open, onToggle }) {
       </button>
       {open && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12, padding: '2px 0 12px 21px' }}>
-          <Formula title="Power BI (DAX)" text={r.dax}
-            empty={r.table ? 'A plain column in Power BI (no formula).' : 'DAX not in this check: run the check again to see it.'} />
-          <Formula title="Databricks SQL" text={r.expr} empty="No SQL." />
+          {r.powerBi && !r.dax ? <ColumnDetail r={r} /> : (
+            <>
+              <Formula title="Power BI (DAX)" text={r.dax} empty="DAX not in this check: run the check again to see it." />
+              <Formula title="Databricks SQL" text={r.expr} empty="No SQL." />
+            </>
+          )}
+          <Notes r={r} />
         </div>
       )}
     </div>

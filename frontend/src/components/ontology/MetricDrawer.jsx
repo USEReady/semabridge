@@ -48,7 +48,7 @@ function TargetFormulas({ metric, item, sqlLabel }) {
       )}
       {!leftOut && occurrences.length === 0 && (
         <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-          Not in the current plan: run the check in Check &amp; plan.
+          Not in the current plan: run the check in Check and plan.
         </div>
       )}
       {occurrences.length > 0 && (

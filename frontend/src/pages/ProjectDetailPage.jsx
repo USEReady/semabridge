@@ -27,7 +27,7 @@ const TABS = [
   { key: 'mappings', label: 'Mappings' },
   { key: 'ontology', label: 'Ontology' },
   { key: 'reverse-sync', label: 'Reverse Sync' },
-  { key: 'check', label: 'Check & plan', only: 'databricks' },
+  { key: 'check', label: 'Check and plan', only: 'databricks' },
   { key: 'databricks', label: 'Databricks', only: 'databricks' },
   { key: 'settings', label: 'Settings' },
 ];

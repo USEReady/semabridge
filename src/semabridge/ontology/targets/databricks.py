@@ -168,7 +168,7 @@ class DatabricksOntologyAdapter(OntologyTargetAdapter):
             self._add_planned(facts, plan, destination)
             self._add_column_reasons(facts, out_dir, plan)
         else:
-            facts.notes.append("No current Databricks plan for this model: run the check (Check & plan).")
+            facts.notes.append("No current Databricks plan for this model: run the check (Check and plan).")
 
         try:
             from semabridge.target_backends.databricks.deploy import store

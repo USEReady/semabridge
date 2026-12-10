@@ -81,7 +81,7 @@ function ModelStatus({ projectId, model }) {
         </div>
       )}
       <Link to={`/projects/${projectId}?tab=check${model.model_key ? `&model=${encodeURIComponent(model.model_key)}` : ''}`} style={{ fontSize: 12, color: 'var(--accent-blue)', textDecoration: 'none', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-        Review or change the plan in Check & plan <ArrowRight size={12} />
+        Review or change the plan in Check and plan <ArrowRight size={12} />
       </Link>
     </div>
   );
