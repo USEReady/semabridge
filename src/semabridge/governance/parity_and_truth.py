@@ -1,4 +1,4 @@
-"""Universal Endpoint-Driven Parity, Cross-Platform View Diff, Stored-Number BI-Truth & Evidence."""
+"""Universal Endpoint-Driven Parity, Cross-Platform View Diff & Evidence (BI-Truth lives in ``bi_truth``)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,52 @@ import io
 import uuid
 import xml.sax.saxutils as saxutils
 import zipfile
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 
 from semabridge.sir import SIRModel, compute_merkle_snapshot
-from semabridge.spi import EndpointRegistry, SqlExecutorFn, endpoint_registry
-from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole, TruthCaseRow
-from semabridge.verifier import verify_model_symbolically
+from semabridge.spi import (
+    DeployedNames,
+    EndpointRegistry,
+    SemanticEndpointPlugin,
+    bound_config,
+    deployed_names_of,
+    endpoint_registry,
+)
+from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole
+
+
+PARITY_ABS_FLOOR = 1e-6
+DEFAULT_PARITY_REL_TOL = 1e-4  # 0.01 %
+
+
+def within_parity_tolerance(source: float, target: float, rel_tol: float = DEFAULT_PARITY_REL_TOL) -> bool:
+    """The one numeric parity rule: equal within ``PARITY_ABS_FLOOR`` or within ``rel_tol`` of the source."""
+    delta = abs(target - source)
+    denom = abs(source) if abs(source) > 1e-12 else 1.0
+    return delta <= PARITY_ABS_FLOOR or delta / denom <= rel_tol
+
+
+def project_deployed_names(
+    plugin: SemanticEndpointPlugin, model: SIRModel, proj: Dict[str, Any], tenant_id: str = "default"
+) -> DeployedNames:
+    """The target's deployed names for a project (recorded active names win); BI targets get bare ids."""
+    tcfg = bound_config({}, proj["target_config"], tenant_id)
+    names = deployed_names_of(plugin, model, tcfg, proj["active_names"] or None)
+    if names is not None:
+        return names
+    active = proj["active_names"] or {}
+    return DeployedNames(
+        view_fqn=f"{model.model_id}_view",
+        target_namespace="",
+        view_kind="bi_model",
+        metric_refs={m.metric_id: active.get(m.metric_id, m.metric_id) for m in model.metrics if m.is_deployable},
+    )
+
+
+def deployed_view_ref(proj: Dict[str, Any], names: DeployedNames) -> str:
+    return proj["deployed_view_fqn"] or names.view_fqn
 
 
 def build_parity_preview(
@@ -34,25 +72,15 @@ def build_parity_preview(
     model = SIRModel.model_validate_json(snap.sir_json)
     tgt = reg.get(proj["target_plugin"])
     src = reg.get(proj["source_plugin"])
-    active_names = proj["active_names"] or {}
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
-
-    target_kind = (
-        "metric_view"
-        if proj["target_plugin"] == "databricks"
-        else ("semantic_view" if proj["target_plugin"] == "snowflake" else "bi_model")
-    )
+    names = project_deployed_names(tgt, model, proj, tenant_id=tenant_id)
+    view_fqn = deployed_view_ref(proj, names)
+    target_kind = names.view_kind or "bi_model"
 
     checks: List[Dict[str, Any]] = []
     for m in model.metrics:
         if not m.is_deployable:
             continue
-        deployed_metric = active_names.get(m.metric_id, m.metric_id)
-        qual_metric = (
-            tgt.qualify_metric_ref(model, m.metric_id, deployed_metric)
-            if hasattr(tgt, "qualify_metric_ref")
-            else deployed_metric
-        )
+        qual_metric = names.metric_refs.get(m.metric_id, m.metric_id)
         checks.append(
             {
                 "metric_id": m.metric_id,
@@ -96,6 +124,8 @@ def compare_deployed_projects(
     right_hashes = compute_merkle_snapshot(right_m).metric_hashes
     left_tgt = reg.get(left_proj["target_plugin"])
     right_tgt = reg.get(right_proj["target_plugin"])
+    left_names = project_deployed_names(left_tgt, left_m, left_proj, tenant_id=tenant_id)
+    right_names = project_deployed_names(right_tgt, right_m, right_proj, tenant_id=tenant_id)
 
     all_ids = sorted(set(left_hashes) | set(right_hashes))
     rows: List[Dict[str, Any]] = []
@@ -106,8 +136,8 @@ def compare_deployed_projects(
             {
                 "metric_id": mid,
                 "status": status,
-                "left_query": left_tgt.build_metric_query(left_proj["deployed_view_fqn"] or "left_view", [mid]) if lh else "",
-                "right_query": right_tgt.build_metric_query(right_proj["deployed_view_fqn"] or "right_view", [mid]) if rh else "",
+                "left_query": left_tgt.build_metric_query(deployed_view_ref(left_proj, left_names), [left_names.metric_refs.get(mid, mid)]) if lh else "",
+                "right_query": right_tgt.build_metric_query(deployed_view_ref(right_proj, right_names), [right_names.metric_refs.get(mid, mid)]) if rh else "",
             }
         )
     return {
@@ -119,130 +149,85 @@ def compare_deployed_projects(
     }
 
 
-def generate_bi_truth_cases(
+def auto_compare_overlapping_projects(
     store: ControlPlaneStore,
     *,
-    project_id: str,
     actor: str,
-    source_values: Optional[Mapping[str, float]] = None,
-    tenant_id: str = "default",
-    registry: Optional[EndpointRegistry] = None,
-) -> List[Dict[str, Any]]:
-    """Generate BI-Truth benchmark questions and persist evaluated BI baseline numbers."""
-    reg = registry or endpoint_registry
-    proj = store.get_project_dict(store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id=tenant_id))
-    snap = store.get_latest_snapshot(project_id, tenant_id)
-    if snap is None:
-        raise ValueError(f"Project '{project_id}' has no synced SIR snapshot.")
-    model = SIRModel.model_validate_json(snap.sir_json)
-    tgt = reg.get(proj["target_plugin"])
-
-    # Compute deterministic baseline numbers (live source_values when provided, else symbolic baseline)
-    sym_report = verify_model_symbolically(model)
-    sym_vals = {
-        r.metric_id: float(r.scalar_value)
-        for r in sym_report.metric_results
-        if r.scalar_value is not None
-    }
-    provided = dict(source_values or {})
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
-    active_names = proj["active_names"] or {}
-
-    created: List[Dict[str, Any]] = []
-    with store.session(tenant_id) as sess:
-        for m in model.metrics:
-            if not m.is_deployable:
-                continue
-            cid = f"tc-{uuid.uuid4().hex[:10]}"
-            deployed_m = active_names.get(m.metric_id, m.metric_id)
-            qual = f"{m.home_table_id.upper()}.{deployed_m}" if proj["target_plugin"] == "snowflake" else deployed_m
-            q_sql = tgt.build_metric_query(view_fqn, [qual])
-            baseline = provided.get(m.metric_id, sym_vals.get(m.metric_id))
-            question = f"What is the total {m.presentation.label or m.source_name}?"
-            row = TruthCaseRow(
-                case_id=cid,
-                tenant_id=tenant_id,
-                project_id=project_id,
-                metric_id=m.metric_id,
-                question=question,
-                expected_source_value=baseline,
-                expected_sql=q_sql,
-                status="approved",
-            )
-            sess.add(row)
-            created.append(
-                {
-                    "case_id": cid,
-                    "metric_id": m.metric_id,
-                    "question": question,
-                    "expected_source_value": baseline,
-                    "expected_sql": q_sql,
-                    "status": "approved",
-                }
-            )
-    return created
-
-
-def evaluate_bi_truth_suite(
-    store: ControlPlaneStore,
-    *,
-    project_id: str,
-    actor: str,
-    target_executor: Optional[SqlExecutorFn] = None,
-    tolerance: float = 1e-4,
+    overlap_threshold: float = 0.5,
     tenant_id: str = "default",
 ) -> Dict[str, Any]:
-    """Compare stored BI baseline numbers against target warehouse numbers (persists results: EDITOR)."""
-    store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
-    snap = store.get_latest_snapshot(project_id, tenant_id)
-    sym_map: Dict[str, float] = {}
-    if snap and target_executor is None:
-        sym = verify_model_symbolically(SIRModel.model_validate_json(snap.sir_json))
-        sym_map = {r.metric_id: float(r.scalar_value) for r in sym.metric_results if r.scalar_value is not None}
+    """Scan all synced projects visible to ``actor`` and auto-compare every pair with >= overlap_threshold."""
+    threshold = max(0.0, min(1.0, float(overlap_threshold)))
+    projects = store.list_projects(user_id=actor, tenant_id=tenant_id)
+    loaded: List[tuple[Dict[str, Any], SIRModel, Dict[str, str], Dict[str, Any]]] = []
+    for p in projects:
+        snap = store.get_latest_snapshot(p["project_id"], tenant_id)
+        if not snap:
+            continue
+        model = SIRModel.model_validate_json(snap.sir_json)
+        hashes = dict(compute_merkle_snapshot(model).metric_hashes)
+        mmap = {m.metric_id: m for m in model.metrics if m.is_deployable}
+        loaded.append((p, model, hashes, mmap))
 
-    results: List[Dict[str, Any]] = []
-    with store.session(tenant_id) as sess:
-        cases = sess.scalars(
-            select(TruthCaseRow).where(
-                TruthCaseRow.project_id == project_id,
-                TruthCaseRow.tenant_id == tenant_id,
-                TruthCaseRow.status == "approved",
-            )
-        ).all()
-        for c in cases:
-            actual: Optional[float] = None
-            if target_executor is not None:
-                rows = target_executor(c.expected_sql)
-                if rows:
-                    first_val = next(iter(rows[0].values()))
-                    actual = float(first_val) if first_val is not None else None
-            else:
-                actual = sym_map.get(c.metric_id)
+    pairs: List[Dict[str, Any]] = []
+    for i in range(len(loaded)):
+        for j in range(i + 1, len(loaded)):
+            p1, m1, h1, map1 = loaded[i]
+            p2, m2, h2, map2 = loaded[j]
+            t1, t2 = {t.table_id for t in m1.tables}, {t.table_id for t in m2.tables}
+            k1, k2 = set(map1), set(map2)
+            union_items = (t1 | t2) | (k1 | k2)
+            if not union_items:
+                continue
+            overlap = len((t1 & t2) | (k1 & k2)) / len(union_items)
+            if overlap < threshold:
+                continue
 
-            passed = (
-                c.expected_source_value is not None
-                and actual is not None
-                and abs(c.expected_source_value - actual) <= tolerance
-            )
-            c.last_target_value = actual
-            c.last_passed = passed
-            results.append(
+            all_ids = sorted(set(h1) | set(h2))
+            equiv, diverged_rows, missing = 0, [], 0
+            for mid in all_ids:
+                lh, rh = h1.get(mid), h2.get(mid)
+                if lh and rh and lh == rh:
+                    equiv += 1
+                elif lh and rh:
+                    lm, rm = map1.get(mid), map2.get(mid)
+                    diverged_rows.append(
+                        {
+                            "metric_id": mid,
+                            "source_name": (lm.source_name if lm else (rm.source_name if rm else mid)),
+                            "left_formula": (lm.source_formula if lm else "") or "",
+                            "right_formula": (rm.source_formula if rm else "") or "",
+                        }
+                    )
+                else:
+                    missing += 1
+
+            pairs.append(
                 {
-                    "case_id": c.case_id,
-                    "metric_id": c.metric_id,
-                    "question": c.question,
-                    "expected_source_value": c.expected_source_value,
-                    "target_value": actual,
-                    "passed": passed,
+                    "left_project_id": p1["project_id"],
+                    "left_project_name": p1["name"],
+                    "left_target": p1["target_plugin"],
+                    "right_project_id": p2["project_id"],
+                    "right_project_name": p2["name"],
+                    "right_target": p2["target_plugin"],
+                    "pair_kind": "cross_platform" if p1["target_plugin"] != p2["target_plugin"] else "same_target",
+                    "overlap_score": round(overlap, 3),
+                    "shared_tables_count": len(t1 & t2),
+                    "shared_metrics_count": len(k1 & k2),
+                    "equivalent_count": equiv,
+                    "diverged_count": len(diverged_rows),
+                    "missing_count": missing,
+                    "total_metrics": len(all_ids),
+                    "diverged_metrics": diverged_rows,
                 }
             )
-    passed_cnt = sum(1 for r in results if r["passed"])
+
+    pairs.sort(key=lambda x: (x["overlap_score"], x["diverged_count"]), reverse=True)
     return {
-        "project_id": project_id,
-        "total_cases": len(results),
-        "passed_cases": passed_cnt,
-        "accuracy_pct": round((passed_cnt / len(results)) * 100.0, 2) if results else 100.0,
-        "results": results,
+        "scanned_projects": len(loaded),
+        "overlap_threshold": threshold,
+        "pair_count": len(pairs),
+        "pairs": pairs,
     }
 
 

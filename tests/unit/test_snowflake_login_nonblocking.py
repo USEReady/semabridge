@@ -99,7 +99,7 @@ def test_stale_login_is_abandoned(monkeypatch):
 
     from concurrent.futures import Future
 
-    key = (CFG["account"], CFG["user"], "externalbrowser")
+    key = sfd.conn_cache_key(CFG, CREDS, "externalbrowser")
     sfd._SF_PENDING[key] = (Future(), time.time() - sfd._STALE_LOGIN_SECONDS - 1)  # never resolves
     conn = sfd._get_or_create_sf_conn(CFG, CREDS, wait_seconds=2)
     assert isinstance(conn, _FakeConn)

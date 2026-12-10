@@ -6,8 +6,10 @@ import {
   GitMerge,
   Sparkles,
   Info,
+  Layers,
 } from "lucide-react";
 import { WizardStep3OntologyPreview } from "./WizardStep3OntologyPreview";
+import { PowerQueryDrawerModal } from "./PowerQueryDrawerModal";
 
 export function WizardStep3PreflightReview({
   review,
@@ -17,10 +19,15 @@ export function WizardStep3PreflightReview({
 }) {
   const initialMerges = review?.saved_overrides?.merge_into || {};
   const [mergeInto, setMergeInto] = useState(initialMerges);
+  const [pqDrawerTable, setPqDrawerTable] = useState(null);
+  const [pqUpdated, setPqUpdated] = useState(false);
 
   if (!review) return null;
   const s = review.summary || {};
   const tc = review.target_check || {};
+  const pqPendingTables = (tc.tables || []).filter(
+    (t) => t.has_power_query_transform && !t.power_query_materialized
+  );
 
   const toggleGroupMerge = (group, shouldMerge) => {
     const next = { ...mergeInto };
@@ -106,10 +113,40 @@ export function WizardStep3PreflightReview({
           </span>
         </div>
 
+        {tc.live_check_error && (
+          <div role="alert" className="p-2.5 rounded bg-amber-950/40 border border-amber-600/40 text-[11px] text-amber-200">
+            Target tables {tc.live_check_error}
+          </div>
+        )}
+        {(review.review_warnings || []).length > 0 && (
+          <ul role="alert" className="p-2.5 rounded bg-amber-950/40 border border-amber-600/40 text-[11px] text-amber-200 list-disc pl-5">
+            {review.review_warnings.map((w) => <li key={w}>{w}</li>)}
+          </ul>
+        )}
         {!tc.live_warehouse_inspected && (
           <div className="p-2.5 rounded bg-slate-950 border border-slate-800 text-[11px] text-slate-400 flex items-center gap-2">
             <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             Showing expected target table bindings ({tc.tables?.length || 0} physical tables). Connect live warehouse credentials to verify table existence before deploy.
+          </div>
+        )}
+
+        {pqPendingTables.length > 0 && review.project_id && (
+          <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2 text-amber-200">
+              <Layers className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>{pqPendingTables.length} table(s)</strong> ({pqPendingTables.map((t) => t.source_name).join(", ")}) have
+                Power Query M transforms that are not yet materialized in the target warehouse.
+                {pqUpdated && " (Updated — changes apply on next step.)"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPqDrawerTable(pqPendingTables[0].table_id)}
+              className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] shrink-0"
+            >
+              Materialize / Mark Materialized →
+            </button>
           </div>
         )}
 
@@ -130,24 +167,48 @@ export function WizardStep3PreflightReview({
                   → {t.expected_target_table}
                 </div>
               </div>
-              <span
-                className={`px-2 py-0.5 rounded font-mono text-[10px] shrink-0 ${
-                  t.status === "exists_in_target"
-                    ? "bg-emerald-500/15 text-emerald-300"
+              <div className="flex items-center gap-1.5 shrink-0">
+                {t.has_power_query_transform && review.project_id && (
+                  <button
+                    type="button"
+                    onClick={() => setPqDrawerTable(t.table_id)}
+                    title={t.power_query_summary || "Open Power Query Materializer"}
+                    className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                      t.power_query_materialized
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                        : "bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25"
+                    }`}
+                  >
+                    {t.power_query_materialized ? "PQ MATERIALIZED" : "POWER QUERY M"}
+                  </button>
+                )}
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[10px] shrink-0 ${
+                    t.status === "exists_in_target"
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : t.status === "missing_in_target"
+                      ? "bg-rose-500/15 text-rose-300"
+                      : "bg-slate-800 text-slate-300"
+                  }`}
+                >
+                  {t.status === "exists_in_target"
+                    ? "EXISTS IN TARGET"
                     : t.status === "missing_in_target"
-                    ? "bg-rose-500/15 text-rose-300"
-                    : "bg-slate-800 text-slate-300"
-                }`}
-              >
-                {t.status === "exists_in_target"
-                  ? "EXISTS IN TARGET"
-                  : t.status === "missing_in_target"
-                  ? "MISSING IN TARGET"
-                  : "PLANNED BINDING"}
-              </span>
+                    ? "MISSING IN TARGET"
+                    : "PLANNED BINDING"}
+                </span>
+              </div>
             </div>
           ))}
         </div>
+        {pqDrawerTable !== null && review.project_id && (
+          <PowerQueryDrawerModal
+            projectId={review.project_id}
+            initialTableId={pqDrawerTable}
+            onClose={() => setPqDrawerTable(null)}
+            onChanged={() => setPqUpdated(true)}
+          />
+        )}
       </div>
 
       {/* Section 2: Duplicate Formula Groups -> Merge as Synonym vs Keep Separate */}

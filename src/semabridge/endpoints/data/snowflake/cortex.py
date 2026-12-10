@@ -5,8 +5,12 @@ Spec: https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml
 * ``dimensions`` / ``time_dimensions`` / ``facts`` / ``metrics`` live on the table that owns them;
 * table-level expressions are SQL over that base table's own physical columns (metrics aggregate them)
   and may carry ``non_additive_dimensions`` (``table`` / ``dimension`` / ``sort_direction`` / ``null_order``);
-* metrics reading several tables are view-level: the top-level ``metrics`` list, over table-qualified
-  logical dimensions / facts;
+* a metric aggregating its table's rows may also read related tables' logical dimensions / facts at equal
+  or lower granularity with a single aggregate
+  (https://docs.snowflake.com/en/user-guide/views-semantic/validation-rules), so it stays table-level;
+* view-level (top-level ``metrics``) entries are derived metrics combining table-qualified metrics
+  (``orders.total_revenue / customers.customer_count``); SemaBridge emits none (mixed-grain metrics are
+  demoted before compiling) and never puts raw aggregate SQL there;
 * ``relationships`` name ``left_table`` / ``right_table`` and ``relationship_columns`` pairs.
 """
 
@@ -83,7 +87,6 @@ def build_cortex_yaml(
     description: str,
     tables: List[CortexTable],
     relationships: List[Dict[str, Any]],
-    view_metrics: List[Dict[str, Any]],
     omitted_metrics: List[str],
 ) -> str:
     """``omitted_metrics`` (semi-additive metrics over several tables, which the YAML cannot express) are
@@ -100,6 +103,4 @@ def build_cortex_yaml(
     }
     if relationships:
         doc["relationships"] = relationships
-    if view_metrics:
-        doc["metrics"] = view_metrics
     return yaml.safe_dump(doc, sort_keys=False)

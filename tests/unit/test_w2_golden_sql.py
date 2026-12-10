@@ -38,7 +38,7 @@ GOLDEN = {
             '(CASE WHEN COALESCE(COUNT(*), 0) = 0 THEN 0 ELSE '
             '(CAST(SUM("sales"."amount") AS DOUBLE) / NULLIF(CAST(COUNT(*) AS DOUBLE), 0)) END)'
         ),
-        "big": "SUM(CASE WHEN (\"sales\".\"customer\" = 'a') THEN \"sales\".\"amount\" ELSE NULL END)",
+        "big": "SUM(CASE WHEN (UPPER(\"sales\".\"customer\") = 'A') THEN \"sales\".\"amount\" ELSE NULL END)",
         "customers_nb": 'COUNT(DISTINCT "sales"."customer")',
         "not_total": 'CASE WHEN (COALESCE(SUM("sales"."amount"), 0.0) = 0.0) THEN 1.0 ELSE 0.0 END',
     },
@@ -50,7 +50,7 @@ GOLDEN = {
             "(CASE WHEN COALESCE(COUNT(*), 0) = 0 THEN 0 ELSE "
             "(CAST(SUM(`sales`.`amount`) AS DOUBLE) / NULLIF(CAST(COUNT(*) AS DOUBLE), 0)) END)"
         ),
-        "big": "SUM(CASE WHEN (`sales`.`customer` = 'a') THEN `sales`.`amount` ELSE NULL END)",
+        "big": "SUM(CASE WHEN (UPPER(`sales`.`customer`) = 'A') THEN `sales`.`amount` ELSE NULL END)",
         "customers_nb": "COUNT(DISTINCT `sales`.`customer`)",
         "not_total": "CASE WHEN (COALESCE(SUM(`sales`.`amount`), 0.0) = 0.0) THEN 1.0 ELSE 0.0 END",
     },

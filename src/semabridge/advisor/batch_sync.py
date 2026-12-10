@@ -22,6 +22,7 @@ from semabridge.advisor.models import (
     ModelAssessment,
     WorkspaceAssessment,
 )
+from semabridge.advisor.platforms import plugin_id_for
 from semabridge.spi import RunCredentials
 from semabridge.store import NotFoundError, ProjectRole
 
@@ -71,7 +72,7 @@ def _source_config(assessment: WorkspaceAssessment, model: ModelAssessment) -> D
 
 
 def _source_plugin_id(source_platform: str) -> str:
-    return {"powerbi_fabric": "fabric", "powerbi_desktop": "powerbi"}.get(source_platform, source_platform)
+    return plugin_id_for(source_platform)
 
 
 def _ensure_project(container: Any, assessment: WorkspaceAssessment, model: ModelAssessment, user_id: str, tenant_id: str) -> str:

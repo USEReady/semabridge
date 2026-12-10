@@ -12,6 +12,7 @@ import {
   runBatchDeploys,
   multiModelScope,
 } from "../lib/wizardBatch";
+import { resumeProjectWizard, saveWizardBookmark } from "../lib/wizardResume";
 import { WizardStep1Endpoints } from "../components/WizardStep1Endpoints";
 import { WizardStep2Config } from "../components/WizardStep2Config";
 import { WizardStep3PreflightReview } from "../components/WizardStep3PreflightReview";
@@ -57,6 +58,7 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
   const [activeBatchIdx, setActiveBatchIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [resumedNote, setResumedNote] = useState("");
 
   const reloadAccounts = async () => {
     const accs = await api.listAccounts().catch(() => []);
@@ -132,8 +134,10 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
 
   useAbortableLoad(async (signal) => {
     if (!routeProjectId) return;
+    setBusy(true);
     try {
-      const proj = await api.getProject(routeProjectId, { signal });
+      const res = await resumeProjectWizard(routeProjectId, signal);
+      const { proj } = res;
       setCreatedProject(proj);
       setName(proj.name || "");
       setSourceId(proj.source_plugin);
@@ -143,10 +147,16 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
       setTargetAccountId(proj.target_account_id || "");
       setSourceCfg(proj.source_config || {});
       setTargetCfg(proj.target_config || {});
-      setStep(2);
-      setMaxUnlocked(2);
+      setPreflightReview(res.preflightReview);
+      setMappingData(res.mappingData);
+      setDryRunResult(res.dryRunResult);
+      setResumedNote(res.resumedNote);
+      setStep(res.step);
+      setMaxUnlocked(res.maxUnlocked);
     } catch (e) {
       if (!isCancelled(e)) setError(e.message);
+    } finally {
+      setBusy(false);
     }
   }, routeProjectId);
 
@@ -156,9 +166,24 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
     createdProject?.project_id || routeProjectId || ""
   );
 
-  const advanceTo = (nextStep) => {
+  const advanceTo = (nextStep, pidOverride = "") => {
     setStep(nextStep);
     setMaxUnlocked((prev) => Math.max(prev, nextStep));
+    saveWizardBookmark(pidOverride || createdProject?.project_id || routeProjectId, nextStep);
+  };
+
+  const navigateToStep = async (targetStep) => {
+    const pid = createdProject?.project_id || routeProjectId;
+    if ((targetStep === 3 && !preflightReview) || (targetStep === 4 && !mappingData)) {
+      if (pid) {
+        setBusy(true);
+        try {
+          if (targetStep === 3) setPreflightReview(await api.runPreflightReview(pid));
+          else setMappingData(await api.inspectFieldMappings(pid));
+        } catch (e) { setError(e.message); return; } finally { setBusy(false); }
+      }
+    }
+    setStep(targetStep);
   };
 
   const selectBatchModel = (idx) => {
@@ -185,7 +210,7 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
       setCreatedProject(built[0].project);
       setPreflightReview(built[0].preflightReview);
       await onCreated(built[0].project.project_id);
-      advanceTo(3);
+      advanceTo(3, built[0].project.project_id);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -261,8 +286,8 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
               <React.Fragment key={s.num}>
                 <button
                   type="button"
-                  disabled={!unlocked}
-                  onClick={() => unlocked && setStep(s.num)}
+                  disabled={!unlocked || busy}
+                  onClick={() => unlocked && navigateToStep(s.num)}
                   title={`${s.num}. ${s.title}`}
                   className={`w-8 h-8 rounded-full text-xs font-semibold flex items-center justify-center transition-all ${
                     active
@@ -285,6 +310,12 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
         </div>
       </div>
 
+      {resumedNote && (
+        <div className="px-3 py-2 rounded-md border border-cyan-500/30 bg-cyan-950/20 text-xs text-cyan-200 flex items-center justify-between gap-2">
+          <span>{resumedNote}</span>
+          <button type="button" onClick={() => setResumedNote("")} className="text-[11px] underline opacity-80">Dismiss</button>
+        </div>
+      )}
       {error && (
         <div role="alert" className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">
           {error}
@@ -293,84 +324,40 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
 
       {step === 1 && (
         <WizardStep1Endpoints
-          name={name}
-          onChangeName={setName}
-          direction={direction}
-          onChangeDirection={handleDirectionChange}
-          sourceId={sourceId}
-          onChangeSourceId={(val) => {
-            setSourceId(val);
-            setSourceAccountId("");
-            setSourceCfg({});
-          }}
-          targetId={targetId}
-          onChangeTargetId={(val) => {
-            setTargetId(val);
-            setTargetAccountId("");
-            setTargetCfg({});
-          }}
-          sourceOptions={sourceOptions}
-          targetOptions={targetOptions}
+          name={name} onChangeName={setName} direction={direction} onChangeDirection={handleDirectionChange}
+          sourceId={sourceId} targetId={targetId} sourceOptions={sourceOptions} targetOptions={targetOptions}
+          onChangeSourceId={(val) => { setSourceId(val); setSourceAccountId(""); setSourceCfg({}); }}
+          onChangeTargetId={(val) => { setTargetId(val); setTargetAccountId(""); setTargetCfg({}); }}
           onNext={() => advanceTo(2)}
         />
       )}
 
       {step === 2 && (
         <WizardStep2Config
-          dupResult={dupResult}
-          activeSourceSchema={activeSourceSchema}
-          activeTargetSchema={activeTargetSchema}
-          sourceAccounts={sourceAccounts}
-          targetAccounts={targetAccounts}
-          sourceAccountId={sourceAccountId}
-          onSelectSourceAccount={setSourceAccountId}
-          targetAccountId={targetAccountId}
-          onSelectTargetAccount={setTargetAccountId}
-          onAccountsChanged={reloadAccounts}
-          sourceCfg={sourceCfg}
-          onChangeSourceCfg={setSourceCfg}
-          targetCfg={targetCfg}
-          onChangeTargetCfg={setTargetCfg}
-          sampleFiles={sampleFiles}
-          isEditing={Boolean(createdProject || routeProjectId)}
-          multiMode={multiMode}
-          onToggleMultiMode={setMultiMode}
-          selectedModels={selectedModels}
-          onChangeSelectedModels={setSelectedModels}
-          busy={busy}
-          onBack={() => setStep(1)}
-          onSubmitDryRun={handleInspectOntologyAndTarget}
+          dupResult={dupResult} activeSourceSchema={activeSourceSchema} activeTargetSchema={activeTargetSchema}
+          sourceAccounts={sourceAccounts} targetAccounts={targetAccounts}
+          sourceAccountId={sourceAccountId} onSelectSourceAccount={setSourceAccountId}
+          targetAccountId={targetAccountId} onSelectTargetAccount={setTargetAccountId}
+          onAccountsChanged={reloadAccounts} sourceCfg={sourceCfg} onChangeSourceCfg={setSourceCfg}
+          targetCfg={targetCfg} onChangeTargetCfg={setTargetCfg} sampleFiles={sampleFiles}
+          isEditing={Boolean(createdProject || routeProjectId)} multiMode={multiMode} onToggleMultiMode={setMultiMode}
+          selectedModels={selectedModels} onChangeSelectedModels={setSelectedModels}
+          busy={busy} onBack={() => setStep(1)} onSubmitDryRun={handleInspectOntologyAndTarget}
         />
       )}
 
       {step >= 3 && <WizardBatchSwitcher items={batchItems} activeIdx={activeBatchIdx} onSelect={selectBatchModel} />}
 
       {step === 3 && preflightReview && (
-        <WizardStep3PreflightReview
-          review={preflightReview}
-          busy={busy}
-          onBack={() => setStep(2)}
-          onRunDryRunWithOverrides={handleSaveOntologyAndCheckColumns}
-        />
+        <WizardStep3PreflightReview review={preflightReview} busy={busy} onBack={() => setStep(2)} onRunDryRunWithOverrides={handleSaveOntologyAndCheckColumns} />
       )}
 
       {step === 4 && mappingData && (
-        <WizardStep4FieldMappings
-          mappingData={mappingData}
-          busy={busy}
-          onBack={() => setStep(3)}
-          onSaveAndRunDryRun={handleSaveFieldMappingsAndDryRun}
-        />
+        <WizardStep4FieldMappings mappingData={mappingData} busy={busy} onBack={() => navigateToStep(3)} onSaveAndRunDryRun={handleSaveFieldMappingsAndDryRun} />
       )}
 
       {step === 5 && dryRunResult && (
-        <DryRunSummaryCard
-          projectId={createdProject?.project_id}
-          dryRunResult={dryRunResult}
-          onDryRunUpdated={setDryRunResult}
-          onBack={() => setStep(4)}
-          onProceed={() => advanceTo(6)}
-        />
+        <DryRunSummaryCard projectId={createdProject?.project_id} dryRunResult={dryRunResult} onDryRunUpdated={setDryRunResult} onBack={() => navigateToStep(4)} onProceed={() => advanceTo(6)} />
       )}
 
       {step === 6 && createdProject && (

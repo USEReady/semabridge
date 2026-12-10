@@ -35,8 +35,36 @@ _SCHEMA_GUIDE = (
     '- {"kind":"metric_case","branches":[{"condition":{...},"result":{...}}],"else_expr":{...}}\n'
     '- {"kind":"context_modifier","metric":{...},"add_filters":[{"kind":"scalar_op","op":"=","left":{"kind":"column_ref","table_id":"...","column_id":"..."},"right":{"kind":"literal","value":"...","data_type":"string"}}]}\n'
     '- {"kind":"time_shift","metric":{...},"window":"ytd|qtd|mtd|prior_year|rolling_months","date_column":{"kind":"column_ref","table_id":"...","column_id":"..."},"offset":-1}\n'
+    "Literal data_type MUST be one of: string|integer|decimal|float|boolean|date|datetime|time|binary|variant|unknown.\n"
+    "Semantics: metric_op / scalar_op use SQL NULL rules (wrap a possibly-BLANK operand in coalesce to treat it as 0). "
+    "add_filters intersect with the outer filter context; to replace outer filters on a column (DAX CALCULATE "
+    "boolean filter) also list that column in clear_columns.\n"
     "NEVER output SQL or markdown fences. Use ONLY table_id, column_id, and metric_id values from the provided schema."
 )
+
+_DATA_TYPE_ALIASES: Dict[str, str] = {
+    "int": "integer",
+    "int32": "integer",
+    "int64": "integer",
+    "bigint": "integer",
+    "smallint": "integer",
+    "tinyint": "integer",
+    "long": "integer",
+    "str": "string",
+    "text": "string",
+    "varchar": "string",
+    "nvarchar": "string",
+    "char": "string",
+    "bool": "boolean",
+    "double": "float",
+    "float64": "float",
+    "float32": "float",
+    "real": "float",
+    "number": "float",
+    "numeric": "decimal",
+    "timestamp": "datetime",
+    "timestamptz": "datetime",
+}
 
 
 class HostLLMClient(Protocol):
@@ -74,6 +102,51 @@ def _extract_json_object(raw_text: str) -> str:
     if start != -1 and end != -1 and end > start:
         return txt[start : end + 1]
     return txt
+
+
+def _normalize_candidate_json(obj: Any) -> Any:
+    """Recursively coerce common LLM data_type aliases (e.g. 'int' -> 'integer') before Pydantic validation."""
+    if isinstance(obj, list):
+        return [_normalize_candidate_json(item) for item in obj]
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if k == "data_type" and isinstance(v, str):
+                low = v.strip().lower()
+                out[k] = _DATA_TYPE_ALIASES.get(low, low)
+            else:
+                out[k] = _normalize_candidate_json(v)
+        return out
+    return obj
+
+
+def _parse_and_verify_candidate(
+    raw_text: str,
+    metric: SIRMetric,
+    working: SIRModel,
+) -> Tuple[SIRModel, MetricExpr, str]:
+    """Parse, normalize, validate, and DuckDB-verify one LLM MetricExpr candidate."""
+    raw_json = _extract_json_object(raw_text)
+    parsed = _normalize_candidate_json(json.loads(raw_json))
+    candidate_expr = _METRIC_ADAPTER.validate_python(parsed)
+    if isinstance(candidate_expr, UnresolvedExpr):
+        raise ValueError("LLM returned an UnresolvedExpr")
+
+    candidate_metric = metric.model_copy(update={"expr": candidate_expr})
+    probe_model = working.model_copy(
+        update={
+            "metrics": tuple(
+                candidate_metric if m.metric_id == metric.metric_id else m
+                for m in working.metrics
+            )
+        }
+    )
+    ver = verify_model_symbolically(probe_model)
+    m_ver = next((r for r in ver.metric_results if r.metric_id == metric.metric_id), None)
+    if m_ver is None or not m_ver.passed:
+        err_msg = m_ver.error if m_ver else "DuckDB symbolic check did not validate candidate"
+        raise ValueError(err_msg)
+    return probe_model, candidate_expr, m_ver.rendered_sql
 
 
 def make_ai_resolution_entry(expr_json: Mapping[str, Any], *, approved: bool) -> Dict[str, Any]:
@@ -147,6 +220,7 @@ def lift_unresolved_metrics(
     model: SIRModel,
     llm_client: Optional[HostLLMClient],
     target_metric_ids: Optional[Set[str]] = None,
+    blocked_table_ids: Optional[Set[str]] = None,
 ) -> tuple[SIRModel, List[LiftOutcome]]:
     """Attempt guarded neuro-symbolic lifting on UnresolvedExpr metrics in a SIRModel."""
     if llm_client is None:
@@ -169,39 +243,68 @@ def lift_unresolved_metrics(
         and (target_metric_ids is None or m.metric_id in target_metric_ids)
     ]
 
+    blocked_tables = {t.strip().lower() for t in (blocked_table_ids or ()) if t and t.strip()}
     for metric in targets:
-        user_prompt = json.dumps(
-            {
-                "dialect": metric.expr.source_dialect,
-                "metric_id": metric.metric_id,
-                "source_name": metric.source_name,
-                "home_table_id": metric.home_table_id,
-                "formula": metric.expr.raw_formula,
-                "compiler_error": metric.expr.reason_detail or metric.expr.reason_code,
-                "available_tables_and_columns": schema_summary,
-                "available_deployable_metrics": known_metrics,
-            }
-        )
-        try:
-            raw_json = _extract_json_object(llm_client.complete_json(system_prompt, user_prompt))
-            candidate_expr = _METRIC_ADAPTER.validate_json(raw_json)
-            if isinstance(candidate_expr, UnresolvedExpr):
-                raise ValueError("LLM returned an UnresolvedExpr")
-
-            candidate_metric = metric.model_copy(update={"expr": candidate_expr})
-            probe_model = working.model_copy(
-                update={
-                    "metrics": tuple(
-                        candidate_metric if m.metric_id == metric.metric_id else m
-                        for m in working.metrics
-                    )
-                }
+        if metric.expr.reason_code == "empty_formula" or not (metric.expr.raw_formula or "").strip():
+            outcomes.append(
+                LiftOutcome(
+                    metric_id=metric.metric_id,
+                    lifted=False,
+                    provider=llm_client.provider_name,
+                    error="Empty DAX placeholder measure — drop rather than lifting to a constant.",
+                )
             )
-            ver = verify_model_symbolically(probe_model)
-            m_ver = next((r for r in ver.metric_results if r.metric_id == metric.metric_id), None)
-            if m_ver is None or not m_ver.passed:
-                err_msg = m_ver.error if m_ver else "DuckDB symbolic check did not validate candidate"
-                raise ValueError(err_msg)
+            continue
+        if (
+            metric.expr.reason_code == "power_query_transform_not_migrated"
+            or (metric.home_table_id and metric.home_table_id.lower() in blocked_tables)
+        ):
+            outcomes.append(
+                LiftOutcome(
+                    metric_id=metric.metric_id,
+                    lifted=False,
+                    provider=llm_client.provider_name,
+                    error=(
+                        f"Table '{metric.home_table_id}' has unmigrated Power Query M steps — "
+                        "materialize it in Power Query Studio (or mark it already materialized) before lifting."
+                    ),
+                )
+            )
+            continue
+
+        req_payload = {
+            "dialect": metric.expr.source_dialect,
+            "metric_id": metric.metric_id,
+            "source_name": metric.source_name,
+            "home_table_id": metric.home_table_id,
+            "formula": metric.expr.raw_formula,
+            "compiler_error": metric.expr.reason_detail or metric.expr.reason_code,
+            "available_tables_and_columns": schema_summary,
+            "available_deployable_metrics": known_metrics,
+        }
+        user_prompt = json.dumps(req_payload)
+        try:
+            raw_response = llm_client.complete_json(system_prompt, user_prompt)
+            try:
+                probe_model, candidate_expr, rendered_sql = _parse_and_verify_candidate(
+                    raw_response, metric, working
+                )
+            except (json.JSONDecodeError, ValidationError, ValueError) as first_exc:
+                repair_prompt = json.dumps(
+                    {
+                        **req_payload,
+                        "previous_response": _extract_json_object(raw_response),
+                        "validation_error": str(first_exc),
+                        "instruction": (
+                            "Fix the previous MetricExpr JSON to resolve validation_error. "
+                            "Return ONLY the corrected JSON object."
+                        ),
+                    }
+                )
+                repaired_response = llm_client.complete_json(system_prompt, repair_prompt)
+                probe_model, candidate_expr, rendered_sql = _parse_and_verify_candidate(
+                    repaired_response, metric, working
+                )
 
             working = probe_model
             known_metrics.append(metric.metric_id)
@@ -210,7 +313,7 @@ def lift_unresolved_metrics(
                     metric_id=metric.metric_id,
                     lifted=True,
                     provider=llm_client.provider_name,
-                    rendered_sql=m_ver.rendered_sql,
+                    rendered_sql=rendered_sql,
                     lifted_expr=candidate_expr.model_dump(mode="json"),
                 )
             )

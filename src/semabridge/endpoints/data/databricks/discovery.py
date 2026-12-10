@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 import httpx
 
+from semabridge.endpoints.data.core.query_result import QueryResult, capped_result, resolve_max_rows
+from semabridge.endpoints.data.databricks.stubs import normalize_databricks_namespace, normalize_databricks_schema_only
 from semabridge.spi import DiscoveredOption, RunCredentials
 
 
@@ -43,8 +45,10 @@ def discover_databricks_resources(
 ) -> List[DiscoveredOption]:
     """Query Databricks Unity Catalog and SQL Warehouse APIs for selectable options."""
     host = str(config.get("host") or "").strip().replace("https://", "").rstrip("/")
-    catalog = str(config.get("catalog") or "").strip()
-    schema = str(config.get("schema") or "").strip()
+    catalog = str(config.get("catalog") or "").strip().strip("`\" ")
+    schema = normalize_databricks_schema_only(str(config.get("schema") or ""))
+    if catalog and schema:
+        catalog, schema = normalize_databricks_namespace(catalog, str(config.get("schema") or ""))
     token = _resolve_dbx_token(host, config, creds) if host else None
     headers = {"Authorization": f"Bearer {token}"} if token else {}
 
@@ -127,8 +131,10 @@ def list_existing_databricks_objects(
 ) -> Optional[set[str]]:
     """Return uppercase table/view names existing in target Unity Catalog schema, or None if offline."""
     host = str(config.get("host") or "").strip().replace("https://", "").rstrip("/")
-    catalog = str(config.get("catalog") or "").strip()
-    schema = str(config.get("schema") or "").strip()
+    catalog = str(config.get("catalog") or "").strip().strip("`\" ")
+    schema = normalize_databricks_schema_only(str(config.get("schema") or ""))
+    if catalog and schema:
+        catalog, schema = normalize_databricks_namespace(catalog, str(config.get("schema") or ""))
     token = _resolve_dbx_token(host, config, creds) if host else None
     if not (host and catalog and schema and token):
         return None
@@ -149,8 +155,10 @@ def list_databricks_table_columns(
 ) -> Optional[Dict[str, set[str]]]:
     """Return {UPPER_TABLE_NAME: {UPPER_COL_NAME, ...}} in target UC catalog.schema, or None if offline."""
     host = str(config.get("host") or "").strip().replace("https://", "").rstrip("/")
-    catalog = str(config.get("catalog") or "").strip()
-    schema = str(config.get("schema") or "").strip()
+    catalog = str(config.get("catalog") or "").strip().strip("`\" ")
+    schema = normalize_databricks_schema_only(str(config.get("schema") or ""))
+    if catalog and schema:
+        catalog, schema = normalize_databricks_namespace(catalog, str(config.get("schema") or ""))
     token = _resolve_dbx_token(host, config, creds) if host else None
     if not (host and catalog and schema and token):
         return None
@@ -171,11 +179,24 @@ def list_databricks_table_columns(
     return out
 
 
-def make_live_databricks_executor(
+def make_live_databricks_executor(config: Mapping[str, Any], creds: RunCredentials) -> Optional[Callable[[str], List[Dict[str, Any]]]]:
+    """Deploy ``SqlExecutorFn`` (plain row lists) over ``make_live_databricks_query_runner``; None if offline."""
+    runner = make_live_databricks_query_runner(config, creds)
+    if runner is None:
+        return None
+    return lambda sql: list(runner(sql).rows)
+
+
+def make_live_databricks_query_runner(
     config: Mapping[str, Any],
     creds: RunCredentials,
-) -> Optional[Any]:
-    """Return a live SqlExecutorFn via Databricks SQL Statement Execution API if configured."""
+    max_rows: Optional[int] = None,
+) -> Optional[Callable[[str], QueryResult]]:
+    """Return a row-capped query runner via the Databricks SQL Statement Execution API if configured.
+
+    A result cut at the cap (``max_rows``, else config ``max_result_rows``) or by the server
+    (``manifest.truncated``) comes back with ``truncated=True``."""
+    limit = resolve_max_rows(config, max_rows)
     host = str(config.get("host") or "").strip().replace("https://", "").rstrip("/")
     wh_raw = str(config.get("warehouse_id") or config.get("http_path") or "").strip()
     wh_id = wh_raw.rstrip("/").split("/")[-1] if wh_raw else ""
@@ -183,7 +204,7 @@ def make_live_databricks_executor(
     if not (host and wh_id and token):
         return None
 
-    def _exec(sql: str) -> List[Dict[str, Any]]:
+    def _exec(sql: str) -> QueryResult:
         resp = httpx.post(
             f"https://{host}/api/2.0/sql/statements",
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -196,9 +217,11 @@ def make_live_databricks_executor(
         if st == "FAILED":
             err = ((body.get("status") or {}).get("error") or {}).get("message") or str(body)
             raise RuntimeError(f"Databricks SQL statement failed: {err}")
-        col_defs = (((body.get("manifest") or {}).get("schema") or {}).get("columns")) or []
-        cols = [str(c.get("name") or f"col_{i}") for i, c in enumerate(col_defs)]
+        manifest = body.get("manifest") or {}
+        cols = [str(c.get("name") or f"col_{i}") for i, c in enumerate((manifest.get("schema") or {}).get("columns") or [])]
         data_rows = ((body.get("result") or {}).get("data_array")) or []
-        return [{c: v for c, v in zip(cols, r)} for r in data_rows[:200]] if cols else []
+        if not cols:
+            return QueryResult(())
+        return capped_result(cols, data_rows, limit, sql, more_available=bool(manifest.get("truncated")))
 
     return _exec

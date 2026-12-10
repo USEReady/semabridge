@@ -108,3 +108,157 @@ def test_build_llm_client_defaults_to_anthropic_claude() -> None:
     client = build_llm_client({"provider_kind": "anthropic", "api_key": "sk-ant-test-key"})
     assert isinstance(client, AnthropicClaudeClient)
     assert "Anthropic Claude" in client.provider_name
+
+
+def test_lifter_normalizes_int_literal_data_type_alias() -> None:
+    tbl = SIRTable(
+        table_id="indicators",
+        source_name="Indicators",
+        is_fact=True,
+        columns=(
+            SIRColumn(column_id="spend", source_name="Spend", data_type=SIRDataType.DECIMAL),
+            SIRColumn(column_id="year", source_name="Year", data_type=SIRDataType.INTEGER),
+        ),
+    )
+    model = SIRModel(
+        model_id="health_demo",
+        name="Health Demo",
+        tables=(tbl,),
+        metrics=(
+            SIRMetric(
+                metric_id="health_change",
+                source_name="Health Expenditure Government Change",
+                home_table_id="indicators",
+                expr=UnresolvedExpr(
+                    source_dialect="dax",
+                    raw_formula="CALCULATE(AVERAGE(Indicators[Spend]), Indicators[Year]=2016) - CALCULATE(AVERAGE(Indicators[Spend]), Indicators[Year]=2010)",
+                    reason_code="unknown_column",
+                    reason_detail="Unknown column",
+                ),
+            ),
+        ),
+    )
+
+    def _claude_with_int_alias(_sys: str, _user: str) -> str:
+        return json.dumps(
+            {
+                "kind": "metric_op",
+                "op": "-",
+                "left": {
+                    "kind": "context_modifier",
+                    "metric": {
+                        "kind": "measure_agg",
+                        "op": "avg",
+                        "table_id": "indicators",
+                        "expr": {"kind": "column_ref", "table_id": "indicators", "column_id": "spend"},
+                    },
+                    "add_filters": [
+                        {
+                            "kind": "scalar_op",
+                            "op": "=",
+                            "left": {"kind": "column_ref", "table_id": "indicators", "column_id": "year"},
+                            "right": {"kind": "literal", "value": 2016, "data_type": "int"},
+                        }
+                    ],
+                },
+                "right": {
+                    "kind": "context_modifier",
+                    "metric": {
+                        "kind": "measure_agg",
+                        "op": "avg",
+                        "table_id": "indicators",
+                        "expr": {"kind": "column_ref", "table_id": "indicators", "column_id": "spend"},
+                    },
+                    "add_filters": [
+                        {
+                            "kind": "scalar_op",
+                            "op": "=",
+                            "left": {"kind": "column_ref", "table_id": "indicators", "column_id": "year"},
+                            "right": {"kind": "literal", "value": 2010, "data_type": "INT"},
+                        }
+                    ],
+                },
+            }
+        )
+
+    client = CallableLLMClient(provider_name="Anthropic Claude (test)", fn=_claude_with_int_alias)
+    lifted_model, outcomes = lift_unresolved_metrics(model, client)
+    assert len(outcomes) == 1
+    assert outcomes[0].lifted is True, outcomes[0].error
+    assert lifted_model.metric_map()["health_change"].is_deployable is True
+    assert outcomes[0].lifted_expr["left"]["add_filters"][0]["right"]["data_type"] == "integer"
+    assert outcomes[0].lifted_expr["right"]["add_filters"][0]["right"]["data_type"] == "integer"
+
+
+def test_lifter_refuses_empty_formula_placeholders_without_calling_llm() -> None:
+    tbl = SIRTable(
+        table_id="sales",
+        source_name="Sales",
+        is_fact=True,
+        columns=(SIRColumn(column_id="units", source_name="Units", data_type=SIRDataType.INTEGER),),
+    )
+    model = SIRModel(
+        model_id="empty_demo",
+        name="Empty Demo",
+        tables=(tbl,),
+        metrics=(
+            SIRMetric(
+                metric_id="measure",
+                source_name="Measure",
+                home_table_id="sales",
+                expr=UnresolvedExpr(
+                    source_dialect="dax",
+                    raw_formula="",
+                    reason_code="empty_formula",
+                    reason_detail="Measure has an empty DAX expression.",
+                ),
+            ),
+        ),
+    )
+    calls: list[str] = []
+
+    def _should_not_be_called(_sys: str, user_prompt: str) -> str:
+        calls.append(user_prompt)
+        return json.dumps({"kind": "metric_const", "value": 0.0})
+
+    client = CallableLLMClient(provider_name="Anthropic Claude (test)", fn=_should_not_be_called)
+    out_model, outcomes = lift_unresolved_metrics(model, client)
+    assert calls == []
+    assert len(outcomes) == 1
+    assert outcomes[0].lifted is False
+    assert "Empty DAX placeholder" in (outcomes[0].error or "")
+    assert out_model.metric_map()["measure"].is_deployable is False
+
+
+def test_lifter_repairs_invalid_candidate_on_second_attempt() -> None:
+    model = _sample_model_with_unresolved()
+    attempts: list[dict] = []
+
+    def _flaky_claude(_sys: str, user_prompt: str) -> str:
+        req = json.loads(user_prompt)
+        attempts.append(req)
+        if "validation_error" not in req:
+            # First attempt uses a nonexistent column so DuckDB verification fails
+            return json.dumps(
+                {
+                    "kind": "measure_agg",
+                    "op": "sum",
+                    "table_id": "sales",
+                    "expr": {"kind": "column_ref", "table_id": "sales", "column_id": "wrong_col"},
+                }
+            )
+        return json.dumps(
+            {
+                "kind": "measure_agg",
+                "op": "sum",
+                "table_id": "sales",
+                "expr": {"kind": "column_ref", "table_id": "sales", "column_id": "units"},
+            }
+        )
+
+    client = CallableLLMClient(provider_name="Anthropic Claude (test)", fn=_flaky_claude)
+    lifted_model, outcomes = lift_unresolved_metrics(model, client, target_metric_ids={"m_units"})
+    assert len(attempts) == 2
+    assert "validation_error" in attempts[1]
+    assert len(outcomes) == 1 and outcomes[0].lifted is True
+    assert lifted_model.metric_map()["m_units"].is_deployable is True

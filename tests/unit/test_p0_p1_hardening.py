@@ -119,7 +119,9 @@ def test_renderer_raises_on_lossy_nodes_and_overrides_calculate_filters() -> Non
     # CALCULATE filter override must replace same-column outer filter, not AND them
     outer_f = ScalarOp(op=ScalarBinaryOperator.EQ, left=ColumnRef(table_id="sales", column_id="status"), right=Literal(value="Won", data_type=SIRDataType.STRING))
     inner_f = ScalarOp(op=ScalarBinaryOperator.EQ, left=ColumnRef(table_id="sales", column_id="status"), right=Literal(value="Pending", data_type=SIRDataType.STRING))
-    sql = r.render_metric(ContextModifier(metric=base, add_filters=(inner_f,)), active_filters=(outer_f,))
+    # A DAX boolean filter is FILTER(ALL(col), pred): its column is cleared and re-filtered.
+    status = ColumnRef(table_id="sales", column_id="status")
+    sql = r.render_metric(ContextModifier(metric=base, add_filters=(inner_f,), clear_columns=(status,)), active_filters=(outer_f,))
     assert "'Pending'" in sql
     assert "'Won'" not in sql
 

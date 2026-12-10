@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-import httpx
 from sqlalchemy import select
 
+from semabridge.governance.webhooks import post_webhook
 from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, NotFoundError, ProjectRole, ProjectRow
 
@@ -87,11 +87,10 @@ def detect_and_alert_drift(
         notifier(alert_payload)
         alert_dispatched = True
     if webhook_url:
-        httpx.post(webhook_url, json=alert_payload, timeout=10.0)
-        alert_dispatched = True
+        alert_dispatched = post_webhook(webhook_url, alert_payload) or alert_dispatched
     if slack_webhook_url:
-        httpx.post(slack_webhook_url, json={"text": f"*SemaBridge Drift Alert* [{severity.upper()}]: {summary}"}, timeout=10.0)
-        alert_dispatched = True
+        slack_text = {"text": f"*SemaBridge Drift Alert* [{severity.upper()}]: {summary}"}
+        alert_dispatched = post_webhook(slack_webhook_url, slack_text) or alert_dispatched
 
     eid = f"drift-{uuid.uuid4().hex[:10]}"
     with store.session(tenant_id) as sess:

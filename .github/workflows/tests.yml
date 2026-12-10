@@ -39,6 +39,16 @@ jobs:
           pip install -e .
           pip install -r requirements.txt pytest-asyncio
 
+      - name: Lint (ruff, genuine-defect rules from pyproject.toml)
+        run: |
+          pip install "ruff>=0.6"
+          ruff check src
+
+      - name: Type check (mypy)
+        run: |
+          pip install "mypy>=1.10" types-PyYAML
+          mypy src/semabridge/sir src/semabridge/spi src/semabridge/sql_ast src/semabridge/engine src/semabridge/governance
+
       - name: Run backend tests
         # Fails the job on any failed test or collection error; pipes output for skip verification.
         run: >

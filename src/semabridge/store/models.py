@@ -180,6 +180,8 @@ class TruthCaseRow(Base):
     expected_source_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     expected_sql: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="approved")
+    source_value_origin: Mapped[str] = mapped_column(String(24), default="")  # "live_source" | "editor"
+    source_value_entered_by: Mapped[str] = mapped_column(String(128), default="")
     last_target_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     last_passed: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)

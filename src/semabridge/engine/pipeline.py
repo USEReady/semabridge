@@ -16,33 +16,13 @@ from sqlalchemy import select
 from semabridge.ai_lifter import apply_ai_resolutions_to_sir
 from semabridge.ai_lifter.lifter import ai_resolution_flags
 from semabridge.endpoints.data.core.lease_store import bind_deploy_abort_check, bind_lease_journal_store
-from semabridge.engine.post_deploy import (
-    compute_plan_digest,
-    demote_for_target,
-    run_target_post_deploy,
-    run_target_post_deploy_precheck,
-)
 from semabridge.engine.deploy_bookkeeping import record_deployment
-from semabridge.engine.readiness import (
-    SyncReadinessGateError,
-    assert_sync_ready,
-    compute_readiness_fingerprint,
-    record_dry_run_readiness,
-)
+from semabridge.engine.post_deploy import compute_plan_digest, demote_for_target, run_target_post_deploy, run_target_post_deploy_precheck
+from semabridge.engine.readiness import SyncReadinessGateError, assert_sync_ready, compute_readiness_fingerprint, record_dry_run_readiness
 from semabridge.engine.run_heartbeat import RunCancelledError, RunGuard, RunOwnershipLostError, run_heartbeat
-from semabridge.governance.field_mapping import apply_field_overrides_to_sir
-from semabridge.governance.live_results import invalidate_project_results
-from semabridge.governance.preflight_review import apply_ontology_overrides
-from semabridge.sir import DropLedger, SIRModel, compute_merkle_snapshot, diff_sir_models
-from semabridge.spi import EndpointRegistry, RunCredentials, SqlExecutorFn, endpoint_registry
-from semabridge.store import (
-    ControlPlaneStore,
-    DbLeaseJournalStore,
-    ProjectRole,
-    ProjectRow,
-    RunJobQueue,
-    SettingsService,
-)
+from semabridge.sir import DropLedger, SIRModel, apply_field_overrides_to_sir, apply_ontology_overrides, compute_merkle_snapshot, diff_sir_models
+from semabridge.spi import EndpointRegistry, RunCredentials, SqlExecutorFn, bound_config, endpoint_registry
+from semabridge.store import ControlPlaneStore, DbLeaseJournalStore, ProjectRole, ProjectRow, RunJobQueue, SettingsService, invalidate_project_results
 from semabridge.verifier import demote_failing_calculated_columns, verify_model_symbolically
 
 logger = logging.getLogger(__name__)
@@ -209,9 +189,9 @@ class SyncEngine:
         proj = self.store.get_project_dict(proj_row)
         src_plugin, tgt_plugin = self.registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
         src_acc_cfg, src_creds, tgt_acc_cfg, tgt_creds = self._resolve_credentials(proj, run_kind, tenant_id, creds, from_queue)
-        watch_dirs = [f["folder_path"] for f in self.settings.list_local_folders(tenant_id)] if hasattr(self.settings, "list_local_folders") else []
-        src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
-        target_cfg = {**tgt_acc_cfg, **proj["target_config"], "project_id": project_id, "_tenant_id": tenant_id}
+        watch_dirs = self.settings.watch_dir_paths(tenant_id)
+        src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
+        target_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id)
         guard.check()
 
         # Step 1: Extract into Typed 3-Layer SIR & Apply User Ontology / Field Overrides
@@ -219,7 +199,7 @@ class SyncEngine:
         sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
         sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
         sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
-        sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin)
+        sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin, target_cfg=target_cfg)
         sir_model, calc_col_drops = demote_failing_calculated_columns(sir_model)
         guard.check()
 

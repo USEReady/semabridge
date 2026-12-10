@@ -136,7 +136,7 @@ export function AdvisorSourceCard({
               {(plat === "snowflake" ? databases : catalogs).length > 0 ? (
                 <select id="advisor-source-container" style={{ ...INPUT_STYLE, fontFamily: "monospace" }} value={form.source_database} onChange={(e) => onChange({ source_database: e.target.value, source_schema: "" })}>
                   <option value="">-- Select --</option>
-                  {(plat === "snowflake" ? databases : catalogs).map((d) => <option key={d} value={d}>{d}</option>)}
+                  {(plat === "snowflake" ? databases : catalogs).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>
               ) : (
                 <input id="advisor-source-container" type="text" style={{ ...INPUT_STYLE, fontFamily: "monospace" }} placeholder={plat === "databricks" ? "Catalog" : "Database"} value={form.source_database} onChange={(e) => onChange({ source_database: e.target.value })} />
@@ -220,7 +220,7 @@ export function AdvisorTargetCard({ options, loadingOptions, schemas, loadingSch
                 {(plat === "snowflake" ? databases : catalogs).length > 0 ? (
                   <select id="advisor-target-container" style={{ ...INPUT_STYLE, fontFamily: "monospace" }} value={form.target_database} onChange={(e) => onChange({ target_database: e.target.value, target_schema: "" })}>
                     <option value="">-- Select --</option>
-                    {(plat === "snowflake" ? databases : catalogs).map((d) => <option key={d} value={d}>{d}</option>)}
+                    {(plat === "snowflake" ? databases : catalogs).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
                 ) : (
                   <input id="advisor-target-container" type="text" style={{ ...INPUT_STYLE, fontFamily: "monospace" }} placeholder={plat === "databricks" ? "e.g. main" : "e.g. SEMABRIDGE"} value={form.target_database} onChange={(e) => onChange({ target_database: e.target.value })} />
@@ -245,7 +245,7 @@ export function AdvisorTargetCard({ options, loadingOptions, schemas, loadingSch
                 {warehouses.length > 0 ? (
                   <select id="advisor-target-warehouse" style={{ ...INPUT_STYLE, fontFamily: "monospace" }} value={form.target_warehouse} onChange={(e) => onChange({ target_warehouse: e.target.value })}>
                     <option value="">Auto / Warehouse-Free SHOW COLUMNS</option>
-                    {warehouses.map((w) => <option key={w} value={w}>{w}</option>)}
+                    {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
                   </select>
                 ) : (
                   <input id="advisor-target-warehouse" type="text" style={{ ...INPUT_STYLE, fontFamily: "monospace" }} placeholder="Optional warehouse" value={form.target_warehouse} onChange={(e) => onChange({ target_warehouse: e.target.value })} />

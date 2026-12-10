@@ -23,6 +23,7 @@ from semabridge.platform.lakebase import (
     lakebase_database_url,
 )
 from semabridge.spi import RunCredentials
+from semabridge.spi.file_access import runtime_data_dir
 
 
 class DeploymentProfile(str, Enum):
@@ -30,6 +31,12 @@ class DeploymentProfile(str, Enum):
     AZURE = "azure"
     SNOWFLAKE_NATIVE = "snowflake_native"
     DATABRICKS_APP = "databricks_app"
+
+
+# Profiles where warehouse calls run as the requesting user (SPCS executeAsCaller / Databricks OBO
+# token). A background run there would have only the app's service identity, i.e. more privilege
+# than its requester, so runs on these profiles are always executed inline as the caller.
+CALLER_IDENTITY_PROFILES = frozenset({DeploymentProfile.SNOWFLAKE_NATIVE, DeploymentProfile.DATABRICKS_APP})
 
 
 @dataclass(frozen=True)
@@ -80,7 +87,7 @@ def resolve_host_runtime(env: Optional[Mapping[str, str]] = None) -> HostRuntime
         if lakebase_url:
             explicit_db = lakebase_url  # password: per-connection OAuth token (database_password_provider)
         else:
-            data_dir = Path(src.get("SEMABRIDGE_DATA_DIR") or ".semabridge_runtime")
+            data_dir = runtime_data_dir(src)
             data_dir.mkdir(parents=True, exist_ok=True)
             explicit_db = f"sqlite:///{(data_dir / 'semabridge.sqlite').resolve()}"
 

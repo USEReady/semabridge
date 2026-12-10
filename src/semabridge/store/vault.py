@@ -14,6 +14,7 @@ from typing import Any, Dict, Mapping
 from cryptography.fernet import Fernet
 
 from semabridge.platform.runtime import DeploymentProfile, detect_deployment_profile
+from semabridge.spi.file_access import runtime_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class SecretVault:
                 "(generate with `python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"`)."
             )
         else:
-            key_bytes = self._local_file_key(Path(runtime_dir or src.get("SEMABRIDGE_DATA_DIR") or ".semabridge_runtime"))
+            key_bytes = self._local_file_key(Path(runtime_dir) if runtime_dir else runtime_data_dir(src))
         self._fernet = Fernet(key_bytes)
 
     @staticmethod

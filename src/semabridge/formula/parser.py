@@ -214,7 +214,7 @@ class _Parser:
         left = self._parse_concat()
         while self.peek().kind == "OP" and self.peek().val in {"=", "==", "<>", "<", "<=", ">", ">="}:
             op = self.eat().val
-            norm_op = "!=" if op == "<>" else ("=" if op == "==" else op)
+            norm_op = "!=" if op == "<>" else op  # "==" stays distinct: DAX strict equality
             left = DaxBinOp(norm_op, left, self._parse_concat())
         return left
 

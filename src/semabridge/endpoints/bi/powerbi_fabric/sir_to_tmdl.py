@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 from semabridge.sir import (
     AggOp,
     ColumnRef,
+    SIRColumn,
     ContextModifier,
     DivideByZeroPolicy,
     GrainLockedAgg,
@@ -57,12 +58,17 @@ def _pbi_type(dtype: SIRDataType) -> str:
     return mapping.get(dtype, "string")
 
 
+def _display_name(col: SIRColumn) -> str:
+    """Power BI column name: the presentation label; ``source_name`` is the physical source column."""
+    return col.presentation.label or col.source_name
+
+
 class SirToDaxRenderer:
     def __init__(self, model: SIRModel) -> None:
         self.model = model
         self.tables = {t.table_id: t.source_name for t in model.tables}
         self.cols = {
-            (t.table_id, c.column_id): c.source_name
+            (t.table_id, c.column_id): _display_name(c)
             for t in model.tables
             for c in t.columns
         }
@@ -232,7 +238,7 @@ def emit_tmsl_model_bim(model: SIRModel, database_name: str | None = None) -> Di
     for tbl in model.tables:
         cols = [
             {
-                "name": c.source_name,
+                "name": _display_name(c),
                 "dataType": _pbi_type(c.data_type),
                 "sourceColumn": c.source_name,
                 "isKey": c.is_key,
@@ -274,9 +280,9 @@ def emit_tmsl_model_bim(model: SIRModel, database_name: str | None = None) -> Di
             {
                 "name": j.join_id,
                 "fromTable": ft.source_name,
-                "fromColumn": fc.source_name if fc else k.from_column_id,
+                "fromColumn": _display_name(fc) if fc else k.from_column_id,
                 "toTable": tt.source_name,
-                "toColumn": tc.source_name if tc else k.to_column_id,
+                "toColumn": _display_name(tc) if tc else k.to_column_id,
                 "isActive": j.is_active,
                 "crossFilteringBehavior": "bothDirections" if j.cross_filter.value == "both" else "oneDirection",
                 "toCardinality": "many" if j.cardinality == JoinCardinality.MANY_TO_MANY else "one",

@@ -4,16 +4,16 @@
   the metric name and ``AS`` (https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view). Rows
   of each query group are sorted by the dimension and only the rows with the last value are aggregated;
   ``NULLS FIRST`` keeps rows without a date from ever being picked as the latest/earliest snapshot.
-* In the YAML (https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec) table-level
-  metrics aggregate their own table's columns and carry ``non_additive_dimensions``; a metric reading other
-  tables goes to the view-level ``metrics`` list, which references logical (table-qualified) dimensions and
-  facts rather than physical columns.
+* In the YAML (https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec) every metric is
+  table-level on its owning table: one reading only that table uses physical columns and may carry
+  ``non_additive_dimensions``; one also reading related tables references their logical (table-qualified)
+  dimensions and facts. No top-level view metrics are emitted.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Set, Tuple
+from typing import Dict, List, Mapping, Set, Tuple
 
 from semabridge.endpoints.data.snowflake.cortex import CortexTable
 from semabridge.endpoints.data.snowflake.topology import JoinAdjacency, effective_home_table, safe_snowflake_ident
@@ -44,7 +44,6 @@ class SemanticNames:
 @dataclass
 class CompiledMetrics:
     clauses: List[str]
-    view_metrics: List[Dict[str, Any]]
     yaml_omissions: List[str]
 
 
@@ -105,13 +104,14 @@ def compile_metrics(
     aliases = names.table_aliases
     renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=names.sem_col_names, bare_table_aliases=True)
     physical_renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=physical_col_names, bare_table_aliases=True)
-    out = CompiledMetrics(clauses=[], view_metrics=[], yaml_omissions=[])
+    out = CompiledMetrics(clauses=[], yaml_omissions=[])
     for m in metrics:
         home = effective_home_table(model, m, join_adj)
         if home is None:
             raise ValueError(
-                f"Metric '{m.metric_id}' references tables with no shared join path; it must be demoted "
-                "(unreachable_join_path) before compiling the semantic view."
+                f"Metric '{m.metric_id}' has no single owning table (no shared join path, or aggregates at "
+                "several tables' grains); it must be demoted (unreachable_join_path / mixed_grain_aggregation) "
+                "before compiling the semantic view."
             )
         spec = native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE)
         body = spec.inner if spec else m.expr
@@ -137,10 +137,5 @@ def compile_metrics(
         else:
             for key in sorted(cols):
                 _expose(names, cortex_tables, key)
-            view_entry: Dict[str, Any] = {"name": deployed, "expr": msql}
-            if desc:
-                view_entry["description"] = desc
-            if syns:
-                view_entry["synonyms"] = list(syns)
-            out.view_metrics.append(view_entry)
+            cortex_tables[home].add_metric(deployed, msql, desc, syns)
     return out

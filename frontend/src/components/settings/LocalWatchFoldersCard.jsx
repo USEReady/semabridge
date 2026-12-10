@@ -2,9 +2,19 @@ import React, { useState } from "react";
 import { FolderPlus, Trash2 } from "lucide-react";
 import { api } from "../../lib/api";
 
-export function LocalWatchFoldersCard({ folders = [], onRefresh, onNotice, onError }) {
+export function LocalWatchFoldersCard({ folders = [], isAdmin = false, onRefresh, onNotice, onError }) {
   const [folderLabel, setFolderLabel] = useState("");
-  const [folderPath, setFolderPath] = useState("Examples");
+  const [folderPath, setFolderPath] = useState("");
+
+  const handleDelete = async (folderId) => {
+    onError("");
+    try {
+      await api.deleteLocalFolder(folderId);
+      await onRefresh();
+    } catch (err) {
+      onError(err.message);
+    }
+  };
 
   const handleAddFolder = async (e) => {
     e.preventDefault();
@@ -27,9 +37,14 @@ export function LocalWatchFoldersCard({ folders = [], onRefresh, onNotice, onErr
         </h3>
         <p className="text-xs text-slate-400">
           Register local directories to automatically discover Power BI and Tableau files inside the Sync Wizard.
+          Folders must lie under the operator&apos;s allowed model roots (SEMABRIDGE_MODEL_ROOTS).
         </p>
+        {!isAdmin && (
+          <p className="text-[11px] text-amber-300">Only tenant administrators can register or remove watch folders.</p>
+        )}
       </div>
 
+      {isAdmin && (
       <form onSubmit={handleAddFolder} className="flex flex-wrap gap-2 text-xs">
         <input aria-label="Folder label"
           type="text"
@@ -53,6 +68,7 @@ export function LocalWatchFoldersCard({ folders = [], onRefresh, onNotice, onErr
           Register Watch Folder
         </button>
       </form>
+      )}
 
       {folders.length > 0 && (
         <div className="divide-y divide-slate-800 border border-slate-800 rounded text-xs">
@@ -67,16 +83,16 @@ export function LocalWatchFoldersCard({ folders = [], onRefresh, onNotice, onErr
                   {f.discovered_files.length} discovered BI file(s)
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.deleteLocalFolder(f.folder_id);
-                  await onRefresh();
-                }}
-                className="p-1.5 rounded bg-rose-950/50 text-rose-300 hover:bg-rose-900/60"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  aria-label={`Remove ${f.label}`}
+                  onClick={() => handleDelete(f.folder_id)}
+                  className="p-1.5 rounded bg-rose-950/50 text-rose-300 hover:bg-rose-900/60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           ))}
         </div>

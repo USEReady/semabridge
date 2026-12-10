@@ -15,7 +15,10 @@ from semabridge.endpoints.bi.powerbi_fabric.m_source import (
     DATABRICKS,
     SNOWFLAKE,
     PhysicalLocation,
+    m_transform_steps,
     parse_m_source_location,
+    partition_m_expressions,
+    physical_column_names,
 )
 from semabridge.endpoints.bi.powerbi_fabric.pbip_reader import read_pbip_as_tmsl
 from semabridge.endpoints.bi.powerbi_fabric.pbix_reader import read_pbix_as_tmsl
@@ -118,21 +121,45 @@ def _partition_location(partitions: List[Mapping[str, Any]]) -> Optional[Physica
     return locations.pop() if len(locations) == 1 else None
 
 
-def _warehouse_location(
-    tid: str, tname: str, location: Optional[PhysicalLocation], log: IssueLog
-) -> Optional[PhysicalLocation]:
-    """Keep a partition's physical object only when it already lives on a deployable warehouse platform.
-
-    SIR has no source-platform field yet, so a SQL Server / Fabric name is never passed on as a
-    Snowflake/Databricks location; the target configuration supplies database and schema instead.
-    """
+def _record_location(tid: str, tname: str, location: Optional[PhysicalLocation], log: IssueLog) -> None:
+    """A location on a non-warehouse platform is kept with its provenance (targets only use a location read
+    from their own platform), and surfaced so users know the target's configured database/schema apply."""
     if location is None or location.platform in {SNOWFLAKE, DATABRICKS}:
-        return location
+        return
     qualified = ".".join(p for p in (location.database, location.schema, location.table) if p)
     log.add("table", tid, tname, "source_location_not_portable",
             f"Source object {qualified} lives on {location.platform}, not on a deployable warehouse; the target "
-            "configuration's database/schema and the table name are used instead.", disposition="excluded_by_design")
-    return None
+            "configuration's database/schema are used instead.", disposition="excluded_by_design")
+
+
+def _record_transforms(tid: str, tname: str, expressions: List[str], log: IssueLog) -> None:
+    """Power Query steps that filter, add or rewrite rows/values are not migrated: the target reads the
+    physical table as-is, so every number over this table may differ until they are re-implemented."""
+    steps: List[str] = []
+    for expr in expressions:
+        steps += [s for s in m_transform_steps(expr) if s not in steps]
+    if steps:
+        # Reason code is the engine's POWER_QUERY_TRANSFORM: metrics reading this table are demoted per target.
+        log.add("table", tid, tname, "power_query_transform_not_migrated",
+                f"Power Query step(s) {', '.join(steps)} change rows or values of '{tname}' but are not migrated; "
+                "the target reads the source table unchanged, so metrics over it are not deployed. "
+                "Re-implement the steps in a warehouse view.",
+                raw_formula="\n".join(expressions))
+
+
+def _with_physical_columns(tables: Dict[str, SIRTable], physical: Mapping[str, Mapping[str, str]]) -> Dict[str, SIRTable]:
+    """Point column ``source_name`` at the physical column once DAX is compiled (labels keep display names)."""
+    out: Dict[str, SIRTable] = {}
+    for tid, tbl in tables.items():
+        names = physical.get(tid, {})
+        cols = tuple(
+            c.model_copy(update={"source_name": names[c.presentation.label]})
+            if names.get(c.presentation.label) and names[c.presentation.label] != c.source_name
+            else c
+            for c in tbl.columns
+        )
+        out[tid] = tbl.model_copy(update={"columns": cols})
+    return out
 
 
 def _hierarchies(rt: Mapping[str, Any], tid: str) -> List[SIRHierarchy]:
@@ -208,6 +235,7 @@ def tmsl_dict_to_sir_with_issues(
     raw_measures: List[Tuple[str, Mapping[str, Any]]] = []
     hierarchies: List[SIRHierarchy] = []
     measure_ids: Dict[str, str] = {}
+    physical_cols: Dict[str, Dict[str, str]] = {}
 
     for rt in model_body.get("tables") or []:
         tname = str(rt.get("name") or "").strip()
@@ -238,7 +266,12 @@ def tmsl_dict_to_sir_with_issues(
 
         partitions = list(rt.get("partitions") or [])
         kind = _table_kind(partitions)
-        location = _warehouse_location(tid, tname, _partition_location(partitions), log) if kind == TableKind.PHYSICAL else None
+        location = _partition_location(partitions) if kind == TableKind.PHYSICAL else None
+        if kind == TableKind.PHYSICAL:
+            m_exprs = partition_m_expressions(partitions)
+            _record_location(tid, tname, location, log)
+            _record_transforms(tid, tname, m_exprs, log)
+            physical_cols[tid] = physical_column_names(rt.get("columns") or [], m_exprs)
         table_synonyms = _authored(rt, linguistic, (tname.casefold(), ""))
         tables[tid] = SIRTable(
             table_id=tid,
@@ -247,6 +280,7 @@ def tmsl_dict_to_sir_with_issues(
             physical_database=location.database if location else None,
             physical_schema=location.schema if location else None,
             physical_table=location.table if location else None,
+            physical_platform=location.platform if location else None,
             columns=tuple(cols),
             is_fact=bool(rt.get("measures")),
             presentation=SIRPresentation(
@@ -295,7 +329,7 @@ def tmsl_dict_to_sir_with_issues(
         model_id=to_snake_identifier(model_id),
         name=str(tmsl.get("name") or model_id),
         source_kind="powerbi",
-        tables=tuple(tables.values()),
+        tables=tuple(_with_physical_columns(tables, physical_cols).values()),
         joins=tuple(surviving),
         metrics=tuple(metrics),
         hierarchies=tuple(hierarchies),

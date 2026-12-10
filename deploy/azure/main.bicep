@@ -1,5 +1,5 @@
 // SemaBridge Azure Infrastructure (azd up):
-// Container Apps Environment + API + KEDA 0->N Worker + Managed Identity PostgreSQL + Azure OpenAI
+// Container Apps Environment + API + Worker + PostgreSQL + Azure Files shared data volume
 param location string = resourceGroup().location
 param environmentName string
 param imageName string
@@ -30,6 +30,9 @@ param entraClientSecret string
 param entraTenantId string = subscription().tenantId
 
 var prefix = 'sb-${uniqueString(resourceGroup().id, environmentName)}'
+var storageAccountName = 'sb${uniqueString(resourceGroup().id, environmentName)}'
+var dataShareName = 'semabridge-data'
+var dataStorageName = 'semabridge-data'
 
 // Shared runtime secrets: API and worker must use the same database and vault key.
 var sharedSecrets = [
@@ -43,6 +46,16 @@ var sharedEnv = [
   { name: 'SEMABRIDGE_DATABASE_URL', secretRef: 'database-url' }
   { name: 'SEMABRIDGE_ENCRYPTION_KEY', secretRef: 'encryption-key' }
   { name: 'SEMABRIDGE_JWT_SECRET', secretRef: 'jwt-secret' }
+  // Uploads/outputs live under SEMABRIDGE_DATA_DIR; every API and worker replica mounts the same share there.
+  { name: 'SEMABRIDGE_DATA_DIR', value: '/data' }
+]
+// Azure Files share mounted at /data in every replica (uploads written by one API replica are read by
+// the others and by the worker that executes the queued run).
+var dataVolumes = [
+  { name: 'data', storageType: 'AzureFile', storageName: dataStorageName }
+]
+var dataVolumeMounts = [
+  { volumeName: 'data', mountPath: '/data' }
 ]
 
 resource uami 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
@@ -68,6 +81,42 @@ resource cae 'Microsoft.App/managedEnvironments@2024-03-01' = {
         customerId: logAnalytics.properties.customerId
         sharedKey: logAnalytics.listKeys().primarySharedKey
       }
+    }
+  }
+}
+
+resource dataStorage 'Microsoft.Storage/storageAccounts@2023-01-01' = {
+  name: storageAccountName
+  location: location
+  kind: 'StorageV2'
+  sku: { name: 'Standard_LRS' }
+  properties: {
+    minimumTlsVersion: 'TLS1_2'
+    allowBlobPublicAccess: false
+    supportsHttpsTrafficOnly: true
+  }
+}
+
+resource dataFileService 'Microsoft.Storage/storageAccounts/fileServices@2023-01-01' = {
+  parent: dataStorage
+  name: 'default'
+}
+
+resource dataShare 'Microsoft.Storage/storageAccounts/fileServices/shares@2023-01-01' = {
+  parent: dataFileService
+  name: dataShareName
+  properties: { shareQuota: 100 }
+}
+
+resource caeDataStorage 'Microsoft.App/managedEnvironments/storages@2024-03-01' = {
+  parent: cae
+  name: dataStorageName
+  properties: {
+    azureFile: {
+      accountName: dataStorage.name
+      accountKey: dataStorage.listKeys().keys[0].value
+      shareName: dataShare.name
+      accessMode: 'ReadWrite'
     }
   }
 }
@@ -109,6 +158,7 @@ resource pgAllowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2
 
 resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: '${prefix}-api'
+  dependsOn: [ caeDataStorage ]
   location: location
   identity: {
     type: 'UserAssigned'
@@ -137,8 +187,10 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'SEMABRIDGE_TRUST_EASYAUTH', value: 'true' }
           ])
           resources: { cpu: json('1.0'), memory: '2Gi' }
+          volumeMounts: dataVolumeMounts
         }
       ]
+      volumes: dataVolumes
       scale: { minReplicas: 1, maxReplicas: 6 }
     }
   }
@@ -146,6 +198,7 @@ resource apiApp 'Microsoft.App/containerApps@2024-03-01' = {
 
 resource workerApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: '${prefix}-worker'
+  dependsOn: [ caeDataStorage ]
   location: location
   identity: {
     type: 'UserAssigned'
@@ -164,8 +217,10 @@ resource workerApp 'Microsoft.App/containerApps@2024-03-01' = {
           args: ['worker']
           env: sharedEnv
           resources: { cpu: json('1.0'), memory: '2Gi' }
+          volumeMounts: dataVolumeMounts
         }
       ]
+      volumes: dataVolumes
       // At least one worker always polls the queue and runs the stale-run sweeper;
       // no scale rule watches the PostgreSQL queue, so scale-to-zero would strand queued runs.
       scale: { minReplicas: 1, maxReplicas: 8 }

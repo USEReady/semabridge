@@ -84,15 +84,31 @@ export function AiResolutionReviewPanel({
   const liftedCount = outcomes.filter((o) => o.lifted).length;
 
   return (
-    <div className="rounded-lg border border-violet-500/40 bg-violet-950/15 p-4 space-y-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-500/20 pb-2.5">
+    <div
+      className="rounded-lg border p-4 space-y-3 text-xs"
+      style={{
+        borderColor: "var(--border-focus)",
+        backgroundColor: "var(--bg-surface)",
+      }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5"
+        style={{ borderColor: "var(--border-main)" }}
+      >
         <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-violet-300" />
-          <span className="font-semibold text-violet-100">
+          <Sparkles className="w-4 h-4" style={{ color: "var(--accent-primary)" }} />
+          <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
             AI Resolution Changes — Review, Edit, or Proceed ({liftedCount}/{outcomes.length} verified)
           </span>
           {provider && (
-            <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-200 font-mono text-[10px]">
+            <span
+              className="px-2 py-0.5 rounded font-mono text-[10px] font-medium border"
+              style={{
+                backgroundColor: "var(--accent-faint)",
+                color: "var(--accent-primary)",
+                borderColor: "var(--border-focus)",
+              }}
+            >
               {provider}
             </span>
           )}
@@ -102,7 +118,7 @@ export function AiResolutionReviewPanel({
             <button
               type="button"
               onClick={onProceed}
-              className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[11px]"
+              className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px]"
             >
               Accept &amp; Proceed →
             </button>
@@ -110,7 +126,8 @@ export function AiResolutionReviewPanel({
           <button
             type="button"
             onClick={() => onOutcomesChange && onOutcomesChange([])}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400"
+            className="p-1 rounded hover:opacity-80"
+            style={{ color: "var(--text-secondary)" }}
             title="Dismiss review panel"
             aria-label="Dismiss review panel"
           >

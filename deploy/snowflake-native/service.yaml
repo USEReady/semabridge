@@ -8,6 +8,8 @@ spec:
         SEMABRIDGE_DEPLOYMENT_PROFILE: snowflake_native
         SEMABRIDGE_PLATFORM_AUTH: "true"
         SEMABRIDGE_DATA_DIR: /data
+        # No queue worker: runs execute inline as the caller (executeAsCaller); a queued run could only
+        # use the app's service identity, so async_queue is refused on this profile.
         API_PORT: "8002"
       secrets:
         # Vault key generated once by core.start_app(); required outside local dev.

@@ -1,4 +1,4 @@
-.PHONY: test gates build-ui bundle-ui wheel serve dev-api dev-ui smoke check-migrations
+.PHONY: test gates build-ui bundle-ui wheel serve dev-api dev-ui run run-frontend smoke check-migrations
 
 PYTHON ?= .venv/bin/python
 PYTEST ?= PYTHONPATH=src .venv/bin/pytest
@@ -34,3 +34,7 @@ dev-api:
 
 dev-ui:
 	npm --prefix frontend run dev
+
+run: dev-api
+
+run-frontend: dev-ui

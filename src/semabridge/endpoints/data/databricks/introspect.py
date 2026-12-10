@@ -84,7 +84,7 @@ def parse_metric_view_yaml_to_sir(yaml_text: str, model_id: str = "databricks_me
         alias_to_tid[jalias] = jtid
         jkeys: List[SIRJoinKey] = []
         for m in re.finditer(r"`?([A-Za-z0-9_]+)`?\.`?([A-Za-z0-9_]+)`?\s*=\s*`?([A-Za-z0-9_]+)`?\.`?([A-Za-z0-9_]+)`?", str(j.get("on") or "")):
-            la, lc, ra, rc = m.group(1).lower(), m.group(2), m.group(3).lower(), m.group(4)
+            la, lc, _ra, rc = m.group(1).lower(), m.group(2), m.group(3).lower(), m.group(4)
             fc, tc = (lc, rc) if la == "source" else (rc, lc)
             _ensure_col(fact_tid, fc, dtype=SIRDataType.INTEGER)
             _ensure_col(jtid, tc, dtype=SIRDataType.INTEGER, is_key=True)

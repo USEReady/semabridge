@@ -16,6 +16,7 @@ import { HistoryAndComparePage } from "./pages/HistoryAndComparePage";
 import { AiAndAuditPage } from "./pages/AiAndAuditPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { MigrationAdvisorPage } from "./pages/MigrationAdvisorPage";
+import { PowerQueryStudioPage } from "./pages/PowerQueryStudioPage";
 
 export default function App() {
   const [runtime, setRuntime] = useState(null);
@@ -122,6 +123,10 @@ export default function App() {
           <Route
             path="/ontology"
             element={<OntologyExplorerPage activeProjectId={activeProjectId} />}
+          />
+          <Route
+            path="/power-query"
+            element={<PowerQueryStudioPage activeProjectId={activeProjectId} projects={projects} />}
           />
           <Route
             path="/metric-comparator"

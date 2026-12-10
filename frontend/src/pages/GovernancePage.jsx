@@ -1,11 +1,13 @@
 import React, { useState } from "react";
-import { Download, CheckCircle2, Zap, Layers, Award, RefreshCw } from "lucide-react";
+import { Download, CheckCircle2, Layers, Award, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { isCancelled, unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { BlastRadiusPanel } from "../components/BlastRadiusPanel";
 import { ParityMetricCard } from "../components/ParityMetricCard";
 import { ParityBatchErrors } from "../components/parity/ParityBatchErrors";
+import { BiTruthPanel } from "../components/governance/BiTruthPanel";
+import { CrossPlatformPanel } from "../components/governance/CrossPlatformPanel";
 
 function formatFetchedAt(iso) {
   if (!iso) return "";
@@ -23,7 +25,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
   }
   const [parity, setParity] = useState(null);
   const [approvals, setApprovals] = useState([]);
-  const [truthEval, setTruthEval] = useState(null);
   const [ontology, setOntology] = useState(null);
   const [compareRightId, setCompareRightId] = useState("");
   const [compareResult, setCompareResult] = useState(null);
@@ -81,13 +82,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
     await api.approveEvidence(activeProjectId, "Certified via Governance Suite");
     setApprovals(await api.listEvidenceApprovals(activeProjectId));
     setMsg("Evidence approval saved to shared control-plane store.");
-  };
-
-  const handleRunTruth = async () => {
-    if (!activeProjectId) return;
-    await api.generateBiTruth(activeProjectId);
-    const res = await api.evaluateBiTruth(activeProjectId);
-    setTruthEval(res);
   };
 
   const handleCrossCompare = async () => {
@@ -248,123 +242,25 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
       )}
 
       {/* TAB 2: BI-TRUTH */}
-      {tab === "truth" && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">
-                Stored-Baseline BI-Truth Benchmark
-              </h2>
-              <p className="text-xs text-slate-400">
-                Persists evaluated BI baseline numbers per generated question in the shared store and verifies warehouse equivalence.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleRunTruth}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              Generate &amp; Evaluate Suite
-            </button>
-          </div>
-          {truthEval && (
-            <div className="space-y-2">
-              <div className="text-xs font-mono text-emerald-300">
-                Accuracy: {truthEval.accuracy_pct}% ({truthEval.passed_cases}/{truthEval.total_cases} passed)
-              </div>
-              <div className="divide-y divide-slate-800 border border-slate-800 rounded text-xs">
-                {truthEval.results.map((r) => (
-                  <div key={r.case_id} className="p-2.5 flex items-center justify-between">
-                    <span>{r.question}</span>
-                    <span className="font-mono text-[11px] text-slate-300">
-                      BI={r.expected_source_value} vs Target={r.target_value} ·{" "}
-                      <b className={r.passed ? "text-emerald-400" : "text-rose-400"}>
-                        {r.passed ? "MATCH" : "DIFF"}
-                      </b>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {tab === "truth" && <BiTruthPanel activeProjectId={activeProjectId} />}
 
       {/* TAB 3: BLAST RADIUS */}
       {tab === "blast" && (
         <BlastRadiusPanel activeProjectId={activeProjectId} ontology={ontology} />
       )}
 
-      {/* TAB 4: CROSS-PLATFORM COMPARE, MERGE VIEWS & CANONICAL CONFORMANCE */}
+      {/* TAB 4: CROSS-PLATFORM AUTO-COMPARE, MERGE VIEWS & CANONICAL CONFORMANCE */}
       {tab === "enterprise" && (
-        <div className="space-y-4">
-          <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 space-y-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
-              Cross-Platform Deployed View Comparison
-            </h2>
-            <div className="flex gap-2">
-              <select aria-label="Project to compare against"
-                value={compareRightId}
-                onChange={(e) => setCompareRightId(e.target.value)}
-                className="flex-1 rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs"
-              >
-                <option value="">Select peer project to compare against...</option>
-                {projects
-                  .filter((p) => p.project_id !== activeProjectId)
-                  .map((p) => (
-                    <option key={p.project_id} value={p.project_id}>
-                      {p.name} ({p.target_plugin})
-                    </option>
-                  ))}
-              </select>
-              <button
-                type="button"
-                onClick={handleCrossCompare}
-                className="px-3.5 py-1.5 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
-              >
-                Compare Views
-              </button>
-            </div>
-            {compareResult && (
-              <div className="text-xs font-mono text-emerald-300">
-                {compareResult.equivalent_count}/{compareResult.total_metrics} metrics mathematically equivalent between {compareResult.left_project} and {compareResult.right_project}.
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 space-y-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5" />
-              Overlapping Metric View Merge Suggestions ({merges.length})
-            </h2>
-            {merges.length === 0 ? (
-              <p className="text-xs text-slate-500">No overlapping views above threshold.</p>
-            ) : (
-              merges.map((m, i) => (
-                <div key={i} className="text-xs font-mono text-slate-300">
-                  {m.left_project_name} + {m.right_project_name} ({Math.round(m.overlap_score * 100)}% overlap) → keeps {m.merged_metrics_preview.length} metrics
-                </div>
-              ))
-            )}
-          </div>
-
-          {conformance && (
-            <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 text-xs space-y-1">
-              <div className="font-semibold text-slate-200">
-                Enterprise Canonical KPIs: {conformance.canonical_count} · Ontology Healthy:{" "}
-                <span className={conformance.healthy ? "text-emerald-400" : "text-amber-400"}>
-                  {String(conformance.healthy)}
-                </span>
-              </div>
-              {conformance.divergences.map((d, i) => (
-                <div key={i} className="text-rose-300 font-mono text-[11px]">
-                  Divergence: {d.project_name} differs on canonical metric '{d.metric_id}'
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <CrossPlatformPanel
+          activeProjectId={activeProjectId}
+          projects={projects}
+          merges={merges}
+          conformance={conformance}
+          onPromoteCanonical={(mid) => {
+            setMsg(`Promoted '${mid}' as canonical enterprise KPI.`);
+            api.getEnterpriseConformance().then(setConformance).catch(() => {});
+          }}
+        />
       )}
     </div>
   );

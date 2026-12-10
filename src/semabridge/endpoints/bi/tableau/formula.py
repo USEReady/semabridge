@@ -1,4 +1,8 @@
-"""Tableau calculation language -> SIR (aggregate metrics, LODs and row-level calculations)."""
+"""Tableau calculation language -> SIR (aggregate metrics, LODs and row-level calculations).
+
+Tableau propagates NULL through arithmetic and comparisons like SQL and pushes text comparisons down to
+the connected warehouse, so the shared compiler runs with ``dax_semantics=False`` (plain SQL comparison).
+"""
 
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ TABLEAU_AGGS = {
     "min": AggOp.MIN,
     "max": AggOp.MAX,
     "count": AggOp.COUNT,
-    "countd": AggOp.COUNT_DISTINCT,
+    "countd": AggOp.COUNT_DISTINCT_NO_BLANK,  # COUNTD ignores NULLs
 }
 
 # casefolded local field name -> (owning table source name, remote column name)
@@ -122,7 +126,7 @@ def compile_tableau_formula(
     """
     clean = (formula or "").strip()
     resolve = field_resolver(owners or {}, row_formulas or {})
-    compiler = FormulaToSirCompiler(tables, joins, measures)
+    compiler = FormulaToSirCompiler(tables, joins, measures, dax_semantics=False)
     outer_agg: Optional[AggOp] = TABLEAU_AGGS.get(str(declared_aggregation or "").lower())
     wrapped = _OUTER_AGG_RE.fullmatch(clean)
     if wrapped and _LOD_RE.fullmatch(wrapped.group(2).strip()):
@@ -170,7 +174,7 @@ def compile_tableau_row_calc(
     """Compile a row-level (dimension) calculated field; raises ValueError when not translatable."""
     if _LOD_RE.search(formula or ""):
         raise ValueError("Level-of-Detail expressions used as dimensions have no row-level SIR equivalent.")
-    compiler = FormulaToSirCompiler(tables, joins, {})
+    compiler = FormulaToSirCompiler(tables, joins, {}, dax_semantics=False)
     return compiler.compile_scalar(tableau_to_dax(formula, field_resolver(owners, row_formulas or {})), home_table_id)
 
 

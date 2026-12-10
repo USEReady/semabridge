@@ -9,6 +9,11 @@ from semabridge.governance.ai_resolve import (
     update_ai_resolved_metric,
 )
 from semabridge.governance.ask_ai import execute_semantic_ai_question
+from semabridge.governance.bi_truth import (
+    evaluate_bi_truth_suite,
+    generate_bi_truth_cases,
+    set_bi_truth_source_value,
+)
 from semabridge.governance.blast_radius import BlastRadiusResult, ConsumerImpact, simulate_blast_radius
 from semabridge.governance.drift_and_ontology import (
     check_enterprise_metric_conformance,
@@ -25,19 +30,19 @@ from semabridge.governance.parity_and_truth import (
     approve_evidence_pack,
     build_parity_preview,
     compare_deployed_projects,
-    evaluate_bi_truth_suite,
     export_evidence_xlsx_bytes,
-    generate_bi_truth_cases,
     list_evidence_approvals,
 )
 from semabridge.governance.preflight_review import (
     apply_ontology_overrides,
     build_preflight_review,
 )
+from semabridge.governance.webhooks import UnsafeWebhookError, post_webhook, validate_webhook_url
 
 __all__ = [
     "BlastRadiusResult",
     "ConsumerImpact",
+    "UnsafeWebhookError",
     "apply_field_overrides_to_sir",
     "apply_ontology_overrides",
     "approve_evidence_pack",
@@ -55,11 +60,14 @@ __all__ = [
     "get_metric_definition",
     "invalidate_project_results",
     "list_evidence_approvals",
+    "post_webhook",
     "promote_canonical_metric",
     "resolve_unresolved_metrics_with_ai",
     "revert_ai_resolved_metric",
+    "set_bi_truth_source_value",
     "simulate_blast_radius",
     "suggest_merging_views",
     "update_ai_resolved_metric",
+    "validate_webhook_url",
 ]
 

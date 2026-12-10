@@ -8,8 +8,9 @@ import logging
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.engine.plan_validator import validate_compiled_plan
+from semabridge.engine.relationship_semantics import relationship_demotions, relationship_issues
 from semabridge.sir import MetricExpr, SIRModel, TableKind, UnresolvedExpr
-from semabridge.spi import EndpointRole, RunCredentials
+from semabridge.spi import CompiledArtifacts, EndpointRole, RunCredentials
 from semabridge.sql_ast import SIRRenderError, SIRWindowRenderError, SqlAstRenderer, SqlDialect, native_window_spec
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,6 @@ _TARGET_DIALECTS: Dict[str, SqlDialect] = {
     "databricks": SqlDialect.DATABRICKS,
     "snowflake": SqlDialect.SNOWFLAKE,
 }
-_NATIVE_WINDOW_DIALECTS = frozenset({SqlDialect.DATABRICKS})
 _SNOWFLAKE_WINDOW_DETAIL = (
     "Snowflake semantic-view window metrics require the day-level date in every query, "
     "so grain-independent YTD/PY cannot be expressed"
@@ -36,7 +36,9 @@ def target_dialect(target_plugin: str) -> SqlDialect:
 
 def _render_issue(renderer: SqlAstRenderer, model: SIRModel, expr: MetricExpr, dialect: SqlDialect) -> Optional[Tuple[str, str]]:
     """Return (reason_code, detail) when the metric cannot be deployed faithfully on this dialect."""
-    window = native_window_spec(model, expr) if dialect in _NATIVE_WINDOW_DIALECTS else None
+    # ``native_window_spec`` narrows each dialect to the native measures its target deploys:
+    # Databricks every eligible window/semi-additive shape, Snowflake semi-additive (NON ADDITIVE BY) only.
+    window = native_window_spec(model, expr, dialect)
     try:
         renderer.render_metric(window.inner if window else expr)
     except SIRWindowRenderError as exc:
@@ -66,12 +68,45 @@ def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
     return model.model_copy(update={"metrics": tuple(new_metrics)}).with_propagated_deployability()
 
 
-def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any = None) -> SIRModel:
+def _power_query_opt_in(target_cfg: Optional[Mapping[str, Any]]) -> Tuple[set[str], bool]:
+    if not target_cfg:
+        return set(), False
+    raw = target_cfg.get("materialized_power_query_tables") or []
+    tables = {str(t).strip().lower() for t in raw if str(t).strip()} if isinstance(raw, (list, tuple, set)) else set()
+    return tables, bool(target_cfg.get("trust_materialized_power_query"))
+
+
+def _apply_relationship_semantics(
+    model: SIRModel,
+    issues: Dict[str, Tuple[str, str]],
+    target_cfg: Optional[Mapping[str, Any]] = None,
+) -> SIRModel:
+    """Demote metrics whose relationship path no target reproduces and record many-to-many / bidirectional
+    relationships in the DropLedger (see ``relationship_semantics``)."""
+    mat_tables, trust_all = _power_query_opt_in(target_cfg)
+    demotions = relationship_demotions(model, materialized_tables=mat_tables, trust_all_power_query=trust_all)
+    issues.update(demotions)
+    current = _demote(model, demotions) if demotions else model
+    new_issues = relationship_issues(current)
+    if new_issues:
+        current = current.model_copy(update={"extraction_issues": (*current.extraction_issues, *new_issues)})
+    return current
+
+
+def demote_unrenderable_metrics(
+    model: SIRModel,
+    target_plugin: str,
+    plugin: Any = None,
+    *,
+    target_cfg: Optional[Mapping[str, Any]] = None,
+) -> SIRModel:
     """Demote every metric the target cannot deploy faithfully into a visible UnresolvedExpr loss.
 
     * Render failures -> ``unrenderable_sql_semantics``; time-intelligence / analytic windows ->
       ``target_window_unsupported``. On targets with native window measures (Databricks) eligible
       top-level YTD/QTD/MTD and running totals stay deployable once their inner metric renders.
+    * Relationship paths no flat target metric reproduces (many-side filters, many-to-many, bidirectional)
+      are demoted target-neutrally; see ``relationship_semantics``.
     * Target structural rules (e.g. join reachability) come from the optional plugin hook
       ``undeployable_metrics(model) -> {metric_id: (reason_code, detail)}``. Demoting can change the
       target layout, so the hook is re-applied until it reports nothing new.
@@ -85,6 +120,7 @@ def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any
             if issue is not None:
                 issues[m.metric_id] = issue
     current = _demote(model, issues) if issues else model
+    current = _apply_relationship_semantics(current, issues, target_cfg=target_cfg)
     hook = getattr(plugin, "undeployable_metrics", None)
     if not callable(hook):
         return current
@@ -97,15 +133,21 @@ def demote_unrenderable_metrics(model: SIRModel, target_plugin: str, plugin: Any
     return current
 
 
-def demote_for_target(model: SIRModel, target_plugin_id: str, target_plugin: Any) -> SIRModel:
+def demote_for_target(
+    model: SIRModel,
+    target_plugin_id: str,
+    target_plugin: Any,
+    *,
+    target_cfg: Optional[Mapping[str, Any]] = None,
+) -> SIRModel:
     """Apply ``demote_unrenderable_metrics`` for warehouse (DATA) targets; BI targets emit model files,
     not SQL, so warehouse render rules don't apply to them."""
     if getattr(target_plugin, "role", None) != EndpointRole.DATA:
         return model
-    return demote_unrenderable_metrics(model, target_plugin_id, target_plugin)
+    return demote_unrenderable_metrics(model, target_plugin_id, target_plugin, target_cfg=target_cfg)
 
 
-def compute_plan_digest(compiled: Any) -> str:
+def compute_plan_digest(compiled: CompiledArtifacts) -> str:
     """Compute a deterministic SHA-256 digest of compiled statements & artifacts."""
     stmts = [getattr(s, "sql", "") for s in (getattr(compiled, "statements", None) or [])]
     arts = getattr(compiled, "artifacts", None) or (compiled if isinstance(compiled, dict) else {})

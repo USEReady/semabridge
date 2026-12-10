@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Literal as PyLiteral, Optional, Tuple
+from types import MappingProxyType
+from typing import Dict, List, Literal as PyLiteral, Mapping, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from semabridge.sir.metrics import ExcludedByDesign, MetricExpr, UnresolvedExpr, collect_lineage
 from semabridge.sir.scalar import RowCalc, ScalarExpr
@@ -31,6 +32,8 @@ class SIRKpiGoal(_GraphBase):
 class SIRPresentation(_GraphBase):
     """Business presentation layer carried across BI <-> Data syncs."""
 
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+
     label: str = ""
     description: str = ""
     display_folder: str = ""
@@ -38,8 +41,17 @@ class SIRPresentation(_GraphBase):
     is_hidden: bool = False
     business_owner: str = ""
     synonyms: Tuple[str, ...] = Field(default_factory=tuple)
-    synonym_origins: Dict[str, SynonymOrigin] = Field(default_factory=dict)
+    synonym_origins: Mapping[str, SynonymOrigin] = Field(default_factory=lambda: MappingProxyType({}))
     kpi_goal: Optional[SIRKpiGoal] = None
+
+    @field_validator("synonym_origins", mode="after")
+    @classmethod
+    def _freeze_synonym_origins(cls, value: Mapping[str, SynonymOrigin]) -> Mapping[str, SynonymOrigin]:
+        return value if isinstance(value, MappingProxyType) else MappingProxyType(dict(value))
+
+    @field_serializer("synonym_origins")
+    def _serialize_synonym_origins(self, value: Mapping[str, SynonymOrigin]) -> Dict[str, str]:
+        return {k: v.value for k, v in value.items()}
 
     def merged_synonyms(self, extra_aliases: Tuple[str, ...] = ()) -> Tuple[str, ...]:
         seen: set[str] = {self.label.strip().casefold()} if self.label.strip() else set()
@@ -91,10 +103,20 @@ class SIRTable(_GraphBase):
     presentation: SIRPresentation = Field(default_factory=SIRPresentation)
 
     def get_column(self, col_id: str) -> Optional[SIRColumn]:
+        """Case-insensitive lookup by column_id, then source_name, then presentation label.
+
+        The precedence keeps a lookup unambiguous when one column's display label equals another column's
+        id or physical name (BI columns renamed to their physical source keep the BI name as label).
+        """
         key = col_id.casefold()
-        for col in self.columns:
-            if col.column_id.casefold() == key or col.source_name.casefold() == key:
-                return col
+        for name_of in (
+            lambda c: c.column_id,
+            lambda c: c.source_name,
+            lambda c: c.presentation.label,
+        ):
+            match = next((col for col in self.columns if name_of(col).casefold() == key), None)
+            if match is not None:
+                return match
         return None
 
 

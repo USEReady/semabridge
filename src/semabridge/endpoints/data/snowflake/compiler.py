@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from semabridge.endpoints.data.core import (
@@ -13,8 +14,46 @@ from semabridge.endpoints.data.core import (
 from semabridge.endpoints.data.snowflake.cortex import CortexTable, build_cortex_yaml
 from semabridge.endpoints.data.snowflake.metrics import SemanticNames, compile_metrics, escape_comment, sql_str
 from semabridge.endpoints.data.snowflake.topology import build_table_aliases_and_joins, safe_snowflake_ident
-from semabridge.sir import SIRDataType, SIRModel, TableKind, compute_merkle_snapshot
+from semabridge.sir import (
+    JoinCardinality,
+    SIRDataType,
+    SIRJoin,
+    SIRJoinKey,
+    SIRModel,
+    TableKind,
+    compute_merkle_snapshot,
+)
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect, qualify_table, quote_ident, render_data_type
+
+logger = logging.getLogger(__name__)
+
+
+def _many_to_one_relationships(model: SIRModel, physical_map: Mapping[str, str]) -> List[SIRJoin]:
+    """Active relationships oriented many -> one (``REFERENCES`` needs a unique key on the referenced side).
+
+    A many-to-many relationship has no unique side: it is never emitted (no PRIMARY KEY is invented for it);
+    the engine records it in the DropLedger and demotes the metrics that traverse it.
+    """
+    out: List[SIRJoin] = []
+    for j in model.joins:
+        if not (j.is_active and j.from_table_id in physical_map and j.to_table_id in physical_map):
+            continue
+        if j.cardinality == JoinCardinality.MANY_TO_MANY:
+            logger.warning("Relationship '%s' is many-to-many and is not emitted in the semantic view.", j.join_id)
+        elif j.cardinality == JoinCardinality.ONE_TO_MANY:
+            out.append(
+                j.model_copy(
+                    update={
+                        "from_table_id": j.to_table_id,
+                        "to_table_id": j.from_table_id,
+                        "keys": tuple(SIRJoinKey(from_column_id=k.to_column_id, to_column_id=k.from_column_id) for k in j.keys),
+                        "cardinality": JoinCardinality.MANY_TO_ONE,
+                    }
+                )
+            )
+        else:
+            out.append(j)
+    return out
 
 
 def compile_snowflake_plan(
@@ -133,12 +172,10 @@ def compile_snowflake_plan(
             base_parts = (tbl_db, tbl_sch, raw_tbl_name)
         cortex_tables[tbl.table_id] = CortexTable(tbl_aliases[tbl.table_id], *base_parts, synonyms=tbl.presentation.synonyms)
 
-    # Infer PRIMARY KEYs required by Snowflake RELATIONSHIPS target tables
+    # Infer PRIMARY KEYs required by Snowflake RELATIONSHIPS target tables (the one side of each relationship)
     inferred_pks: Dict[str, List[str]] = {}
     fk_cols_per_tbl: Dict[str, Set[str]] = {}
-    valid_joins = [
-        j for j in model.joins if j.is_active and j.from_table_id in physical_map and j.to_table_id in physical_map
-    ]
+    valid_joins = _many_to_one_relationships(model, physical_map)
     for j in valid_joins:
         for k in j.keys:
             fk_cols_per_tbl.setdefault(j.from_table_id, set()).add(k.from_column_id)
@@ -262,7 +299,6 @@ def compile_snowflake_plan(
         f"Cortex Analyst semantic model for {model.name}",
         [cortex_tables[t.table_id] for t in physical_tables],
         cortex_rels,
-        compiled_metrics.view_metrics,
         compiled_metrics.yaml_omissions,
     )
     snap = compute_merkle_snapshot(model)

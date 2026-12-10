@@ -12,10 +12,13 @@ from semabridge.api.access import require_project, scoped_rows
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.api.errors import external_errors_as_400
 from semabridge.governance import (
+    UnsafeWebhookError,
     build_field_mappings_and_target_match,
     build_preflight_review,
     detect_and_alert_drift,
+    validate_webhook_url,
 )
+from semabridge.spi import bound_config
 from semabridge.store import ProjectRole, ProjectRow
 
 router = APIRouter(prefix="/api", tags=["drift_ontology_and_history"])
@@ -57,6 +60,17 @@ def _container(request: Request) -> AppContainer:
     return request.app.state.container
 
 
+def _require_safe_webhooks(*urls: str) -> None:
+    """Refuse (400) any non-empty webhook URL that is not a public https endpoint (SSRF guard)."""
+    for url in urls:
+        if not url:
+            continue
+        try:
+            validate_webhook_url(url)
+        except UnsafeWebhookError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/drift/events")
 def list_drift_events(
     project_id: str = "",
@@ -86,19 +100,23 @@ def trigger_drift_check(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
+    row = require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
+    _require_safe_webhooks(payload.webhook_url, payload.slack_webhook_url)
     proj = c.store.get_project_dict(row)
 
     # Re-extract live BI model (or compare against current source definition)
     src_plugin = c.registry.get(proj["source_plugin"])
     acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj["source_account_id"], actor.tenant_id)
-    watch_dirs = [f["folder_path"] for f in c.settings.list_local_folders(actor.tenant_id)]
-    merged_src_cfg = {**acc_cfg, **proj["source_config"], "_tenant_id": actor.tenant_id, "_watch_dirs": watch_dirs}
+    watch_dirs = c.settings.watch_dir_paths(actor.tenant_id)
+    merged_src_cfg = bound_config(acc_cfg, proj["source_config"], actor.tenant_id, _watch_dirs=watch_dirs)
     creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
     try:
         from semabridge.engine.post_deploy import demote_for_target
         live_model = demote_for_target(
-            src_plugin.extract_to_sir(merged_src_cfg, creds), proj["target_plugin"], c.registry.get(proj["target_plugin"])
+            src_plugin.extract_to_sir(merged_src_cfg, creds),
+            proj["target_plugin"],
+            c.registry.get(proj["target_plugin"]),
+            target_cfg=proj["target_config"],
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Live drift extraction failed: {exc}") from exc
@@ -132,6 +150,7 @@ def create_drift_schedule(
 ) -> Dict[str, Any]:
     c = _container(request)
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
+    _require_safe_webhooks(payload.webhook_url, payload.slack_webhook_url)
     return c.lifecycle.save_drift_schedule(
         project_id=payload.project_id,
         cron_expr=payload.cron_expr,
@@ -232,7 +251,6 @@ def save_project_preflight_overrides(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     """Save user Ontology Review merge/description decisions onto project target_config."""
-    import json
     from sqlalchemy import select
 
     c = _container(request)
@@ -275,7 +293,6 @@ def save_project_field_overrides(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     """Save user inline target column/metric identifier overrides onto project target_config."""
-    import json
     from sqlalchemy import select
 
     c = _container(request)

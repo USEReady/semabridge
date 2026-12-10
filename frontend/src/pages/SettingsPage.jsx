@@ -22,27 +22,28 @@ export function SettingsPage({ runtime }) {
   const [preferences, setPreferences] = useState(null);
   const [storage, setStorage] = useState(null);
   const [endpoints, setEndpoints] = useState([]);
+  const [loadError, setLoadError] = useState("");
 
   const refreshAll = useAbortableLoad(async (signal) => {
-    try {
-      const options = { signal };
-      const [accs, flds, provs, prefs, stor, eps] = await Promise.all([
-        api.listAccounts(options),
-        api.listLocalFolders(options),
-        api.listAiProviders(options),
-        api.getPreferences(options),
-        api.getStorageSummary(options),
-        api.getEndpoints(options),
-      ]);
-      setAccounts(accs);
-      setFolders(flds);
-      setProviders(provs);
-      setPreferences(prefs);
-      setStorage(stor);
-      setEndpoints(eps.endpoints || []);
-    } catch {
-      // Offline or cancelled: keep the last loaded settings.
-    }
+    const options = { signal };
+    const results = await Promise.allSettled([
+      api.listAccounts(options),
+      api.listLocalFolders(options),
+      api.listAiProviders(options),
+      api.getPreferences(options),
+      api.getStorageSummary(options),
+      api.getEndpoints(options),
+    ]);
+    if (signal?.aborted) return;
+    const [accs, flds, provs, prefs, stor, eps] = results;
+    if (accs.status === "fulfilled") setAccounts(accs.value || []);
+    if (flds.status === "fulfilled") setFolders(flds.value || []);
+    if (provs.status === "fulfilled") setProviders(provs.value || []);
+    if (prefs.status === "fulfilled") setPreferences(prefs.value);
+    if (stor.status === "fulfilled") setStorage(stor.value);
+    if (eps.status === "fulfilled") setEndpoints(eps.value?.endpoints || []);
+    const failed = results.filter((r) => r.status === "rejected" && r.reason?.name !== "AbortError");
+    setLoadError(failed.length ? failed.map((f) => f.reason?.message || "Settings section failed to load").join("; ") : "");
   }, "settings");
 
   return (
@@ -76,8 +77,19 @@ export function SettingsPage({ runtime }) {
         </div>
       </div>
 
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          Some settings sections failed to load: {loadError}
+        </div>
+      )}
+
       {tab === "connections" && (
-        <ConnectionsTab accounts={accounts} folders={folders} onRefresh={refreshAll} />
+        <ConnectionsTab
+          accounts={accounts}
+          folders={folders}
+          isAdmin={Boolean(runtime?.actor?.is_tenant_admin)}
+          onRefresh={refreshAll}
+        />
       )}
       {tab === "ai" && (
         <AiProvidersTab runtime={runtime} providers={providers} onRefresh={refreshAll} />

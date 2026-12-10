@@ -275,66 +275,104 @@ def test_endpoint_resource_discovery_dropdowns_and_dotenv_import(tmp_path: Path)
     assert any(o["value"] == "enterprise_uc" for o in dbx_cats["options"])
 
 
-def test_preflight_ontology_review_and_zero_unresolved_real_pbix(tmp_path: Path) -> None:
-    db_url = f"sqlite:///{tmp_path / 'preflight.db'}"
-    client = TestClient(create_app(database_url=db_url))
-
-    proj = client.post(
+def _snowflake_project(client: TestClient, name: str, source_config: dict) -> str:
+    return client.post(
         "/api/projects",
         json={
-            "name": "Competitive Marketing Snowflake",
+            "name": name,
             "source_plugin": "powerbi",
             "target_plugin": "snowflake",
-            "source_config": {"pbix_path": _pbix_sample_path()},
+            "source_config": source_config,
             "target_config": {"database": "SEMABRIDGE", "schema": "PUBLIC"},
         },
-    ).json()
-    pid = proj["project_id"]
+    ).json()["project_id"]
 
-    # 1. Pre-Dry-Run Ontology, Duplicate Formula & Target Table Pre-Check
-    rev_resp = client.post(f"/api/projects/{pid}/preflight-review")
-    assert rev_resp.status_code == 200
-    rev = rev_resp.json()
+
+def test_power_query_transformed_sample_fails_closed_visibly(tmp_path: Path) -> None:
+    """Competitive Marketing builds every fact table with native SQL (SalesFact shifts [DATE] by 6 months) or
+    inline Power Query tables, so no measure may deploy over the raw tables; the loss is in the drop ledger."""
+    client = TestClient(create_app(database_url=f"sqlite:///{tmp_path / 'pq.db'}"))
+    pid = _snowflake_project(client, "Competitive Marketing Snowflake", {"pbix_path": _pbix_sample_path()})
+
+    rev = client.post(f"/api/projects/{pid}/preflight-review").json()
     assert rev["summary"]["total_measures"] == 47
-    assert rev["summary"]["business_metrics"] >= 15
-    assert rev["summary"]["ui_helpers_excluded"] >= 6
-    assert rev["summary"]["duplicate_groups"] >= 3
+    assert rev["summary"]["business_metrics"] == 0
     assert len(rev["target_check"]["tables"]) >= 7
 
-    # 2. Apply duplicate-formula merge decision before Dry-Run
-    first_group = rev["duplicate_groups"][0]
-    merge_map = {
-        m["metric_id"]: first_group["primary_metric_id"]
-        for m in first_group["members"][1:]
-    }
-    ov_resp = client.put(
-        f"/api/projects/{pid}/preflight-overrides",
-        json={"merge_into": merge_map},
-    )
-    assert ov_resp.status_code == 200
-
-    # 3. Column & Target Match Step (Step 4 BEFORE Dry-Run) detects shared column names & allows inline overrides
-    fm_resp = client.post(f"/api/projects/{pid}/field-mappings")
-    assert fm_resp.status_code == 200
-    fm = fm_resp.json()
-    assert fm["summary"]["column_count"] >= 35
-    assert fm["summary"]["measure_count"] >= 35
-    assert fm["summary"]["shared_name_fields"] >= 4
+    fm = client.post(f"/api/projects/{pid}/field-mappings").json()
     shared_cols = [r for r in fm["rows"] if r["entity_kind"] == "column" and r["shared_name_tables"]]
     assert any("Category" in r["shared_name_tables"] and "Product" in r["shared_name_tables"] for r in shared_cols)
 
-    # Inline target rename override carries straight into Dry-Run!
-    client.put(
-        f"/api/projects/{pid}/field-overrides",
-        json={"met::total_units": "CERTIFIED_TOTAL_UNITS"},
-    )
-
-    # 4. Dry-Run verifies 0 unresolved errors, custom target rename & folded synonyms
     dry = client.post("/api/runs", json={"project_id": pid, "run_kind": "dry_run"}).json()
     assert dry["status"] == "succeeded"
-    dropped = [m for m in dry["mappings"] if m["status"] == "dropped"]
-    assert len(dry["drop_ledger"]["entries"]) >= len(dropped)
-    tu = next(m for m in dry["mappings"] if m["metric_id"] == "total_units")
-    assert tu["target_field"] == "CERTIFIED_TOTAL_UNITS"
-    primary_mapping = next(m for m in dry["mappings"] if m["metric_id"] == first_group["primary_metric_id"])
-    assert len(primary_mapping["synonyms"]) >= 1
+    entries = {(e["object_id"], e["reason_code"]): e for e in dry["drop_ledger"]["entries"]}
+    total_units = entries[("total_units", "power_query_transform_not_migrated")]
+    assert "native SQL query" in total_units["reason_detail"]
+    assert ("salesfact", "power_query_transform_not_migrated") in entries
+    assert not any(m["status"] == "ready" for m in dry["mappings"])
+
+
+def test_preflight_field_override_and_dry_run_on_deployable_real_pbix(tmp_path: Path) -> None:
+    """P2P Spend reads its tables unchanged: 4 of its 23 measures deploy (the rest are time intelligence,
+    ranking, RLS-dependent or filter-clearing measures that are demoted with their own reasons)."""
+    client = TestClient(create_app(database_url=f"sqlite:///{tmp_path / 'p2p.db'}"))
+    path = str(Path("Examples/powerbi/P2P_Spend_Semantic_Model_DA.pbix").resolve())
+    pid = _snowflake_project(client, "P2P Spend Snowflake", {"pbix_path": path})
+
+    rev = client.post(f"/api/projects/{pid}/preflight-review").json()
+    assert rev["summary"]["total_measures"] == 23
+    assert rev["summary"]["business_metrics"] == 4
+    assert rev["summary"]["duplicate_groups"] == 0
+
+    fm = client.post(f"/api/projects/{pid}/field-mappings").json()
+    assert fm["summary"]["measure_count"] == 12 and fm["summary"]["column_count"] == 505
+
+    assert client.put(f"/api/projects/{pid}/field-overrides", json={"met::total_spend": "CERTIFIED_TOTAL_SPEND"}).status_code == 200
+    dry = client.post("/api/runs", json={"project_id": pid, "run_kind": "dry_run"}).json()
+    assert dry["status"] == "succeeded"
+    ready = {m["metric_id"]: m["target_field"] for m in dry["mappings"] if m["status"] == "ready"}
+    assert ready == {
+        "total_spend": "CERTIFIED_TOTAL_SPEND",
+        "distinct_supplier_count": "DISTINCT_SUPPLIER_COUNT",
+        "avg_spend_per_supplier": "AVG_SPEND_PER_SUPPLIER",
+        "direct_approved_spend": "DIRECT_APPROVED_SPEND",
+    }
+    reasons = {e["reason_code"] for e in dry["drop_ledger"]["entries"]}
+    assert "power_query_transform_not_migrated" not in reasons
+
+
+def test_duplicate_formula_merge_folds_synonyms(tmp_path: Path) -> None:
+    """No sample has duplicate formulas, so a minimal TMSL model exercises merge + rename + synonym folding."""
+    client = TestClient(create_app(database_url=f"sqlite:///{tmp_path / 'dup.db'}"))
+    tmsl = {
+        "name": "Clean Sales",
+        "model": {
+            "tables": [
+                {
+                    "name": "Sales",
+                    "columns": [{"name": "Units", "dataType": "int64"}, {"name": "Revenue", "dataType": "decimal"}],
+                    "measures": [
+                        {"name": "Total Units", "expression": "SUM(Sales[Units])"},
+                        {"name": "Units Sold", "expression": "SUM(Sales[Units])"},
+                        {"name": "Total Revenue", "expression": "SUM(Sales[Revenue])"},
+                    ],
+                }
+            ]
+        },
+    }
+    cpid = _snowflake_project(client, "Clean Sales Snowflake", {"tmsl": tmsl, "model_name": "Clean Sales"})
+
+    crev = client.post(f"/api/projects/{cpid}/preflight-review").json()
+    assert crev["summary"]["business_metrics"] == 3
+    assert crev["summary"]["duplicate_groups"] == 1
+    group = crev["duplicate_groups"][0]
+    assert {m["metric_id"] for m in group["members"]} == {"total_units", "units_sold"}
+    merge_map = {m["metric_id"]: group["primary_metric_id"] for m in group["members"][1:]}
+    assert client.put(f"/api/projects/{cpid}/preflight-overrides", json={"merge_into": merge_map}).status_code == 200
+    client.put(f"/api/projects/{cpid}/field-overrides", json={"met::total_revenue": "CERTIFIED_TOTAL_REVENUE"})
+
+    dry = client.post("/api/runs", json={"project_id": cpid, "run_kind": "dry_run"}).json()
+    assert dry["status"] == "succeeded"
+    assert next(m for m in dry["mappings"] if m["metric_id"] == "total_revenue")["target_field"] == "CERTIFIED_TOTAL_REVENUE"
+    primary = next(m for m in dry["mappings"] if m["metric_id"] == group["primary_metric_id"])
+    assert len(primary["synonyms"]) >= 1

@@ -152,11 +152,9 @@ def test_cancel_and_finalize_lookups_are_tenant_scoped(tmp_path: Path) -> None:
     assert _job(store, job["run_id"], "tenant_a").status == "running"
 
 
-def test_queued_runs_only_use_host_identity_in_native_app_profiles(tmp_path: Path) -> None:
-    assert queue_host_credentials({"SEMABRIDGE_DEPLOYMENT_PROFILE": "azure", "DATABRICKS_TOKEN": "x"}) is None
-    assert queue_host_credentials({"SEMABRIDGE_DEPLOYMENT_PROFILE": "local", "DATABRICKS_TOKEN": "x"}) is None
-    dbx = queue_host_credentials({"SEMABRIDGE_DEPLOYMENT_PROFILE": "databricks_app", "DATABRICKS_TOKEN": "dapi"})
-    assert dbx is not None and dbx.auth_mode == "service_principal"
+def test_queued_runs_never_use_host_identity_and_require_saved_account(tmp_path: Path) -> None:
+    for profile in ("azure", "local", "databricks_app", "snowflake_native"):
+        assert queue_host_credentials({"SEMABRIDGE_DEPLOYMENT_PROFILE": profile, "DATABRICKS_TOKEN": "dapi"}) is None
 
     eng = SyncEngine(store=_store(tmp_path))
     proj = {"project_id": "p1", "source_account_id": "", "target_account_id": ""}

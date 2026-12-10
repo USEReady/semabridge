@@ -10,6 +10,7 @@ from typing import Dict, Mapping, Optional, Set, Tuple
 
 from semabridge.endpoints.data.core import to_upper_identifier, transitive_metric_tables
 from semabridge.sir import SIRMetric, SIRModel, TableKind
+from semabridge.sir.semantics import MIXED_GRAIN, UNKNOWN_TABLE, aggregate_tables, mixed_grain_detail
 from semabridge.sql_ast import SqlDialect, quote_ident
 
 SNOWFLAKE_RESERVED_WORDS: Set[str] = {
@@ -66,26 +67,45 @@ def _reachable_from(start_table: str, adj: Mapping[str, Set[str]]) -> Set[str]:
 
 
 def effective_home_table(model: SIRModel, metric: SIRMetric, adj: Mapping[str, Set[str]]) -> Optional[str]:
-    """Table that owns the metric in the semantic view: its home table, or else the first referenced
-    table from which every referenced table is reachable along active joins. None when no such table exists."""
+    """Table that owns the metric in the semantic view, or None when no table can own it exactly.
+
+    A semantic-view metric aggregates the rows of its owning table, so a metric whose aggregates all read
+    one table T (DAX ``COUNTROWS(Product)``, ``SUM(Product[price])``) is owned by T even when the source
+    measure lives on another table; every other referenced table must be reachable from T. A metric
+    aggregating several tables has no exact owner (``snowflake_unreachable_metrics`` explains why).
+    Constant metrics keep their home table, or else the first referenced table reaching every other one.
+    """
     ref_tbls = transitive_metric_tables(model, metric.metric_id)
+    agg_tbls = aggregate_tables(model, metric.expr)
+    if len(agg_tbls) > 1 or UNKNOWN_TABLE in agg_tbls:
+        return None
+    if agg_tbls:
+        owner = next(iter(agg_tbls))
+        return owner if ref_tbls <= _reachable_from(owner, adj) else None
     if not ref_tbls or ref_tbls.issubset(_reachable_from(metric.home_table_id, adj)):
         return metric.home_table_id
     return next((cand for cand in sorted(ref_tbls) if ref_tbls.issubset(_reachable_from(cand, adj))), None)
 
 
 def snowflake_unreachable_metrics(model: SIRModel) -> Dict[str, Tuple[str, str]]:
-    """Deployable metrics whose referenced tables share no join path from a single owning table."""
+    """Deployable metrics no single semantic-view table can own: mixed aggregation grains or no join path."""
     _, adj = build_table_aliases_and_joins(model)
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
-        if m.is_deployable and effective_home_table(model, m, adj) is None:
-            tables = sorted(transitive_metric_tables(model, m.metric_id))
-            issues[m.metric_id] = (
-                "unreachable_join_path",
-                f"No table reaches all referenced tables {tables} through active relationships, "
-                "so a Snowflake semantic view cannot own this metric.",
-            )
+        if not m.is_deployable or effective_home_table(model, m, adj) is not None:
+            continue
+        ref_tbls = transitive_metric_tables(model, m.metric_id)
+        agg_tbls = aggregate_tables(model, m.expr) - {UNKNOWN_TABLE}
+        connected = any(ref_tbls <= _reachable_from(cand, adj) for cand in ref_tbls)
+        if connected and len(agg_tbls) > 1:
+            issues[m.metric_id] = (MIXED_GRAIN, mixed_grain_detail(agg_tbls))
+            continue
+        issues[m.metric_id] = (
+            "unreachable_join_path",
+            f"No table reaches all referenced tables {sorted(ref_tbls)} through active relationships"
+            + (f" from the aggregated table '{next(iter(agg_tbls))}'" if len(agg_tbls) == 1 else "")
+            + ", so a Snowflake semantic view cannot own this metric.",
+        )
     return issues
 
 

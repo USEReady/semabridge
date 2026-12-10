@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import httpx
@@ -15,12 +14,13 @@ from semabridge.endpoints.data.core import (
     to_snake_identifier,
 )
 from semabridge.endpoints.data.snowflake.compiler import compile_snowflake_plan
+from semabridge.endpoints.data.snowflake.deployed_names import snowflake_deployed_names
 from semabridge.endpoints.data.snowflake.discovery import (
     discover_snowflake_resources,
     list_existing_snowflake_objects,
     list_snowflake_table_columns,
 )
-from semabridge.endpoints.data.snowflake.executor import make_live_snowflake_executor
+from semabridge.endpoints.data.snowflake.executor import make_live_snowflake_executor, make_live_snowflake_query_runner
 from semabridge.endpoints.data.snowflake.topology import (
     resolve_snowflake_dim_ref,
     resolve_snowflake_metric_ref,
@@ -42,11 +42,13 @@ from semabridge.sir import (
 )
 from semabridge.spi import (
     ConfigFieldSpec,
+    DeployedNames,
     DiscoveredOption,
     EndpointCapabilities,
     EndpointRole,
     EndpointSchema,
     NativeAIResponse,
+    QueryResult,
     RunCredentials,
     SqlExecutorFn,
 )
@@ -280,6 +282,14 @@ class SnowflakeEndpointPlugin:
             raise RuntimeError(f"Snowflake deployment failed: {receipt.error}")
         return receipt
 
+    def deployed_names(
+        self,
+        model: SIRModel,
+        config: Mapping[str, Any],
+        active_names: Optional[Mapping[str, str]] = None,
+    ) -> DeployedNames:
+        return snowflake_deployed_names(model, config, active_names)
+
     def undeployable_metrics(self, model: SIRModel) -> Dict[str, Tuple[str, str]]:
         """SPI hook for demote_unrenderable_metrics: metrics no semantic-view table can own."""
         return snowflake_unreachable_metrics(model)
@@ -351,8 +361,9 @@ class SnowflakeEndpointPlugin:
 
     def execute_query(
         self, sql: str, config: Mapping[str, Any], creds: RunCredentials
-    ) -> Optional[List[Dict[str, Any]]]:
-        executor = make_live_snowflake_executor(config, creds)
-        if executor is None:
+    ) -> Optional[QueryResult]:
+        """Row-capped live query (``max_result_rows``); None when no live connection is configured."""
+        runner = make_live_snowflake_query_runner(config, creds)
+        if runner is None:
             return None
-        return executor(sql)
+        return runner(sql)

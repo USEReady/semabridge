@@ -16,98 +16,88 @@ from semabridge.advisor.models import (
     WorkspaceAssessment,
 )
 from semabridge.advisor.batch_sync import trigger_sir_batch_sync
+from semabridge.advisor.platforms import PlatformView, account_plugin_ids, plugin_id_for, platform_view
 from semabridge.advisor.scanner import resolve_plugin_account, scan_workspace_sir
-from semabridge.api.deps import get_actor
+from semabridge.api.account_access import (
+    presented_accounts,
+    require_account_bindings,
+    require_account_manager,
+    usable_account_id,
+)
+from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.api.errors import external_errors_as_400
+from semabridge.spi import bound_config
+from semabridge.spi.registry import UnknownEndpointError
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/advisor", tags=["migration_advisor"])
 
 
-def _normalize_plugin_id(plugin_id: str) -> str:
-    low = plugin_id.strip().lower()
-    if low == "powerbi_fabric":
-        return "fabric"
-    if low == "powerbi_desktop":
-        return "powerbi"
-    return low
+def _authorized_account(container: AppContainer, actor: RequestActor, platform: str, account_id: Optional[str]) -> str:
+    """The explicit account (owner / tenant admin only) or the first account the actor may use."""
+    if account_id:
+        require_account_manager(container, actor, account_id)
+        return account_id
+    return usable_account_id(container, actor, account_plugin_ids(platform)) or ""
 
 
 def _discover_safe(
     container: Any,
-    plugin_id: str,
+    view: PlatformView,
     resource_type: str,
     extra_cfg: Optional[Dict[str, Any]] = None,
     account_id: Optional[str] = None,
     tenant_id: str = "default",
 ) -> Tuple[bool, List[Dict[str, str]], Optional[str]]:
+    """``account_id`` must already be authorized for the caller (see ``_authorized_account``)."""
     try:
-        reg_id = _normalize_plugin_id(plugin_id)
-        plugin = container.registry.get(reg_id)
-        aid, base_cfg, creds = resolve_plugin_account(
-            container, reg_id, account_id, tenant_id=tenant_id
-        )
-        if not aid and reg_id != "powerbi":
-            return False, [], f"Connect {plugin_id} in Settings → Accounts."
-        cfg = {**base_cfg, **(extra_cfg or {})}
-        opts = plugin.discover_resources(resource_type, cfg, creds)
+        aid, base_cfg, creds = resolve_plugin_account(container, view.plugin.plugin_id, account_id, tenant_id=tenant_id)
+        if not aid and not view.local_files:
+            return False, [], f"Connect {view.platform} in Settings → Accounts."
+        cfg = bound_config(base_cfg, extra_cfg or {}, tenant_id)
+        opts = view.plugin.discover_resources(resource_type, cfg, creds)
         return True, [{"id": o.value, "name": o.label or o.value} for o in opts], None
     except Exception as exc:  # discovery calls external SDKs with heterogeneous error types
-        logger.info("Advisor discovery of %s/%s failed: %s", plugin_id, resource_type, exc)
+        logger.info("Advisor discovery of %s/%s failed: %s", view.platform, resource_type, exc)
         return False, [], str(exc)
+
+
+def _view_for(container: AppContainer, platform: str) -> PlatformView:
+    try:
+        return platform_view(container.registry.get(plugin_id_for(platform)))
+    except UnknownEndpointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _platform_options(container: AppContainer, actor: RequestActor, view: PlatformView) -> Dict[str, Any]:
+    """Local-file platforms list the registered watch folders; connected platforms list every
+    top-level resource kind their schema declares (stopping at the first failure)."""
+    if view.local_files:
+        return {"connected": True, "folders": container.settings.list_local_folders(tenant_id=actor.tenant_id)}
+    aid = _authorized_account(container, actor, view.platform, None)
+    block: Dict[str, Any] = {"connected": True, "error": None}
+    for kind in view.top_level_kinds:
+        ok, items, err = await anyio.to_thread.run_sync(_discover_safe, container, view, kind, None, aid, actor.tenant_id)
+        if not ok:
+            block.update(connected=False, error=err)
+            break
+        block[kind] = items
+    for kind in view.top_level_kinds:
+        block.setdefault(kind, [])
+    return block
 
 
 @router.get("/options", response_model=Dict[str, Any])
 async def get_advisor_options(request: Request) -> Dict[str, Any]:
-    """Return connected accounts & top-level workspaces/databases/catalogs via SPI."""
+    """Accounts plus, per registered endpoint (keyed by advisor platform id), its top-level resources."""
     container = request.app.state.container
     actor = get_actor(request)
-    tid = actor.tenant_id
-
-    accounts = container.settings.list_accounts(tenant_id=tid)
-    folders = container.settings.list_local_folders(tenant_id=tid)
-
-    fb_ok, fb_ws, fb_err = await anyio.to_thread.run_sync(
-        _discover_safe, container, "powerbi_fabric", "workspaces", None, None, tid
-    )
-    sf_ok, sf_dbs, sf_err = await anyio.to_thread.run_sync(
-        _discover_safe, container, "snowflake", "databases", None, None, tid
-    )
-    _, sf_whs, _ = (
-        await anyio.to_thread.run_sync(
-            _discover_safe, container, "snowflake", "warehouses", None, None, tid
-        )
-        if sf_ok
-        else (False, [], None)
-    )
-    dbx_ok, dbx_cats, dbx_err = await anyio.to_thread.run_sync(
-        _discover_safe, container, "databricks", "catalogs", None, None, tid
-    )
-
-    return {
-        "accounts": accounts,
-        "powerbi_fabric": {
-            "connected": fb_ok,
-            "error": fb_err,
-            "workspaces": fb_ws,
-        },
-        "powerbi_desktop": {
-            "connected": True,
-            "folders": folders,
-        },
-        "snowflake": {
-            "connected": sf_ok,
-            "error": sf_err,
-            "databases": [d["id"] for d in sf_dbs],
-            "warehouses": [w["id"] for w in sf_whs],
-        },
-        "databricks": {
-            "connected": dbx_ok,
-            "error": dbx_err,
-            "catalogs": [c["id"] for c in dbx_cats],
-        },
-    }
+    options: Dict[str, Any] = {"accounts": presented_accounts(container, actor)}
+    for plugin in container.registry.list_plugins():
+        view = platform_view(plugin)
+        options[view.platform] = await _platform_options(container, actor, view)
+    return options
 
 
 @router.get("/resources", response_model=Dict[str, Any])
@@ -128,8 +118,10 @@ async def get_advisor_resources(
     if catalog:
         extra["catalog"] = catalog
 
+    view = _view_for(container, plugin_id)
+    aid = _authorized_account(container, actor, view.platform, account_id)
     ok, items, err = await anyio.to_thread.run_sync(
-        _discover_safe, container, plugin_id, resource_type, extra, account_id, actor.tenant_id
+        _discover_safe, container, view, resource_type, extra, aid, actor.tenant_id
     )
     if not ok and err:
         raise HTTPException(status_code=400, detail=err)
@@ -141,6 +133,12 @@ async def scan_workspace(request: Request, req: AdvisorScanRequest) -> Workspace
     """Scan all models in the selected source scope against the selected target."""
     container = request.app.state.container
     actor = get_actor(request)
+    req = req.model_copy(
+        update={
+            "source_account_id": _authorized_account(container, actor, req.source_platform, req.source_account_id),
+            "target_account_id": _authorized_account(container, actor, req.target_platform, req.target_account_id),
+        }
+    )
     with external_errors_as_400("SIR advisor scan"):
         return await anyio.to_thread.run_sync(
             scan_workspace_sir, container, req, actor.user_id, actor.tenant_id
@@ -190,6 +188,9 @@ async def batch_sync_models(
 ) -> BatchSyncResult:
     container = request.app.state.container
     actor = get_actor(request)
+    assessment = container.advisor.get(assessment_id, tenant_id=actor.tenant_id)
+    if assessment is not None:
+        require_account_bindings(container, actor, [assessment.source_account_id, assessment.target_account_id])
     return await anyio.to_thread.run_sync(
         trigger_sir_batch_sync, container, assessment_id, req, actor.user_id, actor.tenant_id, actor.creds
     )

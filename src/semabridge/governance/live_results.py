@@ -7,18 +7,24 @@ round-trips, cached per (project, model_hash, query), and computes per-metric pa
 
 from __future__ import annotations
 
-import threading
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from semabridge.governance.parity_and_truth import deployed_view_ref, project_deployed_names, within_parity_tolerance
 from semabridge.sir import SIRModel
-from semabridge.spi import EndpointRegistry, RunCredentials
-from semabridge.store import ControlPlaneStore, SettingsService
+from semabridge.spi import DeployedNames, EndpointRegistry, QueryResult, RunCredentials, bound_config
+from semabridge.store import (
+    RESULT_TTL_SECONDS,
+    ControlPlaneStore,
+    SettingsService,
+    get_cached_result,
+    invalidate_project_results,
+    put_cached_result,
+)
 
-RESULT_TTL_SECONDS = 15 * 60
-_CACHE_LOCK = threading.Lock()
-_RESULT_CACHE: Dict[Tuple[str, str, str], Tuple[float, List[Dict[str, Any]]]] = {}
+logger = logging.getLogger(__name__)
 
 
 def cached_execute(
@@ -29,28 +35,34 @@ def cached_execute(
     *,
     cache_scope: Tuple[str, str],
     refresh: bool = False,
-) -> Tuple[Optional[List[Dict[str, Any]]], bool, float]:
-    """Execute query via endpoint plugin with TTL cache. Returns (rows | None, from_cache, fetched_at)."""
+) -> Tuple[Optional[QueryResult], bool, float]:
+    """Run ``sql`` through the endpoint plugin with a TTL cache; returns (result, from_cache, fetched_at).
+
+    Data plugins return a ``QueryResult`` (row cap + ``truncated`` flag); BI plugins return plain row
+    lists, which are wrapped as untruncated results. None means no live connection is configured.
+    """
     key = (cache_scope[0], cache_scope[1], sql)
     now = time.time()
     if not refresh:
-        with _CACHE_LOCK:
-            hit = _RESULT_CACHE.get(key)
-        if hit and now - hit[0] < RESULT_TTL_SECONDS:
-            return hit[1], True, hit[0]
+        hit = get_cached_result(key, now)
+        if hit is not None:
+            return hit[0], True, hit[1]
     if not hasattr(plugin, "execute_query"):
         return None, False, now
-    rows = plugin.execute_query(sql, cfg, creds)
-    if rows is not None:
-        with _CACHE_LOCK:
-            _RESULT_CACHE[key] = (now, rows)
-    return rows, False, now
+    raw = plugin.execute_query(sql, cfg, creds)
+    if raw is None:
+        return None, False, now
+    res = raw if isinstance(raw, QueryResult) else QueryResult(rows=tuple(raw))
+    put_cached_result(key, res, now)
+    return res, False, now
 
 
-def invalidate_project_results(project_id: str) -> None:
-    with _CACHE_LOCK:
-        for k in [k for k in _RESULT_CACHE if k[0] in {project_id, f"src:{project_id}"}]:
-            _RESULT_CACHE.pop(k, None)
+__all__ = [
+    "RESULT_TTL_SECONDS",
+    "cached_execute",
+    "fetch_live_metric_values",
+    "invalidate_project_results",
+]
 
 
 _TOTAL = "__total__"
@@ -93,7 +105,7 @@ def _compute_verdict(src_val: Any, tgt_val: Any, has_src: bool, has_tgt: bool) -
         delta = tf - sf
         denom = abs(sf) if abs(sf) > 1e-12 else 1.0
         pct = abs(delta) / denom * 100.0
-        if abs(delta) <= 1e-6 or pct <= 0.01:
+        if within_parity_tolerance(sf, tf):
             return {"status": "match", "delta": round(delta, 6), "pct_diff": round(pct, 4)}
         return {"status": "diff", "delta": round(delta, 6), "pct_diff": round(pct, 4)}
     except (TypeError, ValueError):
@@ -119,15 +131,12 @@ def _fetch_side(
     scope: Tuple[str, str],
     refresh: bool,
     dimension: Optional[str] = None,
-) -> Tuple[str, GroupedValues, Dict[str, str], bool, int, float]:
-    """Run batched query with per-metric fallback; returns (status, values, errors, from_cache, q_count, ts).
-
-    ``dimension`` is the endpoint's qualified dimension ref; when given, values are grouped per member.
-    """
+) -> Tuple[str, GroupedValues, Dict[str, str], bool, int, float, bool]:
+    """Run batched query with per-metric fallback; returns (status, values, errors, from_cache, q_count, ts, truncated)."""
     if not hasattr(plugin, "execute_query"):
-        return "unsupported", {}, {}, True, 0, time.time()
+        return "unsupported", {}, {}, True, 0, time.time(), False
     if not metric_specs:
-        return "succeeded", {}, {}, True, 0, time.time()
+        return "succeeded", {}, {}, True, 0, time.time(), False
 
     dims = [dimension] if dimension else []
     values: GroupedValues = {}
@@ -135,32 +144,37 @@ def _fetch_side(
     from_cache = True
     queries_run = 0
     fetched_at = time.time()
+    truncated = False
 
     batch_sql = plugin.build_metric_query(view_ref, [q for _, _, q in metric_specs], dimensions=dims)
     try:
-        rows, hit, fetched_at = cached_execute(plugin, batch_sql, cfg, creds, cache_scope=scope, refresh=refresh)
-        if rows is None:
-            return "offline", {}, {}, True, 0, fetched_at
+        res, hit, fetched_at = cached_execute(plugin, batch_sql, cfg, creds, cache_scope=scope, refresh=refresh)
+        if res is None:
+            return "offline", {}, {}, True, 0, fetched_at, False
         from_cache = hit
         queries_run += 0 if hit else 1
-        values = _rows_to_values(rows, metric_specs, dimension)
+        truncated = res.truncated
+        values = _rows_to_values(list(res.rows), metric_specs, dimension)
     except Exception as batch_exc:
+        logger.warning("Batched live query failed on %s; falling back to per-metric queries: %s", scope[0], batch_exc)
         for spec in metric_specs:
             sql = plugin.build_metric_query(view_ref, [spec[2]], dimensions=dims)
             try:
-                rows, hit, fetched_at = cached_execute(plugin, sql, cfg, creds, cache_scope=scope, refresh=refresh)
-                if rows is None:
-                    return "offline", {}, {}, True, 0, fetched_at
+                res, hit, fetched_at = cached_execute(plugin, sql, cfg, creds, cache_scope=scope, refresh=refresh)
+                if res is None:
+                    return "offline", {}, {}, True, 0, fetched_at, False
                 from_cache = from_cache and hit
                 queries_run += 0 if hit else 1
-                values.update(_rows_to_values(rows, [spec], dimension))
+                truncated = truncated or res.truncated
+                values.update(_rows_to_values(list(res.rows), [spec], dimension))
             except Exception as exc:
+                logger.warning("Per-metric live query failed for %s on %s: %s", spec[0], scope[0], exc)
                 errors[spec[0]] = str(exc)[:300]
         if not values and errors:
             errors["_batch"] = str(batch_exc)[:300]
 
     status = "succeeded" if not errors else ("partial" if values else "error")
-    return status, values, errors, from_cache, queries_run, fetched_at
+    return status, values, errors, from_cache, queries_run, fetched_at, truncated
 
 
 def _worst(verdicts: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -186,7 +200,7 @@ def _grouped_verdicts(src_vals: GroupedValues, tgt_vals: GroupedValues, metric_i
 
 
 def _resolve_dimension(
-    model: SIRModel, src: Any, tgt: Any, parity_dimension: str
+    model: SIRModel, src: Any, tgt: Any, parity_dimension: str, tgt_names: DeployedNames
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """Return (error, source_dimension, target_dimension) for a 'table_id.column_id' parity dimension."""
     table_id, _, column_id = parity_dimension.partition(".")
@@ -194,12 +208,15 @@ def _resolve_dimension(
     col = tbl.get_column(column_id) if tbl is not None else None
     if col is None:
         return f"Unknown parity dimension '{parity_dimension}'.", None, None
-    if not hasattr(src, "qualify_dimension_ref") or not hasattr(tgt, "qualify_dimension_ref"):
+    tgt_dim = tgt_names.dimension_refs.get((tbl.table_id, col.column_id)) or (
+        tgt.qualify_dimension_ref(model, tbl.table_id, col.source_name) if hasattr(tgt, "qualify_dimension_ref") else None
+    )
+    if not hasattr(src, "qualify_dimension_ref") or not tgt_dim:
         return "Source or target endpoint cannot qualify dimension references; grand totals only.", None, None
     return (
         None,
         src.qualify_dimension_ref(model, tbl.table_id, col.source_name),
-        tgt.qualify_dimension_ref(model, tbl.table_id, col.source_name),
+        tgt_dim,
     )
 
 
@@ -228,15 +245,16 @@ def fetch_live_metric_values(
     model = SIRModel.model_validate_json(snap.sir_json)
     src = registry.get(proj["source_plugin"])
     tgt = registry.get(proj["target_plugin"])
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
+    names = project_deployed_names(tgt, model, proj, tenant_id=tenant_id)
+    view_fqn = deployed_view_ref(proj, names)
     active_names = proj["active_names"] or {}
 
     tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"]}
+    tgt_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id)
     tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (actor_creds or tgt_acc_creds)
 
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
-    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id}
+    src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id)
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (actor_creds or src_acc_creds)
 
     tgt_specs: List[MetricSpec] = []
@@ -245,16 +263,16 @@ def fetch_live_metric_values(
         if not m.is_deployable:
             continue
         dep = active_names.get(m.metric_id, m.metric_id)
-        qual = tgt.qualify_metric_ref(model, m.metric_id, dep) if hasattr(tgt, "qualify_metric_ref") else dep
+        qual = names.metric_refs.get(m.metric_id, dep)
         tgt_specs.append((m.metric_id, dep, qual))
         src_specs.append((m.metric_id, m.source_name, m.source_name))
     metric_ids = [mid for mid, _, _ in tgt_specs]
 
     t0 = time.perf_counter()
-    tgt_status, tgt_vals, tgt_errs, tgt_hit, tgt_q, tgt_ts = _fetch_side(
+    tgt_status, tgt_vals, tgt_errs, tgt_hit, tgt_q, tgt_ts, tgt_trunc = _fetch_side(
         tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh
     )
-    src_status, src_vals, src_errs, src_hit, src_q, _ = _fetch_side(
+    src_status, src_vals, src_errs, src_hit, src_q, _, src_trunc = _fetch_side(
         src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh
     )
     tgt_totals = {mid: g.get(_TOTAL) for mid, g in tgt_vals.items()}
@@ -267,18 +285,20 @@ def fetch_live_metric_values(
     dimension_parity: Optional[Dict[str, Any]] = None
     verdicts = total_verdicts
     if parity_dimension:
-        dim_error, src_dim, tgt_dim = _resolve_dimension(model, src, tgt, parity_dimension)
+        dim_error, src_dim, tgt_dim = _resolve_dimension(model, src, tgt, parity_dimension, names)
         dimension_parity = {"dimension": parity_dimension, "status": "unsupported", "message": dim_error or ""}
         if dim_error is None:
-            _, tgt_grouped, _, _, tq, _ = _fetch_side(
+            _, tgt_grouped, _, _, tq, _, gt_trunc = _fetch_side(
                 tgt, view_fqn, tgt_specs, tgt_cfg, tgt_creds, (project_id, snap.model_hash), refresh, tgt_dim
             )
-            _, src_grouped, _, _, sq, _ = _fetch_side(
+            _, src_grouped, _, _, sq, _, gs_trunc = _fetch_side(
                 src, "", src_specs, src_cfg, src_creds, (f"src:{project_id}", snap.model_hash), refresh, src_dim
             )
             tgt_q, src_q = tgt_q + tq, src_q + sq
+            tgt_trunc = tgt_trunc or gt_trunc
+            src_trunc = src_trunc or gs_trunc
             grouped = _grouped_verdicts(src_grouped, tgt_grouped, metric_ids)
-            dimension_parity.update(status="succeeded", groups=grouped["groups"])
+            dimension_parity.update(status="succeeded", groups=grouped["groups"], truncated=gt_trunc or gs_trunc)
             verdicts = grouped["verdicts"]
 
     return {
@@ -287,9 +307,11 @@ def fetch_live_metric_values(
         "deployed_view": view_fqn,
         "values": tgt_totals,
         "errors": tgt_errs,
+        "truncated": tgt_trunc,
         "source_status": src_status,
         "source_values": src_totals,
         "source_errors": src_errs,
+        "source_truncated": src_trunc,
         "verdicts": verdicts,
         "grand_total_verdicts": total_verdicts,
         "dimension_parity": dimension_parity,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import List, Mapping, Optional, Sequence, Set, Tuple
 
 from semabridge.formula.parser import (
     DaxAst,
@@ -14,6 +14,7 @@ from semabridge.formula.parser import (
     DaxUnOp,
     DaxVarBlock,
 )
+from semabridge.formula.blank import scalar_binop, scalar_condition
 from semabridge.formula.negation import negate_scalar
 from semabridge.sir import (
     ColumnRef,
@@ -133,7 +134,13 @@ def ast_to_scalar(
     home_table_id: str,
     tables_by_key: Mapping[str, SIRTable],
     joins: Tuple[SIRJoin, ...],
+    dax_semantics: bool = True,
 ) -> ScalarExpr:
+    """Lower a row-level expression; ``dax_semantics`` applies DAX BLANK and text rules (see ``formula.blank``)."""
+
+    def rec(child: DaxAst) -> ScalarExpr:
+        return ast_to_scalar(child, home_table_id, tables_by_key, joins, dax_semantics)
+
     if isinstance(node, DaxLit):
         dtype = (
             SIRDataType.BOOLEAN
@@ -150,42 +157,20 @@ def ast_to_scalar(
     if isinstance(node, DaxColRef):
         return resolve_column(tables_by_key, node, home_table_id)
     if isinstance(node, DaxUnOp):
-        operand = ast_to_scalar(node.operand, home_table_id, tables_by_key, joins)
+        operand = rec(node.operand)
         if node.op == "NOT":
             return negate_scalar(operand, tables_by_key)
         return ScalarUnary(op=ScalarUnaryOperator.NEG, operand=operand)
     if isinstance(node, DaxBinOp):
-        op_map: Dict[str, ScalarBinaryOperator] = {
-            "+": ScalarBinaryOperator.ADD,
-            "-": ScalarBinaryOperator.SUB,
-            "*": ScalarBinaryOperator.MUL,
-            "/": ScalarBinaryOperator.DIV,
-            "=": ScalarBinaryOperator.EQ,
-            "!=": ScalarBinaryOperator.NEQ,
-            "<": ScalarBinaryOperator.LT,
-            "<=": ScalarBinaryOperator.LTE,
-            ">": ScalarBinaryOperator.GT,
-            ">=": ScalarBinaryOperator.GTE,
-            "AND": ScalarBinaryOperator.AND,
-            "OR": ScalarBinaryOperator.OR,
-            "&": ScalarBinaryOperator.CONCAT,
-        }
-        sop = op_map.get(node.op)
-        if sop is None:
-            raise ValueError(f"Unsupported scalar operator '{node.op}'")
-        return ScalarOp(
-            op=sop,
-            left=ast_to_scalar(node.left, home_table_id, tables_by_key, joins),
-            right=ast_to_scalar(node.right, home_table_id, tables_by_key, joins),
-        )
+        return scalar_binop(node.op, rec(node.left), rec(node.right), tables_by_key, dax_semantics)
     if isinstance(node, DaxCall):
         fn = node.func.upper()
         if fn == "BLANK" and len(node.args) == 0:
             return Literal(value=None, data_type=SIRDataType.UNKNOWN)
         if fn == "NOT" and len(node.args) == 1:
-            return negate_scalar(ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins), tables_by_key)
+            return negate_scalar(rec(node.args[0]), tables_by_key)
         if fn == "ISBLANK" and len(node.args) == 1:
-            return ScalarNullCheck(expr=ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins), is_not_null=False)
+            return ScalarNullCheck(expr=rec(node.args[0]), is_not_null=False)
         if fn == "RELATED" and len(node.args) == 1 and isinstance(node.args[0], DaxColRef):
             target_col = resolve_column(tables_by_key, node.args[0], home_table_id)
             join_ids = tuple(
@@ -199,16 +184,11 @@ def ast_to_scalar(
                 target_column_id=target_col.column_id,
             )
         if fn == "IF" and len(node.args) >= 2:
-            cond = ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins)
-            then_e = ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins)
-            else_e = ast_to_scalar(node.args[2], home_table_id, tables_by_key, joins) if len(node.args) > 2 else None
-            return ScalarCase(branches=(ScalarWhenBranch(condition=cond, result=then_e),), else_expr=else_e)
+            cond = scalar_condition(rec(node.args[0]), tables_by_key)
+            else_e = rec(node.args[2]) if len(node.args) > 2 else None
+            return ScalarCase(branches=(ScalarWhenBranch(condition=cond, result=rec(node.args[1])),), else_expr=else_e)
         if fn == "DIVIDE" and len(node.args) >= 2:
-            return ScalarOp(
-                op=ScalarBinaryOperator.DIV,
-                left=ast_to_scalar(node.args[0], home_table_id, tables_by_key, joins),
-                right=ast_to_scalar(node.args[1], home_table_id, tables_by_key, joins),
-            )
+            return ScalarOp(op=ScalarBinaryOperator.DIV, left=rec(node.args[0]), right=rec(node.args[1]))
         scalar_fns = {
             "COALESCE": ScalarFuncName.COALESCE,
             "YEAR": ScalarFuncName.YEAR,
@@ -226,10 +206,7 @@ def ast_to_scalar(
             "CEILING": ScalarFuncName.CEIL,
         }
         if fn in scalar_fns:
-            return ScalarFunc(
-                func=scalar_fns[fn],
-                args=tuple(ast_to_scalar(a, home_table_id, tables_by_key, joins) for a in node.args[:2]),
-            )
+            return ScalarFunc(func=scalar_fns[fn], args=tuple(rec(a) for a in node.args[:2]))
     raise ValueError(f"Cannot lower DAX construct {type(node).__name__} to row-level ScalarExpr")
 
 

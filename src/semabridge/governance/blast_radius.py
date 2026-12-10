@@ -20,7 +20,7 @@ from semabridge.sir import SIRModel, collect_lineage
 @dataclass(frozen=True)
 class ConsumerImpact:
     name: str
-    consumer_type: str  # "metric" | "bi_visual" | "genie_space" | "cortex_agent" | "bi_truth"
+    consumer_type: str  # "metric" | "bi_visual" | "native_ai_agent" | "bi_truth"
     impact_level: str  # "direct" | "transitive"
     detail: str
 
@@ -42,15 +42,13 @@ def simulate_blast_radius(
     target_id: str,
     table_id: Optional[str] = None,
     change_type: str = "drop",
-    project_target_plugin: str = "",
-    target_config: Optional[Mapping[str, Any]] = None,
+    native_ai_agent: str = "",
     deployed_view_fqn: str = "",
     truth_cases: Sequence[Mapping[str, Any]] = (),
 ) -> BlastRadiusResult:
     otype = object_type.strip().lower()
     tid_norm = target_id.strip().lower()
     tbl_norm = (table_id or "").strip().lower()
-    tcfg = dict(target_config or {})
 
     direct_metrics: Set[str] = set()
     downstream_adj: Dict[str, List[str]] = {}
@@ -123,32 +121,19 @@ def simulate_blast_radius(
             for hf in set(hit_fields):
                 edges.append({"from": hf, "to": label, "kind": "visualizes"})
 
-    # 3. Warehouse AI Agents (Genie Spaces & Cortex Analyst Views)
-    if all_impacted_metrics or otype in {"table", "column"}:
-        if project_target_plugin.lower() == "databricks" and (tcfg.get("genie_space_id") or deployed_view_fqn):
-            space_lbl = f"Genie Space ({tcfg.get('genie_space_id') or deployed_view_fqn})"
-            impacts.append(
-                ConsumerImpact(
-                    name=space_lbl,
-                    consumer_type="genie_space",
-                    impact_level="transitive",
-                    detail=f"Databricks AI/BI Genie queries view '{deployed_view_fqn or 'metric_view'}'.",
-                )
+    # 3. The target platform's native AI agent (e.g. Genie Space / Cortex Analyst) over the deployed view
+    if native_ai_agent and deployed_view_fqn and (all_impacted_metrics or otype in {"table", "column"}):
+        agent_lbl = f"{native_ai_agent} ({deployed_view_fqn})"
+        impacts.append(
+            ConsumerImpact(
+                name=agent_lbl,
+                consumer_type="native_ai_agent",
+                impact_level="transitive",
+                detail=f"{native_ai_agent} answers natural-language questions against '{deployed_view_fqn}'.",
             )
-            for mid in sorted(all_impacted_metrics) or [target_id]:
-                edges.append({"from": mid, "to": space_lbl, "kind": "queried_by_genie"})
-        elif project_target_plugin.lower() == "snowflake" and deployed_view_fqn:
-            agent_lbl = f"Cortex Analyst ({deployed_view_fqn})"
-            impacts.append(
-                ConsumerImpact(
-                    name=agent_lbl,
-                    consumer_type="cortex_agent",
-                    impact_level="transitive",
-                    detail=f"Snowflake Cortex Analyst resolves NL queries against '{deployed_view_fqn}'.",
-                )
-            )
-            for mid in sorted(all_impacted_metrics) or [target_id]:
-                edges.append({"from": mid, "to": agent_lbl, "kind": "queried_by_cortex"})
+        )
+        for mid in sorted(all_impacted_metrics) or [target_id]:
+            edges.append({"from": mid, "to": agent_lbl, "kind": "queried_by_native_ai"})
 
     # 4. Approved BI-Truth Benchmark Questions
     for tc in truth_cases:

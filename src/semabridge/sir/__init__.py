@@ -21,6 +21,7 @@ from semabridge.sir.graph import (
     SIRVisualField,
 )
 from semabridge.sir.merkle import SIRMerkleDiff, SIRMerkleSnapshot, compute_merkle_snapshot, diff_sir_models
+from semabridge.sir.overrides import apply_field_overrides_to_sir, apply_ontology_overrides, unique_override_row_id
 from semabridge.sir.metrics import (
     ContextModifier,
     ExcludedByDesign,
@@ -147,10 +148,13 @@ __all__ = [
     "UnresolvedExpr",
     "WindowKind",
     "WindowMetric",
+    "apply_field_overrides_to_sir",
+    "apply_ontology_overrides",
     "collect_lineage",
     "compute_merkle_snapshot",
     "diff_sir_models",
     "iter_scalar_columns",
     "iter_scalar_joins",
+    "unique_override_row_id",
 ]
 

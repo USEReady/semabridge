@@ -12,10 +12,12 @@ from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.api.errors import external_errors_as_400
 from semabridge.governance import (
     approve_evidence_pack, build_parity_preview, check_enterprise_metric_conformance,
-    compare_deployed_projects, evaluate_bi_truth_suite, execute_semantic_ai_question,
-    export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
+    compare_deployed_projects, execute_semantic_ai_question,
+    export_evidence_xlsx_bytes, fetch_live_metric_values,
     list_evidence_approvals, promote_canonical_metric, simulate_blast_radius, suggest_merging_views,
 )
+from semabridge.governance.parity_and_truth import auto_compare_overlapping_projects
+from semabridge.platform import CALLER_IDENTITY_PROFILES
 from semabridge.sir import SIRModel
 from semabridge.store import ProjectRole
 
@@ -70,6 +72,11 @@ def trigger_run(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    if payload.async_queue and c.runtime.profile in CALLER_IDENTITY_PROFILES:
+        raise HTTPException(
+            status_code=409,
+            detail="Queued runs are disabled on this host: runs execute as you, so start the run without async_queue.",
+        )
     with external_errors_as_400(f"Run of project {payload.project_id}"):
         if payload.async_queue:
             return c.engine.enqueue_run(
@@ -140,6 +147,22 @@ def get_live_parity_values(
         )
 
 
+@router.get("/governance/cross-compare/auto")
+def auto_cross_compare_projects(
+    overlap_threshold: float = 0.5,
+    request: Request = None,  # type: ignore[assignment]
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    """Automatically scan all synced projects and compare every pair with >= overlap_threshold."""
+    c = _container(request)
+    return auto_compare_overlapping_projects(
+        c.store,
+        actor=actor.user_id,
+        overlap_threshold=overlap_threshold,
+        tenant_id=actor.tenant_id,
+    )
+
+
 @router.post("/governance/cross-compare")
 def cross_compare_projects(
     payload: CompareProjectsPayload,
@@ -157,29 +180,6 @@ def cross_compare_projects(
     )
 
 
-@router.post("/governance/bi-truth/{project_id}/generate")
-def generate_truth_suite(
-    project_id: str,
-    request: Request,
-    actor: RequestActor = Depends(get_actor),
-) -> Dict[str, Any]:
-    c = _container(request)
-    cases = generate_bi_truth_cases(
-        c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id, registry=c.registry
-    )
-    return {"project_id": project_id, "generated_count": len(cases), "cases": cases}
-
-
-@router.post("/governance/bi-truth/{project_id}/evaluate")
-def run_truth_suite(
-    project_id: str,
-    request: Request,
-    actor: RequestActor = Depends(get_actor),
-) -> Dict[str, Any]:
-    c = _container(request)
-    return evaluate_bi_truth_suite(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
-
-
 @router.post("/governance/blast-radius")
 def run_blast_radius(
     payload: BlastRadiusPayload,
@@ -192,14 +192,14 @@ def run_blast_radius(
     if snap is None:
         raise HTTPException(status_code=400, detail="Sync the project once before simulating Blast Radius.")
     model = SIRModel.model_validate_json(snap.sir_json)
+    tgt = c.registry.get(proj["target_plugin"])
     res = simulate_blast_radius(
         model,
         object_type=payload.object_type,
         target_id=payload.target_id,
         table_id=payload.table_id,
         change_type=payload.change_type,
-        project_target_plugin=proj["target_plugin"],
-        target_config=proj["target_config"],
+        native_ai_agent=tgt.display_name if tgt.capabilities().supports_native_ai else "",
         deployed_view_fqn=proj["deployed_view_fqn"],
     )
     return {

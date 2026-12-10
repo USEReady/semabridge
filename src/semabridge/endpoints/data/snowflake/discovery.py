@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import secrets
 import threading
 import time
 from concurrent.futures import Future
@@ -12,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import httpx
 
 from semabridge.spi import DiscoveredOption, RunCredentials
+from semabridge.spi.file_access import TENANT_KEY
 from semabridge.sql_ast import SqlDialect, qualify_table, quote_ident
 
 
@@ -30,10 +34,16 @@ def _escape_literal(text: str) -> str:
     return text.replace("'", "''")
 
 _CONN_LOCK = threading.Lock()
-_SF_CONN_CACHE: Dict[Tuple[str, str, str], Any] = {}
+# Cached sessions are keyed by tenant + a keyed, non-reversible fingerprint of every credential and session
+# setting (see ``conn_cache_key``): a caller can only reuse a session it could have opened itself, and the
+# session's warehouse/role are fixed at login, so no caller ever mutates another caller's session state.
+ConnKey = Tuple[str, str, str, str, str]
+_SF_CONN_CACHE: Dict[ConnKey, Any] = {}
 # In-flight logins: key -> (Future, started_at). Logins run in their own thread so a slow or
 # abandoned browser SSO can never hold _CONN_LOCK and freeze every other Snowflake request.
-_SF_PENDING: Dict[Tuple[str, str, str], Tuple[Future, float]] = {}
+_SF_PENDING: Dict[ConnKey, Tuple[Future, float]] = {}
+_FINGERPRINT_KEY = secrets.token_bytes(32)  # per process: fingerprints cannot be precomputed or reversed
+_SESSION_SETTINGS = ("host", "role", "warehouse", "database", "schema")
 
 # How long a request waits for a login before giving up with SnowflakeSignInPending.
 CONNECT_WAIT_SECONDS = 25.0
@@ -80,8 +90,8 @@ def _build_conn_kwargs(config: Mapping[str, Any], creds: RunCredentials, auth_mo
         "client_store_temporary_credential": True,
     }
     wh = str(config.get("warehouse") or "").strip().strip('"')
-    if wh and wh.upper() != "COMPUTE_WH":
-        conn_kwargs["warehouse"] = wh
+    if wh:
+        conn_kwargs["warehouse"] = wh  # fixed for the session's lifetime (never switched with USE WAREHOUSE)
     if config.get("role"):
         conn_kwargs["role"] = config["role"]
 
@@ -102,7 +112,22 @@ def _build_conn_kwargs(config: Mapping[str, Any], creds: RunCredentials, auth_mo
     return conn_kwargs
 
 
-def _login_worker(key: Tuple[str, str, str], conn_kwargs: dict[str, Any], fut: Future) -> None:
+def conn_cache_key(config: Mapping[str, Any], creds: RunCredentials, auth_mode: str) -> ConnKey:
+    """(tenant, account, user, auth mode, fingerprint of secrets + session settings)."""
+    material = "\x1f".join(
+        [
+            creds.password or "",
+            creds.private_key_pem or "",
+            creds.access_token or "",
+            *(str(config.get(k) or "").strip() for k in _SESSION_SETTINGS),
+        ]
+    )
+    digest = hmac.new(_FINGERPRINT_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
+    tenant = str(config.get(TENANT_KEY) or "")
+    return (tenant, str(config.get("account") or "").strip(), str(config.get("user") or "").strip(), auth_mode, digest)
+
+
+def _login_worker(key: ConnKey, conn_kwargs: dict[str, Any], fut: Future) -> None:
     try:
         import snowflake.connector  # type: ignore[import-untyped]
 
@@ -126,10 +151,8 @@ def _get_or_create_sf_conn(
     wait_seconds: float = CONNECT_WAIT_SECONDS,
 ) -> Any:
     """Return a cached open connection, joining or starting a login without holding the global lock."""
-    account = str(config.get("account") or "").strip()
-    user = str(config.get("user") or "").strip()
     auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
-    cache_key = (account, user, auth_mode)
+    cache_key = conn_cache_key(config, creds, auth_mode)
 
     with _CONN_LOCK:
         cached = _SF_CONN_CACHE.get(cache_key)
@@ -234,7 +257,6 @@ def discover_snowflake_resources(
             options.append(DiscoveredOption(value=name, label=name))
         if wh:
             options.insert(0, DiscoveredOption(value=wh, label=f"{wh} (default)"))
-        options.append(DiscoveredOption(value="COMPUTE_WH", label="COMPUTE_WH"))
         return _dedupe(options)
 
     if resource_kind == "databases":

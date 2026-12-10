@@ -136,10 +136,19 @@ export const api = {
       { left_project_id: leftProjectId, right_project_id: rightProjectId },
       options
     ),
+  autoCrossCompare: (overlapThreshold = 0.5, options) =>
+    get(`/api/governance/cross-compare/auto?overlap_threshold=${enc(overlapThreshold)}`, options),
   generateBiTruth: (projectId, options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/generate`, undefined, options),
   evaluateBiTruth: (projectId, options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/evaluate`, undefined, options),
+  setBiTruthSourceValue: (projectId, caseId, value, options) =>
+    send(
+      "PUT",
+      `/api/governance/bi-truth/${enc(projectId)}/cases/${enc(caseId)}`,
+      { expected_source_value: value },
+      options
+    ),
   runBlastRadius: (payload, options) =>
     send("POST", "/api/governance/blast-radius", payload, options),
   getMergeSuggestions: (options) => get("/api/governance/merge-suggestions", options),
@@ -181,4 +190,22 @@ export const api = {
     ),
   revertAiResolvedMetric: (projectId, metricId, options) =>
     send("DELETE", `/api/projects/${enc(projectId)}/ai-resolve/${enc(metricId)}`, undefined, options),
+  listPowerQueryTables: (projectId, options) =>
+    get(`/api/projects/${enc(projectId)}/power-query`, long(options)),
+  transpilePowerQuery: (projectId, tableId, mode = "view", options) =>
+    send("POST", `/api/projects/${enc(projectId)}/power-query/${enc(tableId)}/transpile`, { mode }, long(options)),
+  materializePowerQuery: (projectId, tableId, sql, mode = "view", options) =>
+    send(
+      "POST",
+      `/api/projects/${enc(projectId)}/power-query/${enc(tableId)}/materialize`,
+      { sql, mode },
+      long(options)
+    ),
+  markPowerQueryMaterialized: (projectId, tableId, materialized = true, options) =>
+    send(
+      "PUT",
+      `/api/projects/${enc(projectId)}/power-query/${enc(tableId)}/mark-materialized`,
+      { materialized },
+      options
+    ),
 };
