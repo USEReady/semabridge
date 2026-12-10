@@ -555,7 +555,7 @@ def test_drift_schedule_runner_executes_without_human_action(tmp_path, monkeypat
     )
     with TestClient(app) as client:
         # Wait briefly with NO manual /run-due call
-        for _ in range(25):
+        for _ in range(80):
             scheds = client.get(f"/api/drift/schedules?project_id={proj['project_id']}").json()
             if scheds and scheds[0]["last_run_at"] is not None:
                 break

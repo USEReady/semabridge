@@ -31,9 +31,23 @@ export default function DriftFindingDetail({ event, onReviewFinding }) {
               {grouped[gk].map((f) => (
                 <div key={f.finding_id} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="space-y-0.5">
-                    <span className="font-mono text-slate-200">
-                      {f.object_id} <span className="text-slate-400">[{f.state}]</span>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                      {f.object_kind && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 text-[10px]">
+                          {f.object_kind}
+                        </span>
+                      )}
+                      <span className="text-slate-200">{f.detail?.source_name || f.object_id}</span>
+                      <span className="text-slate-400">[{f.state}]</span>
+                    </div>
+                    {(f.detail?.old_description !== undefined || f.detail?.new_description !== undefined) && (
+                      <div className="text-[10px] font-mono text-amber-200/90">
+                        {f.detail?.old_description ? `"${f.detail.old_description}"` : "(empty)"} → {f.detail?.new_description ? `"${f.detail.new_description}"` : "(empty)"}
+                      </div>
+                    )}
+                    {f.detail?.detail && (
+                      <div className="text-[10px] font-mono text-slate-400">{f.detail.detail}</div>
+                    )}
                     {f.detail?.ai_impact && (
                       <div className="text-[10px] text-cyan-300 font-mono">
                         AI Impact: {f.detail.ai_impact.affected_questions ?? 0}/{f.detail.ai_impact.total_questions ?? 0} routed question(s) affected

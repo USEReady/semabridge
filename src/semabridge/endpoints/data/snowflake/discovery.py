@@ -120,6 +120,20 @@ def _login_worker(key: Tuple[str, str, str], conn_kwargs: dict[str, Any], fut: F
     fut.set_result(conn)
 
 
+def _invalidate_sf_conn(config: Mapping[str, Any], creds: RunCredentials) -> None:
+    """Evict and close a cached Snowflake connection (e.g. after 390114 session expiry)."""
+    account = str(config.get("account") or "").strip()
+    user = str(config.get("user") or "").strip()
+    auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
+    with _CONN_LOCK:
+        old = _SF_CONN_CACHE.pop((account, user, auth_mode), None)
+    if old is not None:
+        try:
+            old.close()
+        except Exception:
+            pass
+
+
 def _get_or_create_sf_conn(
     config: Mapping[str, Any],
     creds: RunCredentials,

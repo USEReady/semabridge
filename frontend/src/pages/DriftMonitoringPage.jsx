@@ -245,7 +245,20 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
           </div>
         </div>
         {viewMode === "table" ? (
-          <DriftFindingsTable events={events} />
+          <DriftFindingsTable
+            events={events}
+            onReviewFinding={async (findingId, action) => {
+              setError("");
+              try {
+                if (action === "acknowledge") await api.acknowledgeDriftFinding(findingId);
+                else if (action === "approve_warehouse_change") await api.approveWarehouseChangeFinding(findingId);
+                else if (action === "ignore") await api.ignoreDriftFinding(findingId);
+                await refresh();
+              } catch (err) {
+                setError(err?.message || String(err));
+              }
+            }}
+          />
         ) : (
           <DriftFindingsList
             events={events}

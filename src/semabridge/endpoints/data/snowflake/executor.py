@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import httpx
 
-from semabridge.endpoints.data.snowflake.discovery import _get_or_create_sf_conn, _q
+from semabridge.endpoints.data.snowflake.discovery import _get_or_create_sf_conn, _invalidate_sf_conn, _q
 from semabridge.spi import RunCredentials
 
 
@@ -55,8 +55,8 @@ def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredential
     if conn is None:
         return None
 
-    def _driver_exec(sql: str) -> List[Dict[str, Any]]:
-        cur = conn.cursor()
+    def _run_on_conn(c: Any, sql: str) -> List[Dict[str, Any]]:
+        cur = c.cursor()
         try:
             if warehouse:
                 try:
@@ -73,8 +73,20 @@ def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredential
                 return []
             cols = [str(d[0]) for d in cur.description]
             rows = cur.fetchmany(200)
-            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in rows]
+            return [{col: _json_safe_cell(v) for col, v in zip(cols, r)} for r in rows]
         finally:
             cur.close()
+
+    def _driver_exec(sql: str) -> List[Dict[str, Any]]:
+        try:
+            return _run_on_conn(conn, sql)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if ("390114" in msg or "authentication token has expired" in msg) and (creds.private_key_pem or creds.password):
+                _invalidate_sf_conn(config, creds)
+                fresh = _get_or_create_sf_conn(config, creds)
+                if fresh is not None:
+                    return _run_on_conn(fresh, sql)
+            raise
 
     return _driver_exec
