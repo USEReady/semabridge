@@ -329,28 +329,47 @@ def list_snowflake_table_columns(
     if not (account and db and has_auth):
         return None
 
-    sql = (
-        f"SELECT TABLE_NAME, COLUMN_NAME FROM {_q(db)}.INFORMATION_SCHEMA.COLUMNS "
-        f"WHERE UPPER(TABLE_SCHEMA) = '{_escape_literal(sch)}'"
-    )
+    sql = f"SHOW COLUMNS IN SCHEMA {_schema_ref(db, sch)}"
     if creds.access_token:
         host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
+        headers = {
+            "Authorization": f"Bearer {creds.access_token}",
+            "Content-Type": "application/json",
+            "X-Snowflake-Authorization-Token-Type": "OAUTH",
+        }
         resp = httpx.post(
             f"https://{host}/api/v2/statements",
-            headers={
-                "Authorization": f"Bearer {creds.access_token}",
-                "Content-Type": "application/json",
-                "X-Snowflake-Authorization-Token-Type": "OAUTH",
-            },
+            headers=headers,
             json={"statement": sql, "timeout": 15},
             timeout=15.0,
         )
         if resp.status_code != 200:
             raise _query_failed(sql, f"SQL API returned HTTP {resp.status_code}")
+        payload = resp.json() if resp.content else {}
+        meta = payload.get("resultSetMetaData") or {}
+        row_type = meta.get("rowType") or []
+        cols = [str(cm.get("name") or "").lower() for cm in row_type]
+        t_idx = cols.index("table_name") if "table_name" in cols else 0
+        c_idx = cols.index("column_name") if "column_name" in cols else 2
+        all_rows: List[List[Any]] = list(payload.get("data") or [])
+        partitions = meta.get("partitionInfo") or []
+        stmt_handle = str(payload.get("statementHandle") or "").strip()
+        if stmt_handle and len(partitions) > 1:
+            for p_idx in range(1, len(partitions)):
+                p_resp = httpx.get(
+                    f"https://{host}/api/v2/statements/{stmt_handle}",
+                    headers=headers,
+                    params={"partition": p_idx},
+                    timeout=15.0,
+                )
+                if p_resp.status_code != 200:
+                    raise _query_failed(sql, f"SQL API partition {p_idx} returned HTTP {p_resp.status_code}")
+                p_payload = p_resp.json() if p_resp.content else {}
+                all_rows.extend(p_payload.get("data") or [])
         out: Dict[str, set[str]] = {}
-        for r in resp.json().get("data") or []:
-            if len(r) >= 2 and r[0] and r[1]:
-                out.setdefault(str(r[0]).upper(), set()).add(str(r[1]).upper())
+        for r in all_rows:
+            if len(r) > max(t_idx, c_idx) and r[t_idx] and r[c_idx]:
+                out.setdefault(str(r[t_idx]).upper(), set()).add(str(r[c_idx]).upper())
         return out
 
     try:

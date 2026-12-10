@@ -157,7 +157,7 @@ export function AdvisorSummaryStrip({
         <button type="button" style={cardBase} onClick={() => onSetFilter("suggested")} className="text-left flex items-center gap-4">
           <RingGauge pct={s.suggested_pct} strokeColor="var(--color-info)" />
           <div className="min-w-0 space-y-0.5">
-            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>Priority Models</div>
+            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>Priority Models (Top 60%)</div>
             <div className="text-base font-bold" style={{ color: "var(--text-primary)" }}>
               {prioSynced} of {prioModels.length} synced · {prioReady} ready
             </div>
@@ -219,7 +219,7 @@ export function AdvisorSummaryStrip({
         </button>
       </div>
       <div className="text-[11px] px-1" style={{ color: "var(--text-tertiary)" }}>
-        Why counts can rise after deploying: each deployed view lets SemaBridge inspect more target schemas and compare more live formulas, so previously unchecked missing columns or formula differences become visible.
+        Note: Deploying views unlocks live target introspection (additional schemas and deployed formulas), which can surface more missing-column or drift findings across the workspace.
       </div>
     </div>
   );

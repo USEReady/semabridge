@@ -75,6 +75,15 @@ export function AdvisorModelInspector({
             <span className="px-2 py-0.5 rounded-md font-mono" style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-secondary)" }}>
               Last Activity: <strong style={{ color: "var(--text-primary)" }}>{model.last_viewed || "Unknown"}</strong>
             </span>
+            <span
+              className="px-2 py-0.5 rounded-md font-mono"
+              style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-secondary)" }}
+              title="Priority score = (users × 12) + (views × 1) + (measures × 4) + (tables × 2)"
+            >
+              Score: <strong style={{ color: "var(--text-primary)" }}>{model.priority_score ?? 0}</strong>{" "}
+              ({usageTracked ? `${model.users_window ?? 0}u×12 + ${model.views_window ?? 0}v×1 + ` : ""}
+              {model.total_measures ?? 0}m×4 + {tables.length}t×2)
+            </span>
           </div>
         </div>
         <button

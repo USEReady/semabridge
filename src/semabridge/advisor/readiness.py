@@ -318,6 +318,8 @@ def analyze_sir_workspace(
         sync_pct = round((deployed_count / total_m) * 100) if total_m > 0 else (100 if target_exists else 0)
         views = _optional_count(raw.get("views_window"))
         users = _optional_count(raw.get("users_window"))
+        # Unnormalized heuristic: users (audience breadth * 12) + views (query frequency * 1)
+        # + measures (semantic complexity * 4) + tables (schema footprint * 2).
         priority_score = round(_usage_score(views, users) + (total_m * 4.0) + (len(tables_map) * 2.0), 2)
         existing_proj = existing_projects.get(m_name.lower()) or existing_projects.get(m_id.lower())
         blocked = bool(missing_tables or missing_columns or raw.get("definition_error"))
@@ -350,7 +352,7 @@ def analyze_sir_workspace(
     cutoff = max(1, min(len(assessments), max(3, (len(assessments) * 6 + 9) // 10))) if assessments else 0
     for idx, m in enumerate(assessments, start=1):
         m.rank = idx
-        m.suggested = idx <= cutoff and (bool(m.views_window) or m.total_measures > 0 or len(m.tables) > 0)
+        m.suggested = idx <= cutoff
 
     return WorkspaceAssessment(
         assessment_id=assessment_id,
