@@ -49,7 +49,11 @@ export function useProjectCheck(projectId, initialKey = null) {
       let result = null;
       if (m?.job_file) {
         try {
-          result = await api.getDryRunJobFile(projectId, m.job_file.job_id, m.job_file.file_id);
+          // The endpoint wraps the check's payload ({file_id, status, ..., result}); the page
+          // needs the payload itself (mappings with DAX, table matches). An already
+          // unwrapped answer is used as is.
+          const file = await api.getDryRunJobFile(projectId, m.job_file.job_id, m.job_file.file_id);
+          result = file && typeof file === 'object' && 'result' in file ? (file.result || null) : (file || null);
         } catch {
           result = null;                                   // the plan still shows; rows need a new check
         }

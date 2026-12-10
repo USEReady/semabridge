@@ -18,6 +18,8 @@ import TableBindingPlan from '../TableBindingPlan';
 import DatabricksPlanPanel from '../DatabricksPlanPanel';
 import CheckFieldList from './CheckFieldList';
 import ChangeSummary from './ChangeSummary';
+import CheckSqlPanel from './CheckSqlPanel';
+import { cleanModelName } from '../../utils/checkSql';
 import { Pill } from './projectUi';
 import { btn, btnPrimary, btnSmall, card, faint, lbl, muted } from './projectStyles';
 import { useProjectCheck } from './useProjectCheck';
@@ -183,7 +185,7 @@ function ModelList({ status, selectedKey, onSelect, onRun, running, job }) {
               display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', cursor: 'pointer',
               borderBottom: '1px solid var(--border-light)', background: selected ? 'var(--bg-surface-raised)' : 'transparent',
             }}>
-            <span style={{ fontWeight: 600, fontSize: 13, minWidth: 160 }}>{m.label}</span>
+            <span style={{ fontWeight: 600, fontSize: 13, minWidth: 160 }} title={m.label}>{cleanModelName(m.label)}</span>
             <Pill tone={busy ? 'info' : st.tone === 'placeholder' ? 'warn' : st.tone}>{busy ? 'Checking…' : statusLabel(st)}</Pill>
             <span style={{ ...faint, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{checkedWhen(m)}</span>
             {file?.status === 'failed' && <Pill tone="err" title={file.error_message || ''}>Last check failed</Pill>}
@@ -194,6 +196,45 @@ function ModelList({ status, selectedKey, onSelect, onRun, running, job }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** Stays at the top while scrolling: which model the page shows, and a one-click switch. */
+function ModelSwitcher({ status, selectedKey, onSelect, hasPlan }) {
+  return (
+    <div style={{
+      position: 'sticky', top: 0, zIndex: 5, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+      padding: '8px 12px', borderRadius: 8, border: '1px solid var(--accent-blue)',
+      background: 'var(--bg-surface, var(--bg-main))', boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
+    }}>
+      <span style={{ ...lbl, marginRight: 4 }}>Showing model</span>
+      <div role="tablist" aria-label="Model" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {status.models.map((m) => {
+          const on = m.model_key === selectedKey;
+          const st = modelStatus(m);
+          return (
+            <button key={m.model_key || '_'} type="button" role="tab" aria-selected={on} title={m.label}
+              onClick={() => onSelect(m.model_key)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12.5, padding: '5px 12px',
+                borderRadius: 999, border: `1px solid ${on ? 'var(--accent-blue)' : 'var(--border-main)'}`,
+                background: on ? 'color-mix(in srgb, var(--accent-blue) 22%, transparent)' : 'transparent',
+                color: on ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: on ? 700 : 500,
+              }}>
+              {cleanModelName(m.label)}
+              <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)', fontWeight: 400 }}>{statusLabel(st)}</span>
+            </button>
+          );
+        })}
+      </div>
+      <span style={{ flex: 1 }} />
+      {hasPlan && (
+        <a href="#databricks-sql" style={{ fontSize: 12, color: 'var(--accent-blue)', textDecoration: 'none' }}
+          onClick={(e) => { e.preventDefault(); document.getElementById('databricks-sql')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>
+          Databricks SQL ↓
+        </a>
+      )}
     </div>
   );
 }
@@ -235,9 +276,12 @@ export default function ProjectCheckTab({ projectId, project, initialModel = nul
 
       {model && (
         <>
+          {!status.single && (
+            <ModelSwitcher status={status} selectedKey={model.model_key} onSelect={setSelectedKey} hasPlan={Boolean(plan)} />
+          )}
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <div style={card}>
-              <span style={lbl}>Readiness{status.single ? '' : ` · ${model.label}`}</span>
+              <span style={lbl}>Readiness{status.single ? '' : ` · ${cleanModelName(model.label)}`}</span>
               <span style={{ fontSize: 13, color: st.tone === 'warn' || st.tone === 'placeholder' ? 'var(--color-warning)' : 'var(--text-primary)' }}>{st.text}</span>
               {failedFile?.status === 'failed' && (
                 <span style={{ ...muted, color: 'var(--color-error)' }}>Last check failed: {failedFile.error_message || 'see the run log'}</span>
@@ -287,6 +331,12 @@ export default function ProjectCheckTab({ projectId, project, initialModel = nul
               <CheckFieldList projectId={projectId} plan={plan} result={result} model={model}
                 columnReasons={detail.columnReasons} renames={detail.renames}
                 onSaved={() => { check.reload(); check.reloadDetail(); }} />
+            </PanelBoundary>
+          )}
+
+          {plan && (
+            <PanelBoundary name="Databricks SQL">
+              <CheckSqlPanel key={model.model_key || '_'} plan={plan} result={result} />
             </PanelBoundary>
           )}
 
