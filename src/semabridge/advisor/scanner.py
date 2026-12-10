@@ -59,6 +59,7 @@ def _load_existing_projects(
     container: Any,
     user_id: str,
     tenant_id: str,
+    target_platform: Optional[str] = None,
 ) -> Tuple[Dict[str, str], Dict[str, str]]:
     """Index existing SIR projects and their deployed_view_fqn by name / dataset_id / model_key."""
     project_index: Dict[str, str] = {}
@@ -82,11 +83,13 @@ def _load_existing_projects(
                 project_index[key] = pid
                 if fqn:
                     deployed_fqns[key] = fqn
-        tgt_cfg = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
-        for sk in ("schema", "source_schema", "base_schema"):
-            sv = str(tgt_cfg.get(sk) or "").strip()
-            if sv:
-                deployed_fqns[f"__schema__:{pid}:{sk}"] = sv
+        tgt_plugin_name = str(proj.get("target_plugin") or "").strip().lower()
+        if not target_platform or not tgt_plugin_name or tgt_plugin_name == target_platform.lower():
+            tgt_cfg = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
+            for sk in ("schema", "source_schema", "base_schema"):
+                sv = str(tgt_cfg.get(sk) or "").strip()
+                if sv:
+                    deployed_fqns[f"__schema__:{pid}:{sk}"] = sv
     return project_index, deployed_fqns
 
 
@@ -308,7 +311,9 @@ def scan_workspace_sir(
         except Exception as exc:
             warnings.append(f"Target object introspection failed: {exc}")
 
-    existing_projects, existing_deployed_fqns = _load_existing_projects(container, user_id=user_id, tenant_id=tenant_id)
+    existing_projects, existing_deployed_fqns = _load_existing_projects(
+        container, user_id=user_id, tenant_id=tenant_id, target_platform=req.target_platform
+    )
     deployed_metrics = _extract_target_deployed_metrics(
         tgt_plugin, tgt_cfg, tgt_creds, target_objects, extracted_entries, warnings,
         existing_deployed_fqns=existing_deployed_fqns,
@@ -325,6 +330,14 @@ def scan_workspace_sir(
                     psch = str(getattr(tbl, "physical_schema", "") or "").strip()
                     if psch and psch.upper() != req.target_schema.upper():
                         extra_schemas.add(psch)
+        if extra_schemas and hasattr(tgt_plugin, "discover_resources"):
+            try:
+                schema_opts = tgt_plugin.discover_resources("schemas", tgt_cfg, tgt_creds)
+                avail_schemas = {str(o.value).upper() for o in (schema_opts or ()) if getattr(o, "value", None)}
+                if avail_schemas:
+                    extra_schemas = {s for s in extra_schemas if s.upper() in avail_schemas}
+            except Exception as exc:
+                logger.debug("Could not filter extra_schemas against target schemas: %s", exc)
         for sch_name in sorted(extra_schemas):
             try:
                 more_cols = tgt_plugin.list_target_table_columns({**tgt_cfg, "schema": sch_name}, tgt_creds)
