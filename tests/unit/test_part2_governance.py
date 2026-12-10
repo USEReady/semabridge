@@ -421,6 +421,12 @@ def test_generate_bi_truth_cases_uses_qualify_metric_ref(tmp_path) -> None:
         artifacts={"v": "1"},
         actor="u1",
     )
+    from semabridge.store import ProjectRow
+
+    with container.store.session("default") as sess:
+        prow = sess.get(ProjectRow, proj["project_id"])
+        prow.deployed_view_fqn = "DB.SCH.M1_VIEW"
+        sess.commit()
     cases = generate_bi_truth_cases(
         container.store,
         project_id=proj["project_id"],
@@ -683,6 +689,12 @@ def test_golden_dataset_capture_pin_and_compare(tmp_path) -> None:
     listed = client.get(f"/api/governance/golden-dataset/{proj['project_id']}").json()
     assert len(listed) == 1
 
+    from semabridge.store import ProjectRow
+
+    with container.store.session("default") as sess:
+        prow = sess.get(ProjectRow, proj["project_id"])
+        prow.deployed_view_fqn = "DB.SCH.GD_VIEW"
+        sess.commit()
     # Compare against matching live executor
     res_pass = compare_golden_dataset(
         container.store,
