@@ -78,18 +78,20 @@ def _load_existing_projects(
         model_key = str(proj.get("source_model_key") or "").strip().lower()
         fqn = str(proj.get("deployed_view_fqn") or "").strip()
 
+        tgt_plugin_name = str(proj.get("target_plugin") or "").strip().lower()
+        if target_platform and tgt_plugin_name and tgt_plugin_name != target_platform.lower():
+            continue
+
         for key in (pname, ds_id, model_key):
             if key and pid:
                 project_index[key] = pid
                 if fqn:
                     deployed_fqns[key] = fqn
-        tgt_plugin_name = str(proj.get("target_plugin") or "").strip().lower()
-        if not target_platform or not tgt_plugin_name or tgt_plugin_name == target_platform.lower():
-            tgt_cfg = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
-            for sk in ("schema", "source_schema", "base_schema"):
-                sv = str(tgt_cfg.get(sk) or "").strip()
-                if sv:
-                    deployed_fqns[f"__schema__:{pid}:{sk}"] = sv
+        tgt_cfg = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
+        for sk in ("schema", "source_schema", "base_schema"):
+            sv = str(tgt_cfg.get(sk) or "").strip()
+            if sv:
+                deployed_fqns[f"__schema__:{pid}:{sk}"] = sv
     return project_index, deployed_fqns
 
 
