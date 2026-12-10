@@ -47,7 +47,11 @@ def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredential
                 raise RuntimeError(f"Snowflake SQL REST error ({resp.status_code}): {resp.text[:300]}")
             payload = resp.json() if resp.content else {}
             cols = [str(cm.get("name") or f"COL_{i}") for i, cm in enumerate(((payload.get("resultSetMetaData") or {}).get("rowType")) or [])]
-            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in (payload.get("data") or [])[:200]] if cols else []
+            is_meta = sql.lstrip().upper().startswith(("DESCRIBE ", "SHOW "))
+            data_rows = payload.get("data") or []
+            if not is_meta:
+                data_rows = data_rows[:200]
+            return [{c: _json_safe_cell(v) for c, v in zip(cols, r)} for r in data_rows] if cols else []
 
         return _rest_exec
 
@@ -72,7 +76,7 @@ def make_live_snowflake_executor(config: Mapping[str, Any], creds: RunCredential
             if not cur.description:
                 return []
             cols = [str(d[0]) for d in cur.description]
-            rows = cur.fetchmany(200)
+            rows = cur.fetchall() if sql.lstrip().upper().startswith(("DESCRIBE ", "SHOW ")) else cur.fetchmany(200)
             return [{col: _json_safe_cell(v) for col, v in zip(cols, r)} for r in rows]
         finally:
             cur.close()

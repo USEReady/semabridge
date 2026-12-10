@@ -255,17 +255,17 @@ def analyze_sir_workspace(
             tgt_entry = deployed_map.get(m_norm)
             tgt_expr, tgt_sir_metric = extract_target_metric_entry(tgt_entry)
             is_deployable = bool(msr.get("is_deployable", True))
-            is_unresolved = (
+            in_drop_ledger = (
                 msr.get("metric_id") in unresolved_ids
                 or msr["name"] in unresolved_names
-                or not is_deployable
             )
-            is_synced = (tgt_entry is not None) and not is_unresolved
+            is_unresolved = in_drop_ledger or not is_deployable
+            is_synced = (tgt_entry is not None) and not in_drop_ledger
             if is_synced:
                 deployed_count += 1
 
             has_conflict = False
-            comp_status = "not_comparable" if is_unresolved else "comparable"
+            comp_status = "comparable" if not is_unresolved else "not_comparable"
             if is_synced and comp_status == "comparable":
                 cmp_res = compare_sir_formulas(
                     msr.get("sir_metric"), tgt_sir_metric, msr["expression"], tgt_expr, normalize_expression

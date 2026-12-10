@@ -51,6 +51,12 @@ export function AdvisorSummaryStrip({
   onSyncSelected,
 }) {
   const s = assessment?.summary || {};
+  const allModels = assessment?.models || [];
+  const prioModels = allModels.filter((m) => m.suggested);
+  const isModelSynced = (m) => m.sync_pct > 0 || m.target_exists;
+  const prioSynced = prioModels.filter(isModelSynced).length;
+  const prioReady = prioModels.filter((m) => m.ready_to_sync).length;
+  const allSynced = allModels.filter(isModelSynced).length;
   const usageTracked = assessment?.usage_tracked !== false && isSummaryUsageTracked(s);
   const cardBase = {
     background: "var(--bg-surface)",
@@ -151,12 +157,12 @@ export function AdvisorSummaryStrip({
         <button type="button" style={cardBase} onClick={() => onSetFilter("suggested")} className="text-left flex items-center gap-4">
           <RingGauge pct={s.suggested_pct} strokeColor="var(--color-info)" />
           <div className="min-w-0 space-y-0.5">
-            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>Priority Suggested Measures</div>
+            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>Priority Models</div>
             <div className="text-base font-bold" style={{ color: "var(--text-primary)" }}>
-              {s.suggested_synced ?? 0} of {s.suggested_total ?? 0} synced
+              {prioSynced} of {prioModels.length} synced · {prioReady} ready
             </div>
             <div style={{ color: "var(--text-tertiary)" }}>
-              {usageTracked ? `${s.suggested_pending} high-usage pending` : `${s.suggested_pending ?? 0} pending · Usage ${NOT_TRACKED.toLowerCase()}`}
+              {s.suggested_synced ?? 0} of {s.suggested_total ?? 0} measures synced{usageTracked ? "" : ` · Usage ${NOT_TRACKED.toLowerCase()}`}
             </div>
           </div>
         </button>
@@ -164,12 +170,12 @@ export function AdvisorSummaryStrip({
         <button type="button" style={cardBase} onClick={() => onSetFilter("all")} className="text-left flex items-center gap-4">
           <RingGauge pct={s.all_pct} strokeColor="var(--color-success)" />
           <div className="min-w-0 space-y-0.5">
-            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>All Workspace Measures</div>
+            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>All Workspace Models</div>
             <div className="text-base font-bold" style={{ color: "var(--text-primary)" }}>
-              {s.all_synced ?? 0} of {s.all_total ?? 0} synced
+              {allSynced} of {allModels.length} synced
             </div>
             <div style={{ color: "var(--text-tertiary)" }}>
-              {s.all_pending ?? 0} pending · {(assessment?.models || []).length} models{usageTracked ? ` · ${s.all_unused ?? 0} low usage` : ""}
+              {s.all_synced ?? 0} of {s.all_total ?? 0} measures synced · Synced = view live (≥1 metric)
             </div>
           </div>
         </button>
@@ -211,6 +217,9 @@ export function AdvisorSummaryStrip({
             <div className="mt-0.5" style={{ color: "var(--text-tertiary)" }}>Formula Drift &amp; Cross-Model Overlap (per model)</div>
           </div>
         </button>
+      </div>
+      <div className="text-[11px] px-1" style={{ color: "var(--text-tertiary)" }}>
+        Note: Deploying views unlocks live target introspection (additional schemas and deployed formulas), which can surface more missing-column or drift findings across the workspace.
       </div>
     </div>
   );

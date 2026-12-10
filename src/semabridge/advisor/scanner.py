@@ -140,13 +140,15 @@ def _extract_target_deployed_metrics(
         obj_cfg = {**tgt_cfg, "view_name": matched_obj, "semantic_view": fqn, "metric_view": fqn}
         try:
             tgt_sir = tgt_plugin.extract_to_sir(obj_cfg, tgt_creds)
+            from semabridge.sir.metrics import MetricConst
+
             m_map: Dict[str, Any] = {
                 normalize_identifier(m.source_name): {
                     "formula": (m.source_formula or None),
                     "sir_metric": m,
                 }
                 for m in tgt_sir.metrics
-                if m.is_deployable
+                if not (isinstance(m.expr, MetricConst) and m.expr.value is None)
             }
             deployed_metrics[m_name.lower()] = m_map
             alias_map: Dict[str, str] = {}
