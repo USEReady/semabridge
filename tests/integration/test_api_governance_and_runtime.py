@@ -144,13 +144,15 @@ def test_full_api_sync_governance_rbac_and_ai_lifecycle(tmp_path: Path) -> None:
     ).json()
     assert cmp_res["equivalent_count"] == 2
 
-    # 7. Stored-Number BI-Truth Generation & Evaluation
+    # 7. Stored-Number BI-Truth Generation & Evaluation (F4: awaiting_source when no live BI value)
     gen = client.post(f"/api/governance/bi-truth/{dbx_id}/generate").json()
     assert gen["generated_count"] == 2
-    assert gen["cases"][0]["expected_source_value"] is not None
+    assert gen["cases"][0]["expected_source_value"] is None
+    assert gen["cases"][0]["status"] == "awaiting_source"
     ev = client.post(f"/api/governance/bi-truth/{dbx_id}/evaluate").json()
-    assert ev["passed_cases"] == 2
-    assert ev["accuracy_pct"] == 100.0
+    assert ev["total_cases"] == 2
+    assert ev["passed_cases"] == 0
+    assert ev["results"][0]["verdict"] == "NOT_COMPARABLE"
 
     # 8. Exact-AST Blast Radius includes Genie Space / Cortex Agent
     br = client.post(
