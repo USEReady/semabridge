@@ -144,7 +144,7 @@ export function DriftMonitoringPage({ activeProjectId, projects = [], onSelectPr
         </div>
       </div>
 
-      <DriftStatusCard latestEvent={events[0]} activeProject={activeProj} />
+      <DriftStatusCard latestEvent={events[0]} activeProject={activeProj} direction={direction} />
 
       {error && <div role="alert" className="p-3 rounded-md bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200">{error}</div>}
       {msg && <div role="status" className="p-3 rounded-md bg-emerald-950/50 border border-emerald-600/40 text-xs text-emerald-200">{msg}</div>}
