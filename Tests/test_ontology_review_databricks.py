@@ -172,3 +172,143 @@ def test_genie_gets_nothing_when_the_settings_cant_be_read(monkeypatch):
 
     monkeypatch.setattr(active_plans, "saved_config", boom)
     assert ctl._source_entry("proj-x", "SB_SALES") is None
+
+
+# ---------------------------------------------------------------------------
+# Wizard: dictionaries saved in step 4 BEFORE the project existed are linked to
+# the new project and to their own model (Databricks only).
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def claim_store(monkeypatch, tmp_path):
+    from semabridge.ontology.store import ontology_store
+
+    monkeypatch.setattr(review_databricks, "_drafts_path", lambda: tmp_path / "_wizard_drafts.json")
+    doms = {
+        "single": DomainOntology(domain="Fabric HR Test", id="single"),
+        "m_a": DomainOntology(domain="New · A", id="m_a", source_model_id="model_a"),
+        "m_b": DomainOntology(domain="New · B", id="m_b", source_model_id="model_b"),
+        "foreign": DomainOntology(domain="Other", id="foreign", source_project_id="proj-other"),
+        "stray": DomainOntology(domain="Stray", id="stray", source_model_id="not_in_project"),
+        "legacy": DomainOntology(domain="Legacy draft", id="legacy"),
+        "mine_done": DomainOntology(domain="Done", id="mine_done", source_project_id="proj-new",
+                                    source_model_id="model_a"),
+    }
+    log = {"saved": {}, "model": [], "shared": []}
+
+    def _save(dom, save_to_disk=True, original=None, **_k):
+        doms[dom.id] = dom
+        log["saved"][dom.id] = dom
+
+    monkeypatch.setattr(ontology_store, "get_domain", lambda key: doms.get(key))
+    monkeypatch.setattr(ontology_store, "add_or_update_domain", _save)
+    monkeypatch.setattr(ontology_store, "attach_model_domain", lambda p, m, d: log["model"].append((p, m, d)))
+    monkeypatch.setattr(ontology_store, "attach_shared_domain", lambda p, d: log["shared"].append((p, d)))
+    review_databricks.record_wizard_drafts(["single", "m_a", "m_b", "stray"], "alice")
+    return log
+
+
+def _claim(*a, **k):
+    return {r["id"]: r for r in review_databricks.claim_reviewed_domains(*a, **k)}
+
+
+def test_single_model_project_dictionary_gets_project_and_its_model(claim_store):
+    out = review_databricks.claim_reviewed_domains("proj-hr", ["single"], ["Human Resources Sample PBIX 2"],
+                                                   user_id="alice", auth_enabled=True)
+    assert [(r["id"], r["model_id"], r["status"]) for r in out] == [
+        ("single", "human_resources_sample_pbix_2", "attached_to_model")]
+    saved = claim_store["saved"]["single"]
+    assert (saved.source_project_id, saved.source_model_id) == ("proj-hr", "human_resources_sample_pbix_2")
+    assert claim_store["model"] == [("proj-hr", "human_resources_sample_pbix_2", "single")]
+    assert review_databricks.wizard_draft("single") is None             # claimed: no longer a draft
+
+
+def test_multi_model_project_every_dictionary_to_its_own_model(claim_store):
+    out = _claim("proj-new", ["m_a", "m_b"], ["model_a", "model_b"], user_id="alice", auth_enabled=True)
+    assert {k: (v["model_id"], v["status"]) for k, v in out.items()} == {
+        "m_a": ("model_a", "attached_to_model"), "m_b": ("model_b", "attached_to_model")}
+    assert claim_store["model"] == [("proj-new", "model_a", "m_a"), ("proj-new", "model_b", "m_b")]
+
+
+def test_ambiguous_is_reported_never_shared_never_guessed(claim_store):
+    out = _claim("proj-new", ["single", "stray", "foreign", "missing", "legacy"], ["model_a", "model_b"])
+    assert out["single"]["status"] == "needs_model"       # no model named, two models: not guessed
+    assert out["stray"]["status"] == "needs_model"        # its model is not one of the project's
+    assert out["foreign"]["status"] == "other_project"
+    assert out["missing"]["status"] == "unknown_domain"
+    assert out["legacy"]["status"] == "not_a_wizard_draft"   # never claimable by id alone
+    assert claim_store["shared"] == [] and claim_store["model"] == [] and claim_store["saved"] == {}
+    assert review_databricks.wizard_draft("single") is not None      # still waiting to be linked
+
+
+def test_only_the_user_who_saved_the_draft_can_claim_it(claim_store):
+    out = _claim("proj-hr", ["single"], ["hr"], user_id="mallory", auth_enabled=True)
+    assert out["single"]["status"] == "not_yours"
+    assert claim_store["saved"] == {} and claim_store["model"] == []
+    assert _claim("proj-hr", ["single"], ["hr"], user_id="alice", auth_enabled=True)["single"]["status"] \
+        == "attached_to_model"
+
+
+def test_user_choice_links_an_ambiguous_draft_but_never_re_files_a_model(claim_store):
+    out = _claim("proj-new", ["single", "m_a"], ["model_a", "model_b"],
+                 assignments={"single": "model_b", "m_a": "model_b"})
+    assert (out["single"]["model_id"], out["single"]["status"]) == ("model_b", "attached_to_model")
+    assert out["m_a"]["status"] == "needs_model"            # it was saved from model_a: never moved
+
+
+def test_retry_after_a_partial_link_finishes_it(claim_store):
+    out = _claim("proj-new", ["mine_done"], ["model_a", "model_b"])
+    assert out["mine_done"]["status"] == "already_linked"
+    assert claim_store["model"] == [("proj-new", "model_a", "mine_done")]
+    assert claim_store["saved"] == {}                       # nothing to stamp again
+
+
+def test_unlinked_drafts_lists_only_this_users_unclaimed_drafts(claim_store):
+    review_databricks.record_wizard_drafts(["legacy"], "bob")
+    _claim("proj-new", ["m_a"], ["model_a", "model_b"], user_id="alice", auth_enabled=True)
+    ids = [d["id"] for d in review_databricks.unlinked_wizard_drafts("alice", auth_enabled=True)]
+    assert sorted(ids) == ["m_b", "single", "stray"]        # m_a claimed; legacy is bob's
+
+
+def test_claim_needs_a_real_project():
+    out = review_databricks.claim_reviewed_domains("preview", ["single"], ["m"])
+    assert [r["status"] for r in out] == ["no_project"]
+
+
+def test_claim_endpoint_is_databricks_only(monkeypatch):
+    from fastapi import HTTPException
+    from semabridge.api.routers import domain_ontology_router as r
+
+    monkeypatch.setattr(r, "_review_access", lambda request, pid: None)
+    called = []
+    monkeypatch.setattr(review_databricks, "claim_reviewed_domains", lambda *a, **k: called.append((a, k)) or [])
+    req = r.ReviewClaimRequest(project_id="proj-sf", domain_ids=["d"])
+    monkeypatch.setattr(r, "_review_target", lambda pid, requested: "snowflake")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(r.claim_review_domains(req, SimpleNamespace(state=SimpleNamespace())))
+    assert exc.value.status_code == 409 and called == []          # Snowflake: refused, nothing changed
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(r.claim_review_domains(r.ReviewClaimRequest(project_id="preview"), None))
+    assert exc.value.status_code == 422
+    monkeypatch.setattr(r, "_review_target", lambda pid, requested: "databricks")
+    monkeypatch.setattr(r, "_project_model_ids", lambda pid: ["model_a"])
+    assert asyncio.run(r.claim_review_domains(req, SimpleNamespace(state=SimpleNamespace()))) \
+        == {"project_id": "proj-sf", "results": []}
+    assert called[0][0] == ("proj-sf", ["d"], ["model_a"])
+
+
+@pytest.mark.parametrize("target, recorded", [("databricks", True), ("snowflake", False), (None, False)])
+def test_wizard_save_records_a_draft_only_for_databricks(monkeypatch, tmp_path, target, recorded):
+    from semabridge.api.routers import domain_ontology_router as r
+
+    monkeypatch.setattr(review_databricks, "_drafts_path", lambda: tmp_path / "_wizard_drafts.json")
+    saved = {"success": True, "domain": "D", "id": "d1"}
+
+    async def _fake(req, request):
+        return dict(saved)
+
+    monkeypatch.setattr(r, "_apply_review", _fake)
+    req = r.ReviewApplyRequest(domain_name="D", project_id="preview", target_type=target)
+    out = asyncio.run(r.apply_review(req, SimpleNamespace(state=SimpleNamespace())))
+    assert out == saved                                            # the save's answer is unchanged
+    assert (review_databricks.wizard_draft("d1") is not None) is recorded

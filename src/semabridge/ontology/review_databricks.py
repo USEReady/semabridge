@@ -56,6 +56,162 @@ def own_model_domains(project_id: Optional[str], model_id: str) -> List[Any]:
                 and project_key(d.source_project_id) == pkey)]
 
 
+# --- wizard drafts -------------------------------------------------------------------------
+# Step 4 of the New Project wizard saves dictionaries BEFORE the project exists. For a
+# Databricks project the save is recorded here (who saved it, when), BESIDE the
+# dictionary -- the dictionary file itself is unchanged -- so the new project can later
+# claim only drafts its own user created.
+
+_DRAFTS_FILE = "_wizard_drafts.json"
+
+
+def _drafts_path() -> Any:
+    from semabridge.ontology.store import ontology_store
+
+    return ontology_store.storage_dir / _DRAFTS_FILE
+
+
+def _read_drafts() -> Dict[str, Any]:
+    import json
+
+    path = _drafts_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_drafts(data: Dict[str, Any]) -> None:
+    import json
+    import os
+
+    path = _drafts_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)          # atomic swap: never a half-written file
+
+
+def record_wizard_drafts(domain_ids: List[str], user_id: Optional[str]) -> None:
+    """Remember who saved these step-4 drafts (Databricks wizard only)."""
+    from datetime import datetime, timezone
+
+    ids = [str(i) for i in domain_ids or [] if i]
+    if not ids:
+        return
+    with _DRAFTS_LOCK:
+        data = _read_drafts()
+        now = datetime.now(timezone.utc).isoformat()
+        for did in ids:
+            data[did] = {"user": user_id or None, "created_at": now}
+        _write_drafts(data)
+
+
+def wizard_draft(domain_id: str) -> Optional[Dict[str, Any]]:
+    return _read_drafts().get(str(domain_id))
+
+
+def _forget_wizard_draft(domain_id: str) -> None:
+    with _DRAFTS_LOCK:
+        data = _read_drafts()
+        if data.pop(str(domain_id), None) is not None:
+            _write_drafts(data)
+
+
+def unlinked_wizard_drafts(user_id: Optional[str], *, auth_enabled: bool) -> List[Dict[str, Any]]:
+    """This user's step-4 drafts that no project has claimed yet (for the Ontology tab)."""
+    from semabridge.ontology.store import ontology_store
+
+    out = []
+    for did, rec in sorted(_read_drafts().items(), key=lambda kv: str((kv[1] or {}).get("created_at") or "")):
+        if auth_enabled and (rec or {}).get("user") != user_id:
+            continue
+        dom = ontology_store.get_domain(did)
+        if dom is None or getattr(dom, "source_project_id", None):
+            continue
+        out.append({"id": dom.id, "domain": dom.domain, "model_id": getattr(dom, "source_model_id", None),
+                    "created_at": (rec or {}).get("created_at")})
+    return out
+
+
+import threading as _threading  # noqa: E402
+
+_DRAFTS_LOCK = _threading.Lock()
+
+
+def claim_reviewed_domains(project_id: str, domain_ids: List[str], project_model_ids: List[str], *,
+                           user_id: Optional[str] = None, auth_enabled: bool = False,
+                           assignments: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """Link step-4 drafts (saved before the project existed) to the new project and to
+    their own model -- Databricks only. One ``{"id", "model_id", "status", "message"}``
+    per requested id. Statuses:
+
+    * ``attached_to_model`` -- stamped with the project and model, attached to that model;
+    * ``already_linked`` -- already this project's (a retry): attached to its model again;
+    * ``needs_model`` -- no model can be told (several models, none named, or a model that
+      is not in the project): NOT attached and NOT shared; pick its model and claim again;
+    * ``not_yours`` -- another user saved it (with sign-in on);
+    * ``not_a_wizard_draft`` -- no record of a wizard save: never claimed by id alone;
+    * ``other_project`` / ``unknown_domain``.
+
+    Order per dictionary: stamp the file, then attach, then forget the draft -- a failure
+    part-way leaves it claimable again (a retry finds it already stamped, attaches it).
+    """
+    from semabridge.ontology.models import model_key, project_key
+    from semabridge.ontology.store import ontology_store
+
+    pkey = project_key(project_id)
+    models = [m for m in (model_key(x) for x in project_model_ids or []) if m]
+    chosen = {str(k): model_key(v) for k, v in (assignments or {}).items() if v}
+    if not pkey or pkey == "preview":
+        return [{"id": str(i), "model_id": None, "status": "no_project",
+                 "message": "the project must be saved first"} for i in domain_ids or []]
+
+    def _result(did, mid, status, message=""):
+        return {"id": did, "model_id": mid or None, "status": status, "message": message}
+
+    out: List[Dict[str, Any]] = []
+    for did in dict.fromkeys(str(i) for i in domain_ids or [] if i):
+        dom = ontology_store.get_domain(did)
+        if dom is None or not dom.id:
+            out.append(_result(did, None, "unknown_domain", "no such dictionary"))
+            continue
+        owner = project_key(getattr(dom, "source_project_id", None))
+        if owner and owner != pkey:
+            out.append(_result(dom.id, None, "other_project", "it belongs to another project"))
+            continue
+        if not owner:
+            rec = wizard_draft(dom.id)
+            if rec is None:
+                out.append(_result(dom.id, None, "not_a_wizard_draft",
+                                   "it was not saved by the New Project wizard"))
+                continue
+            if auth_enabled and rec.get("user") != user_id:
+                out.append(_result(dom.id, None, "not_yours", "another user saved it"))
+                continue
+        own = model_key(getattr(dom, "source_model_id", None))
+        mid = chosen.get(dom.id) or own or (models[0] if len(models) == 1 else "")
+        if own and chosen.get(dom.id) and chosen[dom.id] != own:
+            mid = ""                                   # never re-file a dictionary under another model
+        if not mid or (models and mid not in models):
+            out.append(_result(dom.id, None, "needs_model",
+                               "choose which of this project's models it belongs to"))
+            continue
+        update: Dict[str, Any] = {}
+        if not owner:
+            update["source_project_id"] = project_id
+        if not own:
+            update["source_model_id"] = mid
+        if update:
+            ontology_store.add_or_update_domain(dom.model_copy(update=update), save_to_disk=True,
+                                                original=dom.domain)
+        ontology_store.attach_model_domain(project_id, mid, dom.id)
+        _forget_wizard_draft(dom.id)
+        out.append(_result(dom.id, mid, "already_linked" if owner else "attached_to_model"))
+    return out
+
+
 def model_id(model: Any) -> str:
     """The model's id, exactly as the wizard saves its dictionary."""
     from semabridge.api.services.ontology_review_service import review_model_id

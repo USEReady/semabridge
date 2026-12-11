@@ -772,7 +772,30 @@ async def list_databricks_plans(project_id: str, request: Request):
     user_id = require_request_user_id(request)
     _assert_project_access(project_id, user_id)
     _require_databricks(project_id, _stored_config(project_id))
-    return {"project_id": project_id, "models": project_models(project_id)}
+    models = project_models(project_id)
+    names = _readable_model_names(project_id)
+    for m in models:
+        m["source_name"] = names.get(str(m.get("model_key") or "").upper()) or m.get("display_name")
+    return {"project_id": project_id, "models": models}
+
+
+def _readable_model_names(project_id: str) -> Dict[str, str]:
+    """Deploy key (upper-case) -> the model's readable name from its .pbix / Fabric
+    name. Best effort: unknown models keep their key."""
+    from semabridge.target_backends.databricks import active_plans
+    from semabridge.utils.identifiers import clean_pbix_model_name
+
+    try:
+        slots = active_plans.model_slots(active_plans.saved_config(project_id))
+    except Exception:
+        return {}
+    out: Dict[str, str] = {}
+    for s in slots:
+        entry = str(s.get("source_entry") or "")
+        name = clean_pbix_model_name(entry) if entry else ""
+        if name:
+            out[str(s.get("model_key") or "").upper()] = name
+    return out
 
 
 @router.put('/api/projects/{project_id}/databricks/planner-options')

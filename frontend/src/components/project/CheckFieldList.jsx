@@ -123,6 +123,7 @@ export default function CheckFieldList({ projectId, plan, result, model, columnR
       </div>
       {!result && <span style={faint}>Field details from the check are not available here; run the check again for the full list.</span>}
 
+      <div style={{ maxHeight: '60vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
       {placed.length > 0 && (
         <div style={{ border: '1px solid var(--border-light)', borderRadius: 8 }}>
           {placed.map((r) => renderRow(r))}
@@ -142,6 +143,7 @@ export default function CheckFieldList({ projectId, plan, result, model, columnR
         </div>
       ))}
       {!shown.length && <span style={faint}>No fields match.</span>}
+      </div>
     </div>
   );
 }

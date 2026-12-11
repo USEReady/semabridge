@@ -309,6 +309,7 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
         analysis_id: a.analysis_id,
         ...request,
         project_id: projectId || undefined,
+        target_type: targetType || undefined,
         domain_name: review.domainName.trim(),
         owner: review.owner.trim() || undefined,
         merges: dups

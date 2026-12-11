@@ -1,4 +1,12 @@
 {
+  "proj-fabric-hr-test": {
+    "models": {
+      "human_resources_sample_pbix_2": [
+        "fabric_hr_test"
+      ]
+    },
+    "shared": []
+  },
   "proj-multi-prefix-test": {
     "models": {
       "artificial_intelligence_sample_2": [

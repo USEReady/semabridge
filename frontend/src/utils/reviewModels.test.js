@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ALL_MODELS, filterReviewByModel, reviewModelOptions } from './reviewModels.js';
+import { ALL_MODELS, filterReviewByModel, reviewModelOptions, reviewedDomainIds, unlinkedClaims } from './reviewModels.js';
 
 const analysis = {
   summary: { measures_found: 3, conflicts: 2 },
@@ -37,4 +37,20 @@ test('all models, an unknown model or an analysis without models is shown unchan
     assert.equal(v.conflicts, a.conflicts);
     assert.equal(v.summary, a.summary);
   }
+});
+
+test('reviewedDomainIds: every saved dictionary, unique, in order', () => {
+  assert.deepEqual(reviewedDomainIds({ id: 'p__a', domains: [{ id: 'p__a' }, { id: 'p__b' }] }), ['p__a', 'p__b']);
+  assert.deepEqual(reviewedDomainIds({ id: 'single' }), ['single']);
+  assert.deepEqual(reviewedDomainIds(null), []);
+  assert.deepEqual(reviewedDomainIds({ domains: [{}, { id: '' }] }), []);
+});
+
+test('unlinkedClaims: everything not linked to a model is reported', () => {
+  const res = [
+    { id: 'a', status: 'attached_to_model' }, { id: 'b', status: 'already_linked' },
+    { id: 'c', status: 'needs_model' }, { id: 'd', status: 'not_yours' },
+  ];
+  assert.deepEqual(unlinkedClaims(res).map((r) => r.id), ['c', 'd']);
+  assert.deepEqual(unlinkedClaims(undefined), []);
 });

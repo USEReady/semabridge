@@ -28,7 +28,7 @@ function LastRunCard({ run, summary, runNumber, loading, databricks = false }) {
       <div style={card}>
         <span style={lbl}>Last run</span>
         <span style={muted}>{databricks
-          ? 'Nothing has run here yet. Databricks metric views are deployed from the Databricks tab.'
+          ? 'Nothing has run here yet. Databricks metric views are deployed from the Deploy and Genie tab.'
           : 'This project has not run yet. Use “Run now” to migrate it.'}</span>
       </div>
     );

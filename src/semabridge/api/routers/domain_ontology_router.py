@@ -1002,6 +1002,7 @@ class ReviewApplyRequest(BaseModel):
     merges: List[ReviewMerge] = []
     conflicts: List[ReviewConflict] = []
     descriptions: Dict[str, str] = {}
+    target_type: Optional[str] = None
 
 
 def _find_project_domain(project_id: Optional[str]) -> Any:
@@ -1041,6 +1042,81 @@ def _review_target(project_id: Optional[str], requested: Optional[str]) -> Optio
     return str(requested or "").strip().lower() or None
 
 
+class ReviewClaimRequest(BaseModel):
+    project_id: str
+    domain_ids: List[str] = []
+    assignments: Dict[str, str] = {}      # domain id -> model id, when the user picked it
+
+
+def _project_models(project_id: str) -> List[Dict[str, str]]:
+    """The project's models as ``{"id", "name"}`` (id = the key Genie and deploy use)."""
+    from semabridge.ontology.models import model_key
+    from semabridge.target_backends.databricks import active_plans
+    from semabridge.utils.identifiers import clean_pbix_model_name
+
+    try:
+        slots = active_plans.model_slots(active_plans.saved_config(project_id))
+    except Exception:
+        return []
+    out = []
+    for s in slots:
+        entry = s.get("source_entry")
+        mid = model_key(entry)
+        if mid:
+            out.append({"id": mid, "name": clean_pbix_model_name(str(entry)) or str(entry)})
+    return out
+
+
+def _project_model_ids(project_id: str) -> List[str]:
+    """The project's model ids, as the Databricks deploy and Genie name them."""
+    from semabridge.ontology.models import model_key
+    from semabridge.target_backends.databricks import active_plans
+
+    try:
+        slots = active_plans.model_slots(active_plans.saved_config(project_id))
+    except Exception:
+        return []
+    return [m for m in (model_key(s.get("source_entry")) for s in slots) if m]
+
+
+@review_router.post("/claim", response_model=Dict[str, Any])
+async def claim_review_domains(req: ReviewClaimRequest, request: Request) -> Dict[str, Any]:
+    """DATABRICKS projects only: after the wizard creates the project, link every
+    dictionary step 4 saved (before the project existed) to the project and to its own
+    model. Snowflake projects keep the wizard's existing attach."""
+    from semabridge.ontology.review_databricks import claim_reviewed_domains
+
+    pid = str(req.project_id or "").strip()
+    if not pid or pid == "preview":
+        raise HTTPException(status_code=422, detail="A saved project is required.")
+    _review_access(request, pid)
+    if _review_target(pid, None) != "databricks":
+        raise HTTPException(status_code=409, detail="Only Databricks projects link dictionaries this way.")
+    from semabridge.api.services.project_ownership_service import auth_is_enabled, get_request_user_id
+
+    results = claim_reviewed_domains(pid, req.domain_ids, _project_model_ids(pid),
+                                     user_id=get_request_user_id(request), auth_enabled=auth_is_enabled(),
+                                     assignments=req.assignments)
+    return {"project_id": pid, "results": results}
+
+
+@review_router.get("/drafts", response_model=Dict[str, Any])
+async def unlinked_review_drafts(project_id: str, request: Request) -> Dict[str, Any]:
+    """DATABRICKS projects only: this user's wizard dictionaries that no project has
+    claimed yet (a failed or ambiguous link), plus the project's models to choose from."""
+    from semabridge.api.services.project_ownership_service import auth_is_enabled, get_request_user_id
+    from semabridge.ontology.review_databricks import unlinked_wizard_drafts
+
+    pid = str(project_id or "").strip()
+    if not pid or pid == "preview":
+        raise HTTPException(status_code=422, detail="A saved project is required.")
+    _review_access(request, pid)
+    if _review_target(pid, None) != "databricks":
+        return {"project_id": pid, "drafts": [], "models": []}
+    drafts = unlinked_wizard_drafts(get_request_user_id(request), auth_enabled=auth_is_enabled())
+    return {"project_id": pid, "drafts": drafts, "models": _project_models(pid)}
+
+
 @review_router.post("/analyze", response_model=Dict[str, Any])
 async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request) -> Dict[str, Any]:
     """Read the selected source models and report duplicates, conflicts and glossary gaps."""
@@ -1067,7 +1143,21 @@ async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request
 
 @review_router.post("/apply", response_model=Dict[str, Any])
 async def apply_review(req: ReviewApplyRequest, request: Request) -> Dict[str, Any]:
-    """Save the reviewed ontology as a NEW domain (and attach it when project_id is given)."""
+    """Save the reviewed ontology as a NEW domain (and attach it when project_id is given).
+    A Databricks wizard save made before the project exists is also recorded as a draft
+    of this user (beside the dictionary; the save itself is unchanged)."""
+    result = await _apply_review(req, request)
+    pid = str(req.project_id or "").strip()
+    if (not pid or pid == "preview") and _review_target(pid, req.target_type) == "databricks":
+        from semabridge.api.services.project_ownership_service import get_request_user_id
+        from semabridge.ontology.review_databricks import record_wizard_drafts
+
+        ids = [d.get("id") for d in (result.get("domains") or []) if isinstance(d, dict)] or [result.get("id")]
+        record_wizard_drafts([i for i in ids if i], get_request_user_id(request))
+    return result
+
+
+async def _apply_review(req: ReviewApplyRequest, request: Request) -> Dict[str, Any]:
     from semabridge.api.services.ontology_review_service import (
         UnsupportedSourceError,
         build_reviewed_domain,

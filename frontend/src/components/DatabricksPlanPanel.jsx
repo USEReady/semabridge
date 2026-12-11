@@ -482,11 +482,15 @@ export default function DatabricksPlanPanel({
             <ChevronRight size={12} style={{ transform: showInfo ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
             <Info size={13} /> Information ({info.length}) — notes only, nothing to decide
           </button>
-          {showInfo && info.map((n, i) => (
-            <span key={i} style={{ color: 'var(--text-tertiary)', overflowWrap: 'anywhere' }}>
-              <code>{n.source}</code>: {n.text}
-            </span>
-          ))}
+          {showInfo && (
+            <div style={{ maxHeight: 300, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {info.map((n, i) => (
+                <span key={i} style={{ color: 'var(--text-tertiary)', overflowWrap: 'anywhere' }}>
+                  <code>{n.source}</code>: {n.text}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -498,7 +502,7 @@ export default function DatabricksPlanPanel({
         <span>
           Deploy and the Genie space are on the project page after you finish
           {projectTarget !== 'preview' ? (
-            <> — <a href={`/projects/${encodeURIComponent(projectTarget)}?tab=databricks`} style={{ color: 'var(--accent-blue)' }}>open the Databricks tab</a></>
+            <> — <a href={`/projects/${encodeURIComponent(projectTarget)}?tab=databricks`} style={{ color: 'var(--accent-blue)' }}>open the Deploy and Genie tab</a></>
           ) : null}.
         </span>
       </div>

@@ -172,7 +172,7 @@ function ColourLegend() {
 
 function ModelList({ status, selectedKey, onSelect, onRun, running, job }) {
   return (
-    <div style={{ ...card, padding: 0, gap: 0 }}>
+    <div style={{ ...card, padding: 0, gap: 0, maxHeight: 260, overflowY: 'auto' }}>
       {status.models.map((m) => {
         const st = modelStatus(m);
         const file = jobFileForModel(job, m);
@@ -308,7 +308,9 @@ export default function ProjectCheckTab({ projectId, project, initialModel = nul
 
           {result?.table_binding_plan && (
             <PanelBoundary name="Table matches">
-              <TableBindingPlan plan={result.table_binding_plan} style={{ marginTop: 0 }} />
+              <div style={{ maxHeight: 320, overflowY: 'auto', borderRadius: 6 }}>
+                <TableBindingPlan plan={result.table_binding_plan} style={{ marginTop: 0 }} />
+              </div>
             </PanelBoundary>
           )}
 

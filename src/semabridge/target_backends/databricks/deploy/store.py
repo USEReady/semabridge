@@ -66,7 +66,7 @@ def _ensure_tables() -> None:
                 m.DatabricksDeployment.__table__, m.DatabricksDeployedObject.__table__,
                 m.DatabricksDeployedName.__table__, m.DatabricksDeployJournal.__table__,
                 m.DatabricksDeployLease.__table__, m.DatabricksDeployIntent.__table__,
-                m.DatabricksSourceConfirmation.__table__])
+                m.DatabricksSourceConfirmation.__table__, m.DatabricksDeployBatch.__table__])
             _tables_ready.add(id(engine))
 
 

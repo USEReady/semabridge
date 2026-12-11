@@ -883,6 +883,23 @@ export const api = {
         return handleResponse(res);
     },
 
+    /** Databricks projects only: after the wizard creates the project, link the
+     *  dictionaries step 4 saved to the project and to their own model. */
+    async claimOntologyReview(projectId, domainIds, assignments = {}) {
+        const res = await authFetch(`${API_BASE_URL}/ontology/review/claim`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: projectId, domain_ids: domainIds, assignments }),
+        });
+        return handleResponse(res);
+    },
+
+    /** Databricks projects only: this user's wizard dictionaries not linked yet, and the project's models. */
+    async getUnlinkedOntologyDrafts(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/ontology/review/drafts?project_id=${encodeURIComponent(projectId)}`);
+        return handleResponse(res);
+    },
+
     /** Wizard Ontology step: check if incoming metrics already exist or are similar in Snowflake. */
     async checkSnowflakeSimilarity(payload) {
         const res = await authFetch(`${API_BASE_URL}/ontology/review/snowflake-similarity`, {
@@ -1981,6 +1998,63 @@ export const api = {
     },
 
     // ── Databricks deploy (3.8b): preview -> confirm -> run status; reconcile; re-verify ──
+    /** Deploy all models (Databricks): read-only combined preview -- each model's own intent, plus clashes. */
+    async previewDatabricksBatch(projectId, body) {
+        // Each model's full preview runs in turn on the server: several models outlast the
+        // usual 60 s request limit, so this uses the run limit (VITE_RUN_TIMEOUT_MS).
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/batch/preview`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+            timeoutMs: PROJECT_RUN_REQUEST_TIMEOUT_MS,
+        });
+        return handleResponse(res);
+    },
+
+    /** One confirmation for several models; the server deploys them one after another. */
+    async confirmDatabricksBatch(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/batch`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        return handleResponse(res);
+    },
+
+    async getDatabricksBatch(projectId, batchId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/batch/${encodeURIComponent(batchId)}`);
+        return handleResponse(res);
+    },
+
+    async listDatabricksBatches(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/batches`);
+        return handleResponse(res);
+    },
+
+    /** Several Genie spaces: read-only previews built from what is deployed and verified now. */
+    async previewGenieBatch(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces/batch/preview`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+            timeoutMs: PROJECT_RUN_REQUEST_TIMEOUT_MS,
+        });
+        return handleResponse(res);
+    },
+
+    /** One confirmation; each space updated in turn exactly as previewed (checksum-bound). */
+    async syncGenieBatch(projectId, body) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/genie/spaces/batch/sync`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }),
+            timeoutMs: PROJECT_RUN_REQUEST_TIMEOUT_MS,
+        });
+        return handleResponse(res);
+    },
+
+    async cancelDatabricksBatch(projectId, batchId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/batch/${encodeURIComponent(batchId)}/cancel`, { method: 'POST' });
+        return handleResponse(res);
+    },
+
+    async resumeDatabricksBatch(projectId, batchId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/batch/${encodeURIComponent(batchId)}/resume`, { method: 'POST' });
+        return handleResponse(res);
+    },
+
     async previewDatabricksDeploy(projectId, body) {
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/deploy/preview`, {
             method: 'POST',

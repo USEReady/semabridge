@@ -14,6 +14,7 @@ import ProjectOverviewTab from '../components/project/ProjectOverviewTab';
 import ProjectRunsTab from '../components/project/ProjectRunsTab';
 import ProjectMappingsTab from '../components/project/ProjectMappingsTab';
 import ProjectDatabricksTab from '../components/project/ProjectDatabricksTab';
+import UnlinkedDictionaries from '../components/project/UnlinkedDictionaries';
 import ProjectCheckTab from '../components/project/ProjectCheckTab';
 import DatabricksReverseSync from '../components/project/DatabricksReverseSync';
 import { useProjectPageData, runId, scheduleText } from '../components/project/projectData';
@@ -28,7 +29,7 @@ const TABS = [
   { key: 'ontology', label: 'Ontology' },
   { key: 'reverse-sync', label: 'Reverse Sync' },
   { key: 'check', label: 'Check and plan', only: 'databricks' },
-  { key: 'databricks', label: 'Databricks', only: 'databricks' },
+  { key: 'databricks', label: 'Deploy and Genie', only: 'databricks' },
   { key: 'settings', label: 'Settings' },
 ];
 
@@ -88,6 +89,7 @@ export default function ProjectDetailPage() {
   // Keyed by id so "loading" is derived rather than reset inside the effect.
   const [loaded, setLoaded] = useState({ id: null, project: null });
   const [running, setRunning] = useState(false);
+  const [ontologyKey, setOntologyKey] = useState(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const requestedTab = TABS.some(t => t.key === tabParam) ? tabParam : 'overview';
@@ -221,7 +223,7 @@ export default function ProjectDetailPage() {
           // Databricks metric views are deployed from a confirmed preview on the
           // Databricks tab; a sync run never deploys them.
           <button type="button" style={btnPrimary} onClick={() => setTab('databricks')}
-            title="Metric views are deployed from the Databricks tab: preview first, then confirm.">
+            title="Metric views are deployed from the Deploy and Genie tab: preview first, then confirm.">
             <Play size={14} fill="currentColor" />
             Deploy…
           </button>
@@ -265,7 +267,10 @@ export default function ProjectDetailPage() {
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <Link to="/ontology" style={{ fontSize: 12, color: 'var(--accent-blue)', textDecoration: 'none' }}>Open the full Ontology page →</Link>
           </div>
-          <OntologyDomainManager projectId={id} />
+          {projectTarget === 'databricks' && (
+            <UnlinkedDictionaries projectId={id} onLinked={() => setOntologyKey((k) => k + 1)} />
+          )}
+          <OntologyDomainManager key={ontologyKey} projectId={id} />
         </div>
       )}
       {tab === 'reverse-sync' && (projectTarget === 'databricks'

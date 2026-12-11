@@ -79,11 +79,35 @@ def _blocker_facts(plan: Dict[str, Any]) -> Dict[str, Any]:
     deploy can create them as empty placeholders) -- so a page can tell "uses empty
     placeholders" apart from a real blocker."""
     blockers = [b for b in plan.get("blockers") or [] if isinstance(b, dict)]
+    missing = [b for b in blockers if b.get("code") == MISSING_SOURCE]
+    # Any table the plan did not bind to a real source is read from a placeholder at
+    # deploy (a view on it needs "publish incomplete"), with or without a blocker.
+    unbound = {str(t.get("dataset")) for t in plan.get("tables") or []
+               if isinstance(t, dict) and t.get("dataset") and t.get("status") != "bound"}
+    placeholder_tables = {str(b.get("table")) for b in missing if b.get("table")} | unbound
+    views = {str(v) for b in missing for v in (b.get("views") or []) if v}
+    for v in plan.get("views") or []:
+        if isinstance(v, dict) and v.get("name") and _view_datasets(v) & placeholder_tables:
+            views.add(str(v["name"]))
     return {
         "blocker_codes": sorted({str(b.get("code") or "") for b in blockers if b.get("code")}),
-        "placeholder_tables": sorted({str(b.get("table")) for b in blockers
-                                      if b.get("code") == MISSING_SOURCE and b.get("table")}),
+        "placeholder_tables": sorted(placeholder_tables),
+        # the views that read one of those tables (each needs "publish incomplete" to deploy)
+        "placeholder_views": sorted(views),
     }
+
+
+def _view_datasets(view: Dict[str, Any]) -> set:
+    """Every Power BI table a planned view reads: its source and its joins (nested too)."""
+    out = {str(view.get("source_dataset"))} if view.get("source_dataset") else set()
+    stack = list(view.get("joins") or [])
+    while stack:
+        j = stack.pop()
+        if isinstance(j, dict):
+            if j.get("dataset"):
+                out.add(str(j["dataset"]))
+            stack.extend(j.get("joins") or [])
+    return out
 
 
 def _safe_folder(cache_project_id: str, model_subdir: Any) -> Path:

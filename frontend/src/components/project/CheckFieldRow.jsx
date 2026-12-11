@@ -29,17 +29,17 @@ export default function CheckFieldRow({ row, onReset, resetting = false, onWrite
   const first = row.occurrences[0];
   return (
     <div style={{ padding: '7px 12px', borderBottom: '1px solid var(--border-light)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap', rowGap: 2 }}>
         {expandable ? (
           <button type="button" onClick={() => setOpen((v) => !v)} style={{ ...btnGhost, padding: 0 }} aria-label={open ? 'Collapse' : 'Expand'}>
             {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           </button>
         ) : <span style={{ width: 13 }} />}
         <Dot status={row.status} />
-        <span style={{ fontWeight: 600, fontSize: 12.5, minWidth: 140 }}>{row.name}</span>
+        <span style={{ fontWeight: 600, fontSize: 12.5, minWidth: 0, flex: '0 1 auto', overflowWrap: 'anywhere' }}>{row.name}</span>
         <span style={faint}>{row.kind === 'measure' ? 'Measure' : 'Column'}{row.table ? ` · ${row.table}` : ''}</span>
         <span style={{ flex: 1 }} />
-        {first && !many && <span style={mono}>{first.name}</span>}
+        {first && !many && <span style={{ ...mono, overflowWrap: 'anywhere' }}>{first.name}</span>}
         {many && <span style={faint}>{row.occurrences.length} views</span>}
         {customStatus === 'stale' && <span style={{ fontSize: 11, color: 'var(--color-warning)' }}>review needed</span>}
         {row.kind === 'measure' && onWrite && (

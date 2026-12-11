@@ -19,6 +19,7 @@ import {
   Info, Settings, Settings2,
 } from 'lucide-react';
 import { api } from '../utils/api';
+import { reviewedDomainIds, unlinkedClaims } from '../utils/reviewModels';
 import { classifyModelDiscovery, hydrateFabricEditState } from '../utils/fabricProjectState';
 import ConnectionsPanel from '../components/ConnectionsPanel';
 import { useHPSearch } from '../hooks/useHPSearch';
@@ -1127,7 +1128,23 @@ export default function CreateProjectPage({ editMode = false, initialData = null
 
       // Attach the domain saved in the Ontology review step to the new project.
       const reviewedDomainId = ontologyReview?.saved?.id;
-      if (projectId && reviewedDomainId) {
+      const isDatabricksTarget = String([...targetConnectors][0] || '').toLowerCase() === 'databricks';
+      const reviewedIds = reviewedDomainIds(ontologyReview?.saved);
+      if (projectId && isDatabricksTarget && reviewedIds.length) {
+        // Databricks: every saved dictionary goes to the project AND to its own model
+        // (step 4 ran before the project existed, so none carries the project yet).
+        try {
+          const claimed = await api.claimOntologyReview(projectId, reviewedIds);
+          const unlinked = unlinkedClaims(claimed?.results);
+          if (unlinked.length) {
+            const msg = `${unlinked.length} reviewed ${unlinked.length === 1 ? 'dictionary is' : 'dictionaries are'} not linked to a model yet (${unlinked.map(r => r.message).join('; ')}). Link ${unlinked.length === 1 ? 'it' : 'them'} on the project's Ontology tab.`;
+            setRunWarning(prev => `${prev ? `${prev} ` : ''}${msg}`.trim());
+          }
+        } catch (attachErr) {
+          const msg = `The reviewed ontology was saved but not attached to the project: ${attachErr?.message || 'unknown error'}. Attach it from the project's Ontology tab.`;
+          setRunWarning(prev => `${prev ? `${prev} ` : ''}${msg}`.trim());
+        }
+      } else if (projectId && reviewedDomainId) {
         try {
           const current = await api.getProjectOntologyDomains(projectId);
           const ids = (current?.domains || []).map(d => d.id);

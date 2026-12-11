@@ -35,3 +35,19 @@ export function filterReviewByModel(analysis, modelId) {
     unassigned: model.unassigned || [],
   };
 }
+
+/** Every dictionary id a step-4 save returned: a multi-model save lists them all in
+ *  `domains`, a single-model save has only `id`. Unique, in order. */
+export function reviewedDomainIds(saved) {
+  const ids = [
+    ...(Array.isArray(saved?.domains) ? saved.domains.map((d) => d?.id) : []),
+    saved?.id,
+  ].filter((id) => typeof id === 'string' && id);
+  return [...new Set(ids)];
+}
+
+/** Claim results that did NOT end up linked to a model (needs a model, not yours, ...). */
+export function unlinkedClaims(results) {
+  const ok = new Set(['attached_to_model', 'already_linked']);
+  return (Array.isArray(results) ? results : []).filter((r) => r && !ok.has(r.status));
+}

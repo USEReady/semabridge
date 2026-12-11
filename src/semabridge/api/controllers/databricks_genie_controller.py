@@ -12,7 +12,8 @@ built only from verified deployed views. A space edited in Genie is skipped.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -266,8 +267,14 @@ def list_genie_spaces(project_id: str, request: Request, include_incomplete: boo
 @router.post('/api/projects/{project_id}/databricks/genie/spaces/preview')
 def preview_genie_space(project_id: str, body: SpaceRequest, request: Request) -> Dict[str, Any]:
     ctx = _context(project_id, request)
-    model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete, ctx["target"])
-    sync, problem = _sync_for(project_id, body.model_key, ctx["target"])
+    return _preview_one(project_id, ctx, body.model_key, body.include_incomplete)
+
+
+def _preview_one(project_id: str, ctx: Dict[str, Any], model_key: str, include_incomplete: bool) -> Dict[str, Any]:
+    """One model's space preview, built from its VERIFIED deployment (shared by the
+    single preview and the batch preview)."""
+    model, spec, revision = _spec(project_id, model_key, include_incomplete, ctx["target"])
+    sync, problem = _sync_for(project_id, model_key, ctx["target"])
     out = _summary(model, spec, _status(sync, spec, problem))
     out["definition"] = spec.as_dict()
     out["plan_revision"] = revision
@@ -276,11 +283,21 @@ def preview_genie_space(project_id: str, body: SpaceRequest, request: Request) -
 
 @router.post('/api/projects/{project_id}/databricks/genie/spaces/sync')
 def sync_genie_space(project_id: str, body: SyncRequest, request: Request) -> Dict[str, Any]:
-    from semabridge.target_backends.databricks.genie.space_sync import SpaceSyncError
-
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Creating or updating a Genie space needs an explicit confirmation.")
     ctx = _context(project_id, request)
+    return _sync_one(project_id, ctx, body.model_key, body.include_incomplete, body.expected_checksum)
+
+
+def _sync_one(project_id: str, ctx: Dict[str, Any], model_key: str, include_incomplete: bool,
+              expected_checksum: str) -> Dict[str, Any]:
+    """Create or update ONE model's space exactly as previewed (checksum-bound); every
+    guard of the single update applies (same-model guard, busy / uncertain records,
+    manual-edit protection, title clash). Shared by the single and the batch update."""
+    from semabridge.target_backends.databricks.genie.space_sync import SpaceSyncError
+
+    body = SimpleNamespace(model_key=model_key, include_incomplete=include_incomplete,
+                           expected_checksum=expected_checksum)
     model, spec, revision = _spec(project_id, body.model_key, body.include_incomplete, ctx["target"])
     if spec.checksum != body.expected_checksum:
         raise HTTPException(status_code=409, detail={
@@ -302,3 +319,81 @@ def sync_genie_space(project_id: str, body: SyncRequest, request: Request) -> Di
     return {**_summary(model, spec, {"state": result.get("state"), "space_id": result.get("space_id"),
                                      "url": result.get("url"), "message": result.get("message")}),
             "outcome": result.get("outcome")}
+
+
+# --- several models at once (after a batch deploy) ----------------------------------------------
+
+class BatchSpacePreviewRequest(BaseModel):
+    model_keys: List[str]
+    include_incomplete: bool = False
+
+
+class BatchSpaceItem(BaseModel):
+    model_key: str = ""
+    expected_checksum: str
+
+
+class BatchSpaceSyncRequest(BaseModel):
+    items: List[BatchSpaceItem]
+    include_incomplete: bool = False
+    confirm: bool = False
+
+
+def batch_space_eligible(preview: Dict[str, Any]) -> Optional[str]:
+    """None when the model's space can be created/updated in a batch, else why not.
+    A space edited by hand in Genie is never overwritten in a batch."""
+    state = str((preview.get("status") or {}).get("state") or "")
+    if not preview.get("included"):
+        return "no verified deployed views to put in the space"
+    if state == "up_to_date":
+        return "already up to date"
+    if state == "edited_in_genie":
+        return "edited by hand in Genie: review and update it on its own"
+    if state == "unreachable":
+        return (preview.get("status") or {}).get("message") or "the Genie space cannot be read"
+    if state not in ("needs_update", "not_created"):
+        return f"state {state or 'unknown'}: update it on its own"
+    return None
+
+
+@router.post('/api/projects/{project_id}/databricks/genie/spaces/batch/preview')
+def preview_genie_batch(project_id: str, body: BatchSpacePreviewRequest, request: Request) -> Dict[str, Any]:
+    """Read-only: each model's own space preview, from what is deployed and verified NOW."""
+    ctx = _context(project_id, request)
+    out = []
+    for mk in dict.fromkeys(body.model_keys or []):
+        try:
+            pv = _preview_one(project_id, ctx, mk, body.include_incomplete)
+        except HTTPException as exc:
+            out.append({"model_key": mk, "eligible": False, "reason": str(exc.detail)})
+            continue
+        why = batch_space_eligible(pv)
+        pv.pop("definition", None)
+        out.append({**pv, "eligible": why is None, "reason": why or ""})
+    return {"models": out}
+
+
+@router.post('/api/projects/{project_id}/databricks/genie/spaces/batch/sync')
+def sync_genie_batch(project_id: str, body: BatchSpaceSyncRequest, request: Request) -> Dict[str, Any]:
+    """One confirmation, then each space created/updated in turn through the single
+    update (checksum-bound). A failure moves on; an uncertain write stops the rest."""
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Creating or updating Genie spaces needs an explicit confirmation.")
+    ctx = _context(project_id, request)
+    results, stopped = [], None
+    for it in body.items:
+        if stopped:
+            results.append({"model_key": it.model_key, "outcome": "skipped", "message": stopped})
+            continue
+        try:
+            res = _sync_one(project_id, ctx, it.model_key, body.include_incomplete, it.expected_checksum)
+            results.append({"model_key": it.model_key, "outcome": res.get("outcome") or "done",
+                            "status": res.get("status"), "message": (res.get("status") or {}).get("message") or ""})
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+            uncertain = bool(detail.get("uncertain")) or detail.get("code") == "genie_uncertain"
+            results.append({"model_key": it.model_key, "outcome": "uncertain" if uncertain else "failed",
+                            "code": detail.get("code"), "message": detail.get("message") or ""})
+            if uncertain:
+                stopped = f"stopped after {it.model_key or 'the model'}: its space update is uncertain"
+    return {"results": results, "stopped": stopped}

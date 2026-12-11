@@ -17,6 +17,8 @@ import DatabricksDeploySection from '../DatabricksDeploySection';
 import GenieSpacePanel from '../GenieSpacePanel';
 import ChangeSummary from './ChangeSummary';
 import DriftCheck from './DriftCheck';
+import DeployAllModels from './DeployAllModels';
+import { modelName } from '../../utils/deployBatch';
 import { Pill } from './projectUi';
 import { btnSmall, card, faint, lbl, muted } from './projectStyles';
 
@@ -262,6 +264,7 @@ export default function ProjectDatabricksTab({ projectId, initialModel = null, j
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(initialModel);
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -271,7 +274,7 @@ export default function ProjectDatabricksTab({ projectId, initialModel = null, j
     return () => {
       alive = false;
     };
-  }, [projectId]);
+  }, [projectId, refresh]);
 
   if (error) return <div style={{ ...card, color: 'var(--color-error)' }}>{error}</div>;
   if (!data) return <div style={faint}>Loading…</div>;
@@ -300,28 +303,38 @@ export default function ProjectDatabricksTab({ projectId, initialModel = null, j
         </div>
       )}
 
+      {models.length > 1 && <DeployAllModels projectId={projectId} models={models} onDeployed={() => setRefresh((r) => r + 1)} />}
+
       {models.length > 1 && (
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
           <span style={faint}>Power BI model</span>
           <select value={model.model_key} onChange={(e) => setSelected(e.target.value)}
             style={{ padding: '5px 8px', borderRadius: 8, border: '1px solid var(--border-main)', background: 'var(--bg-input)', color: 'var(--text-primary)', fontSize: 13 }}>
-            {models.map((m) => <option key={m.model_key || '_'} value={m.model_key}>{m.display_name}</option>)}
+            {models.map((m) => <option key={m.model_key || '_'} value={m.model_key}>{modelName(m)}</option>)}
           </select>
           <span style={faint}>Deploy, reconcile and the Genie space below apply to this model only.</span>
         </label>
       )}
 
-      <ModelStatus projectId={projectId} model={model} />
-
-      <ProbesPanel projectId={projectId} />
+      {/* side by side when there is room; stacked on narrow screens */}
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'stretch' }}>
+        <div style={{ flex: '1 1 460px', minWidth: 0, display: 'flex' }}>
+          <ModelStatus projectId={projectId} model={model} />
+        </div>
+        <div style={{ flex: '1 1 460px', minWidth: 0, display: 'flex' }}>
+          <ProbesPanel projectId={projectId} />
+        </div>
+      </div>
 
       <div style={PANEL}>
         <div style={{ padding: '12px 16px 4px' }}>
-          <span style={lbl}>Deploy{models.length > 1 ? ` · ${model.display_name}` : ''}</span>
+          <span style={lbl}>Deploy{models.length > 1 ? ` · ${modelName(model)}` : ''}</span>
         </div>
         {plan && plan.plan_status !== 'stale' ? (
-          <DatabricksDeploySection key={`deploy-${model.model_key}`} projectId={projectId}
-            modelSubdir={plan.model_subdir || ''} cacheProjectId={plan.cache_project_id || ''} />
+          <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+            <DatabricksDeploySection key={`deploy-${model.model_key}`} projectId={projectId}
+              modelSubdir={plan.model_subdir || ''} cacheProjectId={plan.cache_project_id || ''} />
+          </div>
         ) : (
           <div style={{ padding: '8px 16px 14px', ...muted }}>
             {plan ? 'Re-plan in step 5 before deploying: the plan is out of date.' : 'Run the check in step 5 to make a plan first.'}
@@ -331,9 +344,11 @@ export default function ProjectDatabricksTab({ projectId, initialModel = null, j
 
       <div style={PANEL}>
         <div style={{ padding: '12px 16px 4px' }}>
-          <span style={lbl}>Genie space{models.length > 1 ? ` · ${model.display_name}` : ''}</span>
+          <span style={lbl}>Genie space{models.length > 1 ? ` · ${modelName(model)}` : ''}</span>
         </div>
-        <GenieSpacePanel key={`genie-${model.model_key}`} projectId={projectId} modelKey={model.model_key} />
+        <div style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+          <GenieSpacePanel key={`genie-${model.model_key}`} projectId={projectId} modelKey={model.model_key} />
+        </div>
       </div>
 
       <AskAiSummary projectId={projectId} modelKey={model.model_key} />

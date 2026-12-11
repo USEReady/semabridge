@@ -65,13 +65,22 @@ def assert_deploy_authority(project_id: str, user_id: Optional[str], target: Dic
 # --- project context ------------------------------------------------------------------------------
 
 def _project(project_id: str, request: Request) -> Dict[str, Any]:
+    from semabridge.api.controllers.mappings_controller import _is_preview_project_id
+
+    if _is_preview_project_id(project_id):
+        raise HTTPException(status_code=400, detail="deploy a saved Databricks project (not the wizard preview)")
+    return _project_ctx(project_id, require_request_user_id(request))
+
+
+def _project_ctx(project_id: str, user_id: Optional[str]) -> Dict[str, Any]:
+    """The project's target and the deploy authority of ``user_id`` -- the checks of
+    every deploy request, also re-run by a batch right before each model."""
     from semabridge.api.controllers.mappings_controller import (
         _effective_target, _is_preview_project_id, _require_databricks, _stored_config,
     )
 
     if _is_preview_project_id(project_id):
         raise HTTPException(status_code=400, detail="deploy a saved Databricks project (not the wizard preview)")
-    user_id = require_request_user_id(request)
     cfg = _stored_config(project_id)
     _require_databricks(project_id, cfg)
     target = dict(_effective_target(cfg))
@@ -224,11 +233,17 @@ class PreviewRequest(BaseModel):
 
 @router.post('/api/projects/{project_id}/databricks/deploy/preview')
 async def preview_deploy(project_id: str, request: Request, body: PreviewRequest):
+    ctx = _project(project_id, request)
+    return await asyncio.to_thread(_preview_now, project_id, ctx, body)
+
+
+def _preview_now(project_id: str, ctx: Dict[str, Any], body: "PreviewRequest") -> Dict[str, Any]:
+    """One model's deploy preview (read-only; stores its intent). Shared by the single
+    preview and the batch preview so both run exactly the same checks."""
     from semabridge.core.engine.targets.databricks import stub_form_for_run
     from semabridge.target_backends.databricks.deploy.intent import create_intent
     from semabridge.target_backends.databricks.deploy.prepare import DeployRequest
 
-    ctx = _project(project_id, request)
     target = ctx["target"]
     out_dir, plan, _ = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
     info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
@@ -247,7 +262,7 @@ async def preview_deploy(project_id: str, request: Request, body: PreviewRequest
             allow_confirmed_sources=_allows_confirmed(target))
         return create_intent(req, live, created_by=ctx["user_id"])
 
-    return await asyncio.to_thread(work)
+    return work()
 
 
 class ConfirmRequest(BaseModel):
@@ -265,30 +280,11 @@ async def confirm_deploy(project_id: str, request: Request, body: ConfirmRequest
     from semabridge.target_backends.databricks.deploy.execute import IntentError, confirm_intent
 
     ctx = _project(project_id, request)
-    out_dir, plan, current = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
-    intent = await asyncio.to_thread(store.get_intent, body.intent_id)
-    if intent is None or intent["project_id"] != project_id:
-        raise HTTPException(status_code=404, detail="no such deployment intent for this project")
-    if intent["status"] == "used":
-        return {"run_id": intent["run_id"], "status": "existing"}
-    plan_revision = int(((plan or {}).get("meta") or {}).get("revision") or 0)
-    if int(intent.get("plan_revision") or 0) != plan_revision or ((plan or {}).get("meta") or {}).get("status") == "stale":
-        # Pinned: a preview deploys exactly the revision it showed; the plan changed since.
-        raise HTTPException(status_code=409, detail={
-            "code": "plan_changed", "message": "The plan changed since this preview (a new check, re-plan or "
-                                               "settings change): preview the deploy again."})
-    target = ctx["target"]
-    info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
-    live, write_client, _ = await asyncio.to_thread(lambda: _clients(info, run_id=intent["run_id"]))
-    await asyncio.to_thread(store.sweep_stale_runs, project_id, str(body.model_subdir or ""))
-    from semabridge.core.engine.targets.databricks import stub_form_for_run
-
-    overrides = {   # the CURRENT settings: a tightened one supersedes the preview
-        "allow_list": _allow_list(), "staging": list(_staging(target)) if _staging(target) else None,
-        "deploy_principals": [str(p) for p in target.get("deploy_principals") or []],
-        "allow_confirmed_sources": _allows_confirmed(target),
-        "stub_form": stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
-    }
+    prep = await asyncio.to_thread(_confirm_inputs, project_id, ctx, body)
+    if prep.get("existing_run"):
+        return {"run_id": prep["existing_run"], "status": "existing"}
+    intent, plan, current = prep["intent"], prep["plan"], prep["current"]
+    live, write_client, overrides = prep["live"], prep["write_client"], prep["overrides"]
     state: Dict[str, Any] = {}
     decided = threading.Event()
 
@@ -320,6 +316,40 @@ async def confirm_deploy(project_id: str, request: Request, body: ConfirmRequest
     if exc is not None:
         raise HTTPException(status_code=500, detail="the deploy could not start; see the server log")
     return {"run_id": intent["run_id"], "status": "existing"}
+
+
+def _confirm_inputs(project_id: str, ctx: Dict[str, Any], body: "ConfirmRequest") -> Dict[str, Any]:
+    """Everything one model's confirmation checks before it runs -- the intent belongs to
+    this project, the plan is still the previewed revision, the CURRENT settings (a
+    tightened one supersedes the preview), clients bound to the intent's run. Shared by
+    the single confirm and the batch, which calls it right before each model."""
+    from semabridge.core.engine.targets.databricks import stub_form_for_run
+    from semabridge.target_backends.databricks.deploy import store
+
+    out_dir, plan, current = _plan(project_id, body.model_subdir, body.cache_project_id, ctx["user_id"])
+    intent = store.get_intent(body.intent_id)
+    if intent is None or intent["project_id"] != project_id:
+        raise HTTPException(status_code=404, detail="no such deployment intent for this project")
+    if intent["status"] == "used":
+        return {"existing_run": intent["run_id"]}
+    plan_revision = int(((plan or {}).get("meta") or {}).get("revision") or 0)
+    if int(intent.get("plan_revision") or 0) != plan_revision or ((plan or {}).get("meta") or {}).get("status") == "stale":
+        # Pinned: a preview deploys exactly the revision it showed; the plan changed since.
+        raise HTTPException(status_code=409, detail={
+            "code": "plan_changed", "message": "The plan changed since this preview (a new check, re-plan or "
+                                               "settings change): preview the deploy again."})
+    target = ctx["target"]
+    info = _connection(target, project_id=project_id, user_id=ctx["user_id"])
+    live, write_client, _ = _clients(info, run_id=intent["run_id"])
+    store.sweep_stale_runs(project_id, str(body.model_subdir or ""))
+    overrides = {   # the CURRENT settings: a tightened one supersedes the preview
+        "allow_list": _allow_list(), "staging": list(_staging(target)) if _staging(target) else None,
+        "deploy_principals": [str(p) for p in target.get("deploy_principals") or []],
+        "allow_confirmed_sources": _allows_confirmed(target),
+        "stub_form": stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
+    }
+    return {"intent": intent, "plan": plan, "current": current, "live": live,
+            "write_client": write_client, "overrides": overrides}
 
 
 class _StartSignal:

@@ -4,7 +4,7 @@
  * intent, and Confirm executes exactly that intent (never statements from here).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle, Info, Rocket, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle, ChevronDown, ChevronRight, Info, Rocket, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
 import {
   ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, confirmSourceText,
@@ -23,6 +23,14 @@ const PRE = { margin: '4px 0 0', padding: 8, background: 'var(--bg-base)', borde
 const RED = '#f87171';
 const AMBER = '#fbbf24';
 
+// A list title that folds its tick-box rows open / closed.
+const FOLD = {
+  display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0,
+  cursor: 'pointer', color: 'inherit', font: 'inherit', textAlign: 'left',
+};
+// Row details shrink (full text on hover) so the row's buttons always stay in view.
+const ONE_LINE = { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
 export default function DatabricksDeploySection({ projectId, modelSubdir = '', cacheProjectId = '' }) {
   const [createStubs, setCreateStubs] = useState(false);
   const [publishIncomplete, setPublishIncomplete] = useState(false);
@@ -35,6 +43,8 @@ export default function DatabricksDeploySection({ projectId, modelSubdir = '', c
   const [steps, setSteps] = useState(null);         // {steps, can_override}: steps whose outcome is unknown
   const [sources, setSources] = useState(null);     // {enabled, active, history}: user-confirmed placeholder sources
   const [picked, setPicked] = useState(() => new Set());   // placeholder tables chosen to confirm together
+  const [openConfirmed, setOpenConfirmed] = useState(false);   // the tick-box lists fold open / closed
+  const [openConfirmable, setOpenConfirmable] = useState(true);
   const [undoPicked, setUndoPicked] = useState(() => new Set());   // confirmed tables chosen to undo together
   const poll = useRef(null);
 
@@ -358,9 +368,13 @@ Deployed views and the Genie `
         const switchable = active.filter((c) => real[c.dataset]);
         return (
           <div style={{ ...ROW, flexDirection: 'column', gap: 4, borderLeft: '3px solid #34d399' }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <CheckCircle size={13} color="#34d399" style={{ flexShrink: 0 }} />
-              <strong style={{ flex: 1 }}>Confirmed as real sources ({active.length})</strong>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" aria-expanded={openConfirmed} onClick={() => setOpenConfirmed((v) => !v)}
+                style={{ ...FOLD, flex: 1 }}>
+                {openConfirmed ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <CheckCircle size={13} color="#34d399" style={{ flexShrink: 0 }} />
+                <strong>Confirmed as real sources ({active.length})</strong>
+              </button>
               <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
                 <input type="checkbox" checked={all} disabled={!!busy}
                   onChange={() => setUndoPicked(all ? new Set() : new Set(active.map((c) => c.dataset)))} />
@@ -376,11 +390,12 @@ Deployed views and the Genie `
                 {busy === 'revoke-many' ? 'Undoing…' : `Undo selected (${chosen.length})…`}
               </button>
             </span>
+            {openConfirmed && (<>
             <span style={{ color: 'var(--text-tertiary)' }}>
               Placeholder tables you confirmed as real sources (not verified by SemaBridge).
             </span>
             {active.map((c) => (
-              <div key={`src-${c.dataset}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div key={`src-${c.dataset}`} style={{ display: 'flex', gap: 8, alignItems: 'center', alignSelf: 'stretch', minWidth: 0 }}>
                 <input type="checkbox" aria-label={`select ${c.dataset}`} checked={undoPicked.has(c.dataset)}
                   disabled={!!busy}
                   onChange={() => setUndoPicked((cur) => {
@@ -388,24 +403,26 @@ Deployed views and the Genie `
                     if (next.has(c.dataset)) next.delete(c.dataset); else next.add(c.dataset);
                     return next;
                   })} />
-                <strong style={{ flex: '0 0 160px' }}>{c.dataset}</strong>
-                <code style={{ flex: 1, overflowWrap: 'anywhere', color: 'var(--text-tertiary)' }}>{c.fqn}</code>
-                <span style={{ color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>
+                <strong style={{ flex: '0 0 150px', overflowWrap: 'anywhere' }}>{c.dataset}</strong>
+                <code title={c.fqn} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-tertiary)' }}>{c.fqn}</code>
+                <span style={{ color: 'var(--text-tertiary)', ...ONE_LINE }}
+                  title={`${c.row_count_seen != null ? `${c.row_count_seen} rows · ` : ''}${c.confirmed_by || 'unknown user'}${c.confirmed_at ? ` · ${new Date(c.confirmed_at).toLocaleString()}` : ''}`}>
                   {c.row_count_seen != null ? `${c.row_count_seen} rows · ` : ''}{c.confirmed_by || 'unknown user'}
                   {c.confirmed_at ? ` · ${new Date(c.confirmed_at).toLocaleString()}` : ''}
                 </span>
                 {real[c.dataset] && (
-                  <button type="button" style={{ ...BTN, color: AMBER, borderColor: AMBER }} disabled={!!busy}
+                  <button type="button" style={{ ...BTN, color: AMBER, borderColor: AMBER, flexShrink: 0 }} disabled={!!busy}
                     title={`The last check found the real table ${real[c.dataset]}`}
                     onClick={() => doSwitchToReal([c])}>
                     Switch to real table…
                   </button>
                 )}
-                <button type="button" style={BTN} disabled={!!busy} onClick={() => doRevokeSource(c)}>
+                <button type="button" style={{ ...BTN, flexShrink: 0 }} disabled={!!busy} onClick={() => doRevokeSource(c)}>
                   {busy === `revoke-${c.dataset}` ? 'Undoing…' : 'Undo'}
                 </button>
               </div>
             ))}
+            </>)}
             {switchable.length > 0 && (
               <span style={{ color: AMBER }}>
                 Real tables found by the last check:{' '}
@@ -450,10 +467,12 @@ Deployed views and the Genie `
 
           {confirmableTables(preview).length > 0 && (
             <div style={{ ...ROW, flexDirection: 'column', gap: 4, borderLeft: `3px solid ${AMBER}` }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <strong style={{ color: AMBER, flex: 1 }}>
-                  Placeholder tables that now contain data ({confirmableTables(preview).length})
-                </strong>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" aria-expanded={openConfirmable} onClick={() => setOpenConfirmable((v) => !v)}
+                  style={{ ...FOLD, flex: 1, color: AMBER }}>
+                  {openConfirmable ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <strong>Placeholder tables that now contain data ({confirmableTables(preview).length})</strong>
+                </button>
                 {sources?.enabled && (() => {
                   const open = confirmableTables(preview)
                     .filter((t) => !(sources.active || []).some((c) => c.dataset === t.dataset));
@@ -474,6 +493,7 @@ Deployed views and the Genie `
                   );
                 })()}
               </span>
+              {openConfirmable && (<>
               <span style={{ color: 'var(--text-tertiary)' }}>
                 SemaBridge created these empty; someone loaded data into them. They are never used as a source
                 automatically.{' '}
@@ -484,7 +504,7 @@ Deployed views and the Genie `
               {confirmableTables(preview).map((t) => {
                 const done = (sources?.active || []).some((c) => c.dataset === t.dataset);
                 return (
-                  <div key={`confirm-${t.dataset}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div key={`confirm-${t.dataset}`} style={{ display: 'flex', gap: 8, alignItems: 'center', alignSelf: 'stretch', minWidth: 0 }}>
                     <input type="checkbox" aria-label={`select ${t.dataset}`}
                       style={{ visibility: sources?.enabled && !done ? 'visible' : 'hidden' }}
                       checked={picked.has(t.dataset)} disabled={!sources?.enabled || done || !!busy}
@@ -493,16 +513,17 @@ Deployed views and the Genie `
                         if (next.has(t.dataset)) next.delete(t.dataset); else next.add(t.dataset);
                         return next;
                       })} />
-                    <strong style={{ flex: '0 0 160px' }}>{t.dataset}</strong>
-                    <code style={{ flex: 1, overflowWrap: 'anywhere', color: 'var(--text-tertiary)' }}>{t.fqn}</code>
+                    <strong style={{ flex: '0 0 150px', overflowWrap: 'anywhere' }}>{t.dataset}</strong>
+                    <code title={t.fqn} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-tertiary)' }}>{t.fqn}</code>
                     {done ? <span style={{ color: '#34d399' }}>confirmed ✓</span> : sources?.enabled && (
-                      <button type="button" style={BTN} disabled={!!busy} onClick={() => doConfirmSource(t)}>
+                      <button type="button" style={{ ...BTN, flexShrink: 0 }} disabled={!!busy} onClick={() => doConfirmSource(t)}>
                         {busy === `source-${t.dataset}` ? 'Confirming…' : 'Use as real source…'}
                       </button>
                     )}
                   </div>
                 );
               })}
+              </>)}
             </div>
           )}
 

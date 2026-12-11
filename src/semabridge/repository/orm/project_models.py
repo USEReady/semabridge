@@ -386,6 +386,34 @@ class DatabricksDeployIntent(Base):
     used_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
 
+class DatabricksDeployBatch(Base):
+    """One "Deploy all models" confirmation (sb0013): the ordered models of a project
+    deployed one after another. It orchestrates the existing per-model intents and
+    runs -- it never deploys anything itself. ``items_json`` holds per model:
+    model_key, intent_id, run_id, status (queued | running | verified | partial |
+    failed | blocked | skipped | uncertain) and a reason."""
+
+    __tablename__ = "databricks_deploy_batches"
+    __table_args__ = (
+        Index("ix_dbx_batch_project", "project_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    batch_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    batch_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)   # one click = one batch
+    project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    # queued | running | finished | stopped | cancelled | interrupted
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    items_json: Mapped[str] = mapped_column(Text, nullable=False)
+    options_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False)
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(_UTC_DT, nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(_UTC_DT, nullable=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stop_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
 class DatabricksSourceConfirmation(Base):
     """A user's explicit, audited confirmation that an empty table SemaBridge
     created (a placeholder) which now holds data is the real source of one

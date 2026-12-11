@@ -167,7 +167,7 @@ export default function CheckSqlPanel({ plan, result = null }) {
         <span style={faint}>Click a measure or field to compare its Power BI DAX with the Databricks SQL. From the current plan; nothing is created until deploy.</span>
       </div>
 
-      <div role="tablist" aria-label="Views" style={{ display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--border-main)' }}>
+      <div role="tablist" aria-label="Views" style={{ display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--border-main)', maxHeight: 132, overflowY: 'auto', paddingBottom: 1 }}>
         {views.map((v) => {
           const on = v.view === view.view;
           return (
@@ -198,7 +198,11 @@ export default function CheckSqlPanel({ plan, result = null }) {
 
       {shownPart === 'full'
         ? <pre style={PRE}>{view.createSql}</pre>
-        : <Rows rows={rows} kind={shownPart} openKey={openKey} setOpenKey={setOpenKey} />}
+        : (
+          <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+            <Rows rows={rows} kind={shownPart} openKey={openKey} setOpenKey={setOpenKey} />
+          </div>
+        )}
       <span style={faint}><code>{view.fqn}</code></span>
     </div>
   );
