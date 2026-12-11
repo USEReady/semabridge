@@ -189,3 +189,24 @@ export function genieRowResult(m) {
     why: m.change_reason || `${views} view${views === 1 ? '' : 's'}`, problem: false,
   };
 }
+
+/** The "what changed" note on a Deploy all models row, from the same view-by-view
+ *  comparison as Check and plan (``target`` from the check/changes call). Without that
+ *  comparison it falls back to plan numbers, and says so -- a new plan number alone
+ *  does not mean the views changed. ``changed`` decides the default tick. */
+export function deployChangeLabel(m, target) {
+  if (!m?.plan) return { text: 'no plan yet', changed: false };
+  if (m.plan.plan_status === 'stale') return { text: 'plan out of date: re-plan first', changed: false };
+  const views = `${m.plan.views} view${m.plan.views === 1 ? '' : 's'}`;
+  const status = target?.status;
+  if (status === 'matches') return { text: `${views} · up to date`, changed: false };
+  if (status === 'never_deployed' || (!status && !m.deployed?.revision)) return { text: `${views} · not deployed yet`, changed: true };
+  if (status === 'differs') {
+    const c = target.counts || {};
+    const parts = [c.changed && `${c.changed} changed`, c.new && `${c.new} new`, c.not_verified && `${c.not_verified} not verified`,
+      (target.removed || []).length && `${target.removed.length} no longer planned`].filter(Boolean);
+    return { text: `${views} · ${parts.join(' · ') || 'differs from what is deployed'}`, changed: true };
+  }
+  if (m.deployed?.revision === m.plan.plan_revision) return { text: `${views} · up to date`, changed: false };
+  return { text: `${views} · new plan (views not compared yet)`, changed: true };
+}

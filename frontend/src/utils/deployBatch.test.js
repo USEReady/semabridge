@@ -118,3 +118,20 @@ test('batch preview rows: one-line result; problems are flagged so their details
     { label: 'left out', tone: 'err', why: 'edited by hand in Genie', problem: true });
   assert.equal(deployRowResult(null), null);
 });
+
+test('deploy row label uses the view-by-view comparison, not plan numbers', async () => {
+  const { deployChangeLabel } = await import('./deployBatch.js');
+  const m = { plan: { views: 6, plan_revision: 'B' }, deployed: { revision: 'A' } };       // plan number moved
+  assert.deepEqual(deployChangeLabel(m, { status: 'matches' }), { text: '6 views · up to date', changed: false });
+  assert.deepEqual(deployChangeLabel(m, { status: 'differs', counts: { unchanged: 4, changed: 1, new: 1 }, removed: [] }),
+    { text: '6 views · 1 changed · 1 new', changed: true });
+  assert.deepEqual(deployChangeLabel(m, { status: 'differs', counts: {}, removed: [{ fqn: 'x' }] }),
+    { text: '6 views · 1 no longer planned', changed: true });
+  assert.deepEqual(deployChangeLabel({ plan: { views: 1 } }, { status: 'never_deployed' }), { text: '1 view · not deployed yet', changed: true });
+  // no comparison available: falls back to plan numbers and says the views were not compared
+  assert.deepEqual(deployChangeLabel(m, undefined), { text: '6 views · new plan (views not compared yet)', changed: true });
+  assert.deepEqual(deployChangeLabel({ ...m, deployed: { revision: 'B' } }, undefined), { text: '6 views · up to date', changed: false });
+  assert.deepEqual(deployChangeLabel({ plan: { views: 3 } }, undefined), { text: '3 views · not deployed yet', changed: true });
+  assert.equal(deployChangeLabel({}, null).text, 'no plan yet');
+  assert.equal(deployChangeLabel({ plan: { plan_status: 'stale' } }, null).text, 'plan out of date: re-plan first');
+});

@@ -11,7 +11,7 @@ import { api } from '../../utils/api';
 import {
   BATCH_LABELS, ITEM_LABELS, NO_OPTIONS, applyOptionsToAll, batchConfirmItems, batchDeployedModels, batchIsOpen,
   batchNeedsAcknowledgement, batchReaders, batchSelectable, defaultBatchSelection, itemTone, modelName,
-  needsPlaceholderOptions, placeholderHint, previewModels, deployRowResult,
+  needsPlaceholderOptions, placeholderHint, previewModels, deployRowResult, deployChangeLabel,
 } from '../../utils/deployBatch';
 import GenieBatchUpdate from './GenieBatchUpdate';
 import DeployPreviewDetails from '../DeployPreviewDetails';
@@ -32,6 +32,26 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
   const [selected, setSelected] = useState(() => new Set(defaultBatchSelection(models)));
   // Per model: { create_stubs, publish_incomplete } -- shown only for models with placeholders, off by default.
   const [options, setOptions] = useState({});
+  // Per model: the view-by-view comparison with what is deployed (same as Check and plan).
+  const [changes, setChanges] = useState({});
+  const touched = useRef(false);                       // the user changed the ticks: never re-tick for them
+  useEffect(() => {
+    let alive = true;
+    models.filter(batchSelectable).forEach((m) => {
+      const k = keyOf(m);
+      api.getProjectCheckChanges(projectId, m.model_key || '')
+        .then((d) => {
+          if (!alive || d?.status !== 'ok' || !d.target) return;
+          setChanges((prev) => ({ ...prev, [k]: d.target }));
+          // views match what is deployed: nothing to deploy, so do not tick it by default
+          if (d.target.status === 'matches' && !touched.current) {
+            setSelected((prev) => { const next = new Set(prev); next.delete(k); return next; });
+          }
+        })
+        .catch(() => {});                                // no comparison: the row falls back to plan numbers
+    });
+    return () => { alive = false; };
+  }, [projectId, models]);
   const withPlaceholders = models.filter(needsPlaceholderOptions);
   const [preview, setPreview] = useState(null);
   const [ack, setAck] = useState(false);
@@ -70,6 +90,7 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
   }, [batch, onDeployed]);
 
   const toggle = (key) => {
+    touched.current = true;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key); else next.add(key);
@@ -191,7 +212,7 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
             {models.map((m) => {
               const k = keyOf(m);
               const ok = batchSelectable(m);
-              const changed = ok && (!m.deployed?.revision || m.deployed.revision !== m.plan.plan_revision);
+              const label = deployChangeLabel(m, changes[k]);
               const opt = { ...NO_OPTIONS, ...(options[k] || {}) };
               const showOptions = ok && selected.has(k) && needsPlaceholderOptions(m);
               return (
@@ -199,10 +220,7 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, opacity: ok ? 1 : 0.55 }}>
                     <input type="checkbox" checked={selected.has(k)} disabled={!ok} onChange={() => toggle(k)} />
                     <span style={{ minWidth: 220 }} title={m.model_key || ''}>{modelName(m)}</span>
-                    <span style={faint}>
-                      {!m.plan ? 'no plan yet' : !ok ? 'plan out of date: re-plan first'
-                        : `${m.plan.views} views · ${changed ? (m.deployed?.revision ? 'changed since last deploy' : 'not deployed yet') : 'up to date'}`}
-                    </span>
+                    <span style={faint}>{label.text}</span>
                   </label>
                   {showOptions && (
                     <div style={{ paddingLeft: 26, display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12 }}>
