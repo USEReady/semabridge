@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Dict, List, Mapping, Optional, Tuple
 
-from semabridge.formula import calculate_helpers as _calc_helpers
 from semabridge.formula.parser import (
     DaxAst,
     DaxBinOp,
@@ -18,7 +17,7 @@ from semabridge.formula.parser import (
     parse_dax_formula,
 )
 from semabridge.formula.blank import metric_binop, metric_condition
-from semabridge.formula.calculate import CalculateCompiler
+from semabridge.formula.calculate import CalculateCompiler, compile_mround_metric
 from semabridge.formula.negation import negate_metric
 from semabridge.formula.semi_additive import (
     SEMI_ADDITIVE_CALLS, Calculate, ResolveColumn, ToMetric,
@@ -262,7 +261,7 @@ class DaxToSirCompiler:
             els = self._ast_to_metric(call.args[2], home_table_id, local_vars) if len(call.args) > 2 else MetricConst(value=None)
             return MetricCase(branches=(MetricWhenBranch(condition=cond, result=res),), else_expr=els)
         if fn == "MROUND" and len(call.args) == 2:
-            return _calc_helpers.compile_mround_metric(self._ast_to_metric(call.args[0], home_table_id, local_vars), self._ast_to_metric(call.args[1], home_table_id, local_vars))
+            return compile_mround_metric(self._ast_to_metric(call.args[0], home_table_id, local_vars), self._ast_to_metric(call.args[1], home_table_id, local_vars))
         if fn in _ITERATOR_AGGS and len(call.args) == 2:
             return self._compile_iterator(fn, call.args[0], call.args[1], home_table_id, local_vars)
         if fn == "CALCULATE" and len(call.args) >= 1:
