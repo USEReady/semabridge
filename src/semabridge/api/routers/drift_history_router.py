@@ -19,7 +19,7 @@ from semabridge.governance import (
     validate_webhook_url,
 )
 from semabridge.governance.drift.scheduler import run_due_drift_schedules
-from semabridge.governance.drift.webhook import validate_webhook_url
+from semabridge.governance.webhooks import validate_webhook_url
 from semabridge.spi import bound_config
 from semabridge.store import ProjectRole, ProjectRow
 
