@@ -1,9 +1,17 @@
-name: Characterization (golden SQL)
+name: Characterization (golden SQL & real PBIX)
+
+# Conversion + DDL output is pinned by the golden-SQL tests and the real sample report
+# (Examples/*.pbix). The sample report needs pbixray's native decoder, so this lane installs
+# the `pbix` extra and runs those suites on Linux.
 
 on:
   pull_request:
   push:
     branches-ignore: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: characterization-${{ github.ref }}
@@ -11,8 +19,12 @@ concurrency:
 
 jobs:
   check:
-    name: "Golden gate (SIR -> DDL characterization)"
+    name: "Golden gate (golden SQL + real PBIX extraction)"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONHASHSEED: "0"
+      PYTHONPATH: ${{ github.workspace }}/src
     steps:
       - uses: actions/checkout@v5
 
@@ -27,7 +39,21 @@ jobs:
           pip install -e ".[pbix]"
           pip install -r requirements.txt pytest
 
-      - name: Run SIR-to-DDL and compiler characterization tests
+      - name: Golden SQL and real-PBIX characterization tests
         env:
           PYTHONPATH: ${{ github.workspace }}/src
-        run: python -m pytest tests/unit/test_w2_golden_sql.py tests/unit/test_c2_semi_additive_cortex_parsers.py tests/unit/test_endpoints_and_roundtrip.py tests/unit/test_w3_render_semantics.py tests/unit/test_w3_targets.py tests/unit/test_dax_blank_arithmetic.py tests/unit/test_presentation_and_private_rules.py -q
+        run: >
+          python -m pytest -q -p no:cacheprovider -o addopts="" -rs
+          tests/unit/test_w2_golden_sql.py
+          tests/unit/test_c2_semi_additive_cortex_parsers.py
+          tests/unit/test_endpoints_and_roundtrip.py
+          tests/unit/test_w3_render_semantics.py
+          tests/unit/test_w3_targets.py
+          tests/unit/test_dax_blank_arithmetic.py
+          tests/unit/test_presentation_and_private_rules.py
+          tests/unit/test_c1_powerbi.py
+          tests/unit/test_w4_extractors.py 2>&1 | tee characterization-output.log
+
+      - name: Verify test skip reasons
+        if: always()
+        run: python Scripts/verify_ci_skips.py characterization-output.log

@@ -211,6 +211,11 @@ export function AiAndAuditPage({ activeProjectId }) {
                   <Table2 className="w-3.5 h-3.5" />
                   Query Output
                 </div>
+                {answer.truncated && (
+                  <p role="note" className="text-[11px] text-amber-300">
+                    Results truncated at {answer.row_limit ?? answer.row_count} rows.
+                  </p>
+                )}
 
                 {showKpiCards && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">

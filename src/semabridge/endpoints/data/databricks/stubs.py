@@ -28,12 +28,36 @@ DATABRICKS_EXTRA_TARGET_FIELDS = (
 )
 
 
+def normalize_databricks_namespace(catalog: str, schema: str, default_catalog: str = "main", default_schema: str = "default") -> Tuple[str, str]:
+    """Normalize (catalog, schema), splitting accidental 2-part 'catalog.schema' values in ``schema``."""
+    cat = str(catalog or "").strip().strip("`\" ")
+    sch = str(schema or "").strip().strip("`\" ")
+    if "." in sch:
+        parts = [p.strip("`\" ") for p in sch.split(".") if p.strip("`\" ")]
+        if len(parts) >= 2:
+            sch_cat, sch_name = parts[-2], parts[-1]
+            if not cat or cat.casefold() == default_catalog.casefold() or cat.casefold() == sch_cat.casefold():
+                cat = sch_cat
+            sch = sch_name
+    return cat or default_catalog, sch or default_schema
+
+
+def normalize_databricks_schema_only(schema: str) -> str:
+    """Extract the bare schema segment if a caller supplied 'catalog.schema'."""
+    sch = str(schema or "").strip().strip("`\" ")
+    if "." in sch:
+        parts = [p.strip("`\" ") for p in sch.split(".") if p.strip("`\" ")]
+        if parts:
+            return parts[-1]
+    return sch
+
+
 def databricks_location(tbl: SIRTable, catalog: str, schema: str) -> Tuple[str, str]:
     """(catalog, schema) of a base table: its recorded location only when it was read from Databricks,
     otherwise the configured source catalog/schema (a SQL Server or Snowflake location means nothing here)."""
     if (tbl.physical_platform or "").strip().lower() != "databricks":
-        return catalog, schema
-    return tbl.physical_database or catalog, tbl.physical_schema or schema
+        return normalize_databricks_namespace(catalog, schema)
+    return normalize_databricks_namespace(tbl.physical_database or catalog, tbl.physical_schema or schema)
 
 
 def build_databricks_stub_statements(

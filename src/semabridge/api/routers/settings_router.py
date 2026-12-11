@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-import pathlib
+import hashlib
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from semabridge.api.access import require_tenant_admin
+from semabridge.api.account_access import (
+    presented_accounts,
+    require_account_manager,
+    require_account_save_allowed,
+)
 from semabridge.api.deps import AppContainer, RequestActor, dev_auth_enabled, get_actor
 from semabridge.api.device_flows import TooManyDeviceFlowsError, device_flows
 from semabridge.api.errors import external_errors_as_400
 from semabridge.platform import DeploymentProfile
-from semabridge.store import import_accounts_from_dotenv
+from semabridge.platform.watch_roots import WatchFolderNotAllowedError
+from semabridge.spi.file_access import safe_tenant_dir, uploads_root
+from semabridge.store import UnknownPreferenceError, import_accounts_from_dotenv
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -45,9 +52,15 @@ def _container(request: Request) -> AppContainer:
     return request.app.state.container
 
 
+def device_login_account_id(tenant_id: str, user_id: str, username: str) -> str:
+    """Stable, collision-free id per (tenant, app user, Microsoft login): each user owns their own login."""
+    digest = hashlib.sha256(f"{tenant_id}\x00{user_id}\x00{username.strip().lower()}".encode("utf-8")).hexdigest()
+    return f"acc-msal-{digest[:24]}"
+
+
 @router.get("/accounts")
 def list_accounts(request: Request, actor: RequestActor = Depends(get_actor)) -> List[Dict[str, Any]]:
-    return _container(request).settings.list_accounts(tenant_id=actor.tenant_id)
+    return presented_accounts(_container(request), actor)
 
 
 @router.post("/accounts/import-env")
@@ -105,7 +118,7 @@ def poll_plugin_device_oauth(
     if status == "succeeded" and "saved_account" not in state:
         username = str(state.get("username") or "fabric_user")
         saved = c.settings.save_account(
-            account_id=f"acc-msal-{username.split('@')[0].lower()[:16]}",
+            account_id=device_login_account_id(actor.tenant_id, actor.user_id, username),
             name=f"Microsoft Fabric ({username})",
             plugin_id=plugin_id,
             auth_mode="oauth",
@@ -131,7 +144,9 @@ def save_account(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    return _container(request).settings.save_account(
+    c = _container(request)
+    require_account_save_allowed(c, actor, payload.account_id)
+    return c.settings.save_account(
         account_id=payload.account_id,
         name=payload.name,
         plugin_id=payload.plugin_id,
@@ -149,10 +164,9 @@ def test_account(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    try:
-        return _container(request).settings.test_account_connection(account_id, tenant_id=actor.tenant_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    c = _container(request)
+    require_account_manager(c, actor, account_id)
+    return c.settings.test_account_connection(account_id, tenant_id=actor.tenant_id)
 
 
 @router.delete("/accounts/{account_id}")
@@ -161,7 +175,9 @@ def delete_account(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, str]:
-    _container(request).settings.delete_account(account_id, actor=actor.user_id, tenant_id=actor.tenant_id)
+    c = _container(request)
+    require_account_manager(c, actor, account_id)
+    c.settings.delete_account(account_id, actor=actor.user_id, tenant_id=actor.tenant_id)
     return {"status": "deleted"}
 
 
@@ -176,10 +192,13 @@ def add_folder(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
+    require_tenant_admin(actor)
     try:
         return _container(request).settings.add_local_folder(
             payload.label, payload.folder_path, tenant_id=actor.tenant_id
         )
+    except WatchFolderNotAllowedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -190,6 +209,7 @@ def remove_folder(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, str]:
+    require_tenant_admin(actor)
     _container(request).settings.delete_local_folder(folder_id, tenant_id=actor.tenant_id)
     return {"status": "deleted"}
 
@@ -205,6 +225,7 @@ def save_ai_provider(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
+    require_tenant_admin(actor)
     try:
         return _container(request).settings.save_ai_provider(
             provider_kind=payload.provider_kind,
@@ -225,6 +246,7 @@ def delete_ai_provider(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, str]:
+    require_tenant_admin(actor)
     _container(request).settings.delete_ai_provider(provider_id, tenant_id=actor.tenant_id)
     return {"status": "deleted"}
 
@@ -240,8 +262,12 @@ def update_preferences(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
+    require_tenant_admin(actor)
     updates = payload["preferences"] if isinstance(payload.get("preferences"), dict) else payload
-    return _container(request).settings.update_preferences(updates, tenant_id=actor.tenant_id)
+    try:
+        return _container(request).settings.update_preferences(updates, tenant_id=actor.tenant_id)
+    except UnknownPreferenceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/storage")
@@ -255,7 +281,7 @@ def get_storage_stats(request: Request, actor: RequestActor = Depends(get_actor)
     runs = c.engine.list_runs(tenant_id=actor.tenant_id, project_ids=visible)
     drifts = [d for d in c.lifecycle.list_drift_events(tenant_id=actor.tenant_id) if d.get("project_id") in visible]
     audits = c.store.list_audit_events(tenant_id=actor.tenant_id, project_ids=visible)
-    uploads_dir = pathlib.Path(".semabridge_runtime") / "uploads"
+    uploads_dir = uploads_root() / (safe_tenant_dir(actor.tenant_id) or "default")
     upload_bytes = (
         sum(f.stat().st_size for f in uploads_dir.rglob("*") if f.is_file())
         if uploads_dir.exists()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 
 @dataclass(frozen=True)
@@ -52,8 +52,6 @@ def plan_target_names(
     overrides: Optional[Mapping[str, str]] = None,
 ) -> CumulativeNamePlan:
     """Assign collision-free target identifiers and record cumulative rename history."""
-    from typing import Sequence  # local typing alias
-
     prior = dict(prior_active_names or {})
     user_overrides = dict(overrides or {})
     used: set[str] = set()

@@ -3,124 +3,26 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Mapping, Optional
+import logging
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 
+from semabridge.engine.post_deploy import demote_for_target
 from semabridge.sir import (
-    SIRColumn,
     SIRMetric,
     SIRModel,
-    SIRPresentation,
-    SIRTable,
     TableKind,
-    collect_lineage,
+    apply_ontology_overrides,
     compute_merkle_snapshot,
 )
-from semabridge.spi import EndpointRegistry, RunCredentials
-from semabridge.sql_ast import SqlAstRenderer, SqlDialect
+from semabridge.spi import EndpointRegistry, RunCredentials, bare_identifier, deployed_names_of, bound_config
+from semabridge.sql_ast import SIRRenderError, SqlAstRenderer, SqlDialect
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, SettingsService
 
+logger = logging.getLogger(__name__)
 
-def _column_rule_hidden(
-    tbl: SIRTable,
-    col: SIRColumn,
-    fk_cols: set[tuple[str, str]],
-    join_cols: set[tuple[str, str]],
-    metric_cols: set[tuple[str, str]],
-    hierarchy_cols: set[tuple[str, str]],
-) -> bool:
-    key = (tbl.table_id, col.column_id)
-    if not tbl.is_fact and (col.is_key or key in fk_cols):
-        return True
-    upper = col.source_name.strip().upper()
-    if upper.endswith(("_ID", "_KEY", "_SK", "_SORT", "_SEQ", "_ORDER")):
-        return True
-    if key in join_cols and key not in metric_cols and key not in hierarchy_cols:
-        return True
-    return False
-
-
-def apply_ontology_overrides(model: SIRModel, overrides: Optional[Mapping[str, Any]]) -> SIRModel:
-    """Apply user Ontology Review decisions (merged duplicate synonyms, plain synonyms, descriptions & PRIVATE rules)."""
-    ov = overrides or {}
-    merged_into: Mapping[str, str] = ov.get("merge_into") or {}  # dup_metric_id -> primary_metric_id
-    descriptions: Mapping[str, str] = ov.get("descriptions") or {}
-    plain_synonyms: Mapping[str, Any] = ov.get("synonyms") or {}
-    visibility: Mapping[str, str] = ov.get("visibility") or ov.get("column_visibility") or {}
-
-    extra_syns: Dict[str, List[str]] = {}
-    by_id = model.metric_map()
-    for dup_id, primary_id in merged_into.items():
-        dup_m = by_id.get(dup_id)
-        if dup_m and primary_id in by_id and dup_id != primary_id:
-            extra_syns.setdefault(primary_id, []).extend([dup_m.source_name, *dup_m.presentation.synonyms])
-    for key, syns in plain_synonyms.items():
-        if isinstance(syns, (list, tuple)):
-            extra_syns.setdefault(str(key), []).extend(str(s) for s in syns if s)
-
-    updated_metrics: List[SIRMetric] = []
-    for m in model.metrics:
-        if m.metric_id in merged_into and merged_into[m.metric_id] != m.metric_id:
-            continue  # Folded into primary metric as synonym
-        new_desc = descriptions.get(m.metric_id, descriptions.get(f"metric::{m.metric_id}", m.presentation.description))
-        added_syns = (*extra_syns.get(m.metric_id, ()), *extra_syns.get(f"metric::{m.metric_id}", ()))
-        if added_syns or new_desc != m.presentation.description:
-            pres = SIRPresentation(
-                label=m.presentation.label,
-                description=new_desc,
-                display_folder=m.presentation.display_folder,
-                format_string=m.presentation.format_string,
-                is_hidden=m.presentation.is_hidden,
-                synonyms=m.presentation.merged_synonyms(added_syns),
-                synonym_origins=dict(m.presentation.synonym_origins),
-            )
-            updated_metrics.append(m.model_copy(update={"presentation": pres}))
-        else:
-            updated_metrics.append(m)
-
-    fk_cols = {(j.from_table_id, k.from_column_id) for j in model.joins for k in j.keys}
-    join_cols = fk_cols | {(j.to_table_id, k.to_column_id) for j in model.joins for k in j.keys}
-    metric_cols: set[tuple[str, str]] = set()
-    for m in updated_metrics:
-        _, cols, _, _ = collect_lineage(m.expr)
-        metric_cols.update(cols)
-    hierarchy_cols = {(h.table_id, lvl.column_id) for h in model.hierarchies for lvl in h.levels}
-
-    updated_tables: List[SIRTable] = []
-    for tbl in model.tables:
-        new_cols: List[SIRColumn] = []
-        for col in tbl.columns:
-            ckey = f"{tbl.table_id}.{col.column_id}"
-            vis_ov = str(visibility.get(ckey, visibility.get(f"col::{ckey}", ""))).strip().lower()
-            if vis_ov == "public":
-                hidden = False
-            elif vis_ov == "private":
-                hidden = True
-            else:
-                hidden = col.presentation.is_hidden or _column_rule_hidden(
-                    tbl, col, fk_cols, join_cols, metric_cols, hierarchy_cols
-                )
-            cdesc = descriptions.get(ckey, descriptions.get(f"col::{ckey}", col.presentation.description))
-            csyns = (*extra_syns.get(ckey, ()), *extra_syns.get(f"col::{ckey}", ()))
-            if hidden != col.presentation.is_hidden or cdesc != col.presentation.description or csyns:
-                cpres = SIRPresentation(
-                    label=col.presentation.label,
-                    description=cdesc,
-                    display_folder=col.presentation.display_folder,
-                    format_string=col.presentation.format_string,
-                    is_hidden=hidden,
-                    synonyms=col.presentation.merged_synonyms(csyns),
-                    synonym_origins=dict(col.presentation.synonym_origins),
-                )
-                new_cols.append(col.model_copy(update={"presentation": cpres}))
-            else:
-                new_cols.append(col)
-        tdesc = descriptions.get(tbl.table_id, descriptions.get(f"table::{tbl.table_id}", tbl.presentation.description))
-        tpres = tbl.presentation if tdesc == tbl.presentation.description else tbl.presentation.model_copy(update={"description": tdesc})
-        updated_tables.append(tbl.model_copy(update={"columns": tuple(new_cols), "presentation": tpres}))
-
-    return model.model_copy(update={"tables": tuple(updated_tables), "metrics": tuple(updated_metrics)}).with_propagated_deployability()
+__all__ = ["apply_ontology_overrides", "build_preflight_review"]
 
 
 def build_preflight_review(
@@ -140,15 +42,14 @@ def build_preflight_review(
 
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
     tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
-    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
-    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"], "project_id": project_id}
+    watch_dirs = settings.watch_dir_paths(tenant_id)
+    src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
+    tgt_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id)
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
     tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
 
     sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
-    from semabridge.engine.post_deploy import demote_for_target  # local: engine imports governance
-    sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin)
+    sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin, target_cfg=tgt_cfg)
     renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=sir_model)
 
     # 1. Canonical SQL signature per deployable metric -> detect Duplicate Formulas
@@ -156,10 +57,13 @@ def build_preflight_review(
     deployable_metrics = [m for m in sir_model.metrics if m.is_deployable]
     excluded_metrics = [m for m in sir_model.metrics if not m.is_deployable]
 
+    review_warnings: List[str] = []
     for m in deployable_metrics:
         try:
             sig = renderer.render_metric(m.expr)
-        except Exception:
+        except (SIRRenderError, ValueError) as exc:
+            logger.info("Preflight of %s: metric %s not renderable for duplicate check: %s", project_id, m.metric_id, exc)
+            review_warnings.append(f"Metric {m.source_name}: duplicate check used its source formula ({exc})"[:300])
             sig = m.source_formula.strip().lower()
         sig_groups.setdefault(sig, []).append(m)
 
@@ -196,7 +100,9 @@ def build_preflight_review(
                 cmodel = SIRModel.model_validate_json(csnap.sir_json)
                 src_metric = next((x for x in cmodel.metrics if x.metric_id == cm.metric_id), None)
                 formula = (src_metric.source_formula or "") if src_metric else ""
-        except Exception:
+        except ValueError as exc:  # pydantic ValidationError / bad JSON in a stored snapshot
+            logger.warning("Preflight of %s: canonical KPI %s snapshot unreadable: %s", project_id, cm.metric_id, exc)
+            review_warnings.append(f"Canonical KPI {cm.label}: source snapshot unreadable, formula not shown"[:300])
             formula = ""
         governed_catalog[cm.metric_id] = {
             "name": cm.label,
@@ -246,16 +152,18 @@ def build_preflight_review(
                 )
 
     # 3. Target Warehouse Object Existence Pre-Check (Physical Tables + Semantic/Metric View)
-    compiled = tgt_plugin.compile_artifacts(sir_model, tgt_cfg, prior_names=proj["active_names"], creds=tgt_creds)
-    planned_view_name = getattr(compiled, "primary_view_name", "") or str(tgt_cfg.get("view_name") or f"{sir_model.name}_view")
-    target_ns = getattr(compiled, "target_namespace", "") or proj["target_plugin"].upper()
+    names = deployed_names_of(tgt_plugin, sir_model, tgt_cfg, proj["active_names"] or None)
+    planned_view_name = bare_identifier(names.view_fqn) if names else str(tgt_cfg.get("view_name") or f"{sir_model.name}_view")
+    target_ns = names.target_namespace if names else ""
 
     live_objects: Optional[set[str]] = None
+    live_check_error = ""
     if hasattr(tgt_plugin, "list_target_objects"):
         try:
             live_objects = tgt_plugin.list_target_objects(tgt_cfg, tgt_creds)
-        except Exception:
-            live_objects = None
+        except Exception as exc:  # warehouse SDKs raise heterogeneous errors; the review still renders offline
+            logger.warning("Preflight of %s: target object inspection failed: %s", project_id, exc)
+            live_check_error = f"unchecked: {exc}"[:300]
 
     # Also check workspace ControlPlaneStore for views already deployed by SemaBridge
     sb_deployed_views = {
@@ -269,10 +177,23 @@ def build_preflight_review(
         or (planned_view_name.upper() in sb_deployed_views)
     )
 
+    pq_issues = {
+        i.object_id.lower(): i.reason_detail
+        for i in sir_model.extraction_issues
+        if i.object_type == "table" and i.reason_code == "power_query_transform_not_migrated"
+    }
+    pq_materialized = {
+        str(t).strip().lower()
+        for t in (tgt_cfg.get("materialized_power_query_tables") or [])
+        if str(t).strip()
+    }
+    pq_trust_all = bool(tgt_cfg.get("trust_materialized_power_query"))
+
     physical_tables = [t for t in sir_model.tables if t.kind != TableKind.FIELD_PARAMETER]
     table_checks: List[Dict[str, Any]] = []
     for tbl in physical_tables:
-        raw_tname = (tbl.physical_table or tbl.source_name).upper()
+        expected_table = (names.physical_tables.get(tbl.table_id, "") if names else "") or (tbl.physical_table or tbl.source_name)
+        raw_tname = bare_identifier(expected_table).upper()
         norm_tname = tbl.table_id.upper()
         if live_objects is None:
             t_status = "unchecked_offline"
@@ -280,14 +201,19 @@ def build_preflight_review(
             t_status = "exists_in_target"
         else:
             t_status = "missing_in_target"
+        tid_low = tbl.table_id.lower()
+        has_pq = tid_low in pq_issues
         table_checks.append(
             {
                 "table_id": tbl.table_id,
                 "source_name": tbl.source_name,
-                "expected_target_table": f"{target_ns}.{raw_tname}".strip("."),
+                "expected_target_table": expected_table,
                 "column_count": len(tbl.columns),
                 "has_calculated_columns": len(tbl.calculated_columns) > 0,
                 "status": t_status,
+                "has_power_query_transform": has_pq,
+                "power_query_materialized": has_pq and (pq_trust_all or tid_low in pq_materialized),
+                "power_query_summary": pq_issues.get(tid_low, ""),
             }
         )
 
@@ -301,8 +227,8 @@ def build_preflight_review(
         if m.is_deployable:
             try:
                 sql_preview = renderer.render_metric(m.expr)
-            except Exception:
-                sql_preview = ""
+            except (SIRRenderError, ValueError) as exc:
+                logger.info("Preflight SQL preview of metric %s not renderable: %s", m.metric_id, exc)
         ontology_metrics.append(
             {
                 "metric_id": m.metric_id,
@@ -357,6 +283,7 @@ def build_preflight_review(
             "planned_view_name": planned_view_name,
             "view_already_exists": view_exists,
             "live_warehouse_inspected": live_objects is not None,
+            "live_check_error": live_check_error,
             "tables": table_checks,
         },
         "ontology": {
@@ -368,5 +295,6 @@ def build_preflight_review(
         "conflicts": conflicts,
         "governed_matches": governed_matches,
         "saved_overrides": tgt_cfg.get("ontology_overrides") or {},
+        "review_warnings": review_warnings,
     }
 

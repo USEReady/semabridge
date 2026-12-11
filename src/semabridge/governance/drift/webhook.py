@@ -60,7 +60,7 @@ def validate_webhook_url(url: str) -> None:
                 if isinstance(ip, ipaddress.IPv6Address) and ip_str.lower().startswith("64:ff9b::"):
                     continue
                 if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast:
-                    raise ValueError(f"Webhook host '{hostname}' resolves to a private or internal IP address.")
+                    raise ValueError(f"Webhook host '{hostname}' resolves to a private, non-public, or internal IP address.")
             except ValueError as ip_err:
                 if "resolves to a private" in str(ip_err):
                     raise

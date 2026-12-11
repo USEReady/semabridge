@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import secrets
 import threading
 import time
 from concurrent.futures import Future
@@ -12,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import httpx
 
 from semabridge.spi import DiscoveredOption, RunCredentials
+from semabridge.spi.file_access import TENANT_KEY
 from semabridge.sql_ast import SqlDialect, qualify_table, quote_ident
 
 
@@ -30,10 +34,16 @@ def _escape_literal(text: str) -> str:
     return text.replace("'", "''")
 
 _CONN_LOCK = threading.Lock()
-_SF_CONN_CACHE: Dict[Tuple[str, str, str], Any] = {}
+# Cached sessions are keyed by tenant + a keyed, non-reversible fingerprint of every credential and session
+# setting (see ``conn_cache_key``): a caller can only reuse a session it could have opened itself, and the
+# session's warehouse/role are fixed at login, so no caller ever mutates another caller's session state.
+ConnKey = Tuple[str, str, str, str, str]
+_SF_CONN_CACHE: Dict[ConnKey, Any] = {}
 # In-flight logins: key -> (Future, started_at). Logins run in their own thread so a slow or
 # abandoned browser SSO can never hold _CONN_LOCK and freeze every other Snowflake request.
-_SF_PENDING: Dict[Tuple[str, str, str], Tuple[Future, float]] = {}
+_SF_PENDING: Dict[ConnKey, Tuple[Future, float]] = {}
+_FINGERPRINT_KEY = secrets.token_bytes(32)  # per process: fingerprints cannot be precomputed or reversed
+_SESSION_SETTINGS = ("host", "role", "warehouse", "database", "schema")
 
 # How long a request waits for a login before giving up with SnowflakeSignInPending.
 CONNECT_WAIT_SECONDS = 25.0
@@ -80,8 +90,8 @@ def _build_conn_kwargs(config: Mapping[str, Any], creds: RunCredentials, auth_mo
         "client_store_temporary_credential": True,
     }
     wh = str(config.get("warehouse") or "").strip().strip('"')
-    if wh and wh.upper() != "COMPUTE_WH":
-        conn_kwargs["warehouse"] = wh
+    if wh:
+        conn_kwargs["warehouse"] = wh  # fixed for the session's lifetime (never switched with USE WAREHOUSE)
     if config.get("role"):
         conn_kwargs["role"] = config["role"]
 
@@ -102,7 +112,22 @@ def _build_conn_kwargs(config: Mapping[str, Any], creds: RunCredentials, auth_mo
     return conn_kwargs
 
 
-def _login_worker(key: Tuple[str, str, str], conn_kwargs: dict[str, Any], fut: Future) -> None:
+def conn_cache_key(config: Mapping[str, Any], creds: RunCredentials, auth_mode: str) -> ConnKey:
+    """(tenant, account, user, auth mode, fingerprint of secrets + session settings)."""
+    material = "\x1f".join(
+        [
+            creds.password or "",
+            creds.private_key_pem or "",
+            creds.access_token or "",
+            *(str(config.get(k) or "").strip() for k in _SESSION_SETTINGS),
+        ]
+    )
+    digest = hmac.new(_FINGERPRINT_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
+    tenant = str(config.get(TENANT_KEY) or "")
+    return (tenant, str(config.get("account") or "").strip(), str(config.get("user") or "").strip(), auth_mode, digest)
+
+
+def _login_worker(key: ConnKey, conn_kwargs: dict[str, Any], fut: Future) -> None:
     try:
         import snowflake.connector  # type: ignore[import-untyped]
 
@@ -140,10 +165,8 @@ def _get_or_create_sf_conn(
     wait_seconds: float = CONNECT_WAIT_SECONDS,
 ) -> Any:
     """Return a cached open connection, joining or starting a login without holding the global lock."""
-    account = str(config.get("account") or "").strip()
-    user = str(config.get("user") or "").strip()
     auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
-    cache_key = (account, user, auth_mode)
+    cache_key = conn_cache_key(config, creds, auth_mode)
 
     with _CONN_LOCK:
         cached = _SF_CONN_CACHE.get(cache_key)
@@ -248,7 +271,6 @@ def discover_snowflake_resources(
             options.append(DiscoveredOption(value=name, label=name))
         if wh:
             options.insert(0, DiscoveredOption(value=wh, label=f"{wh} (default)"))
-        options.append(DiscoveredOption(value="COMPUTE_WH", label="COMPUTE_WH"))
         return _dedupe(options)
 
     if resource_kind == "databases":
@@ -331,46 +353,15 @@ def list_snowflake_table_columns(
 
     sql = f"SHOW COLUMNS IN SCHEMA {_schema_ref(db, sch)}"
     if creds.access_token:
+        from semabridge.endpoints.data.snowflake.sql_api_helpers import sql_api_show_columns
+
         host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
         headers = {
             "Authorization": f"Bearer {creds.access_token}",
             "Content-Type": "application/json",
             "X-Snowflake-Authorization-Token-Type": "OAUTH",
         }
-        resp = httpx.post(
-            f"https://{host}/api/v2/statements",
-            headers=headers,
-            json={"statement": sql, "timeout": 15},
-            timeout=15.0,
-        )
-        if resp.status_code != 200:
-            raise _query_failed(sql, f"SQL API returned HTTP {resp.status_code}")
-        payload = resp.json() if resp.content else {}
-        meta = payload.get("resultSetMetaData") or {}
-        row_type = meta.get("rowType") or []
-        cols = [str(cm.get("name") or "").lower() for cm in row_type]
-        t_idx = cols.index("table_name") if "table_name" in cols else 0
-        c_idx = cols.index("column_name") if "column_name" in cols else 2
-        all_rows: List[List[Any]] = list(payload.get("data") or [])
-        partitions = meta.get("partitionInfo") or []
-        stmt_handle = str(payload.get("statementHandle") or "").strip()
-        if stmt_handle and len(partitions) > 1:
-            for p_idx in range(1, len(partitions)):
-                p_resp = httpx.get(
-                    f"https://{host}/api/v2/statements/{stmt_handle}",
-                    headers=headers,
-                    params={"partition": p_idx},
-                    timeout=15.0,
-                )
-                if p_resp.status_code != 200:
-                    raise _query_failed(sql, f"SQL API partition {p_idx} returned HTTP {p_resp.status_code}")
-                p_payload = p_resp.json() if p_resp.content else {}
-                all_rows.extend(p_payload.get("data") or [])
-        out: Dict[str, set[str]] = {}
-        for r in all_rows:
-            if len(r) > max(t_idx, c_idx) and r[t_idx] and r[c_idx]:
-                out.setdefault(str(r[t_idx]).upper(), set()).add(str(r[c_idx]).upper())
-        return out
+        return sql_api_show_columns(host, headers, sql, _query_failed)
 
     try:
         conn = _get_or_create_sf_conn(config, creds)

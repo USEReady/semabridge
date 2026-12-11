@@ -164,3 +164,53 @@ def compare_values(
         reason=f"variance {variance:.6f}% exceeds {tolerance_pct}%",
         **base,
     )
+
+
+def compute_live_verdict(
+    src_val: Any,
+    tgt_val: Any,
+    has_src: bool,
+    has_tgt: bool,
+    src_rows: Optional[int] = None,
+    tgt_rows: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Compare live source and target metric values into a structured parity verdict dict."""
+    if not has_src or not has_tgt:
+        return {"status": "unverified", "reason": "One or both sides did not execute."}
+    comp = compare_values(
+        src_val,
+        tgt_val,
+        expected_row_count=src_rows,
+        actual_row_count=tgt_rows,
+    )
+    if comp.verdict is Verdict.NOT_COMPARABLE:
+        status = "empty_both" if (src_val is None and tgt_val is None) else "not_comparable"
+    elif comp.verdict is Verdict.ROWS_DIFFER:
+        status = "rows_differ"
+    elif comp.verdict is Verdict.PASS:
+        status = "match"
+    else:
+        src_num = _as_number(src_val)
+        tgt_num = _as_number(tgt_val)
+        if tgt_val is None:
+            status = "empty_target"
+        elif src_val is None:
+            status = "empty_source"
+        elif src_num is not None and tgt_num is not None and src_num > 0 and tgt_num == 0:
+            status = "zero_target"
+        else:
+            status = "diff"
+    reason = comp.reason
+    if status == "zero_target":
+        reason = f"{reason} (source has data, target returned 0 — check if target column is empty/NULL)"
+    out: Dict[str, Any] = {
+        "status": status,
+        "verdict": comp.verdict.value,
+        "reason": reason,
+        "used_absolute_rule": comp.used_absolute_rule,
+    }
+    if comp.absolute_difference is not None:
+        out["delta"] = round(comp.absolute_difference, 6)
+    if comp.variance_pct is not None:
+        out["pct_diff"] = round(comp.variance_pct, 4)
+    return out

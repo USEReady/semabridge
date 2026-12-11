@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 from semabridge.sir.graph import SIRModel
 from semabridge.sir.metrics import (
@@ -22,19 +22,12 @@ from semabridge.sql_ast.dialect import (
     SqlDialect, quote_ident, render_data_type, render_date_binary_op,
     render_literal, render_scalar_func_sql, scalar_temporal_type,
 )
+from semabridge.sql_ast.errors import SIRRenderError, SIRWindowRenderError
+from semabridge.sql_ast.filters import ActiveFilter, column_filters, merge_context_filters
+
+__all__ = ["SIRRenderError", "SIRWindowRenderError", "SqlAstRenderer"]
 
 _BARE_ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
-
-
-class SIRRenderError(ValueError):
-    """Raised when attempting to render a non-deployable or invalid SIR subtree."""
-
-
-class SIRWindowRenderError(SIRRenderError):
-    """A time-intelligence / analytic window that has no faithful flat-SQL aggregate form.
-
-    Such metrics may still deploy as a native warehouse window measure (see ``sql_ast.windows``).
-    """
 
 
 class SqlAstRenderer:
@@ -153,10 +146,14 @@ class SqlAstRenderer:
         local_vars: Optional[Dict[str, str]] = None,
         active_filters: Tuple[ScalarExpr, ...] = (),
     ) -> str:
-        env = dict(local_vars or {})
+        """``active_filters`` are outer CALCULATE column filters a nested CALCULATE on the same column replaces."""
+        return self._metric(expr, dict(local_vars or {}), column_filters(active_filters))
 
-        def sub(node: MetricExpr, filters: Tuple[ScalarExpr, ...] = active_filters) -> str:
-            return self.render_metric(node, local_vars=env, active_filters=filters)
+    def _metric(self, expr: MetricExpr, outer_env: Dict[str, str], active_filters: Tuple[ActiveFilter, ...]) -> str:
+        env = dict(outer_env)
+
+        def sub(node: MetricExpr, filters: Tuple[ActiveFilter, ...] = active_filters) -> str:
+            return self._metric(node, env, filters)
 
         if isinstance(expr, (ExcludedByDesign, UnresolvedExpr)):
             raise SIRRenderError(f"Cannot render non-deployable metric node: {expr.kind}")
@@ -171,7 +168,7 @@ class SqlAstRenderer:
                 env[b.name] = sub(b.expr)
             return sub(expr.body)
         if isinstance(expr, MetricRef):
-            if expr.metric_id in self._metric_refs:
+            if not active_filters and expr.metric_id in self._metric_refs:
                 return self._metric_refs[expr.metric_id]
             target = self._metric_lookup.get(expr.metric_id)
             if target is None:
@@ -236,7 +233,7 @@ class SqlAstRenderer:
                 if not excl_cols:
                     raise SIRRenderError("PARTITION BY EXCLUDING requires at least one declared dimension column.")
                 return f"({inner_sql} OVER (PARTITION BY EXCLUDING {', '.join(excl_cols)}))"
-            return sub(expr.metric, self._context_filters(expr, active_filters))
+            return sub(expr.metric, merge_context_filters(expr, active_filters))
         if isinstance(expr, RelationshipScope):
             raise SIRRenderError(f"USERELATIONSHIP ('{expr.join_id}') cannot be rendered faithfully via active join path.")
         if isinstance(expr, GrainLockedAgg):
@@ -263,7 +260,7 @@ class SqlAstRenderer:
 
     def _excluding_cols(self, expr: ContextModifier) -> List[str]:
         cols: List[str] = []
-        seen: set[Tuple[str, str]] = set()
+        seen: Set[Tuple[str, str]] = set()
         for c in expr.clear_columns:
             key = (c.table_id, c.column_id)
             if key not in seen:
@@ -286,36 +283,18 @@ class SqlAstRenderer:
                         cols.append(self._col_sql(tbl.table_id, col.column_id))
         return cols
 
-    @staticmethod
-    def _context_filters(expr: ContextModifier, active_filters: Tuple[ScalarExpr, ...]) -> Tuple[ScalarExpr, ...]:
-        """CALCULATE filter semantics: an added filter on a column replaces outer filters on that column."""
-        if expr.clear_columns or expr.clear_tables or expr.keep_columns:
-            raise SIRRenderError("Filter clearing (ALL / REMOVEFILTERS / ALLEXCEPT) cannot be rendered faithfully as flat SQL.")
-        overridden_cols = {
-            (f.left.table_id, f.left.column_id)
-            for f in expr.add_filters
-            if isinstance(f, ScalarOp) and isinstance(f.left, ColumnRef)
-        }
-        kept_outer = tuple(
-            f
-            for f in active_filters
-            if not (
-                isinstance(f, ScalarOp)
-                and isinstance(f.left, ColumnRef)
-                and (f.left.table_id, f.left.column_id) in overridden_cols
-            )
-        )
-        return (*kept_outer, *expr.add_filters)
-
-    def _filtered_scalar(self, base_sql: str, filters: Tuple[ScalarExpr, ...]) -> str:
+    def _filtered_scalar(self, base_sql: str, filters: Tuple[ActiveFilter, ...]) -> str:
         if not filters:
             return base_sql
-        preds = " AND ".join(self.render_scalar(f) for f in filters)
+        preds = " AND ".join(self.render_scalar(f.predicate) for f in filters)
         return f"CASE WHEN {preds} THEN {base_sql} ELSE NULL END"
 
-    def _render_measure_agg(self, agg: MeasureAgg, filters: Tuple[ScalarExpr, ...]) -> str:
+    def _render_measure_agg(self, agg: MeasureAgg, filters: Tuple[ActiveFilter, ...]) -> str:
+        # Aggregates read the row set of the metric's owning table (Snowflake topology / Databricks layout
+        # home each metric on its aggregates' table). Filters only come from DAX CALCULATE, where a count
+        # over no matching rows is BLANK, not 0.
         if agg.op == AggOp.COUNT_ROWS:
-            return f"COUNT({self._filtered_scalar('1', filters)})" if filters else "COUNT(*)"
+            return f"NULLIF(COUNT({self._filtered_scalar('1', filters)}), 0)" if filters else "COUNT(*)"
         if agg.expr is None:
             raise SIRRenderError(f"Aggregation '{agg.op.value}' requires an input expression.")
         value_sql = self.render_scalar(agg.expr)
@@ -326,6 +305,9 @@ class SqlAstRenderer:
             # MAX is NULL, so the whole metric is NULL, matching DAX returning BLANK for no rows.
             blank_flag = self._filtered_scalar(f"CASE WHEN {value_sql} IS NULL THEN 1 ELSE 0 END", filters)
             return f"(COUNT(DISTINCT {inner}) + MAX({blank_flag}))"
+        if agg.op in {AggOp.COUNT, AggOp.COUNT_DISTINCT_NO_BLANK} and filters:
+            distinct = "DISTINCT " if agg.op == AggOp.COUNT_DISTINCT_NO_BLANK else ""
+            return f"NULLIF(COUNT({distinct}{inner}), 0)"
         if agg.op == AggOp.COUNT_DISTINCT_NO_BLANK:
             return f"COUNT(DISTINCT {inner})"
         if agg.op in {AggOp.SUM, AggOp.AVG} and isinstance(agg.expr, ColumnRef) and self.model is not None:
@@ -335,15 +317,15 @@ class SqlAstRenderer:
                 return f"{agg.op.value.upper()}(CAST({inner} AS INT))"
         return f"{agg.op.value.upper()}({inner})"
 
-    def _render_stat_agg(self, agg: StatAgg, filters: Tuple[ScalarExpr, ...]) -> str:
+    def _render_stat_agg(self, agg: StatAgg, filters: Tuple[ActiveFilter, ...]) -> str:
+        """Exact quantiles only: MEDIAN / PERCENTILE_CONT interpolate (DAX MEDIAN, PERCENTILE.INC)."""
         inner = self._filtered_scalar(self.render_scalar(agg.expr), filters)
-        if agg.op == StatOp.MEDIAN:
+        if agg.op == StatOp.MEDIAN and self.dialect != SqlDialect.DATABRICKS:
             return f"MEDIAN({inner})"
-        if agg.op in {StatOp.PERCENTILE_CONT, StatOp.PERCENTILE_DISC}:
-            q = 0.5 if agg.quantile is None else agg.quantile
-            if self.dialect == SqlDialect.DATABRICKS:
-                return f"PERCENTILE_APPROX({inner}, {q})"
-            return f"{agg.op.value.upper()}({q}) WITHIN GROUP (ORDER BY {inner})"
+        if agg.op in {StatOp.MEDIAN, StatOp.PERCENTILE_CONT, StatOp.PERCENTILE_DISC}:
+            fn = StatOp.PERCENTILE_CONT if agg.op == StatOp.MEDIAN else agg.op
+            q = 0.5 if agg.quantile is None or agg.op == StatOp.MEDIAN else agg.quantile
+            return f"{fn.value.upper()}({q}) WITHIN GROUP (ORDER BY {inner})"
         return f"{agg.op.value.upper()}({inner})"
 
     @staticmethod

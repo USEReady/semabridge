@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Optional
+from types import MappingProxyType
+from typing import Any, Dict, FrozenSet, Mapping, Optional
 
 from semabridge.sir.graph import SIRModel
 from semabridge.sir.metrics import collect_lineage
@@ -19,9 +20,15 @@ def _sha256_canonical(payload: Any) -> str:
 @dataclass(frozen=True)
 class SIRMerkleSnapshot:
     model_hash: str
-    table_hashes: Dict[str, str]
-    join_hashes: Dict[str, str]
-    metric_hashes: Dict[str, str]
+    table_hashes: Mapping[str, str]
+    join_hashes: Mapping[str, str]
+    metric_hashes: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        for attr in ("table_hashes", "join_hashes", "metric_hashes"):
+            val = getattr(self, attr)
+            if not isinstance(val, MappingProxyType):
+                object.__setattr__(self, attr, MappingProxyType(dict(val)))
 
 
 @dataclass(frozen=True)

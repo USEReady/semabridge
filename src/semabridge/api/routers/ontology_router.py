@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, Request
@@ -10,7 +11,11 @@ from fastapi import APIRouter, Depends, Request
 from semabridge.api.access import require_project
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.sir import SIRModel
+from semabridge.spi import bare_identifier, bound_config, deployed_names_of
+from semabridge.sql_ast import SIRRenderError, SqlAstRenderer, SqlDialect
 from semabridge.store import ProjectRole
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["ontology_explorer"])
 
@@ -33,13 +38,9 @@ def get_project_ontology_explorer(
         return {"synced": False, "tables": [], "metrics": [], "joins": [], "quality_score": 0, "lint_findings": []}
 
     model = SIRModel.model_validate_json(snap.sir_json)
-    tgt_plugin = proj["target_plugin"].lower()
-    active_names = proj.get("active_names") or {}
-    from semabridge.sql_ast import SqlAstRenderer, SqlDialect
-
-    dialect = SqlDialect.DATABRICKS if tgt_plugin == "databricks" else SqlDialect.SNOWFLAKE
-    renderer = SqlAstRenderer(dialect, model=model)
-    fact_tbl = next((t for t in model.tables if t.is_fact), model.tables[0] if model.tables else None)
+    tcfg = bound_config({}, proj["target_config"], actor.tenant_id)
+    names = deployed_names_of(c.registry.get(proj["target_plugin"]), model, tcfg, proj.get("active_names") or None)
+    renderer = SqlAstRenderer(SqlDialect(names.sql_dialect), model=model) if names and names.sql_dialect else None
     tbl_names = {t.table_id: t.source_name for t in model.tables}
     artifacts = json.loads(snap.artifacts_json or "{}") if getattr(snap, "artifacts_json", None) else {}
 
@@ -56,12 +57,22 @@ def get_project_ontology_explorer(
             findings.append({"rule": "R09_UNRESOLVED_FORMULA", "severity": "warning", "message": f"Metric '{m.source_name}' declined ({m.expr.reason_code})."})
 
     def _target_sql(m: Any) -> str:
-        if not m.is_deployable:
+        if renderer is None or not m.is_deployable:
             return ""
         try:
             return renderer.render_metric(m.expr)
-        except Exception:
+        except (SIRRenderError, ValueError) as exc:
+            logger.info("Ontology target SQL for metric %s not renderable: %s", m.metric_id, exc)
             return ""
+
+    def _table_name(table_id: str) -> str:
+        return bare_identifier(names.physical_tables.get(table_id, "")) if names else ""
+
+    def _column_name(table_id: str, column_id: str) -> str:
+        if names is None:
+            return ""
+        ref = names.dimension_refs.get((table_id, column_id)) or names.physical_columns.get((table_id, column_id), "")
+        return bare_identifier(ref)
 
     penalty = min(60, len(findings) * 4)
     return {
@@ -75,18 +86,14 @@ def get_project_ontology_explorer(
             {
                 "table_id": t.table_id,
                 "name": t.source_name,
-                "target_name": (t.physical_table or t.table_id).lower() if tgt_plugin == "databricks" else (t.physical_table or t.source_name).upper(),
+                "target_name": _table_name(t.table_id),
                 "is_fact": t.is_fact,
                 "column_count": len(t.columns),
                 "columns": [
                     {
                         "column_id": col.column_id,
                         "name": col.source_name,
-                        "target_name": (
-                            col.column_id
-                            if (tgt_plugin == "databricks" and fact_tbl and t.table_id == fact_tbl.table_id)
-                            else (f"{t.table_id}_{col.column_id}" if tgt_plugin == "databricks" else col.source_name.upper())
-                        ),
+                        "target_name": _column_name(t.table_id, col.column_id),
                         "data_type": col.data_type.value,
                         "is_key": col.is_key,
                         "synonyms": list(col.presentation.synonyms),
@@ -110,7 +117,7 @@ def get_project_ontology_explorer(
             {
                 "metric_id": m.metric_id,
                 "name": m.source_name,
-                "target_name": active_names.get(m.metric_id, m.metric_id) if m.is_deployable else "",
+                "target_name": bare_identifier(names.metric_refs.get(m.metric_id, "")) if (names and m.is_deployable) else "",
                 "home_table": m.home_table_id,
                 "deployable": m.is_deployable,
                 "kind": m.expr.kind,

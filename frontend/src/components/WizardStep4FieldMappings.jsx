@@ -97,6 +97,11 @@ export function WizardStep4FieldMappings({
 
   return (
     <div className="space-y-5 text-xs">
+      {mappingData.live_check_error && (
+        <div role="alert" className="p-2.5 rounded bg-amber-950/40 border border-amber-600/40 text-[11px] text-amber-200">
+          Target columns {mappingData.live_check_error}
+        </div>
+      )}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {[
           [

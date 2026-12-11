@@ -46,7 +46,7 @@ def _calc(name: str, caption: str, role: str, formula: str, aggregation: str = "
         ("IF [a] == 1 THEN 1 END", "IF([a] = 1, 1)"),
         ("CASE [r] WHEN 'E' THEN 1 WHEN 'W' THEN 2 ELSE 0 END", 'IF(([r]) = ("E"), 1, IF(([r]) = ("W"), 2, 0))'),
         ("IIF([a] != 1, ZN([b]), NULL)", "IF([a] <> 1, COALESCE([b], 0), BLANK())"),
-        ("COUNTD([c]) // trailing comment", "DISTINCTCOUNT ([c])"),
+        ("COUNTD([c]) // trailing comment", "DISTINCTCOUNTNOBLANK ([c])"),  # COUNTD ignores NULLs
     ],
 )
 def test_tableau_statement_syntax_translates(formula: str, expected: str) -> None:

@@ -257,6 +257,9 @@ class _Settings:
     def resolve_account_credentials(self, _account: str, _tenant: str) -> tuple:
         return {}, RunCredentials()
 
+    def watch_dir_paths(self, _tenant: str) -> List[str]:
+        return []
+
     def resolve_default_ai_provider(self, _tenant: str) -> Optional[Dict[str, Any]]:
         return None
 
@@ -321,8 +324,8 @@ def test_both_blank_is_not_a_match_and_grouped_verdict_is_worst_member() -> None
     tgt = _GroupedPlugin([{"product_color": "Red", "red": 10.0}])
     spec = [("red", "red", "red")]
     creds = RunCredentials()
-    _, src_vals, _, _, _, _ = _fetch_side(src, "", spec, {}, creds, ("src:w2", "h1"), True, "'Product'[Color]")
-    _, tgt_vals, _, _, _, _ = _fetch_side(tgt, "v", spec, {}, creds, ("w2", "h1"), True, "product_color")
+    _, src_vals, _, _, _, _, _ = _fetch_side(src, "", spec, {}, creds, ("src:w2", "h1"), True, "'Product'[Color]")
+    _, tgt_vals, _, _, _, _, _ = _fetch_side(tgt, "v", spec, {}, creds, ("w2", "h1"), True, "product_color")
     assert tgt.queries == ["v|red|product_color"]
     grouped = _grouped_verdicts(src_vals, tgt_vals, ["red"])
     statuses = {g["member"]: g["status"] for g in grouped["groups"]["red"]}

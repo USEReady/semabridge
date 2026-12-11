@@ -13,7 +13,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from sqlalchemy import select
 
-from semabridge.governance.drift.introspection_cache import invalidate_project_cache
+from semabridge.store.drift_cache import invalidate_project_cache
 from semabridge.sir import SIRModel
 from semabridge.store import ControlPlaneStore, ProjectRow
 

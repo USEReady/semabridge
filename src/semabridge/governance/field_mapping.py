@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import Any, Dict, List, Mapping, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
-from semabridge.governance.preflight_review import apply_ontology_overrides
-from semabridge.sir import SIRColumn, SIRMetric, SIRModel, SIRTable, TableKind
-from semabridge.spi import EndpointRegistry, RunCredentials
+from semabridge.sir import (
+    TableKind,
+    apply_field_overrides_to_sir,
+    apply_ontology_overrides,
+    unique_override_row_id as _unique_row_id,
+)
+from semabridge.spi import DeployedNames, EndpointRegistry, RunCredentials, bare_identifier, deployed_names_of, bound_config, ref_scope
 from semabridge.store import ControlPlaneStore, SettingsService
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["apply_field_overrides_to_sir", "build_field_mappings_and_target_match"]
 
 _SQL_RESERVED: Set[str] = {
     "all", "alter", "and", "any", "as", "between", "by", "case", "cast", "check",
@@ -23,57 +32,9 @@ _SQL_RESERVED: Set[str] = {
 }
 
 
-def _default_target_ident(raw: str, target_plugin: str) -> str:
-    txt = str(raw or "").strip()
-    for ch, rep in (("%", "pct"), ("$", "dol"), ("@", "at"), ("#", "num"), ("&", "and")):
-        txt = txt.replace(ch, f"_{rep}_")
-    clean = re.sub(r"[^A-Za-z0-9]+", "_", txt).strip("_")
-    if not clean:
-        clean = "field"
-    if clean[0].isdigit():
-        clean = f"f_{clean}"
-    return clean.lower() if target_plugin == "databricks" else clean.upper()
-
-
-def _unique_row_id(base_key: str, seen: Dict[str, int]) -> str:
-    """Guarantee a unique row_id even when two source columns normalize to the same column_id."""
-    count = seen.get(base_key, 0) + 1
-    seen[base_key] = count
-    return base_key if count == 1 else f"{base_key}#{count}"
-
-
-def apply_field_overrides_to_sir(model: SIRModel, field_overrides: Optional[Mapping[str, str]]) -> SIRModel:
-    """Apply user inline target column/metric identifier overrides prior to Dry-Run & Sync."""
-    if not field_overrides:
-        return model
-
-    seen_keys: Dict[str, int] = {}
-    new_tables: List[SIRTable] = []
-    for t in model.tables:
-        new_cols: List[SIRColumn] = []
-        for c in t.columns:
-            base_key = f"col::{t.table_id}.{c.column_id}"
-            key = _unique_row_id(base_key, seen_keys)
-            ov = str(field_overrides.get(key) or "").strip()
-            if ov:
-                upd: Dict[str, Any] = {"source_name": ov}
-                if key != base_key:
-                    upd["column_id"] = re.sub(r"[^A-Za-z0-9]+", "_", ov).strip("_").lower() or f"{c.column_id}_2"
-                new_cols.append(c.model_copy(update=upd))
-            else:
-                new_cols.append(c)
-        new_tables.append(t.model_copy(update={"columns": tuple(new_cols)}))
-
-    new_metrics: List[SIRMetric] = []
-    for m in model.metrics:
-        key = _unique_row_id(f"met::{m.metric_id}", seen_keys)
-        ov = str(field_overrides.get(key) or "").strip()
-        if ov:
-            new_metrics.append(m.model_copy(update={"source_name": ov}))
-        else:
-            new_metrics.append(m)
-
-    return model.model_copy(update={"tables": tuple(new_tables), "metrics": tuple(new_metrics)})
+def _cased(name: str, like: str) -> str:
+    """``name`` in the letter case convention of ``like`` (upper-case targets stay upper-case)."""
+    return name.upper() if like.isupper() else name.lower()
 
 
 def build_field_mappings_and_target_match(
@@ -90,13 +51,13 @@ def build_field_mappings_and_target_match(
     prow = store.require_role(project_id, actor, tenant_id=tenant_id)
     proj = store.get_project_dict(prow)
     src_plugin, tgt_plugin = registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
-    t_plugin_id = proj["target_plugin"].lower()
+    t_plugin_id = proj["target_plugin"].lower()  # reported only; naming comes from the endpoint's DeployedNames
 
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
     tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
-    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
-    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"], "project_id": project_id}
+    watch_dirs = settings.watch_dir_paths(tenant_id)
+    src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
+    tgt_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id)
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
     tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (fallback_creds or RunCredentials())
 
@@ -105,20 +66,18 @@ def build_field_mappings_and_target_match(
     saved_overrides: Dict[str, str] = dict(tgt_cfg.get("field_overrides") or {})
 
     live_table_cols: Optional[Dict[str, Set[str]]] = None
+    live_check_error = ""
     if hasattr(tgt_plugin, "list_target_table_columns"):
         try:
             live_table_cols = tgt_plugin.list_target_table_columns(tgt_cfg, tgt_creds)
-        except Exception:
-            live_table_cols = None
+        except Exception as exc:  # warehouse SDKs raise heterogeneous errors; the mapping still renders offline
+            logger.warning("Field mappings of %s: target column inspection failed: %s", project_id, exc)
+            live_check_error = f"unchecked: {exc}"[:300]
 
-    target_ns = (
-        f"{tgt_cfg.get('catalog', 'main')}.{tgt_cfg.get('schema', 'default')}"
-        if t_plugin_id == "databricks"
-        else f"{tgt_cfg.get('database', 'ANALYTICS')}.{tgt_cfg.get('schema', 'PUBLIC')}"
-    )
+    names = deployed_names_of(tgt_plugin, sir_model, tgt_cfg) or DeployedNames(view_fqn="", target_namespace="")
+    target_ns = names.target_namespace
 
     physical_tables = [t for t in sir_model.tables if t.kind != TableKind.FIELD_PARAMETER]
-    fact_table = next((t for t in physical_tables if t.is_fact), physical_tables[0] if physical_tables else None)
 
     # Map normalized column name -> list of source table names to surface cross-table same-name columns
     col_tables_index: Dict[str, List[str]] = {}
@@ -134,7 +93,8 @@ def build_field_mappings_and_target_match(
     seen_row_ids: Dict[str, int] = {}
 
     for tbl in physical_tables:
-        raw_tbl_upper = (tbl.physical_table or tbl.source_name).upper()
+        target_table = names.physical_tables.get(tbl.table_id) or tbl.physical_table or tbl.source_name
+        raw_tbl_upper = bare_identifier(target_table).upper()
         snake_tbl_upper = tbl.table_id.upper()
         tgt_cols_upper: Optional[Set[str]] = None
         if live_table_cols is not None:
@@ -146,12 +106,10 @@ def build_field_mappings_and_target_match(
         for col in tbl.columns:
             row_id = _unique_row_id(f"col::{tbl.table_id}.{col.column_id}", seen_row_ids)
             is_manual = row_id in saved_overrides and bool(saved_overrides[row_id].strip())
-            raw_col_ident = _default_target_ident(col.source_name, t_plugin_id)
-            if t_plugin_id == "databricks" and fact_table and tbl.table_id != fact_table.table_id:
-                tbl_pref = _default_target_ident(tbl.table_id, t_plugin_id)
-                default_tgt = raw_col_ident if raw_col_ident.startswith(f"{tbl_pref}_") else f"{tbl_pref}_{raw_col_ident}"
-            else:
-                default_tgt = raw_col_ident
+            key = (tbl.table_id, col.column_id)
+            raw_col_ident = names.physical_columns.get(key) or col.source_name
+            field_ref = names.dimension_refs.get(key) or raw_col_ident
+            default_tgt = bare_identifier(field_ref)
             target_field = saved_overrides[row_id].strip() if is_manual else default_tgt
 
             shared_tables = col_tables_index.get(col.source_name.strip().lower(), [])
@@ -160,7 +118,7 @@ def build_field_mappings_and_target_match(
 
             if live_table_cols is None:
                 match_status = "planned"
-                match_detail = f"Binds to {target_ns}.{raw_tbl_upper}.{raw_col_ident.upper()}"
+                match_detail = f"Binds to {target_table}.{raw_col_ident}"
             elif tgt_cols_upper is None:
                 match_status = "missing_table"
                 match_detail = f"Table {raw_tbl_upper} not yet in {target_ns}"
@@ -168,10 +126,6 @@ def build_field_mappings_and_target_match(
             elif raw_col_ident.upper() in tgt_cols_upper or target_field.upper() in tgt_cols_upper or col.source_name.upper() in tgt_cols_upper:
                 match_status = "matched"
                 match_detail = f"Matched existing column in {raw_tbl_upper}"
-                matched_cols.append(col.source_name)
-            elif f"COL_{target_field.upper()}" in tgt_cols_upper:
-                match_status = "matched_sanitized"
-                match_detail = f"Matches COL_{target_field.upper()} in {raw_tbl_upper}"
                 matched_cols.append(col.source_name)
             else:
                 match_status = "missing_column"
@@ -184,6 +138,7 @@ def build_field_mappings_and_target_match(
                     "entity_kind": "column",
                     "table_id": tbl.table_id,
                     "table_name": tbl.source_name,
+                    "target_scope": ref_scope(field_ref),
                     "source_field": col.source_name,
                     "data_type": col.data_type.value.upper(),
                     "target_field": target_field,
@@ -200,7 +155,11 @@ def build_field_mappings_and_target_match(
             )
 
         extra_cols = (
-            sorted(tgt_cols_upper - {c.source_name.upper() for c in tbl.columns} - {_default_target_ident(c.source_name, t_plugin_id).upper() for c in tbl.columns})
+            sorted(
+                tgt_cols_upper
+                - {c.source_name.upper() for c in tbl.columns}
+                - {str(names.physical_columns.get((tbl.table_id, c.column_id), "")).upper() for c in tbl.columns}
+            )
             if tgt_cols_upper is not None
             else []
         )
@@ -217,7 +176,7 @@ def build_field_mappings_and_target_match(
             {
                 "table_id": tbl.table_id,
                 "source_table": tbl.source_name,
-                "target_table": f"{target_ns}.{raw_tbl_upper}",
+                "target_table": target_table,
                 "action": t_action,
                 "matched_count": len(matched_cols),
                 "total_columns": len(tbl.columns),
@@ -231,7 +190,8 @@ def build_field_mappings_and_target_match(
             continue
         row_id = _unique_row_id(f"met::{m.metric_id}", seen_row_ids)
         is_manual = row_id in saved_overrides and bool(saved_overrides[row_id].strip())
-        default_tgt = _default_target_ident(m.source_name, t_plugin_id)
+        metric_ref = names.metric_refs.get(m.metric_id) or m.source_name
+        default_tgt = bare_identifier(metric_ref)
         target_field = saved_overrides[row_id].strip() if is_manual else default_tgt
         home_tbl = next((t.source_name for t in physical_tables if t.table_id == m.home_table_id), m.home_table_id)
         same_cols = col_tables_index.get(m.source_name.strip().lower(), [])
@@ -241,6 +201,7 @@ def build_field_mappings_and_target_match(
                 "entity_kind": "measure",
                 "table_id": m.home_table_id,
                 "table_name": home_tbl,
+                "target_scope": ref_scope(metric_ref),
                 "source_field": m.source_name,
                 "data_type": "METRIC",
                 "target_field": target_field,
@@ -256,40 +217,29 @@ def build_field_mappings_and_target_match(
             }
         )
 
-    # Detect Reserved Words & Scope Identifier Collisions!
-    # Databricks Metric Views share ONE flat namespace across all dimensions & measures;
-    # Snowflake Semantic Views scope columns per table (TABLE.COL) and metrics per view/table.
+    # Reserved words & identifier collisions: two fields collide when they share the endpoint's reference
+    # scope (e.g. one flat metric-view namespace, or one semantic-view table) and the same name.
     scope_buckets: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
-        if t_plugin_id == "databricks":
-            scope = f"flat::{r['target_field'].lower()}"
-        elif r["entity_kind"] == "column":
-            scope = f"col::{r['table_id']}::{r['target_field'].lower()}"
-        else:
-            scope = f"met::{r['target_field'].lower()}"
-        scope_buckets.setdefault(scope, []).append(r)
-
+        scope_buckets.setdefault(f"{r['target_scope']}::{r['target_field'].lower()}", []).append(r)
         if r["target_field"].lower() in _SQL_RESERVED:
-            prefix = "col_" if t_plugin_id == "databricks" else "COL_"
             r["status"] = "collision"
             r["collision_reason"] = f"'{r['target_field']}' is a reserved SQL keyword."
-            r["suggested_target_field"] = f"{prefix}{r['target_field']}"
+            r["suggested_target_field"] = f"{_cased('col_', r['target_field'])}{r['target_field']}"
 
     for bucket in scope_buckets.values():
         if len(bucket) > 1:
             for idx, item in enumerate(bucket):
                 if idx == 0 and not item["collision_reason"]:
                     continue
-                tbl_prefix = _default_target_ident(item["table_name"], t_plugin_id)
-                suffix = "_metric" if item["entity_kind"] == "measure" and t_plugin_id == "databricks" else ("_METRIC" if item["entity_kind"] == "measure" else f"_{idx + 1}")
-                suggestion = (
-                    f"{tbl_prefix}_{item['target_field']}"
-                    if item["entity_kind"] == "column" and t_plugin_id == "databricks"
-                    else f"{item['target_field']}{suffix}"
-                )
+                field = item["target_field"]
+                if item["entity_kind"] == "measure":
+                    suggestion = f"{field}{_cased('_metric', field)}"
+                else:
+                    suggestion = f"{_cased(re.sub(r'[^A-Za-z0-9]+', '_', item['table_name']).strip('_'), field)}_{field}"
                 item["status"] = "collision"
                 item["collision_reason"] = (
-                    f"Target name '{item['target_field']}' collides with {bucket[0]['table_name']}.{bucket[0]['source_field']} ({bucket[0]['entity_kind']})."
+                    f"Target name '{field}' collides with {bucket[0]['table_name']}.{bucket[0]['source_field']} ({bucket[0]['entity_kind']})."
                 )
                 item["suggested_target_field"] = suggestion
 
@@ -302,6 +252,7 @@ def build_field_mappings_and_target_match(
         "target_plugin": t_plugin_id,
         "target_namespace": target_ns,
         "live_warehouse_inspected": live_table_cols is not None,
+        "live_check_error": live_check_error,
         "summary": {
             "total_fields": len(rows),
             "column_count": sum(1 for r in rows if r["entity_kind"] == "column"),

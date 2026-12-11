@@ -92,7 +92,7 @@ def generate_bi_truth_cases(
             qual = (
                 tgt.qualify_metric_ref(model, m.metric_id, deployed_m)
                 if hasattr(tgt, "qualify_metric_ref")
-                else (f"{m.home_table_id.upper()}.{deployed_m}" if proj["target_plugin"] == "snowflake" else deployed_m)
+                else deployed_m
             )
             q_sql = tgt.build_metric_query(view_fqn, [qual]) if view_fqn else ""
             baseline = provided.get(m.metric_id)

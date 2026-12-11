@@ -20,7 +20,7 @@ from semabridge.sir import SIRModel, collect_lineage
 @dataclass(frozen=True)
 class ConsumerImpact:
     name: str
-    consumer_type: str  # "metric" | "bi_visual" | "genie_space" | "cortex_agent" | "bi_truth"
+    consumer_type: str  # "metric" | "bi_visual" | "native_ai_agent" | "bi_truth"
     impact_level: str  # "direct" | "transitive"
     detail: str
 
@@ -43,6 +43,7 @@ def simulate_blast_radius(
     target_id: str,
     table_id: Optional[str] = None,
     change_type: str = "drop",
+    native_ai_agent: str = "",
     project_target_plugin: str = "",
     target_config: Optional[Mapping[str, Any]] = None,
     deployed_view_fqn: str = "",
@@ -51,10 +52,10 @@ def simulate_blast_radius(
     target_plugin_obj: Any = None,
     target_creds: Any = None,
 ) -> BlastRadiusResult:
+    tcfg = dict(target_config or {})
     otype = object_type.strip().lower()
     tid_norm = target_id.strip().lower()
     tbl_norm = (table_id or "").strip().lower()
-    tcfg = dict(target_config or {})
 
     direct_metrics: Set[str] = set()
     downstream_adj: Dict[str, List[str]] = {}

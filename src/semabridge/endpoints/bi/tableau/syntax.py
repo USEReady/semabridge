@@ -195,7 +195,8 @@ class _Translator:
             return f"IF({', '.join(args)})"
         if upper == "NULL" and not is_call:
             return "BLANK()"
-        return "DISTINCTCOUNT" if upper == "COUNTD" and is_call else tok.val
+        # Tableau COUNTD ignores NULLs, unlike DAX DISTINCTCOUNT (which counts BLANK as a value).
+        return "DISTINCTCOUNTNOBLANK" if upper == "COUNTD" and is_call else tok.val
 
     def seq(self, stops: FrozenSet[str], *, stop_at_comma: bool = False) -> str:
         parts: List[str] = []

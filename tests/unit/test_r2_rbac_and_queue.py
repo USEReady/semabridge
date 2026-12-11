@@ -215,6 +215,7 @@ def test_tenant_scoped_saved_account_ids_do_not_collide(tmp_path: Path) -> None:
 def test_advisor_desktop_scan_discovers_local_models_and_scopes_to_tenant(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("SEMABRIDGE_DEV_AUTH", "1")
     monkeypatch.setenv("SEMABRIDGE_SWEEP_INTERVAL_SECONDS", "0")
+    monkeypatch.setenv("SEMABRIDGE_MODEL_ROOTS", str(tmp_path))  # watch folders must lie under an allowed root
     models_dir = tmp_path / "bi_models"
     models_dir.mkdir()
     bim_file = models_dir / "sales.bim"

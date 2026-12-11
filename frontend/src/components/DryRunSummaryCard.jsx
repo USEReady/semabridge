@@ -8,6 +8,10 @@ import { TargetTablePrecheckCard } from "./TargetTablePrecheckCard";
 import { CompiledPlanPrecheckCard } from "./CompiledPlanPrecheckCard";
 import { LedgerAdvisories } from "./LedgerAdvisories";
 import { summarizeDryRunCounts } from "../lib/dryRunCounts";
+import { DropLedgerSection } from "./DropLedgerSection";
+import { PowerQueryDrawerModal } from "./PowerQueryDrawerModal";
+
+const NON_AI_REASONS = new Set(["power_query_transform_not_migrated", "empty_formula"]);
 
 export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, onBack, onProceed }) {
   const [resolvingId, setResolvingId] = useState(null); // metric_id | "__all__" | null
@@ -15,6 +19,7 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
   const [aiBanner, setAiBanner] = useState(null); // { ok: boolean, text: string }
   const [aiOutcomes, setAiOutcomes] = useState([]);
   const [aiProvider, setAiProvider] = useState("");
+  const [pqDrawerTable, setPqDrawerTable] = useState(null);
 
   if (!dryRunResult) return null;
 
@@ -25,7 +30,10 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
   const excludedCount = counts.excludedHelpers;
   const droppedCount = counts.unresolvedMetrics;
   const entries = dryRunResult.drop_ledger?.entries || [];
-  const unresolvedEntries = entries.filter((e) => e.disposition === "unresolved");
+  const reasonById = new Map(entries.map((e) => [e.object_id, e.reason_code]));
+  const aiResolvableEntries = entries.filter(
+    (e) => e.disposition === "unresolved" && !NON_AI_REASONS.has(e.reason_code)
+  );
 
   const handleAiResolve = async (metricId = null) => {
     if (!effProjectId) return;
@@ -110,7 +118,7 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {droppedCount > 0 && effProjectId && (
+          {aiResolvableEntries.length > 0 && effProjectId && (
             <button
               type="button"
               disabled={resolvingId !== null}
@@ -124,7 +132,7 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
               )}
               {resolvingId === "__all__"
                 ? "Resolving All with Claude..."
-                : `Resolve All with AI (${droppedCount})`}
+                : `Resolve All with AI (${aiResolvableEntries.length})`}
             </button>
           )}
           {onBack && (
@@ -267,7 +275,7 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
                             Edit
                           </button>
                         )}
-                        {m.status === "dropped" && (
+                        {m.status === "dropped" && !NON_AI_REASONS.has(reasonById.get(m.metric_id)) && (
                           <button
                             type="button"
                             disabled={resolvingId !== null}
@@ -323,59 +331,29 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
 
       <LedgerAdvisories advisories={dryRunResult.drop_ledger?.advisories} />
 
-      {entries.length > 0 && (
-        <div className="text-xs space-y-2 pt-2 border-t border-slate-800">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-semibold text-slate-300">
-              DropLedger Transparency ({entries.length} non-SQL item(s))
-            </div>
-            {unresolvedEntries.length > 0 && effProjectId && (
-              <button
-                type="button"
-                disabled={resolvingId !== null}
-                onClick={() => handleAiResolve(null)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-[11px] font-medium"
-              >
-                <Sparkles className="w-3 h-3" />
-                Resolve All with AI ({unresolvedEntries.length})
-              </button>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            {entries.map((e) => {
-              const isUnresolved = e.disposition === "unresolved";
-              const isRowResolving = resolvingId === e.object_id || resolvingId === "__all__";
-              return (
-                <div
-                  key={e.object_id}
-                  className="flex items-center justify-between gap-3 rounded bg-slate-950/60 border border-slate-800/70 px-2.5 py-1.5 text-[11px] font-mono text-slate-400"
-                >
-                  <div className="min-w-0">
-                    <span className={isUnresolved ? "text-rose-300" : "text-sky-300"}>
-                      [{e.disposition}]
-                    </span>{" "}
-                    <span className="text-slate-200">{e.source_name}</span>: {e.reason_detail}
-                  </div>
-                  {isUnresolved && effProjectId && (
-                    <button
-                      type="button"
-                      disabled={resolvingId !== null}
-                      onClick={() => handleAiResolve(e.object_id)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-600/25 hover:bg-violet-600/40 border border-violet-500/40 text-violet-200 text-[10px] font-sans font-medium shrink-0 disabled:opacity-50"
-                    >
-                      {isRowResolving ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3 h-3" />
-                      )}
-                      {isRowResolving ? "Resolving..." : "Resolve with AI"}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+      <DropLedgerSection
+        entries={entries}
+        projectId={effProjectId}
+        resolvingId={resolvingId}
+        onResolveAll={() => handleAiResolve(null)}
+        onResolveOne={(id) => handleAiResolve(id)}
+        onOpenPowerQuery={(tid) => setPqDrawerTable(tid)}
+      />
+
+      {pqDrawerTable !== null && effProjectId && (
+        <PowerQueryDrawerModal
+          projectId={effProjectId}
+          initialTableId={pqDrawerTable}
+          onClose={() => setPqDrawerTable(null)}
+          onChanged={async () => {
+            try {
+              const refreshed = await api.triggerRun({ project_id: effProjectId, run_kind: "dry_run" });
+              if (refreshed && onDryRunUpdated) onDryRunUpdated(refreshed);
+            } catch (err) {
+              setAiBanner({ ok: false, text: err?.message || "Could not refresh Dry-Run after Power Query update." });
+            }
+          }}
+        />
       )}
     </div>
   );

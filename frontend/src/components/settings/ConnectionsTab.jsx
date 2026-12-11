@@ -13,7 +13,7 @@ import { FabricDeviceLoginButton } from "../FabricDeviceLoginButton";
 import { PLUGIN_PRESETS } from "./accountPresets";
 import { LocalWatchFoldersCard } from "./LocalWatchFoldersCard";
 
-export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
+export function ConnectionsTab({ accounts = [], folders = [], isAdmin = false, onRefresh }) {
   const [editingId, setEditingId] = useState("");
   const [pluginId, setPluginId] = useState("snowflake");
   const [name, setName] = useState("");
@@ -42,7 +42,7 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
       const cleanSecrets = Object.fromEntries(
         Object.entries(secrets).filter(([, v]) => String(v || "").trim() !== "")
       );
-      await api.saveAccount({
+      const saved = await api.saveAccount({
         account_id: editingId,
         name: name.trim() || `${preset.label} Account`,
         plugin_id: pluginId,
@@ -54,7 +54,11 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
       setConfig({});
       setSecrets({});
       setEditingId("");
-      setNotice("Account encrypted with Fernet Vault and saved.");
+      setNotice(
+        saved.secrets_cleared
+          ? "Connection details changed, so the stored credentials were removed: edit the account and re-enter them."
+          : "Account encrypted with Fernet Vault and saved."
+      );
       await onRefresh();
     } catch (err) {
       setError(err.message);
@@ -112,9 +116,14 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
           <button
             type="button"
             onClick={async () => {
-              const res = await api.importEnvAccounts();
-              setNotice(`Synced ${res.imported_count} account(s) from workspace .env into Fernet Vault.`);
-              await onRefresh();
+              setError("");
+              try {
+                const res = await api.importEnvAccounts();
+                setNotice(`Synced ${res.imported_count} account(s) from workspace .env into Fernet Vault.`);
+                await onRefresh();
+              } catch (err) {
+                setError(err.message);
+              }
             }}
             className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-cyan-300"
           >
@@ -137,9 +146,11 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
                   <div>
                     <div className="font-semibold text-slate-100">{acc.name}</div>
                     <div className="text-[11px] font-mono text-cyan-300">
-                      {acc.plugin_id.toUpperCase()} · {acc.auth_mode}
+                      {acc.plugin_id.toUpperCase()}
+                      {acc.auth_mode ? ` · ${acc.auth_mode}` : ""}
                     </div>
                   </div>
+                  {acc.can_manage !== false && (
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono ${
                       acc.last_test_status === "connected"
@@ -156,6 +167,7 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
                     ) : null}
                     {acc.last_test_status}
                   </span>
+                  )}
                 </div>
 
                 <div className="text-[11px] font-mono text-slate-400 space-y-0.5">
@@ -180,6 +192,11 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
                   </div>
                 )}
 
+                {acc.can_manage === false ? (
+                  <div className="text-[11px] text-slate-500 pt-1">
+                    Owned by {acc.owner}: only the owner or a tenant admin can test, edit, delete or bind it.
+                  </div>
+                ) : (
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
@@ -201,14 +218,21 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
                   <button
                     type="button"
                     onClick={async () => {
-                      await api.deleteAccount(acc.account_id);
-                      await onRefresh();
+                      setError("");
+                      try {
+                        await api.deleteAccount(acc.account_id);
+                        await onRefresh();
+                      } catch (err) {
+                        setError(err.message);
+                      }
                     }}
+                    aria-label={`Delete ${acc.name}`}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 text-[11px] ml-auto"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
+                )}
               </div>
             ))}
           </div>
@@ -343,6 +367,7 @@ export function ConnectionsTab({ accounts = [], folders = [], onRefresh }) {
 
       <LocalWatchFoldersCard
         folders={folders}
+        isAdmin={isAdmin}
         onRefresh={onRefresh}
         onNotice={setNotice}
         onError={setError}

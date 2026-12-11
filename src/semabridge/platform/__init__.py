@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from semabridge.platform.lakebase import DurableDatabaseRequiredError, PasswordProvider
 from semabridge.platform.runtime import (
+    CALLER_IDENTITY_PROFILES,
     DeploymentProfile,
     HostRuntimeContext,
     HostUserIdentity,
@@ -16,6 +17,7 @@ from semabridge.platform.runtime import (
 )
 
 __all__ = [
+    "CALLER_IDENTITY_PROFILES",
     "DeploymentProfile",
     "DurableDatabaseRequiredError",
     "HostRuntimeContext",

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Download, CheckCircle2, Zap, Layers, Award, RefreshCw } from "lucide-react";
+import { Download, CheckCircle2, Layers, Award, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { shortPlatformLabel } from "../lib/platformLabels";
 import { isCancelled, unlessCancelled } from "../lib/requestOptions";
@@ -114,7 +114,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
       setLoadError(`BI-Truth evaluation failed: ${err?.message || err}`);
     }
   };
-
   const handleCrossCompare = async () => {
     if (!activeProjectId || !compareRightId) return;
     setLoadError("");
@@ -309,7 +308,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
         <BlastRadiusPanel activeProjectId={activeProjectId} ontology={ontology} />
       )}
 
-      {/* TAB 4: CROSS-PLATFORM COMPARE, MERGE VIEWS & CANONICAL CONFORMANCE */}
+      {/* TAB 4: CROSS-PLATFORM AUTO-COMPARE, MERGE VIEWS & CANONICAL CONFORMANCE */}
       {tab === "enterprise" && (
         <div className="space-y-4">
           <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 space-y-3">

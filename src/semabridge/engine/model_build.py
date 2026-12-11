@@ -7,9 +7,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 from semabridge.ai_lifter import apply_ai_resolutions_to_sir
 from semabridge.engine.post_deploy import demote_for_target
 from semabridge.engine.window_lowering import lower_window_operands
-from semabridge.governance.field_mapping import apply_field_overrides_to_sir
-from semabridge.governance.preflight_review import apply_ontology_overrides
-from semabridge.sir import DropEntry, SIRModel
+from semabridge.sir import DropEntry, SIRModel, apply_field_overrides_to_sir, apply_ontology_overrides
 from semabridge.spi import RunCredentials
 from semabridge.verifier import demote_failing_calculated_columns
 

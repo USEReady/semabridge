@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import pathlib
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from semabridge.api.access import require_project
+from semabridge.api.access import is_tenant_admin, require_project, visible_project_ids
+from semabridge.api.account_access import require_account_bindings, require_account_manager, usable_account_id
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.sir import SIRModel, collect_lineage
-from semabridge.spi import InvalidSyncPairError
+from semabridge.spi import InvalidSyncPairError, bound_config, connection_identity_keys_in
 from semabridge.store import ProjectRole
 
 router = APIRouter(prefix="/api", tags=["core"])
@@ -50,6 +51,17 @@ def _container(request: Request) -> AppContainer:
     return request.app.state.container
 
 
+def _reject_connection_identity(payload: CreateProjectPayload) -> None:
+    """Where credentials go (host, account, user, ...) is decided by the saved account, never by a project."""
+    for side, cfg in (("source_config", payload.source_config), ("target_config", payload.target_config)):
+        keys = connection_identity_keys_in(cfg)
+        if keys:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{side} may not set connection settings {', '.join(keys)}: configure them on the saved account instead.",
+            )
+
+
 @router.get("/runtime")
 def runtime_context(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
     c = _container(request)
@@ -62,12 +74,14 @@ def runtime_context(request: Request, actor: RequestActor = Depends(get_actor)) 
             "display_name": actor.display_name,
             "tenant_id": actor.tenant_id,
             "provider": actor.provider,
+            "is_tenant_admin": is_tenant_admin(actor),
         },
     }
 
 
 @router.get("/endpoints")
-def list_endpoint_schemas(request: Request) -> Dict[str, Any]:
+def list_endpoint_schemas(request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
+    """Endpoint schemas plus the bundled example model files (authenticated callers only)."""
     c = _container(request)
     schemas = [s.model_dump(mode="json") for s in c.registry.list_schemas()]
     examples_dir = pathlib.Path("Examples")
@@ -91,20 +105,22 @@ def discover_endpoint_resources(
     plugin = c.registry.get(plugin_id)
 
     acc_id = payload.account_id
-    if not acc_id:
-        for acc in c.settings.list_accounts(tenant_id=actor.tenant_id):
-            if acc["plugin_id"] == plugin_id.lower():
-                acc_id = acc["account_id"]
-                break
+    if acc_id:
+        require_account_manager(c, actor, acc_id)
+    else:
+        acc_id = usable_account_id(c, actor, [plugin_id]) or ""
+
+    bad_keys = connection_identity_keys_in(payload.config)
+    if bad_keys:
+        raise HTTPException(
+            status_code=400,
+            detail=f"config may not set connection settings {', '.join(bad_keys)}: configure them on the saved account instead.",
+        )
 
     acc_cfg, acc_creds = c.settings.resolve_account_credentials(acc_id, actor.tenant_id)
-    watch_dirs = [f["folder_path"] for f in c.settings.list_local_folders(actor.tenant_id)]
-    merged_cfg: Dict[str, Any] = {
-        **acc_cfg,
-        **{k: v for k, v in payload.config.items() if v not in (None, "")},
-        "_watch_dirs": watch_dirs,
-        "_tenant_id": actor.tenant_id,
-    }
+    watch_dirs = c.settings.watch_dir_paths(actor.tenant_id)
+    non_empty_cfg = {k: v for k, v in payload.config.items() if v not in (None, "")}
+    merged_cfg: Dict[str, Any] = bound_config(acc_cfg, non_empty_cfg, actor.tenant_id, _watch_dirs=watch_dirs)
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
 
     live_options: List[Dict[str, str]] = []
@@ -171,6 +187,7 @@ def check_duplicate_sync(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
+    """Matches in projects the caller can see; others only count towards ``hidden_conflict`` (no details)."""
     c = _container(request)
     matches = c.store.check_duplicate_model_sync(
         payload.source_model_key,
@@ -178,7 +195,14 @@ def check_duplicate_sync(
         exclude_project_id=payload.exclude_project_id,
         tenant_id=actor.tenant_id,
     )
-    return {"has_same_target_conflict": any(m["same_target_platform"] for m in matches), "matches": matches}
+    visible = visible_project_ids(c, actor)
+    shown = [m for m in matches if m["project_id"] in visible]
+    hidden_same_target = any(m["same_target_platform"] for m in matches if m["project_id"] not in visible)
+    return {
+        "has_same_target_conflict": any(m["same_target_platform"] for m in shown) or hidden_same_target,
+        "hidden_conflict": hidden_same_target,
+        "matches": shown,
+    }
 
 
 @router.get("/projects")
@@ -197,6 +221,8 @@ def create_project(
         src_p, tgt_p = c.registry.validate_sync_pair(payload.source_plugin, payload.target_plugin)
     except (InvalidSyncPairError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _reject_connection_identity(payload)
+    require_account_bindings(c, actor, [payload.source_account_id, payload.target_account_id])
 
     seeded_src = dict(payload.source_config)
     for f in src_p.config_schema().source_fields:
@@ -254,7 +280,14 @@ def update_project(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    require_project(c, actor, project_id, ProjectRole.EDITOR)
+    current = c.store.get_project_dict(require_project(c, actor, project_id, ProjectRole.EDITOR))
+    _reject_connection_identity(payload)
+    require_account_bindings(
+        c,
+        actor,
+        [payload.source_account_id, payload.target_account_id],
+        already_bound=[current.get("source_account_id", ""), current.get("target_account_id", "")],
+    )
     src_p, tgt_p = c.registry.validate_sync_pair(payload.source_plugin, payload.target_plugin)
     seeded_src = {**{f.name: f.default for f in src_p.config_schema().source_fields if f.default is not None}, **payload.source_config}
     seeded_tgt = {**{f.name: f.default for f in tgt_p.config_schema().target_fields if f.default is not None}, **payload.target_config}

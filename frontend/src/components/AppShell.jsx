@@ -21,6 +21,7 @@ import {
   Sun,
   Moon,
   Compass,
+  Layers,
 } from "lucide-react";
 
 const WORKSPACE_NAV = [
@@ -34,6 +35,7 @@ const WORKSPACE_NAV = [
 
 const SEMANTIC_LAYER_NAV = [
   { to: "/ontology", label: "Explorer & Linter", icon: BookOpen },
+  { to: "/power-query", label: "Power Query Studio", icon: Layers },
   { to: "/metric-comparator", label: "Metric Comparator", icon: Scale },
   { to: "/blast-radius", label: "Blast Radius", icon: Zap },
   { to: "/bi-truth", label: "BI-Truth Suite", icon: CheckCircle2 },
@@ -49,6 +51,7 @@ const ROUTE_LABELS = {
   advisor: "Migration Advisor",
   ask: "Ask AI",
   ontology: "Explorer & Linter",
+  "power-query": "Power Query Studio",
   "metric-comparator": "Metric Comparator",
   "blast-radius": "Blast Radius",
   "bi-truth": "BI-Truth Suite",

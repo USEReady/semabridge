@@ -8,7 +8,8 @@ safe because ``RunJobQueue.sweep_stale`` is a compare-and-set on ``status='runni
 Settings (environment):
 - ``SEMABRIDGE_SWEEP_INTERVAL_SECONDS`` (default 60; ``0`` disables the in-API sweeper)
 - ``SEMABRIDGE_STALE_RUN_SECONDS`` (default 600; heartbeats refresh every 30s)
-- ``SEMABRIDGE_EMBEDDED_WORKER`` (``1`` also runs the queue worker loop inside the API process)
+- ``SEMABRIDGE_EMBEDDED_WORKER`` (``1`` also runs the queue worker loop inside the API process; ignored on
+  caller-identity profiles (SPCS, Databricks Apps), where runs execute inline as the requesting user)
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from semabridge.engine.worker import run_worker_loop, sweep_stale_runs
 from semabridge.governance.drift.scheduler import run_due_drift_schedules
+from semabridge.platform import CALLER_IDENTITY_PROFILES
 from semabridge.store import ControlPlaneStore
 
 logger = logging.getLogger(__name__)
@@ -131,7 +133,12 @@ async def background_lifespan(app: FastAPI) -> AsyncIterator[None]:
         drift_runner = DriftScheduleRunner(container, settings.drift_interval_seconds)
         drift_runner.start()
         logger.info("In-API drift scheduler every %.1fs", settings.drift_interval_seconds)
-    if settings.embedded_worker:
+    if settings.embedded_worker and container.runtime.profile in CALLER_IDENTITY_PROFILES:
+        logger.warning(
+            "SEMABRIDGE_EMBEDDED_WORKER ignored on the %s profile: runs execute inline as the caller there",
+            container.runtime.profile.value,
+        )
+    elif settings.embedded_worker:
         # Daemon thread: the worker loop has no stop signal and ends with the process.
         worker = threading.Thread(
             target=run_worker_loop,

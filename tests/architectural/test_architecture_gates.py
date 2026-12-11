@@ -84,6 +84,13 @@ def test_compiler_layer_boundaries() -> None:
                     ) and not imp.startswith("semabridge.endpoints.data.core"):
                         violations.append(f"{path.relative_to(REPO_ROOT)} cross-imports {imp}")
 
+        if top_pkg == "engine":
+            for imp in imports:
+                if imp == "semabridge.governance" or imp.startswith("semabridge.governance."):
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)} imports {imp} (forbidden engine <-> governance cycle)"
+                    )
+
         if top_pkg in {"governance", "api"}:
             for imp in imports:
                 if imp.startswith(("semabridge.endpoints.bi.", "semabridge.endpoints.data.snowflake", "semabridge.endpoints.data.databricks")):
@@ -134,3 +141,45 @@ def test_zero_fabricated_mock_rows_in_production_code() -> None:
                 violations.append(f"{path.relative_to(REPO_ROOT)}:{lineno} matched banned mock pattern '{pat.pattern}'")
     assert not violations, "Fabricated/mock data patterns detected:\n" + "\n".join(violations)
 
+
+
+ENDPOINT_IDS = frozenset(
+    {"snowflake", "databricks", "fabric", "powerbi", "tableau", "powerbi_fabric", "powerbi_desktop"}
+)
+
+
+# Layers that must take endpoint behaviour from the SPI (capabilities(), config_schema(), roles),
+# never from endpoint names.
+ENDPOINT_AGNOSTIC_LAYERS = frozenset({"governance", "api", "store"})
+
+
+def _endpoint_literals(node: ast.AST) -> list[str]:
+    """Endpoint-id string literals in a comparison operand (plain or inside a set/tuple/list)."""
+    elts = node.elts if isinstance(node, (ast.Set, ast.Tuple, ast.List)) else [node]
+    return [
+        e.value.lower()
+        for e in elts
+        if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value.lower() in ENDPOINT_IDS
+    ]
+
+
+def test_governance_api_and_store_never_branch_on_endpoint_id_strings() -> None:
+    """``x == "snowflake"`` / ``x in {"databricks", ...}`` in governance, the API or the store re-implements plugin
+    behaviour; capabilities and names must come from the SPI (capabilities(), deployed_names())."""
+    violations: list[str] = []
+    for path in _iter_python_files():
+        rel = path.relative_to(SRC_ROOT)
+        if rel.parts[0] not in ENDPOINT_AGNOSTIC_LAYERS:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Compare):
+                operands = [node.left, *node.comparators]
+                hits = [lit for op in operands for lit in _endpoint_literals(op)]
+                if hits:
+                    violations.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno} compares against endpoint id(s) {sorted(set(hits))}")
+            elif isinstance(node, ast.Dict):
+                keys = [lit for k in node.keys if k is not None for lit in _endpoint_literals(k)]
+                if len(keys) >= 2:
+                    violations.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno} maps endpoint ids {sorted(set(keys))}")
+    assert not violations, "Governance/API/store branch on endpoint ids:\n" + "\n".join(violations)

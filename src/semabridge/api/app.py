@@ -17,12 +17,14 @@ from semabridge.api.deps import build_container, dev_auth_enabled
 from semabridge.api.errors import install_exception_handlers
 from semabridge.api.routers.advisor_router import router as advisor_router
 from semabridge.api.routers.ai_router import router as ai_router
+from semabridge.api.routers.bi_truth_router import router as bi_truth_router
 from semabridge.api.routers.core_router import router as core_router
 from semabridge.api.routers.drift_findings_router import router as drift_findings_router
 from semabridge.api.routers.drift_history_router import router as drift_history_router
 from semabridge.api.routers.health_router import router as health_router
 from semabridge.api.routers.ontology_router import router as ontology_router
 from semabridge.api.routers.ops_router import router as ops_router
+from semabridge.api.routers.power_query_router import router as power_query_router
 from semabridge.api.routers.settings_router import router as settings_router
 
 
@@ -68,12 +70,15 @@ def create_app(database_url: Optional[str] = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(core_router)
     app.include_router(ops_router)
+    app.include_router(bi_truth_router)
     app.include_router(ai_router)
     app.include_router(settings_router)
     app.include_router(drift_history_router)
     app.include_router(drift_findings_router)
     app.include_router(ontology_router)
     from semabridge.api.routers.governance_ext_router import router as governance_ext_router
+    app.include_router(bi_truth_router)
+    app.include_router(power_query_router)
     app.include_router(advisor_router)
     app.include_router(governance_ext_router)
 

@@ -11,10 +11,14 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from semabridge.endpoints.data.core import RenameRecord, to_snake_identifier, transitive_metric_tables
 from semabridge.endpoints.data.databricks.stubs import build_databricks_table_aliases, select_databricks_fact_table
-from semabridge.sir import SIRModel, SIRTable, TableKind
+from semabridge.sir import JoinCardinality, SIRModel, SIRTable, TableKind
+from semabridge.sir.semantics import MIXED_GRAIN, UNKNOWN_TABLE, aggregate_tables, mixed_grain_detail
 
 ColumnKey = Tuple[str, str]
 JoinPairs = Tuple[Tuple[str, str], ...]
+# Relationship cardinalities (from -> to) under which the joined table is on the one side of the fact.
+_FACT_IS_MANY = frozenset({JoinCardinality.MANY_TO_ONE, JoinCardinality.ONE_TO_ONE})
+_FACT_IS_ONE_SIDE_TARGET = frozenset({JoinCardinality.ONE_TO_MANY, JoinCardinality.ONE_TO_ONE})
 
 
 class NameClaimer:
@@ -98,9 +102,11 @@ def _direct_fact_joins(
     for j in model.joins:
         if not j.is_active:
             continue
-        if j.from_table_id == fact.table_id and j.to_table_id in table_ids:
+        # Only a dimension on the *one* side keeps one joined row per fact row; joining a many side (or a
+        # many-to-many table) would repeat fact rows and multiply every measure.
+        if j.from_table_id == fact.table_id and j.to_table_id in table_ids and j.cardinality in _FACT_IS_MANY:
             dim_tid, pairs = j.to_table_id, tuple((k.from_column_id, k.to_column_id) for k in j.keys)
-        elif j.to_table_id == fact.table_id and j.from_table_id in table_ids:
+        elif j.to_table_id == fact.table_id and j.from_table_id in table_ids and j.cardinality in _FACT_IS_ONE_SIDE_TARGET:
             dim_tid, pairs = j.from_table_id, tuple((k.to_column_id, k.from_column_id) for k in j.keys)
         else:
             continue
@@ -145,19 +151,31 @@ def _claim_dimensions(layout: MetricViewLayout) -> None:
 
 
 def databricks_unjoinable_metrics(model: SIRModel) -> Dict[str, Tuple[str, str]]:
-    """Deployable metrics referencing tables the metric view cannot reach (not the fact or a direct join)."""
+    """Deployable metrics the metric view cannot evaluate faithfully: referencing tables that are not the fact
+    or joined to it many-to-one, or aggregating another table's rows (the view's grain is the fact)."""
     layout = build_metric_view_layout(model)
     if layout is None:
         return {}
+    fact_id = layout.fact_table.table_id
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
         if not m.is_deployable:
             continue
         missing = sorted(transitive_metric_tables(model, m.metric_id) - layout.joined_table_ids)
+        agg_tables = aggregate_tables(model, m.expr) - {UNKNOWN_TABLE}
+        foreign_aggs = sorted(agg_tables - {fact_id})
         if missing:
             issues[m.metric_id] = (
                 "unreachable_join_path",
-                f"Tables {missing} are not joined to metric-view source '{layout.fact_table.table_id}' "
-                "by an active direct relationship.",
+                f"Tables {missing} are not joined many-to-one to metric-view source '{fact_id}' by an active "
+                "relationship.",
+            )
+        elif len(agg_tables) > 1:
+            issues[m.metric_id] = (MIXED_GRAIN, mixed_grain_detail(agg_tables))
+        elif foreign_aggs:
+            issues[m.metric_id] = (
+                "unreachable_join_path",
+                f"Aggregates rows of {foreign_aggs}, but the metric view's rows are those of source '{fact_id}' "
+                "(joined dimension rows repeat per fact row), so the result would differ.",
             )
     return issues

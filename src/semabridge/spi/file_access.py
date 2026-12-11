@@ -2,8 +2,12 @@
 
 Reads are confined to the caller tenant's upload folder, the workspace ``Examples`` folder, operator
 roots from ``SEMABRIDGE_MODEL_ROOTS`` and the tenant's registered watch folders (injected by the server
-under ``WATCH_DIRS_KEY``). Writes are confined to ``.semabridge_runtime/outputs/<tenant>``. Paths are
+under ``WATCH_DIRS_KEY``). Writes are confined to ``<data dir>/outputs/<tenant>``. Paths are
 resolved (symlinks followed) before the containment check, so a link can never escape its root.
+
+Uploads and outputs live under the durable runtime data dir ``SEMABRIDGE_DATA_DIR`` (default
+``.semabridge_runtime`` in the working directory), the same volume that holds the SQLite store and
+vault key, so every API replica that mounts it sees the same files.
 """
 
 from __future__ import annotations
@@ -12,13 +16,26 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, List, Mapping, Optional
 
-RUNTIME_ROOT = Path(".semabridge_runtime")
-UPLOADS_ROOT = RUNTIME_ROOT / "uploads"
-OUTPUTS_ROOT = RUNTIME_ROOT / "outputs"
+DATA_DIR_ENV = "SEMABRIDGE_DATA_DIR"
+DEFAULT_DATA_DIR = ".semabridge_runtime"
 EXAMPLES_ROOT = Path("Examples")
 MODEL_ROOTS_ENV = "SEMABRIDGE_MODEL_ROOTS"
 TENANT_KEY = "_tenant_id"
 WATCH_DIRS_KEY = "_watch_dirs"  # server-injected list of the tenant's registered watch folders
+
+
+def runtime_data_dir(env: Optional[Mapping[str, str]] = None) -> Path:
+    """The durable runtime data dir (``SEMABRIDGE_DATA_DIR``, default ``.semabridge_runtime``)."""
+    src = env if env is not None else os.environ
+    return Path(str(src.get(DATA_DIR_ENV) or DEFAULT_DATA_DIR)).expanduser()
+
+
+def uploads_root() -> Path:
+    return runtime_data_dir() / "uploads"
+
+
+def outputs_root() -> Path:
+    return runtime_data_dir() / "outputs"
 
 
 def safe_tenant_dir(tenant_id: str) -> str:
@@ -33,7 +50,7 @@ def _tenant(config: Mapping[str, Any]) -> str:
 def tenant_uploads_dir(config: Mapping[str, Any]) -> Optional[Path]:
     """The caller tenant's upload folder, or None when no tenant is pinned."""
     tenant = _tenant(config)
-    return UPLOADS_ROOT / tenant if tenant else None
+    return uploads_root() / tenant if tenant else None
 
 
 def configured_watch_dirs(config: Mapping[str, Any]) -> List[Path]:
@@ -68,8 +85,8 @@ def resolve_read_path(raw_path: str, config: Mapping[str, Any], suffixes: Iterab
         raise ValueError("A model file path is required.")
     resolved = Path(str(raw_path)).expanduser().resolve()
     _check_suffix(resolved, suffixes)
-    uploads_root = UPLOADS_ROOT.resolve()
-    if resolved.is_relative_to(uploads_root):
+    uploads_dir = uploads_root().resolve()
+    if resolved.is_relative_to(uploads_dir):
         tenant_dir = tenant_uploads_dir(config)
         if tenant_dir is None:
             raise PermissionError("Uploaded model files require an authenticated tenant context.")
@@ -77,7 +94,7 @@ def resolve_read_path(raw_path: str, config: Mapping[str, Any], suffixes: Iterab
             raise PermissionError("Cross-tenant access to uploaded model files is forbidden.")
         return resolved
     other_roots = [r.resolve() for r in readable_roots(config)]
-    if not any(resolved.is_relative_to(root) and not root.is_relative_to(uploads_root) for root in other_roots):
+    if not any(resolved.is_relative_to(root) and not root.is_relative_to(uploads_dir) for root in other_roots):
         raise PermissionError(f"Model path '{raw_path}' is outside allowed workspace/upload/watch directories.")
     return resolved
 
@@ -94,7 +111,7 @@ def tenant_outputs_dir(config: Mapping[str, Any]) -> Path:
     tenant = _tenant(config)
     if not tenant:
         raise PermissionError("Writing export files requires an authenticated tenant context.")
-    return OUTPUTS_ROOT / tenant
+    return outputs_root() / tenant
 
 
 def resolve_write_path(raw_path: str, config: Mapping[str, Any], suffixes: Iterable[str]) -> Path:

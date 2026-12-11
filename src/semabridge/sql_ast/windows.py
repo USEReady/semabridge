@@ -15,9 +15,7 @@ shapes recognised here. Anything else stays refused and is demoted into the Drop
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterator, Optional
-
-from pydantic import BaseModel
+from typing import Optional
 
 from semabridge.sir.graph import SIRModel
 from semabridge.sir.metrics import (
@@ -26,11 +24,11 @@ from semabridge.sir.metrics import (
     MetricExpr,
     MetricRef,
     SemiAdditive,
-    StatAgg,
     TimeShift,
     WindowMetric,
 )
 from semabridge.sir.scalar import ColumnRef
+from semabridge.sir.semantics import UNKNOWN_TABLE, aggregate_tables, clears_are_overrides
 from semabridge.sir.types import AggOp, SemiAdditiveMode, TimeWindowKind, WindowKind
 from semabridge.sql_ast.dialect import SqlDialect, scalar_temporal_type
 
@@ -75,7 +73,11 @@ def native_window_spec(
 
     Eligible shapes:
     * ``TimeShift`` YTD/QTD/MTD on a calendar year (fiscal_year_end_month == 12) over a DATE/DATETIME column
-      (DAX TOTALYTD/TOTALQTD/TOTALMTD, CALCULATE(.., DATESYTD(..))).
+      of the table every aggregate reads (DAX TOTALYTD/TOTALQTD/TOTALMTD, CALCULATE(.., DATESYTD(..))).
+      The target accumulates up to the last date *with rows* in each query group; DAX accumulates up to the
+      last date *of the date column* in the filter context. Those agree for the fact table's own date column,
+      but a calendar table extending past the data (or with dates no fact row has) makes DAX return a
+      different year's total, so a date-dimension column is refused.
     * ``WindowMetric`` RUNNING_SUM, ascending over one DATE/DATETIME column, no partition and no frame,
       whose inner metric is additive (so summing per-date values equals aggregating all prior rows).
     * ``SemiAdditive`` over a DATE/DATETIME column (see ``_semi_additive_spec``).
@@ -103,6 +105,8 @@ def native_window_spec(
     if isinstance(expr, TimeShift):
         period = _PERIOD_OF_WINDOW.get(expr.window)
         if period is None or expr.fiscal_year_end_month != 12 or not _is_temporal(model, expr.date_column):
+            return None
+        if aggregate_tables(model, expr.metric) != {expr.date_column.table_id}:
             return None
         return NativeWindowSpec(inner=expr.metric, order_column=expr.date_column, period=period)
     if isinstance(expr, WindowMetric):
@@ -156,33 +160,13 @@ def _semi_additive_spec(model: SIRModel, expr: SemiAdditive) -> Optional[NativeW
     """Both targets aggregate the rows at the last (first) date/period *present in the query group*."""
     if not _is_orderable_column(model, expr.time_column):
         return None
-    agg_tables = set(_aggregate_tables(model, expr.metric, frozenset()))
-    if len(agg_tables) != 1 or "?" in agg_tables:
+    agg_tables = aggregate_tables(model, expr.metric)
+    if len(agg_tables) != 1 or UNKNOWN_TABLE in agg_tables:
         return None
     if expr.mode in _FACT_DATE_MODES and not _is_joined_or_same_table(model, agg_tables, expr.time_column.table_id):
         return None
     direction = "last" if expr.mode in _LAST_MODES else "first"
     return NativeWindowSpec(inner=expr.metric, order_column=expr.time_column, period=None, semiadditive=direction)
-
-
-def _aggregate_tables(model: SIRModel, expr: BaseModel, seen: frozenset[str]) -> Iterator[str]:
-    """Table of every base aggregate in ``expr`` (following MetricRefs); ``?`` marks an unknown reference."""
-    if isinstance(expr, (MeasureAgg, StatAgg)):
-        yield expr.table_id
-        return
-    if isinstance(expr, MetricRef):
-        target = model.metric_map().get(expr.metric_id)
-        if target is None or expr.metric_id in seen:
-            yield "?"
-            return
-        yield from _aggregate_tables(model, target.expr, seen | {expr.metric_id})
-        return
-    for name in type(expr).model_fields:
-        value = getattr(expr, name)
-        children = value if isinstance(value, tuple) else (value,)
-        for child in children:
-            if isinstance(child, BaseModel) and not isinstance(child, ColumnRef):
-                yield from _aggregate_tables(model, child, seen)
 
 
 def _is_temporal(model: SIRModel, col: ColumnRef) -> bool:
@@ -193,8 +177,7 @@ def _is_additive(model: SIRModel, expr: MetricExpr, seen: frozenset[str]) -> boo
     if isinstance(expr, MeasureAgg):
         return expr.op in _ADDITIVE_OPS
     if isinstance(expr, ContextModifier):
-        no_clearing = not (expr.clear_columns or expr.clear_tables or expr.keep_columns)
-        return no_clearing and _is_additive(model, expr.metric, seen)
+        return clears_are_overrides(expr) and _is_additive(model, expr.metric, seen)
     if isinstance(expr, MetricRef) and expr.metric_id not in seen:
         target = model.metric_map().get(expr.metric_id)
         return target is not None and _is_additive(model, target.expr, seen | {expr.metric_id})

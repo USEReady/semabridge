@@ -12,12 +12,20 @@ export function PreferencesAndStorageTab({
 }) {
   const [form, setForm] = useState(preferences);
   const [savedMsg, setSavedMsg] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const isAdmin = Boolean(runtime?.actor?.is_tenant_admin);
 
   const handleSavePrefs = async (e) => {
     e.preventDefault();
-    await api.updatePreferences(form);
-    setSavedMsg("Workspace compiler & governance preferences updated.");
-    await onRefresh();
+    setSaveError("");
+    try {
+      await api.updatePreferences(form);
+      setSavedMsg("Workspace compiler & governance preferences updated.");
+      await onRefresh();
+    } catch (err) {
+      setSavedMsg("");
+      setSaveError(err.message);
+    }
   };
 
   if (mode === "storage") {
@@ -109,6 +117,16 @@ export function PreferencesAndStorageTab({
         Compiler, Naming &amp; Governance Preferences
       </h2>
 
+      {!isAdmin && (
+        <div className="p-2.5 rounded border border-slate-800 text-amber-300">
+          Only tenant administrators can change workspace preferences.
+        </div>
+      )}
+      {saveError && (
+        <div role="alert" className="p-2.5 rounded bg-rose-950/50 border border-rose-700/60 text-rose-200">
+          {saveError}
+        </div>
+      )}
       {savedMsg && (
         <div className="p-2.5 rounded bg-emerald-950/50 border border-emerald-600/40 text-emerald-200">
           {savedMsg}
@@ -116,20 +134,6 @@ export function PreferencesAndStorageTab({
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <label className="flex items-center gap-2.5 p-3 rounded border border-slate-800 bg-slate-950/60">
-          <input
-            type="checkbox"
-            checked={Boolean(form.strict_readiness_gate)}
-            onChange={(e) => setForm({ ...form, strict_readiness_gate: e.target.checked })}
-          />
-          <div>
-            <div className="font-medium text-slate-200">Strict Plan-Once Readiness Gate</div>
-            <div className="text-[11px] text-slate-400">
-              Block Sync if Dry-Run symbolic verification failed or fingerprint is stale
-            </div>
-          </div>
-        </label>
-
         <label className="flex items-center gap-2.5 p-3 rounded border border-slate-800 bg-slate-950/60">
           <input
             type="checkbox"
@@ -197,7 +201,8 @@ export function PreferencesAndStorageTab({
       <div className="flex justify-end pt-2">
         <button
           type="submit"
-          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold"
+          disabled={!isAdmin}
+          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold disabled:opacity-50"
         >
           <Save className="w-3.5 h-3.5" />
           Save Preferences

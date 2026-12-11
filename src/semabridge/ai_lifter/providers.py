@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,8 @@ from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_OPENAI_MODEL = "gpt-4o"
@@ -52,7 +55,8 @@ def _read_dotenv_vars() -> Dict[str, str]:
             v = v.strip().strip('"').strip("'")
             if k:
                 out[k] = v
-    except Exception:
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Could not read %s: %s", env_path, exc)
         return {}
     return out
 
@@ -69,22 +73,25 @@ class AnthropicClaudeClient:
 
     def complete_json(self, system_prompt: str, user_prompt: str) -> str:
         url = normalize_llm_endpoint_url(self.endpoint_url, "https://api.anthropic.com/v1/messages")
-        resp = httpx.post(
-            url,
-            headers={
-                "x-api-key": self.api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json={
-                "model": self.model_name or DEFAULT_CLAUDE_MODEL,
-                "max_tokens": 2048,
-                "temperature": 0.0,
-                "system": system_prompt,
-                "messages": [{"role": "user", "content": user_prompt}],
-            },
-            timeout=45.0,
-        )
+        model = self.model_name or DEFAULT_CLAUDE_MODEL
+        headers = {
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        payload: Dict[str, Any] = {
+            "model": model,
+            "max_tokens": 4096,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        # Newer Claude models (5.x / reasoning-enabled) reject `temperature`; only send for legacy 3.x/4.0 models.
+        if not any(tag in model.lower() for tag in ("-5-", "-5.", "-4-5", "-4-6", "-4.5", "-4.6")):
+            payload["temperature"] = 0.0
+        resp = httpx.post(url, headers=headers, json=payload, timeout=90.0)
+        if resp.status_code == 400 and "temperature" in resp.text and "temperature" in payload:
+            payload.pop("temperature", None)
+            resp = httpx.post(url, headers=headers, json=payload, timeout=90.0)
         if resp.status_code >= 400:
             raise RuntimeError(f"Claude API error ({resp.status_code}): {resp.text[:300]}")
         body = resp.json()

@@ -5,6 +5,8 @@ env:
     value: databricks_app
   - name: SEMABRIDGE_PLATFORM_AUTH
     value: "true"
+  # No queue worker: runs execute inline with the caller's OBO token (a queued run could only use
+  # the app's service principal, i.e. more privilege than its requester); async_queue is refused.
   # Shared Fernet vault key from the bundle's secret resource (required outside local dev).
   - name: SEMABRIDGE_ENCRYPTION_KEY
     valueFrom: encryption-key

@@ -20,11 +20,13 @@ from semabridge.endpoints.data.databricks.discovery import (
     list_databricks_table_columns,
     list_existing_databricks_objects,
     make_live_databricks_executor,
+    make_live_databricks_query_runner,
 )
 from semabridge.endpoints.data.databricks.genie import (
     ensure_genie_space_on_deploy,
     precheck_genie_space,
 )
+from semabridge.endpoints.data.databricks.deployed_names import databricks_deployed_names
 from semabridge.endpoints.data.databricks.layout import build_metric_view_layout, databricks_unjoinable_metrics
 from semabridge.endpoints.data.databricks.measures import build_measure_entries
 from semabridge.endpoints.data.databricks.stubs import (
@@ -32,6 +34,8 @@ from semabridge.endpoints.data.databricks.stubs import (
     build_databricks_bridge_view_sql,
     build_databricks_stub_statements,
     databricks_location,
+    normalize_databricks_namespace,
+    normalize_databricks_schema_only,
 )
 from semabridge.endpoints.data.databricks.introspect import (
     call_databricks_genie,
@@ -40,11 +44,13 @@ from semabridge.endpoints.data.databricks.introspect import (
 from semabridge.sir import SIRModel, UnresolvedExpr, compute_merkle_snapshot
 from semabridge.spi import (
     ConfigFieldSpec,
+    DeployedNames,
     DiscoveredOption,
     EndpointCapabilities,
     EndpointRole,
     EndpointSchema,
     NativeAIResponse,
+    QueryResult,
     RunCredentials,
     SqlExecutorFn,
 )
@@ -56,11 +62,14 @@ def compile_databricks_plan(
     config: Mapping[str, Any],
     prior_names: Optional[Mapping[str, str]] = None,
 ) -> DeploymentPlan:
-    catalog = str(config.get("catalog") or "main").strip()
-    schema = str(config.get("schema") or "default").strip()
-    src_catalog = str(config.get("source_catalog") or catalog).strip()
-    src_schema = str(config.get("source_schema") or schema).strip()
-    staging_schema = str(config.get("staging_schema") or "").strip()
+    catalog, schema = normalize_databricks_namespace(str(config.get("catalog") or ""), str(config.get("schema") or ""))
+    src_catalog, src_schema = normalize_databricks_namespace(
+        str(config.get("source_catalog") or catalog),
+        str(config.get("source_schema") or schema),
+        default_catalog=catalog,
+        default_schema=schema,
+    )
+    staging_schema = normalize_databricks_schema_only(str(config.get("staging_schema") or ""))
     if not staging_schema:
         raise ValueError(
             "Databricks deployment requires a restricted 'staging_schema' (e.g. 'semabridge_staging') "
@@ -296,6 +305,14 @@ class DatabricksEndpointPlugin:
     def list_target_table_columns(self, config: Mapping[str, Any], creds: RunCredentials) -> Optional[Dict[str, set[str]]]:
         return list_databricks_table_columns(config, creds)
 
+    def deployed_names(
+        self,
+        model: SIRModel,
+        config: Mapping[str, Any],
+        active_names: Optional[Mapping[str, str]] = None,
+    ) -> DeployedNames:
+        return databricks_deployed_names(model, config, active_names)
+
     def qualify_metric_ref(self, model: SIRModel, metric_id: str, deployed_name: str) -> str:
         return deployed_name
 
@@ -314,11 +331,12 @@ class DatabricksEndpointPlugin:
 
     def execute_query(
         self, sql: str, config: Mapping[str, Any], creds: RunCredentials
-    ) -> Optional[List[Dict[str, Any]]]:
-        executor = make_live_databricks_executor(config, creds)
-        if executor is None:
+    ) -> Optional[QueryResult]:
+        """Row-capped live query (``max_result_rows``); None when no live connection is configured."""
+        runner = make_live_databricks_query_runner(config, creds)
+        if runner is None:
             return None
-        return executor(sql)
+        return runner(sql)
 
     def precheck_post_deploy(
         self, model: SIRModel, view_fqn: str, config: Mapping[str, Any], creds: RunCredentials

@@ -18,6 +18,7 @@ from semabridge.sir.metrics import (
     UnresolvedExpr,
 )
 from semabridge.sir.scalar import iter_scalar_columns
+from semabridge.sir.semantics import is_override_filter
 from semabridge.sir.types import SemiAdditiveMode
 
 CALCULATE_FILTER_VS_SLICER = "calculate_filter_vs_slicer"
@@ -65,7 +66,10 @@ def _iter_nodes(node: BaseModel) -> Iterator[BaseModel]:
 
 
 def _filtered_columns(metric: SIRMetric, by_id: Dict[str, SIRMetric]) -> Set[Tuple[str, str]]:
-    """Columns constrained by CALCULATE-style add_filters anywhere in the metric (following MetricRefs)."""
+    """Columns of overriding CALCULATE filters anywhere in the metric (following MetricRefs).
+
+    Intersecting filters (``KEEPFILTERS``, ``FILTER(Table, ..)``) are exact in SQL and are not reported.
+    """
     found: Set[Tuple[str, str]] = set()
     seen: Set[str] = {metric.metric_id}
     pending = [metric.expr]
@@ -73,7 +77,8 @@ def _filtered_columns(metric: SIRMetric, by_id: Dict[str, SIRMetric]) -> Set[Tup
         for node in _iter_nodes(pending.pop()):
             if isinstance(node, ContextModifier):
                 for flt in node.add_filters:
-                    found.update(iter_scalar_columns(flt))
+                    if is_override_filter(node, flt):
+                        found.update(iter_scalar_columns(flt))
             elif isinstance(node, MetricRef) and node.metric_id in by_id and node.metric_id not in seen:
                 seen.add(node.metric_id)
                 pending.append(by_id[node.metric_id].expr)
@@ -81,11 +86,12 @@ def _filtered_columns(metric: SIRMetric, by_id: Dict[str, SIRMetric]) -> Set[Tup
 
 
 def calculate_filter_advisories(model: SIRModel) -> Tuple[LedgerAdvisory, ...]:
-    """Flag deployable metrics whose CALCULATE filter column is also a queryable dimension.
+    """Flag deployable metrics whose overriding CALCULATE filter column is also a queryable dimension.
 
-    SQL semantic layers apply a query's WHERE / slicer on that column before aggregation, so a
-    report sliced on another value of the same column returns empty where DAX returns the
-    CALCULATE-filtered total. Neither target can express DAX's filter override, hence an advisory.
+    DAX's CALCULATE filter replaces the query's own grouping / slicer on that column, so every group shows
+    the filtered total. SQL semantic layers apply the query's GROUP BY / WHERE on that column before
+    aggregation, so other values of the column return empty. Neither target can express the override (it
+    cannot know the query's grouping), hence a non-blocking advisory rather than a demotion.
     """
     dimensions: Dict[Tuple[str, str], str] = {}
     for tbl in model.tables:
@@ -108,9 +114,10 @@ def calculate_filter_advisories(model: SIRModel) -> Tuple[LedgerAdvisory, ...]:
                     source_name=metric.source_name,
                     column=f"{key[0]}.{key[1]}",
                     detail=(
-                        f"Correct unless the report slices on {label}: the target applies that slicer before "
-                        f"aggregation, so slicing {label} to a different value returns empty instead of the "
-                        "CALCULATE-filtered total that DAX shows."
+                        f"Value differs from Power BI when the query groups/filters by {label}. Correct unless "
+                        f"the report slices or groups on {label}: DAX's CALCULATE filter replaces that grouping, "
+                        f"so every {label} value shows the filtered total, while the target applies it before "
+                        f"aggregation and returns empty for every other {label} value."
                     ),
                 )
             )

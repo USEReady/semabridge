@@ -12,12 +12,15 @@ from semabridge.api.access import require_project, scoped_rows
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.api.errors import external_errors_as_400
 from semabridge.governance import (
+    UnsafeWebhookError,
     build_field_mappings_and_target_match,
     build_preflight_review,
     detect_and_alert_drift,
+    validate_webhook_url,
 )
 from semabridge.governance.drift.scheduler import run_due_drift_schedules
 from semabridge.governance.drift.webhook import validate_webhook_url
+from semabridge.spi import bound_config
 from semabridge.store import ProjectRole, ProjectRow
 
 router = APIRouter(prefix="/api", tags=["drift_ontology_and_history"])
@@ -62,6 +65,17 @@ def _container(request: Request) -> AppContainer:
     return request.app.state.container
 
 
+def _require_safe_webhooks(*urls: str) -> None:
+    """Refuse (400) any non-empty webhook URL that is not a public https endpoint (SSRF guard)."""
+    for url in urls:
+        if not url:
+            continue
+        try:
+            validate_webhook_url(url)
+        except (UnsafeWebhookError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/drift/events")
 def list_drift_events(
     project_id: str = "",
@@ -101,13 +115,8 @@ def trigger_drift_check(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
-    for url in (payload.webhook_url, payload.slack_webhook_url):
-        if (url or "").strip():
-            try:
-                validate_webhook_url(url)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-    row = c.store.require_role(payload.project_id, actor.user_id, ProjectRole.VIEWER, actor.tenant_id)
+    row = require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
+    _require_safe_webhooks(payload.webhook_url, payload.slack_webhook_url)
     proj = c.store.get_project_dict(row)
 
     # Re-extract live model via the exact same transform chain as Sync (cached + deployed_view_fqn wired)
@@ -168,6 +177,7 @@ def create_drift_schedule(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
+    _require_safe_webhooks(payload.webhook_url, payload.slack_webhook_url)
     return c.lifecycle.save_drift_schedule(
         project_id=payload.project_id,
         cron_expr=payload.cron_expr,
@@ -284,7 +294,6 @@ def save_project_preflight_overrides(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     """Save user Ontology Review merge/description decisions onto project target_config."""
-    import json
     from sqlalchemy import select
 
     c = _container(request)
@@ -327,7 +336,6 @@ def save_project_field_overrides(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     """Save user inline target column/metric identifier overrides onto project target_config."""
-    import json
     from sqlalchemy import select
 
     c = _container(request)

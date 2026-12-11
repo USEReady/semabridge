@@ -37,7 +37,9 @@ def test_only_warehouse_platform_locations_are_trusted_and_casing_is_preserved()
     tables = result.model.table_map()
     orders, customer = tables["orders"], tables["customer"]
     assert (orders.physical_database, orders.physical_schema, orders.physical_table) == ("SALES_DB", "PUBLIC", "Orders")
-    assert (customer.physical_database, customer.physical_schema, customer.physical_table) == (None, None, None)
+    # A SQL Server location is kept with its provenance; targets only use locations from their own platform.
+    assert (customer.physical_database, customer.physical_schema, customer.physical_table) == ("AdventureWorks", "dbo", "DimCustomer")
+    assert (orders.physical_platform, customer.physical_platform) == ("snowflake", "sqlserver")
     issue = next(i for i in result.model.extraction_issues if i.reason_code == "source_location_not_portable")
     assert issue.object_id == "customer" and "AdventureWorks.dbo.DimCustomer" in issue.reason_detail
     sql = compile_snowflake_plan(result.model, {"database": "AN", "schema": "S"}).artifacts["semantic_view.sql"]

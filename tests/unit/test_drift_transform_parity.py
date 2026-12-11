@@ -64,15 +64,15 @@ def _base_model(metric_val_col: str = "amt") -> SIRModel:
     return SIRModel(model_id="m", name="Drift Model", source_kind="stub_bi", tables=(tbl,), metrics=(m,))
 
 
-def test_drift_after_clean_sync_is_clean_and_directions_branch(tmp_path) -> None:
+def test_drift_after_clean_sync_is_clean_and_directions_branch(tmp_path, monkeypatch) -> None:
     src_model = _base_model("amt")
     tgt_model_drifted = _base_model("alt_amt")
     src_plugin = _StubPlugin("stub_bi", EndpointRole.BI, src_model)
     tgt_plugin = _StubPlugin("snowflake", EndpointRole.DATA, tgt_model_drifted)
 
     container = build_container(f"sqlite:///{tmp_path / 'drift.db'}")
-    container.registry.register(src_plugin)
-    container.registry._plugins["snowflake"] = tgt_plugin
+    monkeypatch.setitem(container.registry._plugins, "stub_bi", src_plugin)
+    monkeypatch.setitem(container.registry._plugins, "snowflake", tgt_plugin)
     store = container.store
     proj = store.create_project(
         name="Drift Model",

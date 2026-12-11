@@ -31,8 +31,15 @@ from semabridge.store.env_importer import import_accounts_from_dotenv
 from semabridge.store.job_queue import ClaimedRun, ProjectRunActiveError, RunJobQueue, RunNotClaimableError
 from semabridge.store.lifecycle_ops import LifecycleStoreService
 from semabridge.store.repository import AccessDeniedError, ControlPlaneStore, NotFoundError
+from semabridge.store.result_cache import (
+    RESULT_TTL_SECONDS,
+    get_cached_result,
+    invalidate_project_results,
+    put_cached_result,
+)
 from semabridge.store.settings_ops import SettingsService
 from semabridge.store.vault import SecretVault, VaultKeyRequiredError, mask_secret
+from semabridge.store.workspace_settings import UnknownPreferenceError
 
 __all__ = [
     "AccessDeniedError",
@@ -58,6 +65,7 @@ __all__ = [
     "ProjectRole",
     "ProjectRow",
     "ProjectRunActiveError",
+    "RESULT_TTL_SECONDS",
     "RunJobQueue",
     "RunJobRow",
     "RunNotClaimableError",
@@ -66,10 +74,14 @@ __all__ = [
     "SettingsService",
     "SirSnapshotRow",
     "TruthCaseRow",
+    "UnknownPreferenceError",
     "VaultKeyRequiredError",
     "VerifiedQueryRow",
     "WorkspacePreferenceRow",
+    "get_cached_result",
     "import_accounts_from_dotenv",
+    "invalidate_project_results",
     "mask_secret",
+    "put_cached_result",
 ]
 

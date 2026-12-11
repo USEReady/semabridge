@@ -13,12 +13,9 @@ from typing import Mapping, Optional
 from semabridge.endpoints.bootstrap import register_builtin_endpoints
 from semabridge.engine.pipeline import SyncEngine
 from semabridge.platform import (
-    DeploymentProfile,
     HostRuntimeContext,
     database_password_provider,
-    detect_deployment_profile,
     require_durable_database,
-    resolve_host_bound_credentials,
     resolve_host_runtime,
 )
 from semabridge.spi import RunCredentials
@@ -31,18 +28,11 @@ from semabridge.store import (
 
 logger = logging.getLogger(__name__)
 
-# Single-tenant native apps run as the app identity by design; elsewhere a queued run must
-# use the requesting tenant's saved accounts, never the host's service credentials.
-APP_IDENTITY_PROFILES = frozenset({DeploymentProfile.SNOWFLAKE_NATIVE, DeploymentProfile.DATABRICKS_APP})
-
 
 def queue_host_credentials(env: Optional[Mapping[str, str]] = None) -> Optional[RunCredentials]:
-    """Host-bound credentials queued runs may use, or None when the app identity is not the intended identity."""
-    profile = detect_deployment_profile(env)
-    if profile not in APP_IDENTITY_PROFILES:
-        return None
-    creds = resolve_host_bound_credentials(env=env)
-    return creds if creds.auth_mode != "none" else None
+    """Queued background runs never assume the host/app service identity: they must run with
+    the requesting tenant's saved account credentials (on caller-identity hosts, runs execute inline)."""
+    return None
 
 
 def open_control_plane_store(ctx: HostRuntimeContext, database_url: Optional[str] = None) -> ControlPlaneStore:

@@ -76,8 +76,8 @@ def test_one_to_one_cardinality_and_m_source_location() -> None:
     model = tmsl_dict_to_sir_with_issues(_sales_tmsl()).model
     assert model.join_map()["r1"].cardinality == JoinCardinality.ONE_TO_ONE
     sales, customer = model.table_map()["sales"], model.table_map()["customer"]
-    # A SQL Server location is not a Snowflake/Databricks location: not carried, but surfaced.
-    assert (sales.physical_database, sales.physical_schema, sales.physical_table) == (None, None, None)
+    # A SQL Server location is kept with its provenance (no target uses it as its own location) and surfaced.
+    assert sales.physical_platform == "sqlserver" and sales.physical_table == "FactSales"
     assert "source_location_not_portable" in {i.reason_code for i in model.extraction_issues}
     assert (customer.physical_database, customer.physical_schema, customer.physical_table) == (None, None, None)
 
@@ -124,7 +124,9 @@ def test_authored_linguistic_synonyms_extracted_but_suggested_ignored() -> None:
         ('let S = Databricks.Catalogs("adb.net","/sql/1.0/x",[]), c = S{[Name="main",Kind="Database"]}[Data],'
          ' s = c{[Name="mart",Kind="Schema"]}[Data], t = s{[Name="sales",Kind="Table"]}[Data] in t',
          PhysicalLocation("main", "mart", "sales", "databricks")),
-        ('let S = Sql.Database("srv", "db", [Query="SELECT * FROM x"]) in S', None),
+        # A plain native read of one table is that table (F2); any other native SQL has no location.
+        ('let S = Sql.Database("srv", "db", [Query="SELECT * FROM x"]) in S', PhysicalLocation("db", None, "x", "sqlserver")),
+        ('let S = Sql.Database("srv", "db", [Query="SELECT * FROM x WHERE y = 1"]) in S', None),
         ('let a = Sql.Database("s","d"){[Schema="dbo",Item="A"]}[Data], b = Sql.Database("s","d"){[Schema="dbo",Item="B"]}[Data] in a', None),
         ('let S = Excel.Workbook(File.Contents("x.xlsx")) in S', None),
     ],

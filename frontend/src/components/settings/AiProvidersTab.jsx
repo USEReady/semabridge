@@ -48,6 +48,7 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
   const [apiKey, setApiKey] = useState("");
   const [isDefault, setIsDefault] = useState(true);
   const [msg, setMsg] = useState("");
+  const isAdmin = Boolean(runtime?.actor?.is_tenant_admin);
 
   const activeProvider = PROVIDER_KINDS.find((k) => k.id === providerKind) || PROVIDER_KINDS[0];
 
@@ -62,18 +63,31 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    await api.saveAiProvider({
-      provider_kind: providerKind,
-      display_name: displayName.trim() || `${providerKind} (${modelName})`,
-      model_name: modelName.trim(),
-      endpoint_url: endpointUrl.trim(),
-      api_key: apiKey,
-      is_default: isDefault,
-    });
-    setDisplayName("");
-    setApiKey("");
-    setMsg("AI Provider saved with Fernet-encrypted API key.");
-    await onRefresh();
+    try {
+      await api.saveAiProvider({
+        provider_kind: providerKind,
+        display_name: displayName.trim() || `${providerKind} (${modelName})`,
+        model_name: modelName.trim(),
+        endpoint_url: endpointUrl.trim(),
+        api_key: apiKey,
+        is_default: isDefault,
+      });
+      setDisplayName("");
+      setApiKey("");
+      setMsg("AI Provider saved with Fernet-encrypted API key.");
+      await onRefresh();
+    } catch (err) {
+      setMsg(err.message);
+    }
+  };
+
+  const handleDelete = async (providerId) => {
+    try {
+      await api.deleteAiProvider(providerId);
+      await onRefresh();
+    } catch (err) {
+      setMsg(err.message);
+    }
   };
 
   return (
@@ -124,22 +138,27 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
                     {p.provider_kind} · model={p.model_name} · key={p.masked_api_key || "host-managed"}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.deleteAiProvider(p.provider_id);
-                    await onRefresh();
-                  }}
-                  className="p-1.5 rounded bg-rose-950/50 text-rose-300 hover:bg-rose-900/60"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    aria-label={`Delete ${p.display_name}`}
+                    onClick={() => handleDelete(p.provider_id)}
+                    className="p-1.5 rounded bg-rose-950/50 text-rose-300 hover:bg-rose-900/60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             ))}
           </div>
         )}
       </div>
 
+      {!isAdmin ? (
+        <div className="p-3 rounded border border-slate-800 text-xs text-amber-300">
+          Only tenant administrators can add or remove AI providers.
+        </div>
+      ) : (
       <form
         onSubmit={handleSave}
         className="rounded-lg border border-slate-800 bg-slate-900/40 p-5 space-y-4 text-xs"
@@ -256,6 +275,7 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
           </button>
         </div>
       </form>
+      )}
     </div>
   );
 }

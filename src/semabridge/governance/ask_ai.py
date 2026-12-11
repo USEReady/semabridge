@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 from semabridge.governance.live_results import cached_execute
 from semabridge.sir import SIRDataType, SIRMetric, SIRModel, TableKind
-from semabridge.spi import EndpointRegistry, RunCredentials
+from semabridge.spi import EndpointRegistry, RunCredentials, bound_config
 from semabridge.store import ControlPlaneStore, ProjectRole, SettingsService
 
 
@@ -83,11 +83,11 @@ def _run_live_sql(
 ) -> Dict[str, Any]:
     """Execute generated SQL against the live target warehouse (result-cached per snapshot)."""
     if not sql.strip() or not hasattr(tgt_plugin, "execute_query"):
-        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None}
+        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None, "truncated": False, "row_limit": None}
 
     t0 = time.perf_counter()
     try:
-        rows, from_cache, _ = cached_execute(tgt_plugin, sql, merged_cfg, creds, cache_scope=cache_scope)
+        res, from_cache, _ = cached_execute(tgt_plugin, sql, merged_cfg, creds, cache_scope=cache_scope)
     except Exception as exc:
         elapsed = round((time.perf_counter() - t0) * 1000, 1)
         return {
@@ -97,12 +97,15 @@ def _run_live_sql(
             "rows": [],
             "row_count": 0,
             "execution_ms": elapsed,
+            "truncated": False,
+            "row_limit": None,
         }
 
     elapsed = round((time.perf_counter() - t0) * 1000, 1)
-    if rows is None:
-        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None}
+    if res is None:
+        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None, "truncated": False, "row_limit": None}
 
+    rows = list(res.rows)
     cols = list(rows[0].keys()) if rows else []
     empty_backing = bool(len(rows) == 1 and cols and all(v is None for v in rows[0].values()))
     return {
@@ -113,6 +116,8 @@ def _run_live_sql(
         "execution_ms": elapsed,
         "from_cache": from_cache,
         "empty_backing_table": empty_backing,
+        "truncated": res.truncated,
+        "row_limit": res.row_limit,
     }
 
 
@@ -139,7 +144,7 @@ def execute_semantic_ai_question(
     model = SIRModel.model_validate_json(snap.sir_json)
     tgt = registry.get(proj["target_plugin"])
     acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    merged_tcfg = {**acc_cfg, **proj["target_config"]}
+    merged_tcfg = bound_config(acc_cfg, proj["target_config"], tenant_id)
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor_creds
     deployed_fqn = str(proj.get("deployed_view_fqn") or "").strip()
     view_fqn: Optional[str] = deployed_fqn or None
@@ -188,6 +193,8 @@ def execute_semantic_ai_question(
             "columns": [],
             "rows": [],
             "row_count": 0,
+            "truncated": False,
+            "row_limit": None,
         }
 
     # 3. Governed SIR Compiler + Live Warehouse SQL Execution
@@ -219,6 +226,8 @@ def execute_semantic_ai_question(
             "columns": [],
             "rows": [],
             "row_count": 0,
+            "truncated": False,
+            "row_limit": None,
         }
     if not chosen_metrics:
         return {
@@ -232,6 +241,8 @@ def execute_semantic_ai_question(
             "columns": [],
             "rows": [],
             "row_count": 0,
+            "truncated": False,
+            "row_limit": None,
         }
 
     chosen = chosen_metrics[0]

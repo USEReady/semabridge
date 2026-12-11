@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from pydantic import TypeAdapter
@@ -11,13 +12,13 @@ from sqlalchemy import select
 from semabridge.ai_lifter import apply_ai_resolutions_to_sir, build_llm_client, lift_unresolved_metrics
 from semabridge.ai_lifter.lifter import make_ai_resolution_entry, read_ai_resolution_entry
 from semabridge.engine.post_deploy import demote_unrenderable_metrics
-from semabridge.governance.field_mapping import apply_field_overrides_to_sir
-from semabridge.governance.preflight_review import apply_ontology_overrides
-from semabridge.sir import MetricExpr, SIRModel, UnresolvedExpr
-from semabridge.spi import EndpointRegistry, EndpointRole, RunCredentials
-from semabridge.sql_ast import SqlAstRenderer, SqlDialect
+from semabridge.sir import MetricExpr, SIRModel, UnresolvedExpr, apply_field_overrides_to_sir, apply_ontology_overrides
+from semabridge.spi import EndpointRegistry, EndpointRole, RunCredentials, bound_config
+from semabridge.sql_ast import SIRRenderError, SqlAstRenderer, SqlDialect
 from semabridge.store import ControlPlaneStore, ProjectRole, ProjectRow, SettingsService
 from semabridge.verifier import demote_failing_calculated_columns, verify_model_symbolically
+
+logger = logging.getLogger(__name__)
 
 _METRIC_ADAPTER = TypeAdapter(MetricExpr)
 AI_RESOLVE_OWNER = "inline-ai"
@@ -37,30 +38,34 @@ def _load_project_sir(
     proj = store.get_project_dict(row)
     src_plugin = registry.get(proj["source_plugin"])
     src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
-    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
-    src_cfg = {**src_acc_cfg, **proj["source_config"], "_tenant_id": tenant_id, "_watch_dirs": watch_dirs}
+    watch_dirs = settings.watch_dir_paths(tenant_id)
+    src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
     src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (actor_creds or src_acc_creds)
 
-    target_cfg = dict(proj["target_config"])
+    target_cfg = bound_config({}, proj["target_config"], tenant_id, project_id=project_id)
     sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
     sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
     sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
     sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
     tgt_plugin = registry.get(proj["target_plugin"])
     if tgt_plugin.role == EndpointRole.DATA:
-        sir_model = demote_unrenderable_metrics(sir_model, proj["target_plugin"], tgt_plugin)
+        sir_model = demote_unrenderable_metrics(sir_model, proj["target_plugin"], tgt_plugin, target_cfg=target_cfg)
     sir_model, _ = demote_failing_calculated_columns(sir_model)
     return proj, target_cfg, sir_model
 
 
 def _target_render_error(
-    model: SIRModel, metric_id: str, target_plugin: str, registry: EndpointRegistry
+    model: SIRModel,
+    metric_id: str,
+    target_plugin: str,
+    registry: EndpointRegistry,
+    target_cfg: Optional[Mapping[str, Any]] = None,
 ) -> Optional[str]:
     """Return why a metric cannot be rendered for the project's data target, or None if it renders."""
     plugin = registry.get(target_plugin)
     if plugin.role != EndpointRole.DATA:
         return None
-    checked = demote_unrenderable_metrics(model, target_plugin, plugin).metric_map().get(metric_id)
+    checked = demote_unrenderable_metrics(model, target_plugin, plugin, target_cfg=target_cfg).metric_map().get(metric_id)
     if checked is None or checked.is_deployable:
         return None
     expr = checked.expr
@@ -136,7 +141,25 @@ def resolve_unresolved_metrics_with_ai(
 
     before_map = sir_model.metric_map()
     target_set = {m for m in (metric_ids or ()) if m} or None
-    lifted_model, outcomes = lift_unresolved_metrics(sir_model, client, target_metric_ids=target_set)
+    materialized = {
+        str(t).strip().lower()
+        for t in (target_cfg.get("materialized_power_query_tables") or [])
+        if str(t).strip()
+    }
+    blocked_tables = (
+        set()
+        if target_cfg.get("trust_materialized_power_query")
+        else {
+            i.object_id.lower()
+            for i in sir_model.extraction_issues
+            if i.object_type == "table"
+            and i.reason_code == "power_query_transform_not_migrated"
+            and i.object_id.lower() not in materialized
+        }
+    )
+    lifted_model, outcomes = lift_unresolved_metrics(
+        sir_model, client, target_metric_ids=target_set, blocked_table_ids=blocked_tables
+    )
 
     saved_resolutions: Dict[str, Any] = dict(target_cfg.get("ai_resolved_metrics") or {})
     lifted_ids: List[str] = []
@@ -151,7 +174,7 @@ def resolve_unresolved_metrics_with_ai(
         )
         lifted, error = out.lifted, out.error
         if lifted and out.lifted_expr is not None:
-            error = _target_render_error(lifted_model, out.metric_id, proj["target_plugin"], registry)
+            error = _target_render_error(lifted_model, out.metric_id, proj["target_plugin"], registry, target_cfg)
             lifted = error is None
         if lifted and out.lifted_expr is not None:
             saved_resolutions[out.metric_id] = make_ai_resolution_entry(out.lifted_expr, approved=False)
@@ -235,7 +258,7 @@ def update_ai_resolved_metric(
     m_ver = next((r for r in ver.metric_results if r.metric_id == metric_id), None)
     if m_ver is None or not m_ver.passed:
         raise ValueError(f"DuckDB verification failed: {m_ver.error if m_ver else 'metric check did not pass'}")
-    render_error = _target_render_error(probe, metric_id, proj["target_plugin"], registry)
+    render_error = _target_render_error(probe, metric_id, proj["target_plugin"], registry, target_cfg)
     if render_error is not None:
         raise ValueError(render_error)
 
@@ -340,7 +363,8 @@ def get_metric_definition(
     if m.is_deployable:
         try:
             rendered_sql = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=sir_model).render_metric(m.expr)
-        except Exception:
+        except (SIRRenderError, ValueError) as exc:
+            logger.info("AI metric definition preview for %s not renderable: %s", metric_id, exc)
             rendered_sql = ""
     saved = target_cfg.get("ai_resolved_metrics") or {}
     return {

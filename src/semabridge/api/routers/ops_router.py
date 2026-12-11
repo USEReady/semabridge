@@ -12,11 +12,12 @@ from semabridge.api.deps import AppContainer, RequestActor, get_actor
 from semabridge.api.errors import external_errors_as_400
 from semabridge.governance import (
     approve_evidence_pack, build_parity_preview, check_enterprise_metric_conformance,
-    compare_deployed_projects, evaluate_bi_truth_suite, execute_semantic_ai_question,
-    export_evidence_xlsx_bytes, fetch_live_metric_values, generate_bi_truth_cases,
+    compare_deployed_projects, execute_semantic_ai_question,
+    export_evidence_xlsx_bytes, fetch_live_metric_values,
     list_evidence_approvals, promote_canonical_metric, simulate_blast_radius, suggest_merging_views,
 )
-from semabridge.governance.parity_and_truth import clear_bi_truth_cases
+from semabridge.governance.parity_and_truth import auto_compare_overlapping_projects
+from semabridge.platform import CALLER_IDENTITY_PROFILES
 from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.store import ProjectRole
 
@@ -71,6 +72,11 @@ def trigger_run(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    if payload.async_queue and c.runtime.profile in CALLER_IDENTITY_PROFILES:
+        raise HTTPException(
+            status_code=409,
+            detail="Queued runs are disabled on this host: runs execute as you, so start the run without async_queue.",
+        )
     with external_errors_as_400(f"Run of project {payload.project_id}"):
         if payload.async_queue:
             return c.engine.enqueue_run(
@@ -141,6 +147,22 @@ def get_live_parity_values(
         )
 
 
+@router.get("/governance/cross-compare/auto")
+def auto_cross_compare_projects(
+    overlap_threshold: float = 0.5,
+    request: Request = None,  # type: ignore[assignment]
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    """Automatically scan all synced projects and compare every pair with >= overlap_threshold."""
+    c = _container(request)
+    return auto_compare_overlapping_projects(
+        c.store,
+        actor=actor.user_id,
+        overlap_threshold=overlap_threshold,
+        tenant_id=actor.tenant_id,
+    )
+
+
 @router.post("/governance/cross-compare")
 def cross_compare_projects(
     payload: CompareProjectsPayload,
@@ -162,78 +184,6 @@ def cross_compare_projects(
     )
 
 
-@router.post("/governance/bi-truth/{project_id}/generate")
-def generate_truth_suite(
-    project_id: str,
-    request: Request,
-    actor: RequestActor = Depends(get_actor),
-) -> Dict[str, Any]:
-    c = _container(request)
-    source_vals: Optional[Dict[str, float]] = None
-    try:
-        live = fetch_live_metric_values(
-            c.store,
-            c.settings,
-            c.registry,
-            project_id=project_id,
-            actor=actor.user_id,
-            tenant_id=actor.tenant_id,
-            actor_creds=actor.creds,
-        )
-        raw_sv = live.get("source_values") or {}
-        parsed_sv = {k: float(v) for k, v in raw_sv.items() if v is not None}
-        if parsed_sv:
-            source_vals = parsed_sv
-    except Exception:
-        source_vals = None
-    cases = generate_bi_truth_cases(
-        c.store,
-        project_id=project_id,
-        actor=actor.user_id,
-        source_values=source_vals,
-        tenant_id=actor.tenant_id,
-        registry=c.registry,
-    )
-    return {"project_id": project_id, "generated_count": len(cases), "cases": cases}
-
-
-@router.delete("/governance/bi-truth/{project_id}/cases")
-def delete_truth_cases(project_id: str, request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
-    c = _container(request)
-    return clear_bi_truth_cases(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
-
-
-@router.post("/governance/bi-truth/{project_id}/evaluate")
-def run_truth_suite(
-    project_id: str,
-    request: Request,
-    actor: RequestActor = Depends(get_actor),
-) -> Dict[str, Any]:
-    c = _container(request)
-    proj = c.store.get_project_dict(require_project(c, actor, project_id, ProjectRole.EDITOR))
-    if not (proj.get("deployed_view_fqn") or "").strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Project is not deployed yet (or deployment was demoted) — run Sync before running live BI-Truth evaluation.",
-        )
-    tgt = c.registry.get(proj["target_plugin"])
-    tgt_acc_cfg, tgt_acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
-    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"]}
-    tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else actor.creds
-    target_exec = (
-        (lambda sql: tgt.execute_query(sql, tgt_cfg, tgt_creds) or [])
-        if hasattr(tgt, "execute_query") and tgt_creds.auth_mode != "none"
-        else None
-    )
-    return evaluate_bi_truth_suite(
-        c.store,
-        project_id=project_id,
-        actor=actor.user_id,
-        target_executor=target_exec,
-        tenant_id=actor.tenant_id,
-    )
-
-
 @router.post("/governance/blast-radius")
 def run_blast_radius(
     payload: BlastRadiusPayload,
@@ -249,6 +199,7 @@ def run_blast_radius(
     acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
     merged_tcfg = {**acc_cfg, **proj["target_config"]}
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
+    tgt = c.registry.get(proj["target_plugin"])
     res = simulate_blast_radius(
         model,
         object_type=payload.object_type,
@@ -257,6 +208,7 @@ def run_blast_radius(
         change_type=payload.change_type,
         project_target_plugin=proj["target_plugin"],
         target_config=merged_tcfg,
+        native_ai_agent=tgt.display_name if tgt.capabilities().supports_native_ai else "",
         deployed_view_fqn=proj["deployed_view_fqn"],
         unresolved_metric_ids=unresolved_metric_ids(getattr(snap, "drop_ledger_json", None)),
         target_plugin_obj=c.registry.get(proj["target_plugin"]),

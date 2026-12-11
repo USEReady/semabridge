@@ -29,7 +29,7 @@ _AGG_FN = {
     AggOp.MIN: "MIN",
     AggOp.MAX: "MAX",
     AggOp.COUNT: "COUNT",
-    AggOp.COUNT_DISTINCT: "COUNTD",
+    AggOp.COUNT_DISTINCT_NO_BLANK: "COUNTD",
 }
 _SCALAR_OPS = {
     ScalarBinaryOperator.ADD: "+", ScalarBinaryOperator.SUB: "-", ScalarBinaryOperator.MUL: "*",
@@ -98,8 +98,11 @@ def sir_metric_to_tableau(expr: MetricExpr, names: FieldNames, all_table_ids: Se
     if isinstance(expr, MeasureAgg):
         if expr.op == AggOp.COUNT_ROWS:
             return "COUNT(1)"
-        fn = _AGG_FN.get(expr.op)
         arg = scalar_to_tableau(expr.expr, names) if expr.expr is not None else None
+        if expr.op == AggOp.COUNT_DISTINCT and arg:
+            # DAX DISTINCTCOUNT counts BLANK as one value; Tableau COUNTD ignores NULL, so add it back.
+            return f"(COUNTD({arg}) + MAX(IIF(ISNULL({arg}), 1, 0)))"
+        fn = _AGG_FN.get(expr.op)
         return f"{fn}({arg})" if fn and arg else None
     if isinstance(expr, MetricConst):
         return repr(expr.value) if expr.value is not None else None

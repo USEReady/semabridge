@@ -10,8 +10,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from semabridge.advisor.models import AdvisorScanRequest, WorkspaceAssessment
 from semabridge.advisor.readiness import analyze_sir_workspace, normalize_identifier
+from semabridge.advisor.platforms import account_plugin_ids, platform_for, plugin_id_for
 from semabridge.sir import SIRModel, unresolved_metric_ids
-from semabridge.spi import RunCredentials
+from semabridge.spi import RunCredentials, bound_config
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +26,7 @@ def resolve_plugin_account(
     aid = (account_id or "").strip()
     if not aid:
         accounts = container.settings.list_accounts(tenant_id=tenant_id)
-        aliases = {plugin_id.lower()}
-        if plugin_id.lower() in {"powerbi_fabric", "powerbi", "fabric"}:
-            aliases.update({"powerbi_fabric", "powerbi", "fabric"})
+        aliases = account_plugin_ids(platform_for(plugin_id_for(plugin_id)))
         candidates = [
             str(acc.get("account_id") or "")
             for acc in accounts
@@ -228,7 +227,7 @@ def scan_workspace_sir(
 ) -> WorkspaceAssessment:
     """Execute a live SIR-native workspace scan using SPI plugins."""
     warnings: List[str] = []
-    src_reg_id = "fabric" if req.source_platform == "powerbi_fabric" else ("powerbi" if req.source_platform == "powerbi_desktop" else req.source_platform)
+    src_reg_id = plugin_id_for(req.source_platform)
     src_plugin = container.registry.get(src_reg_id)
     tgt_plugin = container.registry.get(req.target_platform)
 
@@ -240,11 +239,8 @@ def scan_workspace_sir(
     )
 
     # Plugins enforce tenant-scoped model paths: pin the caller's tenant and registered watch folders.
-    src_base_cfg = {
-        **src_base_cfg,
-        "_tenant_id": tenant_id,
-        "_watch_dirs": [f["folder_path"] for f in container.settings.list_local_folders(tenant_id=tenant_id)],
-    }
+    watch_dirs = [f["folder_path"] for f in container.settings.list_local_folders(tenant_id=tenant_id)]
+    src_base_cfg = bound_config(src_base_cfg, {}, tenant_id, _watch_dirs=watch_dirs)
     items, disc_warnings = _discover_source_items(
         src_plugin, req.source_platform, req, src_base_cfg, src_creds
     )

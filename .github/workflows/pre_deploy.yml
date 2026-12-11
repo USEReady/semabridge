@@ -55,9 +55,18 @@ jobs:
           python -m compileall -q src/
           echo "✓ All Python files in src/ successfully compiled."
 
+      - name: Lint (ruff, genuine-defect rules from pyproject.toml)
+        run: |
+          pip install "ruff>=0.6"
+          ruff check src
+
       - name: Run Backend Regression Test Suite
         run: |
-          pytest tests -q
+          python -m pytest -q -p no:cacheprovider -o addopts="" -rs tests 2>&1 | tee pytest-output.log
+
+      - name: Verify test skip reasons
+        if: always()
+        run: python Scripts/verify_ci_skips.py pytest-output.log
 
   frontend-quality-gate:
     name: "Gate 5: Frontend Production Bundle Build"

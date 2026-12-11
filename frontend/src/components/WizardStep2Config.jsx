@@ -39,7 +39,7 @@ export function WizardStep2Config({
 
   return (
     <div className="space-y-4">
-      {dupResult?.matches?.length > 0 && (
+      {(dupResult?.matches?.length > 0 || dupResult?.hidden_conflict) && (
         <div
           className={`p-3.5 rounded-lg border text-xs space-y-1.5 ${
             dupResult.has_same_target_conflict
@@ -71,6 +71,11 @@ export function WizardStep2Config({
               </Link>
             </div>
           ))}
+          {dupResult.hidden_conflict && (
+            <div className="text-[11px]">
+              • A project you are not a member of already syncs this model to the same target platform.
+            </div>
+          )}
         </div>
       )}
 
