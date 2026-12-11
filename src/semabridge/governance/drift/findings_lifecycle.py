@@ -7,7 +7,7 @@ import threading
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select
 
@@ -62,7 +62,7 @@ def _collect_active_findings(
     live_snap = compute_merkle_snapshot(live_model)
     out: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
-    def _put(kind: str, oid: str, cat: str, sev: str, b_map: Dict[str, str], l_map: Dict[str, str], extra: Optional[Dict[str, Any]] = None) -> None:
+    def _put(kind: str, oid: str, cat: str, sev: str, b_map: Mapping[str, str], l_map: Mapping[str, str], extra: Optional[Dict[str, Any]] = None) -> None:
         det = {"object_kind": kind, "object_id": oid, "category": cat}
         if extra:
             det.update(extra)
@@ -306,7 +306,7 @@ def clear_drift_history(store: ControlPlaneStore, *, tenant_id: str, project_id:
                 DriftEventRow.project_id == project_id,
             )
         )
-    return {"deleted_findings": res_f.rowcount or 0, "deleted_events": res_e.rowcount or 0}
+    return {"deleted_findings": int(getattr(res_f, "rowcount", 0) or 0), "deleted_events": int(getattr(res_e, "rowcount", 0) or 0)}
 
 
 def enrich_and_filter_events(

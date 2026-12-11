@@ -134,7 +134,9 @@ class SqlAstRenderer:
     def _render_scalar_func(self, fn: ScalarFunc) -> str:
         args = [self.render_scalar(a) for a in fn.args]
         if fn.func == ScalarFuncName.CAST:
-            target_t = render_data_type(fn.cast_type or fn.args[0].data_type, self.dialect)  # type: ignore[attr-defined]
+            arg0 = fn.args[0]
+            inferred = arg0.data_type if isinstance(arg0, Literal) else SIRDataType.STRING
+            target_t = render_data_type(fn.cast_type or inferred, self.dialect)
             return f"CAST({args[0]} AS {target_t})"
         arg_types = [scalar_temporal_type(a, self.model) for a in fn.args]
         return render_scalar_func_sql(fn.func.value, args, self.dialect, arg_types)

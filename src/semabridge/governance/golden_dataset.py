@@ -144,7 +144,8 @@ def capture_golden_dataset(
         acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
         merged_cfg = {**acc_cfg, **proj["target_config"]}
         eff_creds = acc_creds if acc_creds.auth_mode != "none" else (actor_creds or RunCredentials())
-        raw_rows = target_executor(sql) if target_executor is not None else tgt.execute_query(sql, merged_cfg, eff_creds)
+        tgt_exec: Any = tgt
+        raw_rows = target_executor(sql) if target_executor is not None else tgt_exec.execute_query(sql, merged_cfg, eff_creds)
         if raw_rows is None:
             raise ValueError("Target warehouse credentials are offline; cannot capture live golden dataset.")
         norm_rows: List[Dict[str, Any]] = []
@@ -287,7 +288,8 @@ def compare_golden_dataset(
     acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
     merged_cfg = {**acc_cfg, **proj["target_config"]}
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else (actor_creds or RunCredentials())
-    raw_actual = target_executor(sql) if target_executor is not None else tgt.execute_query(sql, merged_cfg, eff_creds)
+    tgt_exec: Any = tgt
+    raw_actual = target_executor(sql) if target_executor is not None else tgt_exec.execute_query(sql, merged_cfg, eff_creds)
     if raw_actual is None:
         return {
             "dataset_id": dataset_id, "metric_id": metric_id, "verdict": "NOT_COMPARABLE",

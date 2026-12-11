@@ -27,7 +27,7 @@ def generate_ontology_descriptions(
     """
     row = store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id=tenant_id)
     proj = store.get_project_dict(row)
-    client = llm_client or build_llm_client(settings.get_active_ai_provider(tenant_id))
+    client = llm_client or build_llm_client(settings.resolve_default_ai_provider(tenant_id))
     if client is None:
         raise ValueError("No Host LLM provider configured for ontology description generation.")
 

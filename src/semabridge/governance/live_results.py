@@ -226,7 +226,7 @@ def _resolve_dimension(
     table_id, _, column_id = parity_dimension.partition(".")
     tbl = model.table_map().get(table_id)
     col = tbl.get_column(column_id) if tbl is not None else None
-    if col is None:
+    if tbl is None or col is None:
         return f"Unknown parity dimension '{parity_dimension}'.", None, None
     tgt_dim = tgt_names.dimension_refs.get((tbl.table_id, col.column_id)) or (
         tgt.qualify_dimension_ref(model, tbl.table_id, col.source_name) if hasattr(tgt, "qualify_dimension_ref") else None

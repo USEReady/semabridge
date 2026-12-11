@@ -210,7 +210,7 @@ class SyncEngine:
         proj = self.store.get_project_dict(proj_row)
         src_plugin, tgt_plugin = self.registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
         src_acc_cfg, src_creds, tgt_acc_cfg, tgt_creds = self._resolve_credentials(proj, run_kind, tenant_id, creds, from_queue)
-        watch_dirs = self.settings.watch_dir_paths(tenant_id)
+        watch_dirs = self.settings.watch_dir_paths(tenant_id) if self.settings is not None else ()
         src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
         target_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id)
         guard.check()
@@ -242,7 +242,8 @@ class SyncEngine:
         artifacts: Dict[str, str] = {}
         primary_view_fqn = ""
         if hasattr(compiled, "name_plan"):
-            active_names = dict(compiled.name_plan.active_names)
+            plan_obj: Any = compiled
+            active_names = dict(plan_obj.name_plan.active_names)
             renames = [
                 {
                     "logical_id": r.logical_id,
@@ -251,10 +252,10 @@ class SyncEngine:
                     "previous_deployed_name": r.previous_deployed_name,
                     "reason": r.reason,
                 }
-                for r in compiled.name_plan.renames
+                for r in plan_obj.name_plan.renames
             ]
-            artifacts = dict(compiled.artifacts)
-            primary_view_fqn = f"{compiled.target_namespace}.{compiled.primary_view_name}".strip(".")
+            artifacts = dict(plan_obj.artifacts)
+            primary_view_fqn = f"{plan_obj.target_namespace}.{plan_obj.primary_view_name}".strip(".")
         elif isinstance(compiled, dict):
             artifacts = {k: str(v) for k, v in compiled.items()}
 
@@ -265,7 +266,7 @@ class SyncEngine:
         if run_kind == "dry_run":
             post_precheck = run_target_post_deploy_precheck(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, compiled)
             ready_state = record_dry_run_readiness(self.store, project_id, tenant_id, actor, symbolic.passed, fingerprint)
-            summary = {
+            summary: Dict[str, Any] = {
                 "run_id": run_id or f"dry-{uuid.uuid4().hex[:8]}",
                 "project_id": project_id,
                 "run_kind": "dry_run",
@@ -294,7 +295,7 @@ class SyncEngine:
                 "artifacts": artifacts,
                 "post_deploy_precheck": post_precheck,
             }
-            self._finalize_job(run_id, tenant_id, owner, summary["status"], summary, "")
+            self._finalize_job(run_id, tenant_id, owner, str(summary["status"]), summary, "")
             return summary
 
         # Demote metrics that fail symbolic verification rather than blocking the entire sync.
@@ -318,8 +319,9 @@ class SyncEngine:
                 sir_model, target_cfg, tgt_creds, sql_executor=sql_executor, prior_names=proj["active_names"],
                 expected_plan_digest=getattr(compiled, "plan_digest", None),
             )
-        if getattr(receipt, "effective_model", None) is not None:
-            sir_model = receipt.effective_model
+        eff_model = getattr(receipt, "effective_model", None)
+        if eff_model is not None:
+            sir_model = eff_model
             drop_ledger = DropLedger.from_model(sir_model, extra=calc_col_drops)
             merkle_snap = compute_merkle_snapshot(sir_model)
             merkle_diff = diff_sir_models(prior_model, sir_model)
@@ -336,7 +338,7 @@ class SyncEngine:
             fingerprint=fingerprint, view_fqn=primary_view_fqn, active_names=active_names,
         )
         post_deploy, warnings = self._run_post_deploy(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor)
-        summary = {
+        sync_summary: Dict[str, Any] = {
             "run_id": run_id or f"sync-{uuid.uuid4().hex[:8]}",
             "project_id": project_id,
             "run_kind": "sync",
@@ -354,8 +356,8 @@ class SyncEngine:
             "warnings": [*([bookkeeping_error] if bookkeeping_error else []), *warnings],
             "bookkeeping_error": bookkeeping_error,
         }
-        self._finalize_job(run_id, tenant_id, owner, summary["status"], summary, bookkeeping_error)
-        return summary
+        self._finalize_job(run_id, tenant_id, owner, str(sync_summary["status"]), sync_summary, bookkeeping_error)
+        return sync_summary
 
     def _run_post_deploy(
         self,

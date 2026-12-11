@@ -56,8 +56,8 @@ def run_due_drift_schedules(
                 live_model, early = extract_live_drift_model(
                     proj=proj, direction=d, settings=settings, registry=registry, tenant_id=tenant_id,
                 )
-                if early is not None:
-                    executed.append({"schedule_id": item["schedule_id"], "project_id": pid, "direction": d, "drifted": False, "status": early.get("status")})
+                if early is not None or live_model is None:
+                    executed.append({"schedule_id": item["schedule_id"], "project_id": pid, "direction": d, "drifted": False, "status": (early or {}).get("status")})
                     continue
                 res = detect_and_alert_drift(
                     store,

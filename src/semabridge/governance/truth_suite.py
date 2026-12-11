@@ -67,7 +67,7 @@ def clear_bi_truth_cases(
                 TruthCaseRow.tenant_id == tenant_id,
             )
         )
-        return {"project_id": project_id, "deleted_count": int(res.rowcount or 0)}
+        return {"project_id": project_id, "deleted_count": int(getattr(res, "rowcount", 0) or 0)}
 
 
 def generate_bi_truth_cases(

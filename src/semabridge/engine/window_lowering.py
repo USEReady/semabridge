@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from semabridge.sir import SIRMetric, SIRModel, SIRPresentation, UnresolvedExpr
 from semabridge.sir.metrics import (
@@ -157,22 +157,23 @@ def demote_failed_symbolic_metrics(model: SIRModel, symbolic_report: object) -> 
 
 def recompile_demoted_plan(
     sir_model: SIRModel,
-    prior_model: object,
-    calc_col_drops: object,
-    tgt_plugin: object,
+    prior_model: Any,
+    calc_col_drops: Any,
+    tgt_plugin: Any,
     src_cfg: dict,
     target_cfg: dict,
-    prior_names: object,
-    tgt_creds: object,
+    prior_names: Any,
+    tgt_creds: Any,
 ) -> tuple:
     """Recompute drop_ledger, merkle diff, and target plan after metric demotion."""
-    from semabridge.engine.readiness import compute_plan_digest, compute_readiness_fingerprint
+    from semabridge.engine.post_deploy import compute_plan_digest
+    from semabridge.engine.readiness import compute_readiness_fingerprint
     from semabridge.sir import DropLedger, compute_merkle_snapshot, diff_sir_models
 
     drop_ledger = DropLedger.from_model(sir_model, extra=calc_col_drops)
     merkle_snap = compute_merkle_snapshot(sir_model)
-    merkle_diff = diff_sir_models(prior_model, sir_model)  # type: ignore[arg-type]
-    compiled = tgt_plugin.compile_artifacts(sir_model, target_cfg, prior_names=prior_names, creds=tgt_creds)  # type: ignore[attr-defined]
+    merkle_diff = diff_sir_models(prior_model, sir_model)
+    compiled = tgt_plugin.compile_artifacts(sir_model, target_cfg, prior_names=prior_names, creds=tgt_creds)
     plan_digest = compute_plan_digest(compiled)
     fingerprint = compute_readiness_fingerprint(f"{merkle_snap.model_hash}:{plan_digest}", src_cfg, target_cfg)
     active_names = dict(compiled.name_plan.active_names) if hasattr(compiled, "name_plan") else {}
@@ -191,15 +192,15 @@ def recompile_demoted_plan(
 
 def build_mappings_preview(
     sir_model: SIRModel,
-    prior_model: object,
+    prior_model: Any,
     active_names: dict,
-    dirty_metrics: object,
+    dirty_metrics: Any,
     ai_resolved: dict,
 ) -> list:
     """Build per-metric mapping preview rows for dry-run and sync summaries."""
     from semabridge.ai_lifter.lifter import ai_resolution_flags
 
-    prior_ids = {pm.metric_id for pm in prior_model.metrics} if prior_model else set()  # type: ignore[attr-defined]
+    prior_ids = {pm.metric_id for pm in prior_model.metrics} if prior_model else set()
     dirty = set(dirty_metrics or ())
     return [
         {

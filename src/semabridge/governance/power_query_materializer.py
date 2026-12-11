@@ -302,7 +302,8 @@ def transpile_power_query_to_sql(
     sql, notes = _extract_transpiled_sql(client.complete_json(system_prompt, user_prompt))
 
     saved_sql = dict(proj["target_config"].get("materialized_power_query_sql") or {})
-    prev = saved_sql.get(issue.object_id) if isinstance(saved_sql.get(issue.object_id), Mapping) else {}
+    raw_prev = saved_sql.get(issue.object_id)
+    prev: Mapping[str, Any] = raw_prev if isinstance(raw_prev, Mapping) else {}
     saved_sql[issue.object_id] = {
         "sql": sql, "mode": clean_mode, "notes": notes, "executed": bool(prev.get("executed", False)),
     }

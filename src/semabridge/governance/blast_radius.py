@@ -48,7 +48,7 @@ def simulate_blast_radius(
     target_config: Optional[Mapping[str, Any]] = None,
     deployed_view_fqn: str = "",
     truth_cases: Sequence[Mapping[str, Any]] = (),
-    unresolved_metric_ids: AbstractSet[str] = (),
+    unresolved_metric_ids: AbstractSet[str] = frozenset(),
     target_plugin_obj: Any = None,
     target_creds: Any = None,
 ) -> BlastRadiusResult:

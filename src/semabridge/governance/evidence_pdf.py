@@ -11,7 +11,7 @@ from semabridge.governance.parity_and_truth import (
 from semabridge.store import ControlPlaneStore
 
 if TYPE_CHECKING:
-    from semabridge.connectors import EndpointRegistry
+    from semabridge.spi import EndpointRegistry
 
 
 def _pdf_escape(text: str) -> str:
