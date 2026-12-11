@@ -135,6 +135,7 @@ def _model_preview(project_id: str, ctx: Dict[str, Any], m: BatchModel, body: Ba
                   "unchanged": _count(views, "unchanged"), "blocked": _count(views, "blocked")},
         "blockers": blockers, "warnings": list(pv.get("warnings") or []),
         "consequences": consequences(views, stubs, opts),
+        "preview": pv,                      # the full single-model preview, shown in the row's Details
         "objects": objects,
     }
 

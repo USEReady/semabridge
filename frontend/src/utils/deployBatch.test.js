@@ -69,3 +69,52 @@ test('per-model options: only placeholder models, off unless ticked, apply to al
     { model_subdir: 'SS', cache_project_id: 'c1', create_stubs: false, publish_incomplete: true },
   ]);
 });
+
+test('Update all Genie spaces: row rules, per-model option, exact confirm items', async () => {
+  const { genieRowState, geniePreviewModels, genieConfirmItems, applyIncompleteToAll, incompleteViewCount } = await import('./deployBatch.js');
+  const spaces = [
+    { model_key: 'A', status: { state: 'needs_update' }, included: ['v1', 'v2'], left_out: [] },
+    { model_key: 'B', status: { state: 'not_created' }, included: [], left_out: [{ code: 'incomplete' }, { code: 'incomplete' }] },
+    { model_key: 'C', status: { state: 'up_to_date' }, included: ['v'], left_out: [] },
+    { model_key: 'D', status: { state: 'edited_in_genie' }, included: ['v'], left_out: [] },
+    { model_key: 'E', status: { state: 'unreachable', message: 'no connection' }, included: ['v'], left_out: [] },
+    { model_key: 'F', status: { state: 'needs_update' }, included: [], left_out: [{ code: 'space_limit' }] },
+  ];
+  const st = Object.fromEntries(spaces.map((s) => [s.model_key, genieRowState(s)]));
+  assert.deepEqual([st.A.selectable, st.A.defaultOn], [true, true]);
+  assert.deepEqual([st.B.selectable, st.B.defaultOn, st.B.label], [true, false, 'not created yet']);   // only incomplete views
+  assert.equal(st.C.selectable, false);
+  assert.equal(st.D.selectable, false);            // hand edits are never overwritten in a batch
+  assert.equal(st.E.reason, 'no connection');
+  assert.equal(st.F.selectable, false);            // nothing verified to put in it
+  assert.equal(incompleteViewCount(spaces[1]), 2);
+
+  const req = geniePreviewModels(spaces, new Set(['A', 'B', 'D']), { B: true, A: false });
+  assert.deepEqual(req, [{ model_key: 'A', include_incomplete: false }, { model_key: 'B', include_incomplete: true }]);   // D refused
+  assert.deepEqual(applyIncompleteToAll({ B: true }, spaces, 'B'), { B: true });
+
+  const items = genieConfirmItems({ models: [
+    { model_key: 'A', eligible: true, checksum: 'cA', include_incomplete: false },
+    { model_key: 'B', eligible: true, checksum: 'cB', include_incomplete: true },
+    { model_key: 'C', eligible: false, checksum: 'cC' }] });
+  assert.deepEqual(items, [
+    { model_key: 'A', expected_checksum: 'cA', include_incomplete: false },
+    { model_key: 'B', expected_checksum: 'cB', include_incomplete: true }]);
+});
+
+test('batch preview rows: one-line result; problems are flagged so their details open', async () => {
+  const { deployRowResult, genieRowResult } = await import('./deployBatch.js');
+  assert.deepEqual(deployRowResult({ views: { create: 1, update: 2, unchanged: 3 } }, true),
+    { label: 'will deploy', tone: 'ok', why: '1 to create · 2 to update · 3 unchanged', problem: false });
+  assert.deepEqual(deployRowResult({ status: 'no_op', views: { unchanged: 6 } }, false),
+    { label: 'nothing to change', tone: 'n', why: '6 views unchanged', problem: false });
+  const blocked = deployRowResult({ status: 'blocked', views: {}, blockers: [], consequences: ['3 view(s) left out: publishing incomplete views not chosen'] }, false);
+  assert.equal(blocked.problem, true);
+  assert.match(blocked.why, /left out/);
+  assert.deepEqual(genieRowResult({ eligible: true, status: { state: 'needs_update' }, included: ['a'], change_reason: 'the Genie dictionary is now on: it changes the sample questions' }),
+    { label: 'will update', tone: 'ok', why: 'the Genie dictionary is now on: it changes the sample questions', problem: false });
+  assert.equal(genieRowResult({ eligible: true, status: { state: 'not_created' }, included: ['a', 'b'] }).why, '2 views');
+  assert.deepEqual(genieRowResult({ eligible: false, reason: 'edited by hand in Genie' }),
+    { label: 'left out', tone: 'err', why: 'edited by hand in Genie', problem: true });
+  assert.equal(deployRowResult(null), null);
+});

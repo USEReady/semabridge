@@ -296,3 +296,99 @@ def test_unbound_tables_count_as_placeholders_even_without_a_blocker():
     facts = _blocker_facts(plan)
     assert facts["placeholder_tables"] == ["Store"]                 # confirmed placeholders count as real
     assert facts["placeholder_views"] == ["sales_metrics"]          # found through a nested join
+
+
+# --- Update all Genie spaces: per-model "include incomplete" --------------------------------
+
+def test_batch_genie_preview_and_update_use_each_models_own_choice(monkeypatch):
+    from semabridge.api.controllers import databricks_genie_controller as g
+
+    monkeypatch.setattr(g, "_context", lambda pid, req: {"user_id": "alice", "target": {}})
+    seen_preview, seen_sync = [], []
+
+    def preview(project_id, ctx, model_key, include_incomplete):
+        seen_preview.append((model_key, include_incomplete))
+        return {"model_key": model_key, "included": ["v"], "status": {"state": "needs_update"}, "checksum": f"c{model_key}",
+                "definition": {"big": True}}
+
+    def sync(project_id, ctx, model_key, include_incomplete, checksum):
+        seen_sync.append((model_key, include_incomplete, checksum))
+        return {"outcome": "updated", "status": {"state": "up_to_date"}}
+
+    monkeypatch.setattr(g, "_preview_one", preview)
+    monkeypatch.setattr(g, "_sync_one", sync)
+    out = g.preview_genie_batch("p", g.BatchSpacePreviewRequest(models=[
+        g.BatchSpaceModel(model_key="A", include_incomplete=True), g.BatchSpaceModel(model_key="B"),
+        g.BatchSpaceModel(model_key="A")]), None)
+    assert seen_preview == [("A", True), ("B", False)]               # own choice; default; no duplicate
+    assert [m["include_incomplete"] for m in out["models"]] == [True, False]
+    assert all(m["definition"] == {"big": True} for m in out["models"])   # the full single preview, unchanged
+    # the older one-value form still works
+    seen_preview.clear()
+    g.preview_genie_batch("p", g.BatchSpacePreviewRequest(model_keys=["A"], include_incomplete=True), None)
+    assert seen_preview == [("A", True)]
+    g.sync_genie_batch("p", g.BatchSpaceSyncRequest(confirm=True, items=[
+        g.BatchSpaceItem(model_key="A", expected_checksum="cA", include_incomplete=True),
+        g.BatchSpaceItem(model_key="B", expected_checksum="cB")]), None)
+    assert seen_sync == [("A", True, "cA"), ("B", False, "cB")]       # exactly as each was previewed
+
+
+def test_left_out_views_carry_a_stable_code():
+    from semabridge.target_backends.databricks.genie.space_builder import BuildOptions, build_space
+    from semabridge.target_backends.databricks.deployed_views import DeployedItem, DeployedModel, DeployedView
+
+    def view(name, readiness="real"):
+        return DeployedView(view=name, fqn=f"c.s.{name}", readiness=readiness, plan_revision=1, comment="",
+                            fields=(DeployedItem("region", "Region"),), measures=(DeployedItem("rev", "Revenue"),))
+
+    model = DeployedModel("p", "", views=[view("real_metrics"), view("stub_metrics", readiness="structure_only")]
+                          + [view(f"v{i:02d}") for i in range(50)])
+    codes = sorted({x["code"] for x in build_space(model, BuildOptions(model_label="M")).left_out})
+    assert codes == ["incomplete", "space_limit"]                     # the page tells them apart without the text
+
+
+# --- why a Genie space needs an update --------------------------------------------------------
+
+def test_changed_sections_names_the_parts_that_differ():
+    from semabridge.api.controllers.databricks_genie_controller import changed_sections
+
+    a = {"data_sources": {"tables": [1]}, "instructions": {"text_instructions": ["x"]}, "config": {"sample_questions": ["q1"]}}
+    b = {"data_sources": {"tables": [1]}, "instructions": {"text_instructions": ["x"]}, "config": {"sample_questions": ["q2"]}}
+    assert changed_sections(a, b) == ["sample questions"]
+    assert changed_sections(a, {**b, "data_sources": {"tables": [2]}}) == ["views", "sample questions"]
+    assert changed_sections(a, a) == []
+
+
+def test_change_reason_names_the_dictionary_when_it_is_the_only_cause(monkeypatch):
+    from types import SimpleNamespace as NS
+    from semabridge.api.controllers import databricks_genie_controller as g
+    from semabridge.target_backends.databricks.genie import space_sync
+
+    on = NS(checksum="ON", title="T", description="D", serialized_space={"config": {"sample_questions": ["a"]}})
+    off = NS(checksum="SENT", title="T", description="D", serialized_space={"config": {"sample_questions": ["b"]}})
+    monkeypatch.setattr(g, "_spec", lambda pid, mk, inc, target: (None, off, 1))
+    monkeypatch.setattr(space_sync, "latest_record", lambda store, pid, mk: NS(sent="SENT"))
+    target = {g.DICTIONARY_SETTING: True}
+    assert g.change_reason("p", "M", False, target, on, {"state": "needs_update"}) == \
+        "the Genie dictionary is now on: it changes the sample questions"
+    off.checksum = "OTHER"                                   # something else changed too: say it generally
+    assert "deployed views or the space settings" in g.change_reason("p", "M", False, target, on, {"state": "needs_update"})
+    assert g.change_reason("p", "M", False, target, on, {"state": "not_created"}) == "new space"
+    assert g.change_reason("p", "M", False, target, on, {"state": "up_to_date"}) == ""
+
+    def boom(*a):
+        raise RuntimeError("store down")
+    monkeypatch.setattr(space_sync, "latest_record", boom)
+    assert g.change_reason("p", "M", False, target, on, {"state": "needs_update"}) == ""   # never fails the preview
+
+
+def test_batch_deploy_preview_carries_the_full_single_preview(monkeypatch):
+    from semabridge.api.controllers import databricks_deploy_controller as single
+
+    pv = {"status": "ready", "views": [{"name": "v", "fqn": "c.s.v", "action": "update"}], "stub_tables": [],
+          "model_blockers": [], "warnings": ["w"], "breaking_changes": [{"kind": "removed", "name": "m"}],
+          "missing_grants": ["GRANT x"], "unused": [], "statements": [{"sql": "ALTER VIEW"}]}
+    monkeypatch.setattr(single, "_preview_now", lambda pid, ctx, req: {"preview": pv, "intent": {"intent_id": "i"}})
+    body = bc.BatchPreviewRequest(models=[bc.BatchModel(model_subdir="A")])
+    out = bc._model_preview("p", {}, body.models[0], body)
+    assert out["preview"] is pv                               # nothing trimmed: the same data as the single preview

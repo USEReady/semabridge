@@ -6,23 +6,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, ChevronDown, ChevronRight, Info, Rocket, RefreshCw } from 'lucide-react';
 import { api } from '../utils/api';
+import DeployPreviewDetails from './DeployPreviewDetails';
 import {
-  ACTION_LABEL, OUTCOME_LABEL, RUN_STATUS_LABEL, attention, blockingReasons, canConfirm, confirmSourceText,
-  confirmableTables, countsLine, otherBlockedItems, previewCounts, runFinished, viewReasonLines,
+  OUTCOME_LABEL, RUN_STATUS_LABEL, attention, canConfirm, confirmSourceText,
+  confirmableTables, countsLine, previewCounts, runFinished,
 } from '../utils/databricksDeploy';
 
-const ROW = { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '6px 14px', borderTop: '1px solid var(--border-subtle)' };
-const BTN = {
-  display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderRadius: 6,
-  border: '1px solid var(--border-default)', background: 'var(--bg-elevated)', color: 'var(--text-primary)',
-  fontSize: 12, cursor: 'pointer',
-};
-const PRIMARY = { ...BTN, background: '#2563eb', borderColor: '#2563eb', color: '#fff' };
-const PRE = { margin: '4px 0 0', padding: 8, background: 'var(--bg-base)', borderRadius: 6, fontSize: 11,
-  whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflow: 'auto' };
-const RED = '#f87171';
-const AMBER = '#fbbf24';
-
+import { AMBER, BTN, PRE, PRIMARY, RED, ROW } from './deployPanelStyles';
 // A list title that folds its tick-box rows open / closed.
 const FOLD = {
   display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0,
@@ -296,7 +286,6 @@ Deployed views and the Genie `
 
   const preview = result?.preview;
   const counts = previewCounts(preview);
-  const blocks = blockingReasons(preview);
   const att = attention(run);
   const needsReconcile = att.needsReconcile || (preview?.model_blockers || []).some((b) => b.code === 'reconcile_required');
 
@@ -436,35 +425,10 @@ Deployed views and the Genie `
 
       {preview && (
         <>
-          <div style={ROW}>
-            <span>
-              Plan revision {preview.plan_revision} → <code>{preview.destination?.catalog}.{preview.destination?.schema}</code>
-              {' · '}{counts.create} to create · {counts.update} to update · {counts.unchanged} unchanged
-              {' · '}<span style={{ color: counts.blocked ? AMBER : 'inherit' }}>{counts.blocked} blocked</span>
-              {counts.stubs ? ` · ${counts.stubs} empty table(s) to create` : ''}
-            </span>
-          </div>
-
-          {blocks.model.map((b) => (
-            <div key={b.code} style={{ ...ROW, color: RED }}>
-              <AlertTriangle size={13} style={{ flexShrink: 0 }} /><span><strong>{b.code}</strong>: {b.message}</span>
-            </div>
-          ))}
-          {(preview.warnings || []).map((w) => (
-            <div key={w} style={{ ...ROW, color: 'var(--text-tertiary)' }}><Info size={13} /><span>{w}</span></div>
-          ))}
-
-          {(preview.views || []).map((v) => (
-            <div key={v.name} style={ROW}>
-              <code style={{ flex: '0 0 30%', overflowWrap: 'anywhere' }}>{v.name}</code>
-              <span style={{ flex: 1, color: v.action === 'blocked' ? AMBER : 'inherit' }}>
-                {ACTION_LABEL[v.action] || v.action}
-                {v.readiness === 'incomplete_unverified' && <strong style={{ color: AMBER }}> · INCOMPLETE — not verified for business use</strong>}
-                {viewReasonLines(v, preview).map((line) => <div key={line} style={{ color: 'var(--text-tertiary)' }}>{line}</div>)}
-              </span>
-            </div>
-          ))}
-
+          <DeployPreviewDetails
+            preview={preview}
+            placeholders={(
+              <>
           {confirmableTables(preview).length > 0 && (
             <div style={{ ...ROW, flexDirection: 'column', gap: 4, borderLeft: `3px solid ${AMBER}` }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -527,34 +491,10 @@ Deployed views and the Genie `
             </div>
           )}
 
-          {otherBlockedItems(preview, blocks.items).filter((b) => !(preview.views || []).some((v) => v.name === b.scope)).map((b) => (
-            <div key={`${b.scope}-${b.code}`} style={{ ...ROW, color: AMBER }}>
-              <span><strong>{b.scope}</strong>: {b.message}</span>
-            </div>
-          ))}
-
-          {(preview.breaking_changes || []).length > 0 && (
-            <div style={ROW}>
-              <span><strong style={{ color: AMBER }}>Breaking changes for consumers:</strong>{' '}
-                {preview.breaking_changes.map((c) => (c.from ? `${c.kind}: ${c.from} → ${c.to}` : `${c.kind}: ${c.name || c.view}`)).join('; ')}
-              </span>
-            </div>
-          )}
-
-          {(preview.missing_grants || []).length > 0 && (
-            <div style={ROW}>
-              <span style={{ flex: 1 }}>Ask an admin to run:
-                <pre style={PRE}>{preview.missing_grants.join('\n')}</pre>
-              </span>
-            </div>
-          )}
-
-          {(preview.unused || []).length > 0 && (
-            <div style={{ ...ROW, color: 'var(--text-tertiary)' }}>
-              <span>Not used any more (reported only, never deleted): {preview.unused.map((u) => u.fqn).join(', ')}</span>
-            </div>
-          )}
-
+              </>
+            )}
+            access={(
+              <>
           {preview.destination_access && (
             <div style={ROW}>
               <label style={{ display: 'inline-flex', gap: 6, alignItems: 'flex-start' }}>
@@ -568,19 +508,9 @@ Deployed views and the Genie `
             </div>
           )}
 
-          {(preview.statements || []).length > 0 && (
-            <div style={ROW}>
-              <details style={{ flex: 1 }}>
-                <summary style={{ cursor: 'pointer' }}>Exact SQL, in order ({preview.statements.length} statements)</summary>
-                {preview.statements.map((s, i) => (
-                  <div key={s.sha256}>
-                    <div style={{ marginTop: 6, color: 'var(--text-tertiary)' }}>{i + 1}. {s.kind} — {s.target}</div>
-                    <pre style={PRE}>{s.sql}</pre>
-                  </div>
-                ))}
-              </details>
-            </div>
-          )}
+              </>
+            )}
+          />
 
           <div style={{ ...ROW, justifyContent: 'flex-end' }}>
             {!result.intent && <span style={{ marginRight: 'auto', color: 'var(--text-tertiary)' }}>

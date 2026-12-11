@@ -18,6 +18,7 @@ import GenieSpacePanel from '../GenieSpacePanel';
 import ChangeSummary from './ChangeSummary';
 import DriftCheck from './DriftCheck';
 import DeployAllModels from './DeployAllModels';
+import GenieBatchUpdate from './GenieBatchUpdate';
 import { modelName } from '../../utils/deployBatch';
 import { Pill } from './projectUi';
 import { btnSmall, card, faint, lbl, muted } from './projectStyles';
@@ -304,6 +305,14 @@ export default function ProjectDatabricksTab({ projectId, initialModel = null, j
       )}
 
       {models.length > 1 && <DeployAllModels projectId={projectId} models={models} onDeployed={() => setRefresh((r) => r + 1)} />}
+
+      {models.length > 1 && (
+        <div style={card}>
+          <span style={lbl}>Update all Genie spaces</span>
+          <GenieBatchUpdate key={`genie-all-${refresh}`} projectId={projectId} standalone
+            nameOf={Object.fromEntries(models.map((m) => [m.model_key || '', modelName(m)]))} />
+        </div>
+      )}
 
       {models.length > 1 && (
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>

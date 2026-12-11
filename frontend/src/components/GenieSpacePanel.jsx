@@ -10,17 +10,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, ExternalLink, Eye, Sparkles } from 'lucide-react';
 import { api } from '../utils/api';
 
-const ROW = { display: 'flex', gap: 8, alignItems: 'flex-start', padding: '6px 14px', borderTop: '1px solid var(--border-subtle)' };
-const BTN = {
-  display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderRadius: 6,
-  border: '1px solid var(--border-default)', background: 'var(--bg-elevated)', color: 'var(--text-primary)',
-  fontSize: 12, cursor: 'pointer',
-};
-const PRIMARY = { ...BTN, background: '#2563eb', borderColor: '#2563eb', color: '#fff' };
-const PRE = { margin: '4px 0 0', padding: 8, background: 'var(--bg-base)', borderRadius: 6, fontSize: 11,
-  whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflow: 'auto' };
-const AMBER = '#fbbf24';
-const RED = '#f87171';
+import { AMBER, BTN, PRIMARY, RED, ROW } from './deployPanelStyles';
+import GeniePreviewDetails from './GeniePreviewDetails';
 
 const STATE_LABEL = {
   not_created: 'Not created',
@@ -32,30 +23,6 @@ const STATE_LABEL = {
 };
 
 const WRITABLE = new Set(['not_created', 'needs_update', 'missing_in_genie']);
-
-/** The model's dictionary in this preview (project switch on): what is sent, what is
- *  held back and why. Business notes are advice for Genie, never rules. */
-function DictionaryReport({ report }) {
-  const held = [...(report.rules_held || []).map((r) => `${r.item}: "${r.rule}" (${r.reason})`),
-    ...(report.examples_held || []).map((e) => `${e.question} (${e.reason})`)];
-  return (
-    <div style={{ ...ROW, flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
-      <span style={{ fontWeight: 600 }}>From the ontology</span>
-      <span style={{ color: 'var(--text-secondary)' }}>
-        {(report.rules_sent || []).length} business note{(report.rules_sent || []).length === 1 ? '' : 's'} (advice, not rules)
-        {' · '}{(report.terms_sent || []).length} term{(report.terms_sent || []).length === 1 ? '' : 's'}
-        {' · '}{(report.examples || []).length} certified quer{(report.examples || []).length === 1 ? 'y' : 'ies'}
-        {report.truncated ? ' · notes shortened to fit' : ''}
-      </span>
-      {held.length > 0 && (
-        <details>
-          <summary style={{ cursor: 'pointer', color: 'var(--color-warning)' }}>Held back ({held.length})</summary>
-          {held.map((h) => <div key={h} style={{ color: 'var(--text-secondary)' }}>{h}</div>)}
-        </details>
-      )}
-    </div>
-  );
-}
 
 export default function GenieSpacePanel({ projectId, modelKey = '' }) {
   const [includeIncomplete, setIncludeIncomplete] = useState(false);
@@ -155,44 +122,13 @@ export default function GenieSpacePanel({ projectId, modelKey = '' }) {
       {error && <div style={{ ...ROW, color: RED }}><AlertTriangle size={13} /><span>{error}</span></div>}
       {note && <div style={ROW}><span>{note}</span></div>}
 
-      {row && (
-        <>
-          <div style={ROW}>
-            <span style={{ flex: '0 0 120px', color: 'var(--text-tertiary)' }}>Views in the space</span>
-            <span style={{ flex: 1 }}>{(row.included || []).length ? row.included.join(', ') : 'none'}</span>
-          </div>
-          {(row.left_out || []).map((x) => (
-            <div key={x.fqn} style={ROW}>
-              <span style={{ flex: '0 0 120px', color: 'var(--text-tertiary)' }}>Left out</span>
-              <span style={{ flex: 1 }}><code>{x.fqn}</code> — {x.reason}</span>
-            </div>
-          ))}
-          {(row.approximate || []).length > 0 && (
-            <div style={ROW}>
-              <span style={{ flex: '0 0 120px', color: 'var(--text-tertiary)' }}>Approximate</span>
-              <span style={{ flex: 1 }}>{row.approximate.join(', ')} (labelled in the space instruction)</span>
-            </div>
-          )}
-          {(row.labels_unknown || []).length > 0 && (
-            <div style={{ ...ROW, color: AMBER }}>
-              <span>Approximate measures cannot be labelled for {row.labels_unknown.join(', ')}: their plan is no longer on disk.</span>
-            </div>
-          )}
-        </>
-      )}
+      <GeniePreviewDetails row={row} preview={preview} />
       {!row && !error && busy !== 'load' && (
         <div style={{ ...ROW, color: 'var(--text-tertiary)' }}><span>Deploy this model's metric views first: a Genie space is built from verified deployed views.</span></div>
       )}
 
       {preview && (
         <>
-          <div style={ROW}>
-            <details style={{ flex: 1 }}>
-              <summary style={{ cursor: 'pointer' }}>Definition that would be sent ({preview.title})</summary>
-              <pre style={PRE}>{JSON.stringify(preview.definition?.serialized_space, null, 2)}</pre>
-            </details>
-          </div>
-          {preview.definition?.dictionary && <DictionaryReport report={preview.definition.dictionary} />}
           {canWrite && (
             <div style={{ ...ROW, alignItems: 'center' }}>
               {!confirming ? (

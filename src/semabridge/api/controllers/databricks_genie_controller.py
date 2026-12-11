@@ -278,7 +278,58 @@ def _preview_one(project_id: str, ctx: Dict[str, Any], model_key: str, include_i
     out = _summary(model, spec, _status(sync, spec, problem))
     out["definition"] = spec.as_dict()
     out["plan_revision"] = revision
+    out["change_reason"] = change_reason(project_id, model_key, include_incomplete, ctx["target"], spec,
+                                         out.get("status") or {})
     return out
+
+
+# Parts of a space definition, as people call them.
+_SECTIONS = (
+    (("data_sources",), "views"),
+    (("instructions", "text_instructions"), "instructions"),
+    (("instructions", "example_question_sqls"), "certified examples"),
+    (("config", "sample_questions"), "sample questions"),
+)
+
+
+def changed_sections(a: Dict[str, Any], b: Dict[str, Any]) -> List[str]:
+    """Which named parts of two space definitions differ."""
+    def get(d: Any, path: tuple) -> Any:
+        for k in path:
+            d = (d or {}).get(k) if isinstance(d, dict) else None
+        return d
+    return [name for path, name in _SECTIONS if get(a, path) != get(b, path)]
+
+
+def change_reason(project_id: str, model_key: str, include_incomplete: bool, target: Optional[Dict[str, Any]],
+                  spec: Any, status: Dict[str, Any]) -> str:
+    """Why the space needs an update, in plain words. Exact when the cause is the Genie
+    dictionary (the space without it equals what was last sent: the parts it changes
+    are named); otherwise a general reason -- only a fingerprint of the last update is
+    kept, so other changes cannot be itemised. Never raises: a reason is optional."""
+    state = str(status.get("state") or "")
+    if state in ("not_created", "missing_in_genie"):
+        return "new space"
+    if state != "needs_update":
+        return ""
+    try:
+        from semabridge.target_backends.databricks.deploy import store
+        from semabridge.target_backends.databricks.genie.space_sync import latest_record
+
+        rec = latest_record(store, project_id, model_key)
+        if rec is None:
+            return ""
+        if dictionary_on(target):
+            _m, off, _r = _spec(project_id, model_key, include_incomplete, {**(target or {}), DICTIONARY_SETTING: False})
+            if off.checksum == rec.sent:
+                parts = changed_sections(spec.serialized_space, off.serialized_space)
+                if spec.title != off.title or spec.description != off.description:
+                    parts.append("title or description")
+                return "the Genie dictionary is now on: it changes the " + (", ".join(parts) or "space")
+        return "the deployed views or the space settings changed since the last update"
+    except Exception as exc:  # a reason is a nicety: never fail the preview over it
+        logger.warning("Genie change reason for %s/%s unavailable: %s", project_id, model_key, exc)
+        return ""
 
 
 @router.post('/api/projects/{project_id}/databricks/genie/spaces/sync')
@@ -323,14 +374,21 @@ def _sync_one(project_id: str, ctx: Dict[str, Any], model_key: str, include_inco
 
 # --- several models at once (after a batch deploy) ----------------------------------------------
 
+class BatchSpaceModel(BaseModel):
+    model_key: str = ""
+    include_incomplete: Optional[bool] = None      # this model's own choice; None = the request-wide value
+
+
 class BatchSpacePreviewRequest(BaseModel):
-    model_keys: List[str]
+    model_keys: List[str] = []                     # older form: every model with the request-wide value
+    models: List[BatchSpaceModel] = []             # per-model choices (wins over model_keys)
     include_incomplete: bool = False
 
 
 class BatchSpaceItem(BaseModel):
     model_key: str = ""
     expected_checksum: str
+    include_incomplete: Optional[bool] = None      # must be what the preview used (it shapes the checksum)
 
 
 class BatchSpaceSyncRequest(BaseModel):
@@ -360,16 +418,23 @@ def batch_space_eligible(preview: Dict[str, Any]) -> Optional[str]:
 def preview_genie_batch(project_id: str, body: BatchSpacePreviewRequest, request: Request) -> Dict[str, Any]:
     """Read-only: each model's own space preview, from what is deployed and verified NOW."""
     ctx = _context(project_id, request)
-    out = []
-    for mk in dict.fromkeys(body.model_keys or []):
+    wanted = body.models or [BatchSpaceModel(model_key=mk) for mk in body.model_keys or []]
+    out, seen = [], set()
+    for m in wanted:
+        if m.model_key in seen:
+            continue
+        seen.add(m.model_key)
+        inc = body.include_incomplete if m.include_incomplete is None else bool(m.include_incomplete)
         try:
-            pv = _preview_one(project_id, ctx, mk, body.include_incomplete)
+            pv = _preview_one(project_id, ctx, m.model_key, inc)
         except HTTPException as exc:
-            out.append({"model_key": mk, "eligible": False, "reason": str(exc.detail)})
+            out.append({"model_key": m.model_key, "include_incomplete": inc, "eligible": False,
+                        "reason": str(exc.detail)})
             continue
         why = batch_space_eligible(pv)
-        pv.pop("definition", None)
-        out.append({**pv, "eligible": why is None, "reason": why or ""})
+        # the full single-model preview (definition and dictionary report included): the
+        # batch shows exactly what the single preview shows
+        out.append({**pv, "include_incomplete": inc, "eligible": why is None, "reason": why or ""})
     return {"models": out}
 
 
@@ -386,7 +451,8 @@ def sync_genie_batch(project_id: str, body: BatchSpaceSyncRequest, request: Requ
             results.append({"model_key": it.model_key, "outcome": "skipped", "message": stopped})
             continue
         try:
-            res = _sync_one(project_id, ctx, it.model_key, body.include_incomplete, it.expected_checksum)
+            inc = body.include_incomplete if it.include_incomplete is None else bool(it.include_incomplete)
+            res = _sync_one(project_id, ctx, it.model_key, inc, it.expected_checksum)
             results.append({"model_key": it.model_key, "outcome": res.get("outcome") or "done",
                             "status": res.get("status"), "message": (res.get("status") or {}).get("message") or ""})
         except HTTPException as exc:

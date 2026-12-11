@@ -126,11 +126,13 @@ def build_space(model: DeployedModel, opts: BuildOptions) -> SpaceSpec:
     chosen: List[DeployedView] = []
     for v in sorted(model.views, key=lambda x: x.fqn):
         if v.readiness != "real" and not opts.include_incomplete:
-            left_out.append({"fqn": v.fqn, "reason": "it reads SemaBridge placeholder (empty) tables; include "
-                                                     "incomplete views to add it"})
+            left_out.append({"fqn": v.fqn, "code": "incomplete",
+                             "reason": "it reads SemaBridge placeholder (empty) tables; include "
+                                       "incomplete views to add it"})
             continue
         if len(chosen) >= opts.max_data_sources:
-            left_out.append({"fqn": v.fqn, "reason": f"a Genie space holds at most {opts.max_data_sources} views"})
+            left_out.append({"fqn": v.fqn, "code": "space_limit",
+                             "reason": f"a Genie space holds at most {opts.max_data_sources} views"})
             continue
         chosen.append(v)
 

@@ -109,3 +109,83 @@ export function previewModels(models, selected, options, keyOf) {
       ...(needsPlaceholderOptions(m) ? (options?.[keyOf(m)] || {}) : {}),
     }));
 }
+
+// --- Update all Genie spaces ----------------------------------------------------------------
+
+/** Views of a space left out only because they read placeholders (the option can add them). */
+export function incompleteViewCount(space) {
+  return (space?.left_out || []).filter((x) => x?.code === 'incomplete').length;
+}
+
+/**
+ * A model's row in "Update all Genie spaces": can it be ticked, is it ticked by default,
+ * and what the row says. A space edited by hand in Genie, one that can't be read, an
+ * up-to-date one and one with nothing deployed and verified are shown but never ticked.
+ */
+export function genieRowState(space) {
+  const state = space?.status?.state || '';
+  const views = (space?.included || []).length;
+  const incomplete = incompleteViewCount(space);
+  if (state === 'edited_in_genie') {
+    return { selectable: false, defaultOn: false, tone: 'warn', label: 'edited by hand in Genie', reason: 'review it and update it on its own' };
+  }
+  if (state === 'unreachable') {
+    return { selectable: false, defaultOn: false, tone: 'err', label: 'cannot be read', reason: space?.status?.message || '' };
+  }
+  if (!views && !incomplete) {
+    return { selectable: false, defaultOn: false, tone: 'n', label: 'nothing deployed and verified', reason: 'deploy this model first' };
+  }
+  if (state === 'up_to_date') return { selectable: false, defaultOn: false, tone: 'ok', label: 'up to date', reason: '' };
+  const label = state === 'not_created' ? 'not created yet' : 'needs update';
+  // only placeholder views: it can be updated once "include incomplete views" is ticked
+  return { selectable: true, defaultOn: views > 0, tone: 'n', label, reason: views ? '' : 'only incomplete views: tick "Include incomplete views"' };
+}
+
+/** The preview request: each ticked model with ITS OWN "include incomplete" (off unless ticked). */
+export function geniePreviewModels(spaces, selected, options) {
+  return (spaces || [])
+    .filter((s) => selected.has(s.model_key || '') && genieRowState(s).selectable)
+    .map((s) => ({ model_key: s.model_key || '', include_incomplete: Boolean(options?.[s.model_key || '']) }));
+}
+
+/** The update request: exactly what each eligible model was previewed with (checksum and option). */
+export function genieConfirmItems(preview) {
+  return (preview?.models || [])
+    .filter((m) => m.eligible && m.checksum)
+    .map((m) => ({ model_key: m.model_key || '', expected_checksum: m.checksum, include_incomplete: Boolean(m.include_incomplete) }));
+}
+
+/** Copy one model's "include incomplete" choice to every other model that has such views. */
+export function applyIncompleteToAll(options, spaces, fromKey) {
+  const value = Boolean(options?.[fromKey]);
+  const next = { ...(options || {}) };
+  for (const s of spaces || []) if (incompleteViewCount(s)) next[s.model_key || ''] = value;
+  return next;
+}
+
+// --- batch preview rows: one-line result ------------------------------------------------------
+
+/** A model's result in the deploy batch preview: label, tone, one-line why, and whether
+ *  it is a problem (then its details open by themselves). */
+export function deployRowResult(m, deployable) {
+  if (!m) return null;
+  const v = m.views || {};
+  if (deployable) {
+    const parts = [v.create && `${v.create} to create`, v.update && `${v.update} to update`, v.unchanged && `${v.unchanged} unchanged`].filter(Boolean);
+    return { label: 'will deploy', tone: 'ok', why: parts.join(' · '), problem: false };
+  }
+  if (m.status === 'no_op') return { label: 'nothing to change', tone: 'n', why: `${v.unchanged || 0} views unchanged`, problem: false };
+  const why = (m.blockers || [])[0] || (m.consequences || []).find((c) => /left out|don't exist/.test(c)) || 'see the details';
+  return { label: 'blocked: left out', tone: 'err', why, problem: true };
+}
+
+/** A space's result in the Genie batch preview, the same way. */
+export function genieRowResult(m) {
+  if (!m) return null;
+  if (!m.eligible) return { label: 'left out', tone: 'err', why: m.reason || 'see the details', problem: true };
+  const views = (m.included || []).length;
+  return {
+    label: m.status?.state === 'not_created' ? 'will create' : 'will update', tone: 'ok',
+    why: m.change_reason || `${views} view${views === 1 ? '' : 's'}`, problem: false,
+  };
+}

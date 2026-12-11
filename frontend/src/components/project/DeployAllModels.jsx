@@ -11,9 +11,11 @@ import { api } from '../../utils/api';
 import {
   BATCH_LABELS, ITEM_LABELS, NO_OPTIONS, applyOptionsToAll, batchConfirmItems, batchDeployedModels, batchIsOpen,
   batchNeedsAcknowledgement, batchReaders, batchSelectable, defaultBatchSelection, itemTone, modelName,
-  needsPlaceholderOptions, placeholderHint, previewModels,
+  needsPlaceholderOptions, placeholderHint, previewModels, deployRowResult,
 } from '../../utils/deployBatch';
 import GenieBatchUpdate from './GenieBatchUpdate';
+import DeployPreviewDetails from '../DeployPreviewDetails';
+import { BatchResultRow, PlaceholderNote } from './BatchDetails';
 import { Pill } from './projectUi';
 import { btnSmall, card, faint, lbl, muted } from './projectStyles';
 
@@ -123,6 +125,7 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
   };
 
   const items = batchConfirmItems(preview);
+  const pvByKey = Object.fromEntries((preview?.models || []).map((m) => [m.model_key, m]));
   const readers = batchReaders(preview);
   const needsAck = batchNeedsAcknowledgement(preview);
   const showBatch = batch && (batchIsOpen(batch) || ['interrupted', 'stopped', 'finished', 'cancelled'].includes(batch.status));
@@ -184,7 +187,7 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
           <span style={faint}>
             Pick models, preview them together, confirm once. Each model keeps its own preview and checks.
           </span>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 280, overflowY: 'auto' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '65vh', overflowY: 'auto' }}>
             {models.map((m) => {
               const k = keyOf(m);
               const ok = batchSelectable(m);
@@ -219,6 +222,18 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
                       </div>
                     </div>
                   )}
+                  {pvByKey[k] && (
+                    <BatchResultRow result={deployRowResult(pvByKey[k], (preview.deployable || []).includes(k))}>
+                      {[...(pvByKey[k].consequences || []), ...(pvByKey[k].blockers || [])].length > 0 && (
+                        <div style={{ padding: '6px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          {(pvByKey[k].consequences || []).map((c) => <span key={c}>• {c}</span>)}
+                          {(pvByKey[k].blockers || []).map((b) => <span key={b} style={{ color: 'var(--color-error)' }}>• {b}</span>)}
+                        </div>
+                      )}
+                      <DeployPreviewDetails preview={pvByKey[k].preview}
+                        placeholders={<PlaceholderNote preview={pvByKey[k].preview} />} />
+                    </BatchResultRow>
+                  )}
                 </div>
               );
             })}
@@ -232,27 +247,7 @@ export default function DeployAllModels({ projectId, models, onDeployed }) {
           </div>
 
           {preview && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--border-main)', paddingTop: 8, maxHeight: '55vh', overflowY: 'auto' }}>
-              {preview.models.map((m) => {
-                const deploys = preview.deployable.includes(m.model_key);
-                return (
-                  <div key={m.model_key} style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12.5 }}>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span style={{ minWidth: 220, fontWeight: 600 }}>{nameOf[m.model_key] || m.model_key}</span>
-                      <Pill tone={deploys ? 'ok' : m.status === 'no_op' ? 'n' : 'err'}>
-                        {deploys ? 'will deploy' : m.status === 'no_op' ? 'nothing to change' : 'blocked: left out'}
-                      </Pill>
-                      {deploys && (
-                        <span style={faint}>
-                          {m.views.create} to create · {m.views.update} to update · {m.views.unchanged} unchanged
-                        </span>
-                      )}
-                    </div>
-                    {m.consequences.map((c) => <span key={c} style={{ ...faint, paddingLeft: 12 }}>• {c}</span>)}
-                    {m.blockers.map((b) => <span key={b} style={{ ...faint, paddingLeft: 12, color: 'var(--color-error)' }}>• {b}</span>)}
-                  </div>
-                );
-              })}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--border-main)', paddingTop: 8 }}>
               {preview.collisions.length > 0 && (
                 <span style={{ ...muted, color: 'var(--color-error)' }}>
                   Clash: {preview.collisions.map((c) => `${c.fqn} (${c.models.map((k) => nameOf[k] || k).join(', ')})`).join('; ')}.
