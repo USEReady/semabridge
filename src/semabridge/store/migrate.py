@@ -84,6 +84,20 @@ def _upgrade_once(engine: Engine) -> Dict[str, Optional[str]]:
             conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _PG_MIGRATION_LOCK_KEY})
         cfg = alembic_config(conn)
         before = current_revision(conn)
+        # Temporary migration bridge for merge commit d42801d5 (2026-12-11):
+        # origin/feature/architecture_redesign stamped DBs at "0005_truth_case_provenance",
+        # which was renumbered to "0008_truth_case_provenance" after 0005..0007.
+        # Safe to delete once no local/staging DB remains stamped at "0005_truth_case_provenance".
+        if before == "0005_truth_case_provenance":
+            logger.warning(
+                "Rewriting Alembic stamp on %s from %s to 0004_tenant_keys_advisor before upgrading to head",
+                engine.url.render_as_string(hide_password=True),
+                before,
+            )
+            conn.execute(
+                text("UPDATE alembic_version SET version_num = '0004_tenant_keys_advisor' WHERE version_num = '0005_truth_case_provenance'")
+            )
+            before = "0004_tenant_keys_advisor"
         if before is None and inspect(conn).has_table("sb_projects"):
             logger.warning("Unversioned legacy schema detected; adopting it from baseline %s", BASELINE_REVISION)
         command.upgrade(cfg, "head")
