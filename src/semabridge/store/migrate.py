@@ -97,7 +97,6 @@ def _upgrade_once(engine: Engine) -> Dict[str, Optional[str]]:
             conn.execute(
                 text("UPDATE alembic_version SET version_num = '0004_tenant_keys_advisor' WHERE version_num = '0005_truth_case_provenance'")
             )
-            before = "0004_tenant_keys_advisor"
         if before is None and inspect(conn).has_table("sb_projects"):
             logger.warning("Unversioned legacy schema detected; adopting it from baseline %s", BASELINE_REVISION)
         command.upgrade(cfg, "head")
