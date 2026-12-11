@@ -279,21 +279,6 @@ def partition_m_expressions(partitions: Sequence[Mapping[str, Any]]) -> List[str
     return out
 
 
-def with_physical_columns(tables: Mapping[str, Any], physical: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
-    """Point column ``source_name`` at the physical column once DAX is compiled (labels keep display names)."""
-    out: Dict[str, Any] = {}
-    for tid, tbl in tables.items():
-        names = physical.get(tid, {})
-        cols = tuple(
-            c.model_copy(update={"source_name": names[c.presentation.label]})
-            if names.get(c.presentation.label) and names[c.presentation.label] != c.source_name
-            else c
-            for c in tbl.columns
-        )
-        out[tid] = tbl.model_copy(update={"columns": cols})
-    return out
-
-
 def physical_column_names(columns: Sequence[Mapping[str, Any]], expressions: Sequence[str]) -> Dict[str, str]:
     """Display column name -> physical source column (``sourceColumn`` traced back through M renames)."""
     renames: Dict[str, str] = {}

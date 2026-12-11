@@ -12,7 +12,7 @@ from semabridge.api.routers.governance_ext_router import router as governance_ex
 from semabridge.api.routers.ops_router import router as ops_router
 from semabridge.governance.bi_truth_gate import evaluate_bi_truth_gate
 from semabridge.governance.drift.description_diff import classify_description_change
-from semabridge.governance.drift.webhook import validate_webhook_url
+from semabridge.governance.webhooks import validate_webhook_url
 from semabridge.governance.linter import lint_sir_model
 from semabridge.sir import (
     ColumnRef,
@@ -31,7 +31,16 @@ from semabridge.sir.types import AggOp, ScalarBinaryOperator
 from semabridge.spi import RunCredentials
 
 
-def test_webhook_ssrf_validation() -> None:
+def test_webhook_ssrf_validation(monkeypatch) -> None:
+    import socket
+    orig_getaddrinfo = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+        if host == "hooks.example.com"
+        else orig_getaddrinfo(host, port, *a, **kw),
+    )
     validate_webhook_url("https://hooks.example.com/services/T00/B00/XXX")
     for bad in (
         "http://hooks.example.com/abc",

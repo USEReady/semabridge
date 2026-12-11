@@ -12,7 +12,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from semabridge.api import create_app
-from semabridge.governance.bi_truth import APPROVED, NEEDS_SOURCE_VALUE, evaluate_bi_truth_suite, set_bi_truth_source_value
+from semabridge.governance.truth_suite import (
+    APPROVED,
+    AWAITING_SOURCE as NEEDS_SOURCE_VALUE,
+    evaluate_bi_truth_suite,
+    set_bi_truth_source_value,
+)
 from semabridge.governance.parity_and_truth import within_parity_tolerance
 from semabridge.store.models import RunJobRow, TruthCaseRow
 

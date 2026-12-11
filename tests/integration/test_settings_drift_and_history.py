@@ -378,3 +378,51 @@ def test_duplicate_formula_merge_folds_synonyms(tmp_path: Path) -> None:
     assert next(m for m in dry["mappings"] if m["metric_id"] == "total_revenue")["target_field"] == "CERTIFIED_TOTAL_REVENUE"
     primary = next(m for m in dry["mappings"] if m["metric_id"] == group["primary_metric_id"])
     assert len(primary["synonyms"]) >= 1
+
+
+def test_preflight_ontology_review_and_zero_unresolved_real_pbix(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{tmp_path / 'preflight.db'}"
+    client = TestClient(create_app(database_url=db_url))
+
+    proj = client.post(
+        "/api/projects",
+        json={
+            "name": "Competitive Marketing Snowflake",
+            "source_plugin": "powerbi",
+            "target_plugin": "snowflake",
+            "source_config": {"pbix_path": _pbix_sample_path()},
+            "target_config": {"database": "SEMABRIDGE", "schema": "PUBLIC"},
+        },
+    ).json()
+    pid = proj["project_id"]
+
+    # 1. Pre-Dry-Run Ontology, Duplicate Formula & Target Table Pre-Check
+    rev_resp = client.post(f"/api/projects/{pid}/preflight-review")
+    assert rev_resp.status_code == 200
+    rev = rev_resp.json()
+    assert rev["summary"]["total_measures"] == 47
+    assert rev["summary"]["business_metrics"] == 0
+    assert rev["summary"]["ui_helpers_excluded"] >= 6
+    assert rev["summary"]["duplicate_groups"] == 0
+    assert len(rev["target_check"]["tables"]) >= 7
+
+    # 2. Column & Target Match Step (Step 4 BEFORE Dry-Run) detects shared column names
+    fm_resp = client.post(f"/api/projects/{pid}/field-mappings")
+    assert fm_resp.status_code == 200
+    fm = fm_resp.json()
+    assert fm["summary"]["column_count"] >= 35
+    assert fm["summary"]["measure_count"] >= 35
+    assert fm["summary"]["shared_name_fields"] >= 4
+    shared_cols = [r for r in fm["rows"] if r["entity_kind"] == "column" and r["shared_name_tables"]]
+    assert any("Category" in r["shared_name_tables"] and "Product" in r["shared_name_tables"] for r in shared_cols)
+
+    # 4. Dry-Run verifies all inline/native-SQL Power Query tables demote with power_query_transform_not_migrated
+    dry = client.post("/api/runs", json={"project_id": pid, "run_kind": "dry_run"}).json()
+    assert dry["status"] == "succeeded"
+    pq_tables = {
+        e["object_id"]
+        for e in dry["drop_ledger"]["entries"]
+        if e["object_type"] == "table" and e["reason_code"] == "power_query_transform_not_migrated"
+    }
+    assert pq_tables == {"category", "indicators", "kpi", "manufacturer", "product", "salesfact", "sentiment"}
+    assert not any(m["status"] == "ready" for m in dry["mappings"])

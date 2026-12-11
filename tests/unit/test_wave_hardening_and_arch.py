@@ -16,7 +16,7 @@ from semabridge.endpoints.data.core.query_result import QueryResult as CoreQuery
 from semabridge.endpoints.data.databricks.plugin import DatabricksEndpointPlugin
 from semabridge.endpoints.data.snowflake.plugin import SnowflakeEndpointPlugin
 from semabridge.engine.worker import queue_host_credentials
-from semabridge.governance.bi_truth import _finite, evaluate_bi_truth_suite
+from semabridge.governance.truth_suite import _finite, evaluate_bi_truth_suite
 from semabridge.governance.live_results import cached_execute
 from semabridge.governance.webhooks import UnsafeWebhookError, post_webhook, validate_webhook_url
 from semabridge.sir import (
