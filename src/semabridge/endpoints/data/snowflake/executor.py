@@ -17,9 +17,6 @@ from semabridge.spi import RunCredentials
 QueryRunner = Callable[[str], QueryResult]
 
 
-_MAX_DATA_ROWS = 10_000
-
-
 def _is_metadata_sql(sql: str) -> bool:
     return sql.lstrip().upper().startswith(("DESCRIBE ", "SHOW "))
 

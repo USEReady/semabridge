@@ -10,14 +10,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from semabridge.api.access import require_project
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
-from semabridge.governance import (
-    fetch_live_metric_values,
-    set_bi_truth_source_value,
-)
+from semabridge.governance import fetch_live_metric_values
 from semabridge.governance.truth_suite import (
     clear_bi_truth_cases,
     evaluate_bi_truth_suite,
     generate_bi_truth_cases,
+    set_bi_truth_source_value,
 )
 from semabridge.store import ProjectRole
 
@@ -116,10 +114,12 @@ def run_truth_suite(project_id: str, request: Request, actor: RequestActor = Dep
         if hasattr(tgt, "execute_query") and tgt_creds.auth_mode != "none"
         else None
     )
+    rel_tolerance = float(c.settings.get_preferences(actor.tenant_id)["default_parity_tolerance"])
     return evaluate_bi_truth_suite(
         c.store,
         project_id=project_id,
         actor=actor.user_id,
         target_executor=target_exec,
+        rel_tolerance=rel_tolerance,
         tenant_id=actor.tenant_id,
     )

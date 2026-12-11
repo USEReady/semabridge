@@ -9,7 +9,8 @@ from semabridge.governance.ai_resolve import (
     update_ai_resolved_metric,
 )
 from semabridge.governance.ask_ai import execute_semantic_ai_question
-from semabridge.governance.bi_truth import (
+from semabridge.governance.truth_suite import (
+    clear_bi_truth_cases,
     evaluate_bi_truth_suite,
     generate_bi_truth_cases,
     set_bi_truth_source_value,

@@ -92,10 +92,10 @@ export function BiTruthPanel({ activeProjectId }) {
               </div>
             ))}
           </div>
-          {(evaluation.needs_source_value || []).length > 0 && (
+          {(evaluation.awaiting_source || []).length > 0 && (
             <div className="space-y-1.5">
               <div className="text-xs text-amber-300">Needs a real source value (excluded from pass/fail):</div>
-              {evaluation.needs_source_value.map((c) => (
+              {evaluation.awaiting_source.map((c) => (
                 <div key={c.case_id} className="flex items-center justify-between gap-2 text-xs">
                   <span>{c.question}</span>
                   <span className="flex items-center gap-1.5">
