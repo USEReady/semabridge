@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
@@ -57,6 +58,34 @@ def _dispatch_drift_alerts(
     return results
 
 
+def _reconcile_data_side_joins(baseline: SIRModel, live_model: SIRModel, diff: Any) -> Any:
+    """Match warehouse relationships by (from_table_id, to_table_id) and skip inactive source joins."""
+    base_by_id = {j.join_id: j for j in baseline.joins}
+    live_by_id = {j.join_id: j for j in live_model.joins}
+    rem_ids = [jid for jid in diff.removed_joins if getattr(base_by_id.get(jid), "is_active", True)]
+    add_ids = list(diff.added_joins)
+    matched_rem: set[str] = set()
+    matched_add: set[str] = set()
+    for r_id in rem_ids:
+        rj = base_by_id.get(r_id)
+        if rj is None:
+            continue
+        pair = (rj.from_table_id, rj.to_table_id)
+        for a_id in add_ids:
+            if a_id in matched_add:
+                continue
+            aj = live_by_id.get(a_id)
+            if aj is not None and (aj.from_table_id, aj.to_table_id) == pair:
+                matched_rem.add(r_id)
+                matched_add.add(a_id)
+                break
+    return replace(
+        diff,
+        removed_joins=frozenset(jid for jid in rem_ids if jid not in matched_rem),
+        added_joins=frozenset(jid for jid in add_ids if jid not in matched_add),
+    )
+
+
 def detect_and_alert_drift(
     store: ControlPlaneStore,
     *,
@@ -85,6 +114,8 @@ def detect_and_alert_drift(
     baseline = SIRModel.model_validate_json(latest.sir_json)
     unresolved = unresolved_metric_ids(getattr(latest, "drop_ledger_json", None))
     diff = diff_sir_models(baseline, live_model)
+    if direction == "data_side" and diff.has_baseline:
+        diff = _reconcile_data_side_joins(baseline, live_model, diff)
     if not diff.has_baseline:
         return {
             "project_id": project_id,
