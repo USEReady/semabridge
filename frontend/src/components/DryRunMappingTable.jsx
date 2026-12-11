@@ -9,7 +9,31 @@
  *   summary       : { total_fields, auto_mapped, unmapped, collisions }
  *   relationships : Array<{ source, target, joinType, condition, confidence }>
  */
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, createContext, useContext } from 'react';
+
+// The project's target platform: labels say "Databricks SQL" for a Databricks
+// target and "Snowflake SQL" otherwise (Snowflake stays the default).
+const TargetPlatformContext = createContext('snowflake');
+// The SQL dialect the measures were translated to (backend `sql_dialect`); falls back to the target.
+const SqlDialectContext = createContext(null);
+// Databricks: the planner's final names per row (Map source_path -> [{view, name}])
+// and the per-row "reset to automatic" action. Null elsewhere.
+const PlannedNamesContext = createContext(null);
+// Databricks: Map source_path -> {placements: [{view, name, expr, approximate}], leftOut}
+// (utils/databricksPlan.js plannedDetailsBySourcePath). Null elsewhere.
+const PlannedDetailsContext = createContext(null);
+const ResetRowContext = createContext(null);
+const isDatabricks = (platform) => String(platform || '').toLowerCase() === 'databricks';
+const PLATFORM_LABELS = { snowflake: 'Snowflake', databricks: 'Databricks', fabric: 'Fabric' };
+function platformLabel(platform) {
+  return PLATFORM_LABELS[String(platform || '').toLowerCase()] || 'Snowflake';
+}
+function useTargetLabel() {
+  return platformLabel(useContext(TargetPlatformContext));
+}
+function useTargetPlatform() {
+  return useContext(TargetPlatformContext) || 'snowflake';
+}
 import { Edit2, GitMerge, Zap, CheckCircle, Tags, AlertTriangle, PlusCircle, SkipForward, X, ChevronRight, Info } from 'lucide-react';
 import StatusBadge from './common/StatusBadge';
 import DroppedFieldsPanel from './common/DroppedFieldsPanel';
@@ -129,7 +153,65 @@ function TableHeader() {
 
 // ─── Single mapping row ───────────────────────────────────────────────────────
 // ─── Single mapping row ───────────────────────────────────────────────────────
+/** Databricks: the planner's final name(s) for this row -- the names that
+ * deploy. Several views can name one source field differently. */
+function PlannedNames({ row }) {
+  const planned = useContext(PlannedNamesContext);
+  const details = useContext(PlannedDetailsContext);
+  const platform = useTargetPlatform();
+  if (!isDatabricks(platform) || !planned) return null;
+  const entries = planned.get(String(row.source_path || '')) || [];
+  if (entries.length === 0) {
+    const leftOut = details?.get(String(row.source_path || ''))?.leftOut;
+    const reason = leftOut ? (leftOut.detail || leftOut.reason) : null;
+    return (
+      <div
+        style={{ fontSize: 10, color: 'var(--text-tertiary)' }}
+        title={reason ? `Left out by the planner: ${reason}` : 'Not in any planned metric view (hidden, left out, or its view is not built)'}
+      >
+        not in a metric view{reason ? ` (${reason})` : ''}
+      </div>
+    );
+  }
+  const names = [...new Set(entries.map((e) => e.name))];
+  const differs = names.length > 1 || names[0] !== row.target_field;
+  const text = entries.length === 1
+    ? `${entries[0].name} in ${entries[0].view}`
+    : entries.map((e) => `${e.view}: ${e.name}`).join(', ');
+  return (
+    <div
+      style={{ fontSize: 10, fontWeight: 600, color: differs ? '#fbbf24' : 'var(--text-tertiary)', overflowWrap: 'anywhere' }}
+      title="The planner's final Databricks name (it decides names per metric view)"
+    >
+      {differs ? 'Planned: ' : ''}{text}
+    </div>
+  );
+}
+
+/** Databricks: put a renamed field back to automatic naming. */
+function ResetRowButton({ row }) {
+  const onReset = useContext(ResetRowContext);
+  const platform = useTargetPlatform();
+  const renamed = String(row.status || '').toLowerCase() === 'manual' || Boolean(row.override_origin);
+  if (!isDatabricks(platform) || !onReset || !renamed) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onReset(row.id)}
+      title="Remove your saved name; the planner names this field automatically"
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 10px', borderRadius: 6,
+        border: '1px solid var(--border-main)', background: 'var(--bg-surface-raised)',
+        color: 'var(--text-secondary)', fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap',
+      }}
+    >
+      Reset
+    </button>
+  );
+}
+
 function MappingRow({ row, onEdit, onSynonymEdit, expandedCollision, setExpandedCollision, allRows, pendingRenames, setPendingRenames, applyingRename, onApplyRename }) {
+  const targetPlatform = useTargetPlatform();
   const [expandedMeasure, setExpandedMeasure] = useState(false);
   // Clicking the "N detected" pill is the explicit, deliberate action that
   // reveals non-report-alias synonyms (see MeasureTranslationPanel) --
@@ -143,7 +225,16 @@ function MappingRow({ row, onEdit, onSynonymEdit, expandedCollision, setExpanded
   // Three SEPARATE, never-blended signals -- see utils/riskLabels.js. Each
   // is independently null/absent for most rows; none ever substitutes
   // for another.
-  const staticRiskBadge = getStaticRiskBadge(row);
+  const plannedDetailsForRow = useContext(PlannedDetailsContext);
+  // Databricks: a measure the planner leaves out on purpose is never deployed, so a
+  // "predicted failure" badge would only alarm; say what actually happens instead.
+  const leftOutByPlan = isDatabricks(targetPlatform)
+    ? plannedDetailsForRow?.get(String(row.source_path || ''))?.leftOut
+    : null;
+  const rawStaticRiskBadge = getStaticRiskBadge(row);
+  const staticRiskBadge = rawStaticRiskBadge && leftOutByPlan && row?.static_risk_tier === 'predicted_failure'
+    ? { status: 'draft', label: 'Left out of the metric views (not deployed)' }
+    : rawStaticRiskBadge;
   const selfReportedEstimateText = getSelfReportedEstimateText(row);
   const enrichmentUnverifiableCaveat = getEnrichmentUnverifiableCaveat(row);
   const sharedNameNote = Array.isArray(row.shared_name_tables) && row.shared_name_tables.length > 1
@@ -252,9 +343,10 @@ function MappingRow({ row, onEdit, onSynonymEdit, expandedCollision, setExpanded
             </div>
           )}
         </div>
+        <PlannedNames row={row} />
         {isCollision && (() => {
           // Only show a suggestion chip if it differs from the conflicting target name
-          const { suggestions } = suggestCollisionResolutions(row, allRows);
+          const { suggestions } = suggestCollisionResolutions(row, allRows, targetPlatform);
           const best = suggestions.find(s => s.id !== 'hash');
           if (!best || best.label === row.target_field) return null;
           return (
@@ -536,6 +628,7 @@ function MappingRow({ row, onEdit, onSynonymEdit, expandedCollision, setExpanded
                 {expandedMeasure ? 'Hide SQL' : 'View SQL'}
               </button>
             )}
+            <ResetRowButton row={row} />
             <button
               type="button"
               onClick={() => onEdit?.(row.id)}
@@ -600,7 +693,43 @@ function synonymSourceLabel(source) {
   return word ? word.replace(/\b\w/g, (c) => c.toUpperCase()) : null;
 }
 
+/** Databricks: the planner's CURRENT planned expression per metric view -- the
+ * final SQL that deploys (the "Translation" above is the intermediate converted SQL). */
+function PlannedExpressions({ row }) {
+  const details = useContext(PlannedDetailsContext);
+  const platform = useTargetPlatform();
+  if (!isDatabricks(platform) || !details) return null;
+  const d = details.get(String(row.source_path || ''));
+  if (!d || (d.placements.length === 0 && !d.leftOut)) return null;
+  return (
+    <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+        Planned metric-view expression (what deploys)
+      </span>
+      {d.leftOut && (
+        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+          Left out: {d.leftOut.detail || d.leftOut.reason}
+        </div>
+      )}
+      {d.placements.map((p) => (
+        <div key={`${p.view}/${p.name}`} style={{
+          fontFamily: 'monospace', fontSize: 11, padding: '8px 10px', borderRadius: 6,
+          background: 'var(--bg-main)', border: '1px solid var(--border-main)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+        }}>
+          <div style={{ color: 'var(--text-tertiary)', marginBottom: 4 }}>
+            {p.view} → {p.name}{p.approximate ? ' · approximate' : ''}
+          </div>
+          <div style={{ color: '#86efac' }}>{p.expr || '—'}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function MeasureTranslationPanel({ row, forceRevealSynonyms = false }) {
+  const targetLabel = useTargetLabel();
+  const sqlDialect = useContext(SqlDialectContext);
+  const sqlLabel = sqlDialect ? platformLabel(sqlDialect) : targetLabel;
   const isMeasure = String(row.field_type || row.entity_kind || '').toLowerCase() === 'measure';
   const hasTargetExpr = Boolean(String(row.target_expression || '').trim());
   const isFailed = row.sync_enabled === false || !!row.sync_failure_reason || (isMeasure && !hasTargetExpr);
@@ -666,7 +795,7 @@ function MeasureTranslationPanel({ row, forceRevealSynonyms = false }) {
             fontWeight: 600,
           }}>
             <CheckCircle size={13} style={{ flexShrink: 0 }} />
-            <span>Translated successfully to Snowflake SQL</span>
+            <span>Translated successfully to {sqlLabel} SQL</span>
           </div>
         )
       )}
@@ -804,7 +933,7 @@ function MeasureTranslationPanel({ row, forceRevealSynonyms = false }) {
 
           {/* Target SQL */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Snowflake Translation (SQL)</span>
+            <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{sqlLabel} Translation (SQL)</span>
             <div style={{
               fontFamily: 'monospace',
               fontSize: 11,
@@ -820,6 +949,7 @@ function MeasureTranslationPanel({ row, forceRevealSynonyms = false }) {
               {isFailed ? '— Translation unavailable —' : (row.target_expression || '—')}
             </div>
           </div>
+          <PlannedExpressions row={row} />
         </div>
       )}
 
@@ -973,7 +1103,9 @@ function RelationshipsSection({ relationships }) {
 
 // ─── Collision resolution panel ───────────────────────────────────────────────
 function CollisionPanel({ row, allRows, pendingRename, onRenameChange, onApply, applying }) {
-  const { suggestions, peers } = suggestCollisionResolutions(row, allRows);
+  const targetPlatform = useTargetPlatform();
+  const targetLabel = useTargetLabel();
+  const { suggestions, peers } = suggestCollisionResolutions(row, allRows, targetPlatform);
   const peerLabel = peers.length > 0
     ? peers.map(p => `${p.source_table_name ? p.source_table_name + '.' : ''}${p.source_field}`).join(', ')
     : 'another field';
@@ -1052,7 +1184,7 @@ function CollisionPanel({ row, allRows, pendingRename, onRenameChange, onApply, 
         <input
           type="text"
           value={pendingRename}
-          onChange={e => onRenameChange(normalizeTypedName(e.target.value))}
+          onChange={e => onRenameChange(normalizeTypedName(e.target.value, targetPlatform))}
           placeholder="Or type a custom name…"
           style={{
             flex: 1,
@@ -1100,13 +1232,13 @@ function CollisionPanel({ row, allRows, pendingRename, onRenameChange, onApply, 
           Use only letters, numbers, and underscores. Must start with a letter or underscore.
         </div>
       )}
-      {pendingRename && inputValid && finalizeTypedName(pendingRename, 'snowflake', row.field_type || row.entity_kind) !== pendingRename.trim() && (
+      {pendingRename && inputValid && finalizeTypedName(pendingRename, targetPlatform, row.field_type || row.entity_kind) !== pendingRename.trim() && (
         <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-          Will be deployed as <code>{finalizeTypedName(pendingRename, 'snowflake', row.field_type || row.entity_kind)}</code> (Snowflake identifier rules).
+          Will be deployed as <code>{finalizeTypedName(pendingRename, targetPlatform, row.field_type || row.entity_kind)}</code> ({targetLabel} identifier rules).
         </div>
       )}
-      {pendingRename && inputValid && renameImpactNote(row, finalizeTypedName(pendingRename, 'snowflake', row.field_type || row.entity_kind)) && (
-        <RenameImpactNote text={renameImpactNote(row, finalizeTypedName(pendingRename, 'snowflake', row.field_type || row.entity_kind))} />
+      {pendingRename && inputValid && renameImpactNote(row, finalizeTypedName(pendingRename, targetPlatform, row.field_type || row.entity_kind), targetPlatform) && (
+        <RenameImpactNote text={renameImpactNote(row, finalizeTypedName(pendingRename, targetPlatform, row.field_type || row.entity_kind), targetPlatform)} />
       )}
     </div>
   );
@@ -1138,11 +1270,13 @@ const CHANGE_TONE = {
  * renames), why, and an Edit action that opens the normal field editor.
  */
 function NameChangesPanel({ rows, onEdit, deployedNamesKnown = false }) {
+  const targetLabel = useTargetLabel();
+  const targetPlatform = useTargetPlatform();
   const [open, setOpen] = useState(false);
-  const changes = useMemo(() => collectNameChanges(rows), [rows]);
+  const changes = useMemo(() => collectNameChanges(rows, targetPlatform), [rows, targetPlatform]);
   // Columns renamed in Snowflake vs the last deploy (COL_DATE -> DATE): when
   // the last deployed names are unknown, one project-level note instead.
-  const legacyNote = useMemo(() => legacyNamingNote(rows, deployedNamesKnown), [rows, deployedNamesKnown]);
+  const legacyNote = useMemo(() => legacyNamingNote(rows, deployedNamesKnown, targetPlatform), [rows, deployedNamesKnown, targetPlatform]);
   const renamedInSnowflake = changes.filter(({ reason }) => reason.kind === 'renamed_in_snowflake').length;
   if (changes.length === 0 && !legacyNote) return null;
   return (
@@ -1158,9 +1292,13 @@ function NameChangesPanel({ rows, onEdit, deployedNamesKnown = false }) {
           <Info size={14} style={{ flexShrink: 0, marginTop: 1, color: CHANGE_TONE.renamed_in_snowflake }} />
           <span>
             {renamedInSnowflake > 0
-              ? `${renamedInSnowflake} column${renamedInSnowflake > 1 ? 's are' : ' is'} renamed in Snowflake by this sync `
-                + '(see "Renamed in Snowflake" below). Queries, reports, dashboards or Cortex verified queries that use '
-                + 'the old names must be updated.'
+              ? (isDatabricks(targetPlatform)
+                ? `${renamedInSnowflake} column${renamedInSnowflake > 1 ? 's are' : ' is'} renamed in Databricks by this sync `
+                  + '(see "Renamed in Databricks" below). Queries, dashboards or Genie spaces that use '
+                  + 'the old names must be updated.'
+                : `${renamedInSnowflake} column${renamedInSnowflake > 1 ? 's are' : ' is'} renamed in Snowflake by this sync `
+                  + '(see "Renamed in Snowflake" below). Queries, reports, dashboards or Cortex verified queries that use '
+                  + 'the old names must be updated.')
               : legacyNote}
           </span>
         </div>
@@ -1169,7 +1307,7 @@ function NameChangesPanel({ rows, onEdit, deployedNamesKnown = false }) {
         <ChevronRight size={14} style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
         Name changes ({changes.length})
         <span style={{ fontWeight: 400, color: 'var(--text-tertiary)', fontSize: 12 }}>
-          — fields that will appear under a different name in Snowflake. Any of them can be edited.
+          — fields that will appear under a different name in {targetLabel}. Any of them can be edited.
         </span>
       </button>
       {open && (
@@ -1214,17 +1352,33 @@ function NameChangesPanel({ rows, onEdit, deployedNamesKnown = false }) {
 
 /** One line for the cross-table shared names (never blocking). */
 function SharedNamesNote({ rows }) {
+  const databricks = isDatabricks(useTargetPlatform());
   const names = useMemo(() => {
     const seen = new Map();
     (rows || []).forEach((row) => {
       if (Array.isArray(row.shared_name_tables) && row.shared_name_tables.length > 1) {
-        seen.set(String(row.target_field || '').toUpperCase(), row.shared_name_tables);
+        // Databricks names are lowercase (shown as they deploy); Snowflake upper case.
+        const name = String(row.target_field || '');
+        seen.set(databricks ? name.toLowerCase() : name.toUpperCase(), row.shared_name_tables);
       }
     });
     return [...seen.entries()];
-  }, [rows]);
+  }, [rows, databricks]);
   if (names.length === 0) return null;
   const sample = names.slice(0, 3).map(([name, tables]) => `${name} (${tables.join(', ')})`).join('; ');
+  if (databricks) {
+    return (
+      <div style={{ ...PANEL, padding: '10px 14px', fontSize: 12, color: 'var(--text-secondary)', display: 'flex', gap: 8 }}>
+        <Info size={14} style={{ flexShrink: 0, marginTop: 1, color: 'var(--text-tertiary)' }} />
+        <span>
+          {names.length} column name{names.length > 1 ? 's are' : ' is'} used in more than one table: {sample}
+          {names.length > 3 ? ` and ${names.length - 3} more` : ''}. A Databricks metric view has one list of names, so
+          where two of them meet in one view the planner gives one a table prefix (see the planned names). Rename one
+          (Edit) to choose the name yourself.
+        </span>
+      </div>
+    );
+  }
   return (
     <div style={{ ...PANEL, padding: '10px 14px', fontSize: 12, color: 'var(--text-secondary)', display: 'flex', gap: 8 }}>
       <Info size={14} style={{ flexShrink: 0, marginTop: 1, color: 'var(--text-tertiary)' }} />
@@ -1246,11 +1400,16 @@ export default function DryRunMappingTable({
   onBulkResolved,     // (resolvedMap: Record<rowId, suggestedTarget>) => void
   summary,
   relationships = [],
-  schemaConflicts = [],       // DIMENSION_MISSING conflicts from backend
+  schemaConflicts: schemaConflictsIn = [],  // DIMENSION_MISSING conflicts from backend (Snowflake only)
   compatibilityScore = null,  // 0–100 float from backend
   onReSync,                   // () => void — trigger a re-sync after auto-add
   droppedEntities = [],       // DropRecord[] — entities excluded from deployed DDL (see DropLedger)
   deployedNamesKnown = false, // backend read the last deploy's names (rows carry deployed_name_change)
+  targetPlatform = 'snowflake', // the project's target: drives the "<Platform> SQL" labels
+  sqlDialect = null,            // the dialect actually used (dry-run `sql_dialect`); overrides the SQL labels
+  plannedNames = null,          // Databricks: Map source_path -> [{view, name}] from the planner (utils/databricksPlan.js)
+  plannedDetails = null,        // Databricks: Map source_path -> {placements (final planned SQL per view), leftOut}
+  onResetRow = null,            // Databricks: (rowId) => void -- reset a renamed field to automatic naming
   unresolvedReportFieldReferences = [], // [{field, field_type, table, occurrences}] — report queries a name absent from the current schema (see LocalPBIXConnector._detect_unresolved_field_references); table-scoped only, never auto-attached to a specific column
 }) {
   // ── Dev-only guardrail: catch un-normalized rows reaching this component ────
@@ -1268,6 +1427,9 @@ export default function DryRunMappingTable({
       );
     }
   }
+
+  // The missing-column fix (ALTER TABLE on a Snowflake table) is Snowflake-only.
+  const schemaConflicts = isDatabricks(targetPlatform) ? [] : schemaConflictsIn;
 
   // ── Tier 1 (field type, single-select) / Tier 2 (status, multi-select) ──────
   const [activeFieldType, setActiveFieldType] = useState('all');
@@ -1435,7 +1597,7 @@ export default function DryRunMappingTable({
     // rules), so no later sanitization renames what the user picked.
     const renamedRow = mappings.find((r) => r.id === rowId);
     const newName = finalizeTypedName(
-      (pendingRenames[rowId] || '').trim(), 'snowflake', renamedRow?.field_type || renamedRow?.entity_kind,
+      (pendingRenames[rowId] || '').trim(), targetPlatform, renamedRow?.field_type || renamedRow?.entity_kind,
     );
     if (!newName) return;
     setApplyingRename(rowId);
@@ -1451,7 +1613,7 @@ export default function DryRunMappingTable({
     } finally {
       setApplyingRename(null);
     }
-  }, [pendingRenames, onEdit, mappings]);
+  }, [pendingRenames, onEdit, mappings, targetPlatform]);
 
   // ── Bulk resolve handler — uses table-prefix names, not hashes ──────────────
   const handleBulkResolve = useCallback(() => {
@@ -1464,7 +1626,7 @@ export default function DryRunMappingTable({
     setBulkToast(null);
 
     try {
-      const resolvedMap = resolveCollisionsForRows(mappings);
+      const resolvedMap = resolveCollisionsForRows(mappings, targetPlatform);
       onBulkResolved?.(resolvedMap);
       setBulkToast({
         type: 'success',
@@ -1476,7 +1638,7 @@ export default function DryRunMappingTable({
       setBulkResolving(false);
       setTimeout(() => setBulkToast(null), 6000);
     }
-  }, [mappings, onBulkResolved]);
+  }, [mappings, onBulkResolved, targetPlatform]);
 
   const openSynonymModal = useCallback(async (row) => {
     const tableName = row.source_table_name || row.measure_source_tables?.[0] || row.parent_table || '';
@@ -1569,6 +1731,11 @@ export default function DryRunMappingTable({
       }`;
 
   return (
+    <TargetPlatformContext.Provider value={targetPlatform}>
+    <SqlDialectContext.Provider value={sqlDialect}>
+    <PlannedNamesContext.Provider value={plannedNames}>
+    <PlannedDetailsContext.Provider value={plannedDetails}>
+    <ResetRowContext.Provider value={onResetRow}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
 
       {/* ── Compatibility score bar ─────────────────────────────────────────── */}
@@ -2004,5 +2171,10 @@ export default function DryRunMappingTable({
         onSave={handleSynonymSave}
       />
     </div>
+    </ResetRowContext.Provider>
+    </PlannedDetailsContext.Provider>
+    </PlannedNamesContext.Provider>
+    </SqlDialectContext.Provider>
+    </TargetPlatformContext.Provider>
   );
 }

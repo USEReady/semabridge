@@ -1044,7 +1044,68 @@ def _compat_refresh_project_statuses_from_runs() -> None:
         logger.debug("Could not refresh project statuses from runs: %s", exc)
 
 
-def _compat_project_entry_from_orm_row(row: Any) -> Dict[str, Any]:
+def _target_type_of_config(text: str) -> str:
+    """targets[0].type (or target.type) of a config YAML text, '' if none."""
+    text = str(text or "").strip()
+    if not text:
+        return ""
+    parsed = yaml.safe_load(text) or {}
+    target = parsed.get("target") if isinstance(parsed.get("target"), dict) else {}
+    if not target and isinstance(parsed.get("targets"), list) and parsed["targets"]:
+        target = parsed["targets"][0] if isinstance(parsed["targets"][0], dict) else {}
+    return str((target or {}).get("type") or "").strip().lower()
+
+
+def _compat_stored_target_type(project_id: str, *, strict: bool = False) -> str:
+    """targets[0].type (or target.type) of the project's stored config, '' if none.
+    ``strict``: an unreadable config raises instead of reading as ''."""
+    try:
+        text = str(_compat_project_configs.get(project_id) or "").strip()
+        if not text:
+            from semabridge.api.services.project_config_store import latest_config_row
+
+            row = latest_config_row(project_id)
+            text = str(getattr(row, "config_yaml", "") or "").strip()
+        return _target_type_of_config(text)
+    except Exception as exc:
+        if strict:
+            raise
+        logger.debug("Stored target type of %s unreadable: %s", project_id, exc)
+        return ""
+
+
+def _compat_stored_target_types(project_ids: List[str]) -> Dict[str, str]:
+    """{project id: stored target type ('' if none)} for many projects with ONE
+    database query (the project list must not query once per project)."""
+    out: Dict[str, str] = {}
+    missing = []
+    for pid in project_ids:
+        text = str(_compat_project_configs.get(pid) or "").strip()
+        if text:
+            try:
+                out[pid] = _target_type_of_config(text)
+            except Exception:
+                out[pid] = ""
+        else:
+            missing.append(pid)
+    if missing:
+        try:
+            from semabridge.api.services.project_config_store import latest_config_texts
+
+            texts = latest_config_texts(missing)
+        except Exception as exc:
+            logger.debug("Stored target types unreadable: %s", exc)
+            texts = {}
+        for pid in missing:
+            try:
+                out[pid] = _target_type_of_config(texts.get(pid) or "")
+            except Exception:
+                out[pid] = ""
+    return out
+
+
+def _compat_project_entry_from_orm_row(row: Any, target_type: Optional[str] = None) -> Dict[str, Any]:
+    """``target_type``: already looked up (the project list does it for every row at once)."""
     pid = str(row.project_id or "").strip()
     return {
         "id": pid,
@@ -1056,7 +1117,10 @@ def _compat_project_entry_from_orm_row(row: Any) -> Dict[str, Any]:
         "workspace_id": row.workspace_id or "",
         "account_id": row.account_id or None,
         "connection_tag": row.connection_tag or None,
-        "target_type": "snowflake",
+        # The project's real target from its stored config (a Databricks
+        # project must not be listed as Snowflake); Snowflake only when no
+        # config says otherwise (the previous default).
+        "target_type": (target_type if target_type is not None else _compat_stored_target_type(pid)) or "snowflake",
         "folder_id": None,
         "status": "draft",
         "created_at": row.last_updated.isoformat() if row.last_updated else _compat_now_iso(),
@@ -1104,12 +1168,13 @@ def _compat_bootstrap_projects_from_orm() -> None:
             rows = session.execute(
                 select(Project).order_by(Project.last_updated.desc().nullslast())
             ).scalars().all()
-            entries = [
-                _compat_project_entry_from_orm_row(row) for row in rows
-                if str(row.project_id or "").strip()
-                and not str(row.project_id).startswith("preview")
-                and getattr(row, "deleted_at", None) is None
-            ]
+            wanted = [row for row in rows
+                      if str(row.project_id or "").strip()
+                      and not str(row.project_id).startswith("preview")
+                      and getattr(row, "deleted_at", None) is None]
+            types = _compat_stored_target_types([str(r.project_id).strip() for r in wanted])
+            entries = [_compat_project_entry_from_orm_row(row, types.get(str(row.project_id).strip(), ""))
+                       for row in wanted]
 
         for entry in entries:
             pid = entry["id"]
@@ -1420,6 +1485,10 @@ def _compat_refresh_projects_from_db() -> Optional[List[str]]:
         return None
     live: List[str] = []
     deleted: set = set()
+    new_ids = [str(r.project_id or "").strip() for r in rows
+               if r.deleted_at is None and not _compat_is_transient_project_id(str(r.project_id or "").strip())
+               and not isinstance(_compat_projects.get(str(r.project_id or "").strip()), dict)]
+    types = _compat_stored_target_types(new_ids) if new_ids else {}
     with _compat_store_lock:
         for row in rows:
             pid = str(row.project_id or "").strip()
@@ -1430,7 +1499,7 @@ def _compat_refresh_projects_from_db() -> Optional[List[str]]:
                 continue
             entry = _compat_projects.get(pid)
             if not isinstance(entry, dict):
-                entry = _compat_project_entry_from_orm_row(row)
+                entry = _compat_project_entry_from_orm_row(row, types.get(pid))
                 _compat_projects[pid] = entry
                 _compat_project_runs.setdefault(pid, [])
                 _compat_project_snapshots.setdefault(pid, [])

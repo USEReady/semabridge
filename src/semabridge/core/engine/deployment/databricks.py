@@ -54,6 +54,18 @@ def _deploy_to_databricks(self, context: RunContext) -> None:
     are resolved from the linked Account row.
     """
     from semabridge.connectors.databricks_publisher import DatabricksPublisher
+    from semabridge.core.engine.conversion.rules_choice import databricks_planner_enabled
+
+    # Same guard as Step 8: never hand Databricks-dialect SQL (planner path,
+    # Phase 3.2) to the existing publisher. Planner-path deploys (3.8) run only
+    # from a confirmed deployment intent (api/controllers/databricks_deploy_controller.py).
+    if databricks_planner_enabled(context):
+        raise DeploymentError(
+            "On the Databricks planner path (behavior.databricks.use_planner_path), metric views are "
+            "deployed from the project's Databricks plan panel (Deploy preview, then Confirm), which shows "
+            "exactly what will run; a sync run never deploys them. To deploy with the existing Databricks "
+            "publisher instead, turn use_planner_path off."
+        )
 
     # Check for per-account identity_id scoping
     target_configs = getattr(context.config, "targets", None) or []

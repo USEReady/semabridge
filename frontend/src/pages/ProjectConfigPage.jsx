@@ -7,6 +7,9 @@ import {
   HelpCircle, Copy, RefreshCw
 } from 'lucide-react';
 import { parseDocument as parseYamlDocument, stringify as stringifyYaml } from 'yaml';
+import { applyDatabricksTarget, databricksFields } from '../utils/projectTargetSettings';
+import PbixSourceFiles from '../components/project/PbixSourceFiles';
+import { showsPbixFileList } from '../utils/pbixSourceFiles';
 import CodeMirror from '@uiw/react-codemirror';
 import { yaml as yamlLang } from '@codemirror/lang-yaml';
 
@@ -24,6 +27,7 @@ import usePageCache from '../hooks/usePageCache';
 
 import ProjectWizard from './CreateProjectPage';
 import Modal from '../components/common/Modal';
+import { platformTerms } from '../utils/platformTerms';
 
 // --- Styled Components for Dashboard ---
 const FormCard = ({ title, subtitle, children }) => (
@@ -113,7 +117,7 @@ const HelpTooltip = ({ text }) => (
   </div>
 );
 
-const ConnectionStatus = ({ connected = false }) => (
+const ConnectionStatus = ({ connected = false, label = null }) => (
   <div style={{ 
     display: 'inline-flex', 
     alignItems: 'center', 
@@ -130,7 +134,7 @@ const ConnectionStatus = ({ connected = false }) => (
       background: connected ? 'var(--color-success)' : 'var(--color-error, #ef4444)',
       boxShadow: connected ? '0 0 8px var(--color-success)' : 'none'
     }} />
-    {connected ? 'Connected' : 'Disconnected'}
+    {label || (connected ? 'Connected' : 'Disconnected')}
   </div>
 );
 
@@ -226,7 +230,7 @@ const ToggleSwitch = ({ checked, onChange, label, description, showBorder = fals
   </div>
 );
 
-function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus }) {
+function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus, onConfigReplaced }) {
   const updateField = (field, value) => {
     setConfigForm({ ...configForm, [field]: value });
   };
@@ -243,6 +247,23 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
     const tgtType = String(configForm.target_type || 'snowflake').toLowerCase();
     return connectionStatus?.[tgtType]?.status === 'connected';
   })();
+
+  // Databricks without a saved account can still use the connection from global
+  // settings (.env); the status endpoint only knows saved accounts.
+  const isDatabricksTarget = String(configForm.target_type || '').toLowerCase() === 'databricks';
+  const projectKey = project?.id || project?.project_id || '';
+  const [databricksDefaults, setDatabricksDefaults] = useState(null);
+  useEffect(() => {
+    if (!isDatabricksTarget || isTargetConnected || !projectKey) return undefined;
+    let alive = true;
+    api.getDatabricksProbeStatus(projectKey)
+      .then((d) => alive && setDatabricksDefaults(Boolean(d?.connected)))
+      .catch(() => alive && setDatabricksDefaults(false));
+    return () => {
+      alive = false;
+    };
+  }, [isDatabricksTarget, isTargetConnected, projectKey]);
+  const targetUsesDefaults = isDatabricksTarget && !isTargetConnected && databricksDefaults === true;
 
   return (
     <div style={{ maxWidth: 900, margin: '0 auto', paddingBottom: 120 }}>
@@ -263,12 +284,119 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
           <div>
             <div style={{ display: 'flex', alignItems: 'center' }}>
               <FormLabel>Target Destination</FormLabel>
-              <ConnectionStatus connected={isTargetConnected} />
+              <ConnectionStatus connected={isTargetConnected || targetUsesDefaults}
+                label={targetUsesDefaults ? 'Connected (Settings defaults)' : null} />
             </div>
             <FormSelect value={configForm.target_type || 'snowflake'} onChange={e => updateField('target_type', e.target.value)}>
               <option value="snowflake">Snowflake</option>
+              <option value="databricks">Databricks</option>
+              {!['snowflake', 'databricks'].includes(String(configForm.target_type || 'snowflake').toLowerCase()) && (
+                <option value={configForm.target_type}>{configForm.target_type}</option>
+              )}
             </FormSelect>
           </div>
+
+          {String(configForm.target_type || '').toLowerCase() === 'databricks' && (
+            <div style={{ gridColumn: 'span 2', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+              <div>
+                <FormLabel>Unity Catalog catalog</FormLabel>
+                <FormInput value={configForm.target_catalog || ''} onChange={e => updateField('target_catalog', e.target.value)}
+                  placeholder="e.g. workspace" />
+              </div>
+              <div>
+                <FormLabel>Schema (where metric views are created)</FormLabel>
+                <FormInput value={configForm.target_schema || ''} onChange={e => updateField('target_schema', e.target.value)}
+                  placeholder="e.g. semabridge_dev" />
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Source schemas (where the data tables are)</FormLabel>
+                <FormInput value={configForm.target_source_schemas || ''}
+                  onChange={e => updateField('target_source_schemas', e.target.value)}
+                  placeholder="catalog.schema, comma-separated; empty = the schema above" />
+              </div>
+              <div>
+                <FormLabel>Staging schema (restricted)</FormLabel>
+                <FormInput value={configForm.target_staging_schema || ''}
+                  onChange={e => updateField('target_staging_schema', e.target.value)}
+                  placeholder="e.g. workspace.semabridge_staging" />
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  An existing schema only deployers and admins can access. SemaBridge never creates schemas.
+                </div>
+              </div>
+              <div>
+                <FormLabel>Staging access (Databricks principals)</FormLabel>
+                <FormInput value={configForm.target_deploy_principals || ''}
+                  onChange={e => updateField('target_deploy_principals', e.target.value)}
+                  placeholder="admin groups / users, comma-separated" />
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Besides the deploying identity. Anyone else with access blocks the deploy.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Designated deployers (SemaBridge user ids)</FormLabel>
+                <FormInput value={configForm.target_deployers || ''}
+                  onChange={e => updateField('target_deployers', e.target.value)}
+                  placeholder="optional; owners and admins can always deploy" />
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Placeholder tables with data</FormLabel>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
+                  <input type="checkbox" checked={configForm.target_allow_confirmed_sources === true}
+                    onChange={e => updateField('target_allow_confirmed_sources', e.target.checked)} />
+                  Allow using filled placeholder tables as real sources
+                </label>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Off by default. When on, the deploy preview offers "Use this table as the real source" on empty tables
+                  SemaBridge created that now hold data. Each use is recorded, labelled "source confirmed by user" (not
+                  verified) and can be undone. Turning this off makes deploys that rely on it stop until you re-plan.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Genie and the ontology</FormLabel>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
+                  <input type="checkbox" checked={configForm.target_genie_dictionary === true}
+                    onChange={e => updateField('target_genie_dictionary', e.target.checked)} />
+                  Send the model's dictionary and certified queries to its Genie space
+                </label>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Off by default. When on, the Genie space preview adds the glossary's business notes (advice, not
+                  rules) and BI-Truth questions you certified. Notes that look like filters the deployed measure lacks,
+                  and queries whose measure changed since certification, are held back and listed. Nothing changes in
+                  Genie until you confirm the preview.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2', borderTop: '1px solid var(--border-main)', paddingTop: 12, marginTop: 4 }}>
+                <FormLabel>Ask AI (Genie)</FormLabel>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-primary)' }}>
+                  <input type="checkbox" checked={configForm.target_ask_ai_enabled === true}
+                    onChange={e => updateField('target_ask_ai_enabled', e.target.checked)} />
+                  Enable Ask AI for this project
+                </label>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Off by default. Questions are answered by Databricks Genie in each model's Genie space.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Ask AI allowed users (SemaBridge user ids)</FormLabel>
+                <FormInput value={configForm.target_ask_ai_users || ''}
+                  onChange={e => updateField('target_ask_ai_users', e.target.value)}
+                  placeholder="comma-separated; empty = nobody, owners included" />
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Separate from project ownership: owners and admins must be listed too. Genie runs with this
+                  project's Databricks connection.
+                </div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <FormLabel>Manual Genie space id (optional, for testing)</FormLabel>
+                <FormInput value={configForm.target_genie_space_ids || ''}
+                  onChange={e => updateField('target_genie_space_ids', e.target.value)}
+                  placeholder="space id, or model=space id, model2=space id" />
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                  Wins over the space created on the deploy screen. Leave empty normally.
+                </div>
+              </div>
+            </div>
+          )}
 
           <div style={{ gridColumn: 'span 2' }}>
             {(() => {
@@ -303,7 +431,15 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
             })()}
           </div>
 
-          {String(configForm.source_type || '').toLowerCase() === 'pbix' && (
+          {showsPbixFileList(configForm) && (
+            <div style={{ gridColumn: 'span 2' }}>
+              <FormLabel>PBIX source files ({configForm.pbix_models.length})</FormLabel>
+              <PbixSourceFiles projectId={project?.id || project?.project_id || configForm?.project_id}
+                onReplaced={onConfigReplaced} />
+            </div>
+          )}
+
+          {String(configForm.source_type || '').toLowerCase() === 'pbix' && !showsPbixFileList(configForm) && (
             <div style={{ gridColumn: 'span 2' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                 <FormLabel>PBIX Source File</FormLabel>
@@ -988,9 +1124,14 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
     const tree = parsed && typeof parsed === 'object' ? parsed : {};
 
     const source = tree.source && typeof tree.source === 'object' ? tree.source : {};
-    const target = tree.target && typeof tree.target === 'object'
+    const rawTarget = tree.target && typeof tree.target === 'object'
       ? tree.target
       : (Array.isArray(tree.targets) && tree.targets.length > 0 && typeof tree.targets[0] === 'object' ? tree.targets[0] : {});
+    const firstListed = Array.isArray(tree.targets) && tree.targets[0] && typeof tree.targets[0] === 'object' ? tree.targets[0] : {};
+    const isDatabricksTarget = String(rawTarget.type || firstListed.type || '').toLowerCase() === 'databricks';
+    // Databricks: read like the backend (targets[0] filled in under target), so a
+    // bare `target: {type}` from an older save does not hide catalog/schema.
+    const target = isDatabricksTarget ? { ...firstListed, ...rawTarget } : rawTarget;
     const ui = tree.ui && typeof tree.ui === 'object' ? tree.ui : {};
     const options = tree.options && typeof tree.options === 'object' ? tree.options : {};
 
@@ -1031,6 +1172,7 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
         target_schema: String(target.schema || ''),
         target_identity_id: String(target.identity_id || ''),
         target_workspace_id: String(target.workspace_id || ''),
+        ...(isDatabricksTarget ? databricksFields(tree) : {}),
         allow_models: allowModels.join(', '),
         block_models: blockedModels.join(', '),
         auto_relationships: options.auto_relationships !== false,
@@ -1059,10 +1201,12 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
         ...((configTree?.source && typeof configTree.source === 'object') ? configTree.source : {}),
         type: formToUse.source_type,
       },
-      target: {
-        ...((configTree?.target && typeof configTree.target === 'object') ? configTree.target : {}),
-        type: formToUse.target_type,
-      },
+      ...(formToUse.target_type === 'databricks' ? {} : {
+        target: {
+          ...((configTree?.target && typeof configTree.target === 'object') ? configTree.target : {}),
+          type: formToUse.target_type,
+        },
+      }),
       ui: {
         ...((configTree?.ui && typeof configTree.ui === 'object') ? configTree.ui : {}),
         output_format: formToUse.output_format,
@@ -1159,7 +1303,11 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
       delete nextTree.selection;
     }
 
-    if (formToUse.target_type === 'snowflake') {
+    if (formToUse.target_type === 'databricks') {
+      const applied = applyDatabricksTarget(nextTree, formToUse);
+      if (applied.target) nextTree.target = applied.target;
+      if (applied.targets) nextTree.targets = applied.targets;
+    } else if (formToUse.target_type === 'snowflake') {
       if (formToUse.target_database) nextTree.target.database = formToUse.target_database;
       else delete nextTree.target.database;
       if (formToUse.target_schema) nextTree.target.schema = formToUse.target_schema;
@@ -1955,6 +2103,7 @@ export default function ProjectConfigPage({ embedded = false } = {}) {
                 project={project}
                 configForm={configForm}
                 connectionStatus={connectionStatus}
+                onConfigReplaced={(yaml) => { setYamlText(yaml); hydrateFormFromYaml(yaml, project); }}
                 setConfigForm={(next) => {
                   setConfigForm(next);
                   try {
@@ -2993,7 +3142,7 @@ function FormEditor({
             {Array.isArray(value.pbix_models) && value.pbix_models.length > 0 && (
               <div style={{ gridColumn: '1 / -1', fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
                 Multi-PBIX project — {value.pbix_models.length} file{value.pbix_models.length === 1 ? '' : 's'} configured
-                from project creation (each becomes its own semantic view): {value.pbix_models.join(', ')}
+                from project creation (each becomes its own {platformTerms(value.target_type).view}): {value.pbix_models.join(', ')}
               </div>
             )}
           </div>

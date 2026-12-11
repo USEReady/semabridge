@@ -32,6 +32,7 @@ export function StepSourceBrowser({
   selectionNotice = '',
   maxSelectedModels = 10,
   pbixManualFileLabels = [],
+  targetLabel = 'Snowflake',     // the project's target, for the pipeline description
 }) {
   // A model counts once however many keys (name / GUID) refer to it.
   const selectedCount = selectionIdentities(Array.from(selectedModels || []), selectedModelNameByKey).length;
@@ -71,7 +72,7 @@ export function StepSourceBrowser({
           <div>
             <h2 style={{ fontSize: 17, fontWeight: 700, color: 'var(--text-primary)', margin: '0 0 4px' }}>PBIX Source Ready</h2>
             <p style={{ fontSize: 13, color: 'var(--text-tertiary)', margin: 0 }}>
-              PBIX sync skips model discovery. Continue to the finish step to launch the pipeline and monitor Extraction, OSI Conversion, SML Generation, and Snowflake Deployment.
+              PBIX sync skips model discovery. Continue to the finish step to launch the pipeline and monitor Extraction, OSI Conversion, SML Generation, and {targetLabel || 'Snowflake'} Deployment.
             </p>
           </div>
           <div style={{ padding: '18px 20px', borderRadius: 12, border: '1px solid var(--border-main)', background: 'var(--bg-surface)' }}>

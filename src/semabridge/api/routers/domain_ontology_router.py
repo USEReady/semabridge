@@ -810,6 +810,71 @@ def _project_kg_target(project_id: str) -> Dict[str, Optional[str]]:
     return out
 
 
+SNOWFLAKE_ONLY_REASON = "Snowflake only: not available for Databricks projects"
+
+
+def _is_databricks_project(project_id: Optional[str]) -> bool:
+    """True when the project's stored config targets Databricks."""
+    if not project_id:
+        return False
+    try:
+        from semabridge.api.services.project_shared import _compat_stored_target_type
+
+        return _compat_stored_target_type(project_id) == "databricks"
+    except Exception as exc:
+        logger.debug("Target type of project %s unavailable: %s", project_id, exc)
+        return False
+
+
+@project_router.get("/{project_id}/target-features", response_model=Dict[str, Any])
+async def get_project_target_features(project_id: str, request: Request) -> Dict[str, Any]:
+    """Read-only: the project's target and the SemaBridge features built for it
+    (TargetRules.features). Unknown target: every feature off."""
+    from semabridge.api.services.target_features import target_features_for
+
+    _review_access(request, project_id)
+    return target_features_for(project_id)
+
+
+@project_router.get("/{project_id}/measure-health", response_model=Dict[str, Any])
+async def get_project_measure_health(project_id: str, request: Request, model_key: str = "") -> Dict[str, Any]:
+    """Read-only, Databricks: per measure three independent answers -- conversion,
+    deployment (planned / deployed / verified) and numbers (BI-Truth, direct SQL and
+    Genie kept apart, stale when the deployed definition changed since the run)."""
+    import asyncio
+
+    from semabridge.api.services.target_features import stored_target_type
+    from semabridge.ontology.measure_health import measure_health
+
+    _review_access(request, project_id)
+    if stored_target_type(project_id) != "databricks":
+        raise HTTPException(status_code=409, detail="Measure health is for Databricks projects.")
+    return await asyncio.to_thread(measure_health, project_id, str(model_key or ""))
+
+
+@project_router.get("/{project_id}/target-facts", response_model=Dict[str, Any])
+async def get_project_target_facts(project_id: str, request: Request, model_key: str = "") -> Dict[str, Any]:
+    """Read-only: where each source item lives on the project's target -- every
+    occurrence (view + name) with its CURRENT PLANNED and LAST VERIFIED expression,
+    and why left-out measures were left out. Read from the existing plan, bundles
+    and deploy records; nothing is written. Missing artifacts -> available=False."""
+    import asyncio
+
+    from semabridge.api.services.target_features import stored_target_type
+    from semabridge.ontology.targets import UnsupportedOntologyTarget, ontology_adapter_for
+
+    _review_access(request, project_id)
+    target = stored_target_type(project_id)
+    if not target:
+        return {"target": None, "available": False, "items": {}, "notes": ["The project has no target."]}
+    try:
+        adapter = ontology_adapter_for(target)
+    except UnsupportedOntologyTarget:
+        return {"target": target, "available": False, "items": {}, "notes": [f"No target facts for {target}."]}
+    facts = await asyncio.to_thread(adapter.facts, project_id, str(model_key or ""))
+    return facts.as_dict()
+
+
 @project_router.get("/{project_id}/knowledge-graph.sql", response_class=PlainTextResponse)
 async def export_project_knowledge_graph_sql(
     project_id: str,
@@ -830,6 +895,8 @@ async def export_project_knowledge_graph_sql(
     from semabridge.ontology.apply import apply_project_ontology
     from semabridge.utils.synonyms import load_ontology_overrides
 
+    if _is_databricks_project(project_id):
+        raise HTTPException(status_code=409, detail=SNOWFLAKE_ONLY_REASON)
     osi_obj = await (_load_osi_model(project_id, model_id=model_id) if model_id else _load_osi_model(project_id))
     if not osi_obj:
         raise HTTPException(status_code=404, detail=f"No OSI model found for project '{project_id}'.")
@@ -909,6 +976,9 @@ class ReviewAnalyzeRequest(BaseModel):
     source_config: Dict[str, Any]
     selected_sources: List[str] = []
     project_id: Optional[str] = None
+    # The wizard's chosen target (a project not created yet); a saved project's stored
+    # target always wins. Only "databricks" changes the analysis.
+    target_type: Optional[str] = None
 
 
 class ReviewMerge(BaseModel):
@@ -932,6 +1002,7 @@ class ReviewApplyRequest(BaseModel):
     merges: List[ReviewMerge] = []
     conflicts: List[ReviewConflict] = []
     descriptions: Dict[str, str] = {}
+    target_type: Optional[str] = None
 
 
 def _find_project_domain(project_id: Optional[str]) -> Any:
@@ -960,6 +1031,92 @@ def _review_access(request: Any, project_id: Optional[str]) -> None:
         raise HTTPException(status_code=403, detail="Forbidden: project access denied")
 
 
+def _review_target(project_id: Optional[str], requested: Optional[str]) -> Optional[str]:
+    """The target whose review rules apply: a saved project's STORED target, else the
+    wizard's choice for a project not created yet."""
+    pid = str(project_id or "").strip()
+    if pid and pid != "preview":
+        from semabridge.api.services.target_features import stored_target_type
+
+        return stored_target_type(pid)
+    return str(requested or "").strip().lower() or None
+
+
+class ReviewClaimRequest(BaseModel):
+    project_id: str
+    domain_ids: List[str] = []
+    assignments: Dict[str, str] = {}      # domain id -> model id, when the user picked it
+
+
+def _project_models(project_id: str) -> List[Dict[str, str]]:
+    """The project's models as ``{"id", "name"}`` (id = the key Genie and deploy use)."""
+    from semabridge.ontology.models import model_key
+    from semabridge.target_backends.databricks import active_plans
+    from semabridge.utils.identifiers import clean_pbix_model_name
+
+    try:
+        slots = active_plans.model_slots(active_plans.saved_config(project_id))
+    except Exception:
+        return []
+    out = []
+    for s in slots:
+        entry = s.get("source_entry")
+        mid = model_key(entry)
+        if mid:
+            out.append({"id": mid, "name": clean_pbix_model_name(str(entry)) or str(entry)})
+    return out
+
+
+def _project_model_ids(project_id: str) -> List[str]:
+    """The project's model ids, as the Databricks deploy and Genie name them."""
+    from semabridge.ontology.models import model_key
+    from semabridge.target_backends.databricks import active_plans
+
+    try:
+        slots = active_plans.model_slots(active_plans.saved_config(project_id))
+    except Exception:
+        return []
+    return [m for m in (model_key(s.get("source_entry")) for s in slots) if m]
+
+
+@review_router.post("/claim", response_model=Dict[str, Any])
+async def claim_review_domains(req: ReviewClaimRequest, request: Request) -> Dict[str, Any]:
+    """DATABRICKS projects only: after the wizard creates the project, link every
+    dictionary step 4 saved (before the project existed) to the project and to its own
+    model. Snowflake projects keep the wizard's existing attach."""
+    from semabridge.ontology.review_databricks import claim_reviewed_domains
+
+    pid = str(req.project_id or "").strip()
+    if not pid or pid == "preview":
+        raise HTTPException(status_code=422, detail="A saved project is required.")
+    _review_access(request, pid)
+    if _review_target(pid, None) != "databricks":
+        raise HTTPException(status_code=409, detail="Only Databricks projects link dictionaries this way.")
+    from semabridge.api.services.project_ownership_service import auth_is_enabled, get_request_user_id
+
+    results = claim_reviewed_domains(pid, req.domain_ids, _project_model_ids(pid),
+                                     user_id=get_request_user_id(request), auth_enabled=auth_is_enabled(),
+                                     assignments=req.assignments)
+    return {"project_id": pid, "results": results}
+
+
+@review_router.get("/drafts", response_model=Dict[str, Any])
+async def unlinked_review_drafts(project_id: str, request: Request) -> Dict[str, Any]:
+    """DATABRICKS projects only: this user's wizard dictionaries that no project has
+    claimed yet (a failed or ambiguous link), plus the project's models to choose from."""
+    from semabridge.api.services.project_ownership_service import auth_is_enabled, get_request_user_id
+    from semabridge.ontology.review_databricks import unlinked_wizard_drafts
+
+    pid = str(project_id or "").strip()
+    if not pid or pid == "preview":
+        raise HTTPException(status_code=422, detail="A saved project is required.")
+    _review_access(request, pid)
+    if _review_target(pid, None) != "databricks":
+        return {"project_id": pid, "drafts": [], "models": []}
+    drafts = unlinked_wizard_drafts(get_request_user_id(request), auth_enabled=auth_is_enabled())
+    return {"project_id": pid, "drafts": drafts, "models": _project_models(pid)}
+
+
 @review_router.post("/analyze", response_model=Dict[str, Any])
 async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request) -> Dict[str, Any]:
     """Read the selected source models and report duplicates, conflicts and glossary gaps."""
@@ -967,7 +1124,8 @@ async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request
 
     _review_access(request, req.project_id)
     try:
-        result = await run_analysis(req.source_config, req.selected_sources, req.project_id)
+        result = await run_analysis(req.source_config, req.selected_sources, req.project_id,
+                                    target_type=_review_target(req.project_id, req.target_type))
     except UnsupportedSourceError as exc:
         return {"supported": False, "message": str(exc)}
     if result.get("summary") is None:
@@ -985,7 +1143,21 @@ async def analyze_sources_for_review(req: ReviewAnalyzeRequest, request: Request
 
 @review_router.post("/apply", response_model=Dict[str, Any])
 async def apply_review(req: ReviewApplyRequest, request: Request) -> Dict[str, Any]:
-    """Save the reviewed ontology as a NEW domain (and attach it when project_id is given)."""
+    """Save the reviewed ontology as a NEW domain (and attach it when project_id is given).
+    A Databricks wizard save made before the project exists is also recorded as a draft
+    of this user (beside the dictionary; the save itself is unchanged)."""
+    result = await _apply_review(req, request)
+    pid = str(req.project_id or "").strip()
+    if (not pid or pid == "preview") and _review_target(pid, req.target_type) == "databricks":
+        from semabridge.api.services.project_ownership_service import get_request_user_id
+        from semabridge.ontology.review_databricks import record_wizard_drafts
+
+        ids = [d.get("id") for d in (result.get("domains") or []) if isinstance(d, dict)] or [result.get("id")]
+        record_wizard_drafts([i for i in ids if i], get_request_user_id(request))
+    return result
+
+
+async def _apply_review(req: ReviewApplyRequest, request: Request) -> Dict[str, Any]:
     from semabridge.api.services.ontology_review_service import (
         UnsupportedSourceError,
         build_reviewed_domain,
@@ -1173,6 +1345,8 @@ def check_snowflake_metric_similarity(req: SnowflakeSimilarityRequest, request: 
     from semabridge.connectors.snowflake_connection import get_snowflake_connect_kwargs
 
     _review_access(request, req.project_id)
+    if _is_databricks_project(req.project_id):
+        return {"available": False, "reason": SNOWFLAKE_ONLY_REASON}
     uid = getattr(request.state, "user_id", None)
     owner_id = str(uid) if uid else None
 

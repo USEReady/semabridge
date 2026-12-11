@@ -1213,12 +1213,15 @@ async def save_connection(service: str, payload: Dict[str, Any], user_id: int = 
     try:
         cm = CredentialManager()
         saved = cm.save_credentials(service, payload, user_id=user_id)
-        # Inject to os.environ using the full precedence chain so that
-        # connectors initialised in this process pick up the new values.
-        # For user-scoped saves, we inject the user's credentials (not global)
-        # so that the in-process settings.reload() picks them up correctly.
-        cm.inject_credentials_to_env(service, user_id=user_id)
-        reload_settings()
+        # os.environ is shared by every request of the server, so with auth on a
+        # user's own credentials never go there (they are read per request); only
+        # GLOBAL credentials (user 0: the server's own settings) are applied. With
+        # auth off (single-user mode) the saved credentials are applied as before.
+        from semabridge.auth.flags import auth_enabled
+
+        if not auth_enabled() or not int(user_id or 0):
+            cm.inject_credentials_to_env(service, user_id=user_id)
+            reload_settings()
         return {
             "status": "saved",
             "service": service,
@@ -1246,6 +1249,93 @@ async def delete_connection(service: str, user_id: int = 0):
         raise InternalError(str(e))
 
 
+def _env_named(service: str, values: Dict[str, str]) -> Dict[str, str]:
+    """{credential key: value} -> {ENV_VAR: value} (no os.environ involved)."""
+    from semabridge.repository.credential_manager import _ENV_MAP
+
+    names = _ENV_MAP.get(service, {})
+    return {names[k]: v for k, v in values.items() if names.get(k) and v}
+
+
+def _databricks_connection_info(user_id: int = 0):
+    """Databricks connection details for this user, built per request (never via
+    ``os.environ``, which every request of the server shares).
+
+    * the user's own saved credentials: used as one bundle (nothing from the server);
+    * otherwise the server's shared login (global saved credentials, else the
+      settings/.env) -- only when the user may use it (``auth.shared_identity``).
+    The warehouse ID may be missing (auto-discovered)."""
+    from semabridge.auth.shared_identity import require_shared_identity
+    from semabridge.repository.credential_manager import CredentialManager
+    from semabridge.target_backends.databricks.auth import DatabricksAuthError, DatabricksConnectionInfo
+
+    cm = CredentialManager()
+    uid = int(user_id or 0)
+    own: Dict[str, str] = {}
+    if uid > 0:
+        own = cm.get_credentials("databricks", mask_secrets=False, user_id=uid,
+                                 include_env_fallback=False, include_global_fallback=False)
+    if own:
+        from semabridge.auth.credential_builder import databricks_account_bundle
+
+        host, auth_type, token, client_id, client_secret = databricks_account_bundle(_env_named("databricks", own))
+        return DatabricksConnectionInfo(host=host, auth_type=auth_type, token=token, client_id=client_id,
+                                        client_secret=client_secret, warehouse_id=own.get("warehouse_id") or None,
+                                        catalog=own.get("catalog") or None, schema=own.get("schema_name") or None,
+                                        user_id=uid)
+    require_shared_identity(user_id=str(uid) if uid else None)
+    try:
+        shared = cm.credential_values("databricks", user_id=0)
+    except Exception:
+        shared = {}
+    try:
+        return DatabricksConnectionInfo.from_env(_env_named("databricks", shared))
+    except DatabricksAuthError:
+        return DatabricksConnectionInfo.from_config(reload_settings().databricks)
+
+
+def _snowflake_config_for(user_id: int = 0):
+    """The SnowflakeConfig a connection test uses, built per request: the settings
+    with the stored credentials applied on top (the same values the old
+    inject-then-reload produced), without touching ``os.environ``."""
+    from pydantic import SecretStr
+
+    from semabridge.repository.credential_manager import CredentialManager
+
+    try:
+        stored = CredentialManager().credential_values("snowflake", user_id=int(user_id or 0),
+                                                       include_env_fallback=False)
+    except Exception:          # nothing saved: the settings (.env) alone, as before
+        stored = {}
+    base = reload_settings().snowflake
+    fields = set(type(base).model_fields)
+    secret = {"password", "private_key_passphrase", "oauth_client_secret"}
+    update = {k: (SecretStr(v) if k in secret else v) for k, v in stored.items() if k in fields and v}
+    return base.model_copy(update=update)
+
+
+async def audit_databricks_permissions(user_id: int = 0, catalog: Optional[str] = None, schema: Optional[str] = None):
+    """Permission audit for the Databricks target (CS-10): can the stored
+    identity create metric views in catalog.schema? REST metadata only; the
+    remediation SQL is returned as text and never executed."""
+    from semabridge.repository.credential_manager import CredentialManager
+    from semabridge.target_backends.databricks.connection import audit_databricks_permissions as _audit
+
+    from semabridge.auth.shared_identity import SharedIdentityNotAllowed
+
+    try:
+        CredentialManager().credential_values("databricks", user_id=user_id)
+    except Exception as e:
+        raise ValidationError(f"No credentials stored: {e}")
+    try:
+        info = _databricks_connection_info(user_id)
+        return await asyncio.to_thread(_audit, info, catalog, schema)
+    except SharedIdentityNotAllowed as e:
+        return {"status": "failed", "message": str(e)}
+    except Exception as e:
+        return {"status": "failed", "message": str(e)}
+
+
 async def test_connection(service: str, user_id: int = 0):
     """Test the stored credentials for a service by attempting authentication.
 
@@ -1256,8 +1346,11 @@ async def test_connection(service: str, user_id: int = 0):
 
     cm = CredentialManager()
 
+    # Credentials are read per request and never written to os.environ (shared by
+    # every request of the server): presence is checked here, each service builds
+    # its connection from them below.
     try:
-        cm.inject_credentials_to_env(service, user_id=user_id)
+        cm.credential_values(service, user_id=user_id)
     except CredentialDecryptionError as e:
         return {"status": "failed", "message": str(e)}
     except Exception as e:
@@ -1275,11 +1368,10 @@ async def test_connection(service: str, user_id: int = 0):
 
     if service == "snowflake":
         try:
-            cfg = reload_settings()
             import snowflake.connector
             from semabridge.connectors.snowflake_connection import get_snowflake_connect_kwargs
 
-            connect_kwargs = get_snowflake_connect_kwargs(cfg.snowflake)
+            connect_kwargs = get_snowflake_connect_kwargs(_snowflake_config_for(user_id))
             conn = snowflake.connector.connect(**connect_kwargs)
             conn.cursor().execute("SELECT CURRENT_VERSION()")
             conn.close()
@@ -1288,29 +1380,16 @@ async def test_connection(service: str, user_id: int = 0):
             return {"status": "failed", "message": str(e)}
 
     if service == "databricks":
+        # Non-waking test (CS-10): token -> identity -> warehouse via REST
+        # metadata only; never runs SQL, so a stopped warehouse stays stopped.
+        # A missing warehouse ID is auto-discovered.
         try:
-            cfg = reload_settings()
-            publisher = make_target_emitter("databricks", cfg.databricks)
-            token = publisher._resolve_token()
-            # Fire a lightweight query to validate warehouse access
-            import requests as _requests
+            import asyncio
 
-            resp = _requests.post(
-                f"https://{cfg.databricks.host}/api/2.0/sql/statements",
-                json={
-                    "statement": "SHOW CATALOGS",
-                    "warehouse_id": cfg.databricks.warehouse_id,
-                    "wait_timeout": "10s",
-                },
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                return {"status": "success", "message": "Databricks connection successful"}
-            return {"status": "failed", "message": f"Databricks API returned {resp.status_code}: {resp.text[:200]}"}
+            from semabridge.target_backends.databricks.connection import check_databricks_connection
+
+            info = _databricks_connection_info(user_id)
+            return await asyncio.to_thread(check_databricks_connection, info)
         except Exception as e:
             return {"status": "failed", "message": str(e)}
 
