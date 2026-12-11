@@ -43,8 +43,6 @@ def resolve_plugin_account(
             except Exception as exc:
                 logger.warning("Could not decrypt credentials for account %s: %s", cand_id, exc)
         return fallback_res or ("", {}, RunCredentials())
-    if not aid:
-        return "", {}, RunCredentials()
     try:
         cfg, creds = container.settings.resolve_account_credentials(aid, tenant_id=tenant_id)
         return aid, dict(cfg or {}), creds
