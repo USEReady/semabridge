@@ -7,7 +7,7 @@ project, account, watch folders, AI providers or preferences, on any route.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
@@ -58,15 +58,26 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tuple[TestClient
     mp.undo()
 
 
-def _routes() -> List[Tuple[str, str]]:
-    app = create_app(database_url="sqlite://")
-    out = []
-    for route in app.routes:
-        path = getattr(route, "path", "")
+def _collect_routes(routes: Any, prefix: str = "") -> List[Tuple[str, str]]:
+    out: List[Tuple[str, str]] = []
+    for route in routes:
+        nested = getattr(route, "routes", None)
+        if nested is not None:
+            sub_prefix = prefix + (getattr(route, "prefix", "") or "")
+            out.extend(_collect_routes(nested, sub_prefix))
+            continue
+        path = prefix + (getattr(route, "path", "") or "")
         for method in sorted(getattr(route, "methods", None) or ()):
             if path.startswith("/api") and method not in {"HEAD", "OPTIONS"}:
                 out.append((method, path))
-    return sorted(out)
+    return out
+
+
+def _routes(routes_override: Optional[List[Any]] = None) -> List[Tuple[str, str]]:
+    raw_routes = create_app(database_url="sqlite://").routes if routes_override is None else routes_override
+    out = sorted(_collect_routes(raw_routes))
+    assert len(out) >= 80, f"Tenant-isolation probe expected >= 80 /api routes, found {len(out)}"
+    return out
 
 
 def _body(pid: str, aid: str) -> Dict[str, Any]:

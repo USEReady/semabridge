@@ -18,7 +18,8 @@ def _pbix_sample_path() -> str:
     return str(candidates[0].resolve())
 
 
-def test_settings_vault_masking_folders_ai_providers_and_preferences(tmp_path: Path) -> None:
+def test_settings_vault_masking_folders_ai_providers_and_preferences(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SEMABRIDGE_MODEL_ROOTS", str(Path("Examples").resolve()))
     db_url = f"sqlite:///{tmp_path / 'settings.db'}"
     client = TestClient(create_app(database_url=db_url))
 
