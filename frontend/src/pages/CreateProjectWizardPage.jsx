@@ -19,6 +19,7 @@ import { WizardStep3PreflightReview } from "../components/WizardStep3PreflightRe
 import { WizardStep4FieldMappings } from "../components/WizardStep4FieldMappings";
 import { DryRunSummaryCard } from "../components/DryRunSummaryCard";
 import { WizardBatchSwitcher } from "../components/WizardBatchSwitcher";
+import { WizardStep6Deploy } from "../components/WizardStep6Deploy";
 
 const STEPS = [
   { num: 1, title: "Endpoints" },
@@ -252,13 +253,13 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
     }
   };
 
-  const handleDeploySync = async () => {
+  const handleDeploySync = async (forceFullOverride = false) => {
     const activeList = batchItems.length > 0 ? batchItems : createdProject ? [{ project: createdProject }] : [];
     if (!activeList.length) return;
     setBusy(true);
     setError("");
     try {
-      await runBatchDeploys(activeList);
+      await runBatchDeploys(activeList, { forceFullOverride });
       await onCreated(activeList[0].project.project_id);
       navigate("/projects");
     } catch (err) {
@@ -361,21 +362,14 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
       )}
 
       {step === 6 && createdProject && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-slate-100">Ready for Staged Warehouse Deployment</h2>
-          <p className="text-xs text-slate-400">
-            SemaBridge will acquire an exclusive project lease, stage objects in the restricted staging schema, verify definitions, promote to production, apply ownership tags, and record a versioned SIR snapshot.
-            {targetCfg.create_genie_space ? " Post-promotion, SemaBridge will also create/sync the AI/BI Genie Space and auto-link its Space ID for Ask AI." : ""}
-          </p>
-          <div className="flex justify-between pt-2">
-            <button type="button" onClick={() => setStep(5)} className="px-3.5 py-2 rounded-md bg-slate-800 text-slate-200 text-xs">
-              Back to Dry-Run
-            </button>
-            <button type="button" disabled={busy} onClick={handleDeploySync} className="px-5 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold">
-              {busy ? "Deploying..." : batchItems.length > 1 ? `Execute Staged Sync (${batchItems.length} Models) Now` : "Execute Staged Sync Now"}
-            </button>
-          </div>
-        </div>
+        <WizardStep6Deploy
+          dryRunResult={dryRunResult}
+          targetCfg={targetCfg}
+          batchCount={batchItems.length || 1}
+          busy={busy}
+          onBack={() => setStep(5)}
+          onDeploy={handleDeploySync}
+        />
       )}
     </div>
   );

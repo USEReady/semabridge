@@ -85,9 +85,13 @@ export async function runBatchDryRuns(activeList, activeIdx, fieldEdits) {
   return next;
 }
 
-export async function runBatchDeploys(activeList) {
+export async function runBatchDeploys(activeList, { forceFullOverride = false } = {}) {
   for (const it of activeList) {
-    await api.triggerRun({ project_id: it.project.project_id, run_kind: "sync" });
+    await api.triggerRun({
+      project_id: it.project.project_id,
+      run_kind: "sync",
+      force_full_override: Boolean(forceFullOverride),
+    });
   }
 }
 

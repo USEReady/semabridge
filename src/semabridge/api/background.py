@@ -25,6 +25,7 @@ from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from semabridge.engine.worker import run_worker_loop, sweep_stale_runs
+from semabridge.governance.sync_scheduler import tick_due_sync_schedules
 from semabridge.platform import CALLER_IDENTITY_PROFILES
 from semabridge.store import ControlPlaneStore
 
@@ -51,21 +52,37 @@ class BackgroundSettings:
 
 
 class StaleRunSweeper:
-    """Periodically fails ``running`` jobs whose heartbeat expired (all tenants)."""
+    """Periodically fails ``running`` jobs whose heartbeat expired (all tenants) and ticks due sync schedules."""
 
-    def __init__(self, store: ControlPlaneStore, interval_seconds: float, stale_seconds: int) -> None:
+    def __init__(
+        self,
+        store: ControlPlaneStore,
+        interval_seconds: float,
+        stale_seconds: int,
+        *,
+        engine: object = None,
+        run_schedules: bool = False,
+    ) -> None:
         self._store = store
+        self._engine = engine
+        self._run_schedules = run_schedules
         self._interval = interval_seconds
         self._stale = stale_seconds
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="stale-run-sweeper", daemon=True)
 
     def sweep_once(self) -> int:
+        swept = 0
         try:
-            return sweep_stale_runs(self._store, stale_seconds=self._stale)
+            swept = sweep_stale_runs(self._store, stale_seconds=self._stale)
         except SQLAlchemyError as exc:
             logger.warning("Stale-run sweep failed (will retry): %s", exc)
-            return 0
+        if self._run_schedules and self._engine is not None:
+            try:
+                tick_due_sync_schedules(self._engine, self._store)
+            except Exception as exc:
+                logger.warning("Scheduled sync tick failed (will retry): %s", exc)
+        return swept
 
     def start(self) -> None:
         self._thread.start()
@@ -86,7 +103,13 @@ async def background_lifespan(app: FastAPI) -> AsyncIterator[None]:
     container = app.state.container
     sweeper: Optional[StaleRunSweeper] = None
     if settings.sweep_interval_seconds > 0:
-        sweeper = StaleRunSweeper(container.store, settings.sweep_interval_seconds, settings.stale_run_seconds)
+        sweeper = StaleRunSweeper(
+            container.store,
+            settings.sweep_interval_seconds,
+            settings.stale_run_seconds,
+            engine=container.engine,
+            run_schedules=container.runtime.profile not in CALLER_IDENTITY_PROFILES,
+        )
         sweeper.start()
         logger.info("In-API stale-run sweeper every %.0fs (stale after %ss)", settings.sweep_interval_seconds, settings.stale_run_seconds)
     if settings.embedded_worker and container.runtime.profile in CALLER_IDENTITY_PROFILES:

@@ -132,17 +132,12 @@ _PRESERVING_STEPS = frozenset(
 )
 # Casts that round or truncate (Int64.Type drops decimals, type date drops time, Currency.Type rounds to 4
 # decimals). Other casts (text, number, logical, datetime, datetimezone, any, Percentage.Type) keep values.
-# Over a typed relational source the physical column already has a type, and the cast is taken as the
-# annotation Power Query adds for it; over untyped sources (CSV, Excel, Web, ...) a lossy cast changes values.
+# A lossy cast changes values over every source: Power BI rounds a DECIMAL warehouse column cast to Int64,
+# while the target reads the warehouse column unchanged.
 _LOSSY_TYPES = re.compile(
     r"\b(Int64\.Type|Int32\.Type|Int16\.Type|Int8\.Type|Byte\.Type|Currency\.Type|Date\.Type|Time\.Type|"
     r"type\s+date\b(?!time)|type\s+time\b)",
     re.IGNORECASE,
-)
-_TYPED_SOURCE = re.compile(
-    r"\b(Sql\.Databases?|Snowflake\.Databases|Databricks\.Catalogs|DatabricksMultiCloud\.Catalogs|Oracle\.Database|"
-    r"PostgreSQL\.Database|MySQL\.Database|AmazonRedshift\.Database|GoogleBigQuery\.Database|Teradata\.Database|"
-    r"Sql\.DataWarehouse|Lakehouse\.Contents|Fabric\.Warehouse)\s*\(",
 )
 _TABLE_CALL = re.compile(r"\b(Table\.\w+)\s*\(")
 _RENAME_CALL = re.compile(r"\bTable\.RenameColumns\s*\(")
@@ -218,11 +213,10 @@ def m_transform_steps(expression: str) -> List[str]:
     uses_native, plain_read = plain_native_read(text)
     has_native = uses_native and plain_read is None
     seen: List[str] = ["native SQL query"] if has_native else []
-    typed_source = bool(_TYPED_SOURCE.search(masked))
     for call in _TABLE_CALL.finditer(masked):
         name = call.group(1)
         if name == "Table.TransformColumnTypes":
-            lossy = None if typed_source else _LOSSY_TYPES.search(_call_body(text, call.end() - 1))
+            lossy = _LOSSY_TYPES.search(_call_body(text, call.end() - 1))
             name = f"{name} (to {lossy.group(1)})" if lossy else ""
         elif name in _PRESERVING_STEPS:
             name = ""

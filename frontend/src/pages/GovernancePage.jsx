@@ -124,9 +124,8 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`px-3 py-1.5 rounded-md font-medium ${
-                tab === id ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
-              }`}
+              className={`px-3 py-1.5 rounded-md font-medium ${tab === id ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
+                }`}
             >
               {label}
             </button>
@@ -258,7 +257,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
           conformance={conformance}
           onPromoteCanonical={(mid) => {
             setMsg(`Promoted '${mid}' as canonical enterprise KPI.`);
-            api.getEnterpriseConformance().then(setConformance).catch(() => {});
+            api.getEnterpriseConformance().then(setConformance).catch(() => { });
           }}
         />
       )}

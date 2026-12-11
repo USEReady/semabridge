@@ -30,6 +30,7 @@ class TriggerRunPayload(BaseModel):
     project_id: str
     run_kind: str = "dry_run"  # "dry_run" | "sync"
     async_queue: bool = False
+    force_full_override: bool = False
 
 
 class BlastRadiusPayload(BaseModel):
@@ -92,6 +93,7 @@ def trigger_run(
             tenant_id=actor.tenant_id,
             owner=INLINE_HTTP_OWNER,
             creds=actor.creds,
+            force_full_override=payload.force_full_override,
         )
 
 

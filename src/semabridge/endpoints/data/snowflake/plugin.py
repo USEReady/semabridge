@@ -248,8 +248,21 @@ class SnowflakeEndpointPlugin:
         )
 
     def extract_to_sir(self, config: Mapping[str, Any], creds: RunCredentials) -> SIRModel:
+        view_name = str(config.get("view_name") or "sf_view")
         if config.get("cortex_yaml"):
-            return parse_cortex_yaml_to_sir(str(config["cortex_yaml"]), str(config.get("view_name") or "sf_view"))
+            return parse_cortex_yaml_to_sir(str(config["cortex_yaml"]), view_name)
+        fqn = str(config.get("deployed_view_fqn") or "").strip()
+        if not fqn and config.get("database") and config.get("schema") and config.get("view_name"):
+            fqn = f"{config['database']}.{config['schema']}.{view_name}"
+        if fqn:
+            safe_fqn = fqn.replace("'", "''")
+            res = self.execute_query(f"SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW('{safe_fqn}')", config, creds)
+            if res is not None and res.rows:
+                first_row = res.rows[0]
+                first_val = next(iter(first_row.values()), None) if isinstance(first_row, Mapping) else (first_row[0] if first_row else None)
+                if first_val:
+                    return parse_cortex_yaml_to_sir(str(first_val), view_name)
+                raise ValueError(f"Snowflake semantic view '{fqn}' returned an empty YAML definition.")
         raise ValueError("Snowflake extraction requires 'cortex_yaml' or a live warehouse session.")
 
     def compile_artifacts(

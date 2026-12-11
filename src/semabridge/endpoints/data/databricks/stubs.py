@@ -60,6 +60,14 @@ def databricks_location(tbl: SIRTable, catalog: str, schema: str) -> Tuple[str, 
     return normalize_databricks_namespace(tbl.physical_database or catalog, tbl.physical_schema or schema)
 
 
+def databricks_base_table(tbl: SIRTable, catalog: str, schema: str) -> Tuple[str, str]:
+    """``(table identifier, quoted FQN)`` the metric view reads for a base table (``databricks_location`` +
+    snake-case name). The single naming rule shared by the compiler, stubs and ``databricks_deployed_names``
+    (and so by Power Query materialization)."""
+    name = to_snake_identifier(tbl.physical_table or tbl.source_name)
+    return name, qualify_table(*databricks_location(tbl, catalog, schema), name, SqlDialect.DATABRICKS)
+
+
 def build_databricks_stub_statements(
     physical_tables: Sequence[SIRTable],
     catalog: str,
@@ -70,8 +78,7 @@ def build_databricks_stub_statements(
     stmts: List[PlannedStatement] = []
     step = start_step
     for tbl in physical_tables:
-        raw_tname = to_snake_identifier(tbl.physical_table or tbl.source_name)
-        raw_fqn = qualify_table(*databricks_location(tbl, catalog, schema), raw_tname, SqlDialect.DATABRICKS)
+        raw_tname, raw_fqn = databricks_base_table(tbl, catalog, schema)
         seen_cols: set[str] = set()
         col_defs: List[str] = []
         for col in tbl.columns:

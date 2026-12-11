@@ -208,4 +208,10 @@ export const api = {
       { materialized },
       options
     ),
+  getSyncSchedule: (projectId, options) =>
+    get(`/api/projects/${enc(projectId)}/sync-schedule`, options),
+  saveSyncSchedule: (projectId, payload, options) =>
+    send("PUT", `/api/projects/${enc(projectId)}/sync-schedule`, payload, options),
+  runSyncScheduleNow: (projectId, options) =>
+    send("POST", `/api/projects/${enc(projectId)}/sync-schedule/run-now`, undefined, long(options)),
 };

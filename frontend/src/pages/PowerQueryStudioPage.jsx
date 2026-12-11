@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,6 +11,9 @@ import {
   Table2,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { PowerQuerySqlBody } from "../components/PowerQuerySqlBody";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
+import { isCancelled } from "../lib/requestOptions";
 
 export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
   const [data, setData] = useState(null);
@@ -23,12 +26,12 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
   const [busyKey, setBusyKey] = useState("");
   const [dryRunning, setDryRunning] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useAbortableLoad(async (signal) => {
     if (!activeProjectId) { setData(null); return; }
     setLoading(true);
     setError("");
     try {
-      const res = await api.listPowerQueryTables(activeProjectId);
+      const res = await api.listPowerQueryTables(activeProjectId, { signal });
       setData(res);
       const nextDrafts = {}, nextModes = {}, nextNotes = {};
       (res.tables || []).forEach((t) => {
@@ -40,13 +43,11 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
       setModes(nextModes);
       setNotes(nextNotes);
     } catch (err) {
-      setError(err?.message || "Failed to inspect Power Query transforms.");
+      if (!isCancelled(err)) setError(err?.message || "Failed to inspect Power Query transforms.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [activeProjectId]);
-
-  useEffect(() => { load(); }, [load]);
+  }, activeProjectId);
 
   const handleTranspile = async (tableId) => {
     setBusyKey(`transpile:${tableId}`);
@@ -57,7 +58,7 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
       const res = await api.transpilePowerQuery(activeProjectId, tableId, mode);
       setDrafts((prev) => ({ ...prev, [tableId]: res.sql || "" }));
       setNotes((prev) => ({ ...prev, [tableId]: res.notes || "" }));
-      setNotice(`Generated ${res.target_dialect} ${mode.toUpperCase()} DDL for '${tableId}' via ${res.provider}.`);
+      setNotice(`Generated ${res.target_dialect} ${mode.toUpperCase()} SELECT body for '${tableId}' via ${res.provider}.`);
     } catch (err) {
       setError(err?.message || `Failed to transpile '${tableId}'.`);
     } finally {
@@ -68,7 +69,7 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
   const handleMaterialize = async (tableId) => {
     const sql = (drafts[tableId] || "").trim();
     if (!sql) {
-      setError(`Generate or enter CREATE OR REPLACE VIEW/TABLE SQL for '${tableId}' first.`);
+      setError(`Generate or enter the SELECT body for '${tableId}' first.`);
       return;
     }
     setBusyKey(`materialize:${tableId}`);
@@ -357,13 +358,10 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
                       </div>
                       <div className="space-y-1">
                         <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-tertiary)" }}>
-                          Target {targetLabel} SQL ({mode.toUpperCase()}) — Editable
+                          Target {targetLabel} SQL ({mode.toUpperCase()}) — SELECT body editable
                         </div>
-                        <textarea aria-label={`Target SQL for ${t.source_name}`} rows={10} value={drafts[t.table_id] || ""}
-                          onChange={(e) => setDrafts((prev) => ({ ...prev, [t.table_id]: e.target.value }))}
-                          placeholder={`Click "Generate Target SQL (AI)" or write CREATE OR REPLACE ${mode.toUpperCase()} ${t.target_fqn} AS SELECT ...`}
-                          className="w-full rounded-lg border p-3 font-mono text-[11px] focus:outline-none"
-                          style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-main)", color: "var(--text-primary)" }} />
+                        <PowerQuerySqlBody table={t} mode={mode} rows={10} value={drafts[t.table_id] || ""}
+                          onChange={(v) => setDrafts((prev) => ({ ...prev, [t.table_id]: v }))} />
                         {notes[t.table_id] && (
                           <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>AI notes: {notes[t.table_id]}</div>
                         )}

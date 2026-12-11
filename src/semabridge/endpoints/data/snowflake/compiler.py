@@ -13,7 +13,7 @@ from semabridge.endpoints.data.core import (
 )
 from semabridge.endpoints.data.snowflake.cortex import CortexTable, build_cortex_yaml
 from semabridge.endpoints.data.snowflake.metrics import SemanticNames, compile_metrics, escape_comment, sql_str
-from semabridge.endpoints.data.snowflake.topology import build_table_aliases_and_joins, safe_snowflake_ident
+from semabridge.endpoints.data.snowflake.topology import build_table_aliases_and_joins, safe_snowflake_ident, snowflake_base_location
 from semabridge.sir import (
     JoinCardinality,
     SIRDataType,
@@ -109,11 +109,7 @@ def compile_snowflake_plan(
     physical_map: Dict[str, str] = {}
     cortex_tables: Dict[str, CortexTable] = {}
     for tbl in physical_tables:
-        raw_tbl_name = to_upper_identifier(tbl.physical_table or tbl.source_name)
-        # A recorded location is only meaningful on the platform it was read from (else: target config).
-        native_loc = (tbl.physical_platform or "").strip().lower() == "snowflake"
-        tbl_db = (tbl.physical_database if native_loc else None) or database
-        tbl_sch = (tbl.physical_schema if native_loc else None) or schema
+        tbl_db, tbl_sch, raw_tbl_name = snowflake_base_location(tbl, database, schema)
         raw_phys = qualify_table(tbl_db, tbl_sch, raw_tbl_name, SqlDialect.SNOWFLAKE)
         live_cols = (existing_table_cols or {}).get(raw_tbl_name)
         if tbl.columns and config.get("create_stub_tables"):

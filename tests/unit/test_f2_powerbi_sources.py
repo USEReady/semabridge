@@ -114,10 +114,11 @@ def test_renames_selection_ordering_and_lossless_types_do_not_demote() -> None:
     assert _deployed(_NAV + steps) == {"total": "deployable"}
 
 
-def test_lossy_type_cast_demotes_only_over_an_untyped_source() -> None:
-    # Over a typed warehouse source the cast annotates the physical column type: no demotion.
+def test_lossy_type_cast_demotes_over_any_source() -> None:
+    # Power BI rounds a DECIMAL warehouse column cast to Int64; the target would read the unrounded column.
     typed = _NAV + ', A = Table.TransformColumnTypes(T,{{"Amount", Int64.Type}}) in A'
-    assert m_transform_steps(typed) == [] and _deployed(typed) == {"total": "deployable"}
+    assert m_transform_steps(typed) == ["Table.TransformColumnTypes (to Int64.Type)"]
+    assert _deployed(typed) != {"total": "deployable"}
     csv = 'let S = Csv.Document(File.Contents("x.csv")), A = Table.TransformColumnTypes(S,{{"Amount", Int64.Type}}) in A'
     assert m_transform_steps(csv) == ["Table.TransformColumnTypes (to Int64.Type)"]
 

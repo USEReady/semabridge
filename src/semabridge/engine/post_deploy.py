@@ -8,6 +8,7 @@ import logging
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.engine.plan_validator import validate_compiled_plan
+from semabridge.engine.power_query_materialization import apply_power_query_materializations, plugin_fqn_resolver
 from semabridge.engine.relationship_semantics import relationship_demotions, relationship_issues
 from semabridge.sir import MetricExpr, SIRModel, TableKind, UnresolvedExpr
 from semabridge.spi import CompiledArtifacts, EndpointRole, RunCredentials
@@ -68,23 +69,10 @@ def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
     return model.model_copy(update={"metrics": tuple(new_metrics)}).with_propagated_deployability()
 
 
-def _power_query_opt_in(target_cfg: Optional[Mapping[str, Any]]) -> Tuple[set[str], bool]:
-    if not target_cfg:
-        return set(), False
-    raw = target_cfg.get("materialized_power_query_tables") or []
-    tables = {str(t).strip().lower() for t in raw if str(t).strip()} if isinstance(raw, (list, tuple, set)) else set()
-    return tables, bool(target_cfg.get("trust_materialized_power_query"))
-
-
-def _apply_relationship_semantics(
-    model: SIRModel,
-    issues: Dict[str, Tuple[str, str]],
-    target_cfg: Optional[Mapping[str, Any]] = None,
-) -> SIRModel:
+def _apply_relationship_semantics(model: SIRModel, issues: Dict[str, Tuple[str, str]]) -> SIRModel:
     """Demote metrics whose relationship path no target reproduces and record many-to-many / bidirectional
     relationships in the DropLedger (see ``relationship_semantics``)."""
-    mat_tables, trust_all = _power_query_opt_in(target_cfg)
-    demotions = relationship_demotions(model, materialized_tables=mat_tables, trust_all_power_query=trust_all)
+    demotions = relationship_demotions(model)
     issues.update(demotions)
     current = _demote(model, demotions) if demotions else model
     new_issues = relationship_issues(current)
@@ -105,6 +93,8 @@ def demote_unrenderable_metrics(
     * Render failures -> ``unrenderable_sql_semantics``; time-intelligence / analytic windows ->
       ``target_window_unsupported``. On targets with native window measures (Databricks) eligible
       top-level YTD/QTD/MTD and running totals stay deployable once their inner metric renders.
+    * Tables whose Power Query transform the user materialized (``target_cfg``) are first pointed at that
+      object with a visible ledger entry (``power_query_materialization``); the rest still fail closed.
     * Relationship paths no flat target metric reproduces (many-side filters, many-to-many, bidirectional)
       are demoted target-neutrally; see ``relationship_semantics``.
     * Target structural rules (e.g. join reachability) come from the optional plugin hook
@@ -112,6 +102,9 @@ def demote_unrenderable_metrics(
       target layout, so the hook is re-applied until it reports nothing new.
     """
     dialect = target_dialect(target_plugin)
+    if target_cfg:
+        resolver = plugin_fqn_resolver(plugin, target_cfg) if plugin is not None else None
+        model = apply_power_query_materializations(model, target_cfg, resolver)
     renderer = SqlAstRenderer(dialect, model=model)
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
@@ -120,7 +113,7 @@ def demote_unrenderable_metrics(
             if issue is not None:
                 issues[m.metric_id] = issue
     current = _demote(model, issues) if issues else model
-    current = _apply_relationship_semantics(current, issues, target_cfg=target_cfg)
+    current = _apply_relationship_semantics(current, issues)
     hook = getattr(plugin, "undeployable_metrics", None)
     if not callable(hook):
         return current

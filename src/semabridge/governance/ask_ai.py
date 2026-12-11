@@ -61,7 +61,7 @@ def _run_live_sql(
 ) -> Dict[str, Any]:
     """Execute generated SQL against the live target warehouse (result-cached per snapshot)."""
     if not sql.strip() or not hasattr(tgt_plugin, "execute_query"):
-        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None, "truncated": False}
+        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None, "truncated": False, "row_limit": None}
 
     t0 = time.perf_counter()
     try:
@@ -76,11 +76,12 @@ def _run_live_sql(
             "row_count": 0,
             "execution_ms": elapsed,
             "truncated": False,
+            "row_limit": None,
         }
 
     elapsed = round((time.perf_counter() - t0) * 1000, 1)
     if res is None:
-        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None, "truncated": False}
+        return {"execution_status": "offline", "columns": [], "rows": [], "row_count": 0, "execution_ms": None, "truncated": False, "row_limit": None}
 
     rows = list(res.rows)
     cols = list(rows[0].keys()) if rows else []
@@ -94,6 +95,7 @@ def _run_live_sql(
         "from_cache": from_cache,
         "empty_backing_table": empty_backing,
         "truncated": res.truncated,
+        "row_limit": res.row_limit,
     }
 
 

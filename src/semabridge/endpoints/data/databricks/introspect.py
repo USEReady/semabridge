@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Dict, List, Mapping
@@ -49,6 +50,41 @@ def _split_fqn(raw: str) -> tuple[str, str, str]:
     if len(parts) == 2:
         return "", parts[0], parts[1]
     return "", "", (parts[0] if parts else "fact")
+
+
+def extract_metric_view_yaml_from_rows(rows: Any) -> str:
+    """Extract Metric View YAML from Databricks ``DESCRIBE TABLE EXTENDED`` or ``SHOW CREATE TABLE`` rows."""
+    cells: List[str] = []
+    for row in rows or ():
+        vals = list(row.values()) if isinstance(row, Mapping) else list(row)
+        str_vals = [str(v) for v in vals if v is not None]
+        # DESCRIBE TABLE EXTENDED returns rows like (col_name='View Text', data_type='<yaml>', comment='')
+        if len(str_vals) >= 2 and str_vals[0].strip().lower() in {"view text", "view original text", "metric view definition"}:
+            candidate = str_vals[1].strip()
+            if candidate:
+                dollar = re.search(r"\$\$([\s\S]*?)\$\$", candidate)
+                return (dollar.group(1) if dollar else candidate).strip()
+        cells.extend(str_vals)
+
+    joined = "\n".join(cells)
+    # Handle AS $$ ... $$, AS\n$$ ... $$, or bare $$ ... $$
+    dollar = re.search(r"(?:\bAS\s+)?\$\$([\s\S]*?)\$\$", joined, flags=re.IGNORECASE)
+    if dollar and dollar.group(1).strip():
+        return dollar.group(1).strip()
+    # Handle JSON output from DESCRIBE EXTENDED ... AS JSON (contains "view_text")
+    for cell in cells:
+        txt = cell.strip()
+        if txt.startswith("{") and "view_text" in txt:
+            try:
+                parsed = json.loads(txt)
+                vt = parsed.get("view_text") or parsed.get("view_original_text")
+                if isinstance(vt, str) and vt.strip():
+                    return vt.strip()
+            except json.JSONDecodeError:
+                pass
+        if "version:" in txt and ("source:" in txt or "measures:" in txt):
+            return txt
+    return ""
 
 
 def parse_metric_view_yaml_to_sir(yaml_text: str, model_id: str = "databricks_metric_view") -> SIRModel:

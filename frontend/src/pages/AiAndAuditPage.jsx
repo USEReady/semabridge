@@ -250,8 +250,8 @@ export function AiAndAuditPage({ activeProjectId }) {
 
                 {answer.empty_backing_table && (
                   <div className="p-2.5 rounded bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200">
-                    {String(answer.provider || "").toLowerCase().includes("databricks") ||
-                    String(answer.view_ref || "").toLowerCase().includes("metric_view")
+                    {String(answer.source || answer.provider || "").toLowerCase().includes("databricks") ||
+                    String(answer.deployed_view || answer.view_ref || "").toLowerCase().includes("metric_view")
                       ? "Metric View executed cleanly on Databricks"
                       : "Semantic View executed cleanly on Snowflake"}{" "}
                     — aggregate returned <span className="font-mono">NULL</span> because the underlying physical table currently has 0 rows loaded.

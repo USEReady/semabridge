@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Database, Layers, Loader2, RotateCcw, ShieldCheck, Sparkles, X } from "lucide-react";
 import { api } from "../lib/api";
+import { PowerQuerySqlBody } from "./PowerQuerySqlBody";
+import { useAbortableLoad } from "../hooks/useAbortableLoad";
+import { isCancelled } from "../lib/requestOptions";
 
 export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose, onChanged }) {
   const [data, setData] = useState(null);
@@ -11,12 +14,12 @@ export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose,
   const [modes, setModes] = useState({});
   const [busyKey, setBusyKey] = useState("");
 
-  const load = useCallback(async () => {
+  const load = useAbortableLoad(async (signal) => {
     if (!projectId) return;
     setLoading(true);
     setError("");
     try {
-      const res = await api.listPowerQueryTables(projectId);
+      const res = await api.listPowerQueryTables(projectId, { signal });
       setData(res);
       const nextDrafts = {}, nextModes = {};
       (res.tables || []).forEach((t) => {
@@ -26,13 +29,11 @@ export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose,
       setDrafts(nextDrafts);
       setModes(nextModes);
     } catch (err) {
-      setError(err?.message || "Failed to load Power Query tables.");
+      if (!isCancelled(err)) setError(err?.message || "Failed to load Power Query tables.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [projectId]);
-
-  useEffect(() => { load(); }, [load]);
+  }, projectId);
 
   const handleTranspile = async (tableId) => {
     setBusyKey(`transpile:${tableId}`);
@@ -42,7 +43,7 @@ export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose,
       const mode = modes[tableId] || "view";
       const res = await api.transpilePowerQuery(projectId, tableId, mode);
       setDrafts((prev) => ({ ...prev, [tableId]: res.sql || "" }));
-      setNotice(`Generated ${res.target_dialect} ${mode.toUpperCase()} DDL for '${tableId}'.`);
+      setNotice(`Generated ${res.target_dialect} ${mode.toUpperCase()} SELECT body for '${tableId}'.`);
     } catch (err) {
       setError(err?.message || "Failed to generate SQL.");
     } finally {
@@ -52,7 +53,7 @@ export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose,
 
   const handleMaterialize = async (tableId) => {
     const sql = (drafts[tableId] || "").trim();
-    if (!sql) { setError("Generate or enter CREATE OR REPLACE VIEW/TABLE SQL first."); return; }
+    if (!sql) { setError("Generate or enter the SELECT body first."); return; }
     setBusyKey(`materialize:${tableId}`);
     setError("");
     setNotice("");
@@ -179,11 +180,8 @@ export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose,
                     </button>
                   </div>
 
-                  <textarea aria-label={`SQL for ${t.source_name}`} rows={7} value={drafts[t.table_id] || ""}
-                    onChange={(e) => setDrafts((p) => ({ ...p, [t.table_id]: e.target.value }))}
-                    placeholder={`Click "Generate SQL (AI)" or write CREATE OR REPLACE ${mode.toUpperCase()} ${t.target_fqn} AS SELECT ...`}
-                    className="w-full rounded-lg border p-2.5 font-mono text-[11px] focus:outline-none"
-                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-main)", color: "var(--text-primary)" }} />
+                  <PowerQuerySqlBody table={t} mode={mode} rows={7} value={drafts[t.table_id] || ""}
+                    onChange={(v) => setDrafts((p) => ({ ...p, [t.table_id]: v }))} />
                 </div>
               );
             })}

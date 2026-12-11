@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 
 from semabridge.engine.post_deploy import demote_for_target
+from semabridge.engine.power_query_materialization import POWER_QUERY_MATERIALIZED
+from semabridge.engine.relationship_semantics import POWER_QUERY_TRANSFORM
 from semabridge.sir import (
     SIRMetric,
     SIRModel,
@@ -177,17 +179,12 @@ def build_preflight_review(
         or (planned_view_name.upper() in sb_deployed_views)
     )
 
+    # The demoted model's ledger is the single source of truth: still blocked, or materialized/opted in.
     pq_issues = {
-        i.object_id.lower(): i.reason_detail
+        i.object_id.lower(): (i.reason_code, i.reason_detail)
         for i in sir_model.extraction_issues
-        if i.object_type == "table" and i.reason_code == "power_query_transform_not_migrated"
+        if i.object_type == "table" and i.reason_code in {POWER_QUERY_TRANSFORM, POWER_QUERY_MATERIALIZED}
     }
-    pq_materialized = {
-        str(t).strip().lower()
-        for t in (tgt_cfg.get("materialized_power_query_tables") or [])
-        if str(t).strip()
-    }
-    pq_trust_all = bool(tgt_cfg.get("trust_materialized_power_query"))
 
     physical_tables = [t for t in sir_model.tables if t.kind != TableKind.FIELD_PARAMETER]
     table_checks: List[Dict[str, Any]] = []
@@ -202,7 +199,7 @@ def build_preflight_review(
         else:
             t_status = "missing_in_target"
         tid_low = tbl.table_id.lower()
-        has_pq = tid_low in pq_issues
+        pq_code, pq_detail = pq_issues.get(tid_low, ("", ""))
         table_checks.append(
             {
                 "table_id": tbl.table_id,
@@ -211,9 +208,9 @@ def build_preflight_review(
                 "column_count": len(tbl.columns),
                 "has_calculated_columns": len(tbl.calculated_columns) > 0,
                 "status": t_status,
-                "has_power_query_transform": has_pq,
-                "power_query_materialized": has_pq and (pq_trust_all or tid_low in pq_materialized),
-                "power_query_summary": pq_issues.get(tid_low, ""),
+                "has_power_query_transform": bool(pq_code),
+                "power_query_materialized": pq_code == POWER_QUERY_MATERIALIZED,
+                "power_query_summary": pq_detail,
             }
         )
 

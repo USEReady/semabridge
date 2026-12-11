@@ -298,6 +298,17 @@ def test_power_query_transformed_sample_fails_closed_visibly(tmp_path: Path) -> 
     assert rev["summary"]["total_measures"] == 47
     assert rev["summary"]["business_metrics"] == 0
     assert len(rev["target_check"]["tables"]) >= 7
+    pq_flags = {t["table_id"]: (t["has_power_query_transform"], t["power_query_materialized"]) for t in rev["target_check"]["tables"]}
+    assert pq_flags["salesfact"] == (True, False)
+
+    # Marking one table as materialized shows it as such in preflight; the other tables stay blocked.
+    mark = client.put(f"/api/projects/{pid}/power-query/salesfact/mark-materialized", json={"materialized": True})
+    assert mark.status_code == 200
+    rev = client.post(f"/api/projects/{pid}/preflight-review").json()
+    pq_flags = {t["table_id"]: (t["has_power_query_transform"], t["power_query_materialized"]) for t in rev["target_check"]["tables"]}
+    assert pq_flags["salesfact"] == (True, True)
+    assert pq_flags["product"] == (True, False)
+    assert client.put(f"/api/projects/{pid}/power-query/salesfact/mark-materialized", json={"materialized": False}).status_code == 200
 
     fm = client.post(f"/api/projects/{pid}/field-mappings").json()
     shared_cols = [r for r in fm["rows"] if r["entity_kind"] == "column" and r["shared_name_tables"]]

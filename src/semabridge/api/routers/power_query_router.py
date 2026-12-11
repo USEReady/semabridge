@@ -19,7 +19,7 @@ class TranspilePowerQueryPayload(BaseModel):
 
 
 class MaterializePowerQueryPayload(BaseModel):
-    sql: str
+    sql: str  # the reviewed SELECT body; the server wraps it in DDL for the pinned object
     mode: str = "view"
 
 
@@ -59,7 +59,7 @@ def transpile_power_query_route(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    """Transpile a table's Power Query M expression into target Databricks/Snowflake SQL."""
+    """Draft the SELECT body materializing a table's Power Query M transform (AI provider)."""
     c = _container(request)
     with external_errors_as_400(f"Power Query transpile on project {project_id}"):
         return pq.transpile_power_query_to_sql(
@@ -83,7 +83,7 @@ def materialize_power_query_route(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    """Execute CREATE OR REPLACE VIEW/TABLE on the target warehouse and unblock metrics."""
+    """Run ``CREATE OR REPLACE VIEW|TABLE <pinned object> AS <reviewed SELECT>`` on the target and unblock metrics."""
     c = _container(request)
     with external_errors_as_400(f"Power Query materialization on project {project_id}"):
         return pq.materialize_power_query_table(
@@ -113,10 +113,13 @@ def mark_power_query_materialized_route(
     with external_errors_as_400(f"Power Query opt-in update on project {project_id}"):
         return pq.set_power_query_table_materialized(
             store=c.store,
+            settings=c.settings,
+            registry=c.registry,
             project_id=project_id,
             table_id=table_id,
             materialized=payload.materialized,
             actor_id=actor.user_id,
             tenant_id=actor.tenant_id,
+            actor_creds=actor.creds,
         )
 
