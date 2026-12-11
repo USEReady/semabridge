@@ -13,12 +13,10 @@ from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 
-from semabridge.ai_lifter import apply_ai_resolutions_to_sir
-from semabridge.ai_lifter.lifter import ai_resolution_flags
 from semabridge.endpoints.data.core.lease_store import bind_deploy_abort_check, bind_lease_journal_store
 from semabridge.engine.deploy_bookkeeping import record_deployment
 from semabridge.engine.model_build import build_comparable_model
-from semabridge.engine.post_deploy import compute_plan_digest, demote_for_target, run_target_post_deploy, run_target_post_deploy_precheck
+from semabridge.engine.post_deploy import compute_plan_digest, run_target_post_deploy, run_target_post_deploy_precheck
 from semabridge.engine.readiness import (
     SyncReadinessGateError,
     assert_sync_ready,
@@ -31,8 +29,6 @@ from semabridge.engine.window_lowering import build_mappings_preview, demote_fai
 from semabridge.sir import (
     DropLedger,
     SIRModel,
-    apply_field_overrides_to_sir,
-    apply_ontology_overrides,
     compute_merkle_snapshot,
     diff_sir_models,
 )
@@ -46,7 +42,7 @@ from semabridge.store import (
     SettingsService,
     invalidate_project_results,
 )
-from semabridge.verifier import demote_failing_calculated_columns, verify_model_symbolically
+from semabridge.verifier import verify_model_symbolically
 
 logger = logging.getLogger(__name__)
 

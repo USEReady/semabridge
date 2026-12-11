@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from semabridge.governance.drift.extractor import extract_live_drift_model
 from semabridge.governance.drift_and_ontology import detect_and_alert_drift
-from semabridge.spi import EndpointRegistry, RunCredentials
+from semabridge.spi import EndpointRegistry
 from semabridge.store import ControlPlaneStore, DriftScheduleRow, ProjectRow, SettingsService
 
 
@@ -43,7 +43,6 @@ def run_due_drift_schedules(
             for s in schedules
         ]
 
-    watch_dirs = [f["folder_path"] for f in settings.list_local_folders(tenant_id)] if hasattr(settings, "list_local_folders") else []
     for item in items:
         pid = item["project_id"]
         with store.session(tenant_id) as sess:
@@ -51,7 +50,6 @@ def run_due_drift_schedules(
             if prow is None:
                 continue
             proj = store.get_project_dict(prow)
-        tgt_plugin = registry.get(proj["target_plugin"])
         dirs = ("bi_side", "data_side") if item["direction"] == "both" else (item["direction"],)
         for d in dirs:
             try:

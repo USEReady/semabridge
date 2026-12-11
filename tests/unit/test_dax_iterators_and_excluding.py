@@ -17,7 +17,6 @@ from semabridge.sir import (
     SIRMetric,
     SIRModel,
     SIRTable,
-    ScalarFuncName,
     TimeShift,
     TimeWindowKind,
     UnresolvedExpr,

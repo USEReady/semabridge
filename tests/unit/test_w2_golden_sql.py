@@ -135,8 +135,6 @@ def test_unresolved_metrics_emitted_as_null_placeholder_and_excluded_skipped() -
 
 def test_snowflake_calendar_and_hierarchy_in_dimensions_and_generic_rel_name() -> None:
     from semabridge.sir import (
-        ColumnRef,
-        MeasureAgg,
         SIRCalendar,
         SIRHierarchy,
         SIRHierarchyLevel,
@@ -244,7 +242,6 @@ def test_golden_semantic_view_ddl_shape() -> None:
         SemiAdditiveMode,
     )
     from semabridge.sir.types import AggOp
-    from semabridge.sir import MeasureAgg
 
     fact = SIRTable(
         table_id="fact_events",

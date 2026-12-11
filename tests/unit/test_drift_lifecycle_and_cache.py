@@ -38,7 +38,7 @@ from semabridge.sir import (
 )
 from semabridge.sir.types import AggOp
 from semabridge.spi import RunCredentials
-from semabridge.store import ControlPlaneStore, DriftEventRow, DriftFindingRow, ProjectRow
+from semabridge.store import ControlPlaneStore, DriftEventRow, DriftFindingRow
 
 
 def _make_model(

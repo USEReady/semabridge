@@ -112,7 +112,7 @@ def test_build_llm_client_defaults_to_anthropic_claude() -> None:
 
 def test_provider_endpoint_normalization_and_transport_error(monkeypatch, tmp_path) -> None:
     import pytest
-    from semabridge.ai_lifter.providers import OpenAICompatClient, normalize_llm_endpoint_url
+    from semabridge.ai_lifter.providers import normalize_llm_endpoint_url
     from semabridge.api.deps import build_container
 
     # Scheme-less hostnames normalize to https:// for both Anthropic and OpenAI

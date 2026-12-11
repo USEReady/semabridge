@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.governance.compare_values import compute_live_verdict as _compute_verdict
-from semabridge.governance.parity_and_truth import deployed_view_ref, project_deployed_names, within_parity_tolerance
+from semabridge.governance.parity_and_truth import project_deployed_names
 from semabridge.sir import SIRModel
 from semabridge.spi import DeployedNames, EndpointRegistry, QueryResult, RunCredentials, bound_config
 from semabridge.store import (

@@ -51,7 +51,11 @@ export function CrossPlatformPanel({
   }, [threshold]);
 
   useEffect(() => {
-    runAutoScan(threshold);
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) void runAutoScan(threshold);
+    });
+    return () => { cancelled = true; };
   }, [threshold, runAutoScan]);
 
   const handleManualCompare = async () => {

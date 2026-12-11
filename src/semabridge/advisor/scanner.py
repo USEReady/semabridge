@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from semabridge.advisor.models import AdvisorScanRequest, WorkspaceAssessment
 from semabridge.advisor.readiness import analyze_sir_workspace, normalize_identifier
 from semabridge.advisor.platforms import account_plugin_ids, platform_for, plugin_id_for
-from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.spi import RunCredentials, bound_config
 
 logger = logging.getLogger(__name__)

@@ -6,9 +6,10 @@ import json
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
+import httpx
+
 from sqlalchemy import select
 
-from semabridge.governance.webhooks import post_webhook
 from semabridge.sir import SIRModel, compute_merkle_snapshot, diff_sir_models, unresolved_metric_ids
 from semabridge.store import CanonicalMetricRow, ControlPlaneStore, DriftEventRow, NotFoundError, ProjectRole, ProjectRow
 

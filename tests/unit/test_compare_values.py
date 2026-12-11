@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 
 from semabridge.governance.compare_values import Verdict, compare_values
 from semabridge.governance.live_results import _compute_verdict, _rows_to_values_with_counts

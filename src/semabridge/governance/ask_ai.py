@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.governance.live_results import cached_execute
 from semabridge.sir import SIRDataType, SIRMetric, SIRModel, TableKind

@@ -46,7 +46,13 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
     }
   }, [activeProjectId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) void load();
+    });
+    return () => { cancelled = true; };
+  }, [load]);
 
   const handleTranspile = async (tableId) => {
     setBusyKey(`transpile:${tableId}`);
@@ -262,8 +268,8 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
                           {t.status === "materialized"
                             ? "Materialized in Warehouse"
                             : t.status === "marked_materialized"
-                            ? "Marked Materialized"
-                            : "Blocked"}
+                              ? "Marked Materialized"
+                              : "Blocked"}
                         </span>
                         <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
                           {t.expected_columns.length} cols · {t.affected_metrics_count} metric(s)

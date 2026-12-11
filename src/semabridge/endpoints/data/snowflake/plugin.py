@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import httpx

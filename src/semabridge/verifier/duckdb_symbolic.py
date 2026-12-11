@@ -19,7 +19,7 @@ import duckdb
 from semabridge.sir.graph import SIRMetric, SIRModel
 from semabridge.sir.metrics import MetricExpr, TimeShift, collect_lineage
 from semabridge.sql_ast.dialect import SqlDialect, quote_ident
-from semabridge.sql_ast.renderer import SIRRenderError, SIRWindowRenderError, SqlAstRenderer
+from semabridge.sql_ast.renderer import SIRRenderError, SqlAstRenderer
 from semabridge.sql_ast.windows import NativeWindowSpec, native_window_spec
 from semabridge.verifier.fixtures import build_star_from_clause, materialize_calculated_columns, seed_star_schema
 

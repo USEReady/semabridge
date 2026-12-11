@@ -32,7 +32,13 @@ export function PowerQueryDrawerModal({ projectId, initialTableId = "", onClose,
     }
   }, [projectId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) void load();
+    });
+    return () => { cancelled = true; };
+  }, [load]);
 
   const handleTranspile = async (tableId) => {
     setBusyKey(`transpile:${tableId}`);

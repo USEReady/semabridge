@@ -21,21 +21,20 @@ from semabridge.formula.calculate import CalculateCompiler, compile_mround_metri
 from semabridge.formula.negation import negate_metric
 from semabridge.formula.semi_additive import (
     SEMI_ADDITIVE_CALLS, Calculate, ResolveColumn, ToMetric,
-    compile_semi_additive_calculate, compile_semi_additive_call,
-    extract_hasonevalue_col, is_semi_additive_guarded, is_semi_additive_modifier,
+    compile_semi_additive_call,
+    extract_hasonevalue_col, is_semi_additive_guarded,
 )
 from semabridge.formula.scalar import (
-    UnresolvableReferenceError, ast_to_scalar, dates_period_year_end,
-    detect_ui_exclusion, parse_year_end_month, resolve_column,
-    resolve_table, scan_referenced_metrics, unwrap_filter_target,
+    UnresolvableReferenceError, ast_to_scalar, detect_ui_exclusion, resolve_column,
+    resolve_table, scan_referenced_metrics,
 )
 from semabridge.sir import (
     AggOp, ColumnRef, ContextModifier, DivideByZeroPolicy, GrainLockedAgg,
     LetBinding, LetVar, Literal, LocalVarRef, MeasureAgg, MetricBinaryOperator,
     MetricCase, MetricConst, MetricExpr, MetricOp, MetricRef, MetricWhenBranch,
-    Ratio, RelationshipScope, SemiAdditive, SIRDataType, SIRJoin, SIRTable,
+    Ratio, SemiAdditive, SIRDataType, SIRJoin, SIRTable,
     ScalarCase, ScalarExpr, ScalarNullCheck, ScalarWhenBranch, StatAgg,
-    StatOp, TimeShift, TimeWindowKind, UnresolvedExpr,
+    StatOp, UnresolvedExpr,
 )
 
 _SIMPLE_AGGS: Dict[str, AggOp] = {

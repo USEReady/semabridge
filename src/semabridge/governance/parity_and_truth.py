@@ -6,31 +6,30 @@ import io
 import uuid
 import xml.sax.saxutils as saxutils
 import zipfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
 from semabridge.advisor.formula_check import has_sir_formula_drift
 from semabridge.governance.compare_values import (
-    DEFAULT_FLOOR, DEFAULT_TOLERANCE_PCT, Comparison, Verdict, compare_values,
+    compare_values,
 )
 from semabridge.governance.truth_suite import (
-    clear_bi_truth_cases,
-    evaluate_bi_truth_suite,
-    generate_bi_truth_cases,
+    clear_bi_truth_cases as clear_bi_truth_cases,
+    evaluate_bi_truth_suite as evaluate_bi_truth_suite,
+    generate_bi_truth_cases as generate_bi_truth_cases,
 )
-from semabridge.sir import SIRModel, compute_merkle_snapshot, unresolved_metric_ids
+from semabridge.sir import SIRModel, compute_merkle_snapshot
 from semabridge.sir.metrics import UnresolvedExpr
 from semabridge.spi import (
     DeployedNames,
     EndpointRegistry,
     SemanticEndpointPlugin,
-    SqlExecutorFn,
     bound_config,
     deployed_names_of,
     endpoint_registry,
 )
-from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole, TruthCaseRow
+from semabridge.store import ControlPlaneStore, EvidenceApprovalRow, ProjectRole
 
 
 PARITY_ABS_FLOOR = 1e-6

@@ -7,7 +7,6 @@ from collections import defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from semabridge.sir.graph import SIRModel
-from semabridge.sir.types import TableKind
 
 
 def normalize_identifier(name: str) -> str:
