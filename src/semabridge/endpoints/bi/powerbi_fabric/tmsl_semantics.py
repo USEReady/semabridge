@@ -142,3 +142,29 @@ def linguistic_synonyms(model_body: Mapping[str, Any], log: IssueLog) -> Dict[Sy
                 if term not in bucket:
                     bucket.append(term)
     return synonyms
+
+
+def reclassify_dropped_calc_expr(expr: Any, dropped_calc: Mapping[tuple[str, str], str]) -> Any:
+    """Replace unknown_column errors on dropped calculated columns with depends_on_unverifiable_calc_column."""
+    import re
+    from semabridge.endpoints.data.core.naming import to_snake_identifier
+    from semabridge.sir import UnresolvedExpr
+    from semabridge.verifier.calc_columns import DEPENDS_ON_UNVERIFIABLE_CALC_COLUMN
+
+    if not (isinstance(expr, UnresolvedExpr) and expr.reason_code == "unknown_column"):
+        return expr
+    m_col = re.search(r"Unknown column '([^']+)'\[([^\]]+)\]", expr.reason_detail or "")
+    if not m_col:
+        return expr
+    tref, cref = m_col.group(1), m_col.group(2)
+    calc_reason = dropped_calc.get((tref.casefold(), cref.casefold())) or dropped_calc.get(
+        (to_snake_identifier(tref), to_snake_identifier(cref))
+    )
+    if not calc_reason:
+        return expr
+    return expr.model_copy(
+        update={
+            "reason_code": DEPENDS_ON_UNVERIFIABLE_CALC_COLUMN,
+            "reason_detail": f"Depends on untranslatable calculated column '{tref}'[{cref}]: {calc_reason}",
+        }
+    )
