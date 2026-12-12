@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Set, Tuple
 
 from semabridge.sir import SIRMetric, SIRModel, SIRPresentation, UnresolvedExpr
+from semabridge.sir.types import AggOp, DivideByZeroPolicy
 from semabridge.sir.metrics import (
     ContextModifier,
     LetBinding,
@@ -28,6 +29,41 @@ def _is_excluding_window(expr: MetricExpr) -> bool:
     )
 
 
+def _ensure_helper(
+    inner: MetricExpr,
+    home_id: str,
+    owner_metric: SIRMetric,
+    existing_ids: Set[str],
+    helper_cache: Dict[Tuple[str, str], str],
+    new_helpers: List[SIRMetric],
+) -> str:
+    cache_key = (home_id, inner.model_dump_json())
+    helper_id = helper_cache.get(cache_key)
+    if helper_id is not None:
+        return helper_id
+    base = f"_win_{owner_metric.metric_id}"
+    helper_id = base
+    idx = 2
+    while helper_id in existing_ids:
+        helper_id = f"{base}_{idx}"
+        idx += 1
+    existing_ids.add(helper_id)
+    helper_cache[cache_key] = helper_id
+    new_helpers.append(
+        SIRMetric(
+            metric_id=helper_id,
+            source_name=helper_id,
+            home_table_id=home_id,
+            expr=inner,
+            presentation=SIRPresentation(
+                label=f"{owner_metric.source_name} (window helper)",
+                is_hidden=True,
+            ),
+        )
+    )
+    return helper_id
+
+
 def _rewrite_expr(
     expr: MetricExpr,
     owner_metric: SIRMetric,
@@ -38,30 +74,22 @@ def _rewrite_expr(
     if isinstance(expr, ContextModifier):
         if _is_excluding_window(expr) and not isinstance(expr.metric, MetricRef):
             inner = expr.metric
-            home_id = inner.table_id if isinstance(inner, MeasureAgg) else owner_metric.home_table_id
-            cache_key = (home_id, inner.model_dump_json())
-            helper_id = helper_cache.get(cache_key)
-            if helper_id is None:
-                base = f"_win_{owner_metric.metric_id}"
-                helper_id = base
-                idx = 2
-                while helper_id in existing_ids:
-                    helper_id = f"{base}_{idx}"
-                    idx += 1
-                existing_ids.add(helper_id)
-                helper_cache[cache_key] = helper_id
-                new_helpers.append(
-                    SIRMetric(
-                        metric_id=helper_id,
-                        source_name=helper_id,
-                        home_table_id=home_id,
-                        expr=inner,
-                        presentation=SIRPresentation(
-                            label=f"{owner_metric.source_name} (window helper)",
-                            is_hidden=True,
-                        ),
-                    )
+            if isinstance(inner, MeasureAgg) and inner.op == AggOp.AVG:
+                sum_id = _ensure_helper(
+                    inner.model_copy(update={"op": AggOp.SUM}),
+                    inner.table_id, owner_metric, existing_ids, helper_cache, new_helpers,
                 )
+                cnt_id = _ensure_helper(
+                    inner.model_copy(update={"op": AggOp.COUNT}),
+                    inner.table_id, owner_metric, existing_ids, helper_cache, new_helpers,
+                )
+                return Ratio(
+                    numerator=expr.model_copy(update={"metric": MetricRef(metric_id=sum_id)}),
+                    denominator=expr.model_copy(update={"metric": MetricRef(metric_id=cnt_id)}),
+                    on_zero=DivideByZeroPolicy.NULL,
+                )
+            home_id = inner.table_id if isinstance(inner, MeasureAgg) else owner_metric.home_table_id
+            helper_id = _ensure_helper(inner, home_id, owner_metric, existing_ids, helper_cache, new_helpers)
             return expr.model_copy(update={"metric": MetricRef(metric_id=helper_id)})
         rewritten = _rewrite_expr(expr.metric, owner_metric, existing_ids, helper_cache, new_helpers)
         return expr.model_copy(update={"metric": rewritten}) if rewritten is not expr.metric else expr
