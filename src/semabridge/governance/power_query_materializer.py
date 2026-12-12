@@ -1,164 +1,68 @@
-"""Power Query M -> Target Warehouse SQL Materializer (Databricks Spark SQL & Snowflake SQL).
+"""Power Query Studio: materialize a table's Power Query transform in the target warehouse.
 
-Inspects Power Query M transformations recorded in a project's SIR extraction issues,
-transpiles them into target-specific ``CREATE OR REPLACE VIEW/TABLE`` DDL via the configured
-AI provider, executes the DDL live against the target warehouse through the plugin SPI, and
-records explicit per-table materialization opt-ins so metrics over those tables unblock.
+For each table flagged ``power_query_transform_not_migrated`` the Studio shows the pinned object the target
+compiler will read for it (``engine.power_query_materialization.materialized_object``: the plugin's own
+naming). The user edits only a ``SELECT`` body, optionally drafted by the AI provider from the M script. The
+server wraps that body in ``CREATE OR REPLACE VIEW|TABLE <pinned FQN> AS`` (``engine.power_query_sql``)
+and executes it through the plugin SPI. The opt-in is recorded in the project's target config, and every
+deploy then reads that object, with a visible DropLedger entry for the table.
 """
 
 from __future__ import annotations
 
 import json
-import re
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
-
-from sqlalchemy import select
+import logging
+from typing import Any, Dict, List, Optional, Tuple
 
 from semabridge.ai_lifter import build_llm_client
-from semabridge.sir import SIRModel, SIRTable, apply_field_overrides_to_sir, apply_ontology_overrides
-from semabridge.spi import EndpointRegistry, EndpointRole, RunCredentials, bound_config
-from semabridge.store import ControlPlaneStore, ProjectRole, ProjectRow, SettingsService
-
-POWER_QUERY_REASON = "power_query_transform_not_migrated"
-
-_CREATE_VIEW_OR_TABLE = re.compile(
-    r"^\s*CREATE\s+OR\s+REPLACE\s+(?:TEMP\s+|TEMPORARY\s+)?(?:VIEW|TABLE)\s+",
-    re.IGNORECASE,
+from semabridge.engine.power_query_materialization import PowerQueryOptIn, flagged_tables, materialized_object
+from semabridge.engine.power_query_sql import ddl_prefix, extract_transpiled_body, materialization_body, materialization_ddl
+from semabridge.governance.power_query_context import (
+    PowerQueryContext,
+    load_power_query_context,
+    save_target_config,
+    saved_entry,
+    saved_sql_entries,
 )
-_FORBIDDEN_SQL = re.compile(
-    r"\b(?:DROP|DELETE|TRUNCATE|GRANT|REVOKE|ALTER|MERGE|INSERT|UPDATE)\b",
-    re.IGNORECASE,
-)
+from semabridge.spi import EndpointRegistry, EndpointRole, RunCredentials, deployed_names_of
+from semabridge.sql_ast import SqlDialect
+from semabridge.store import ControlPlaneStore, ProjectRole, SettingsService
+
+logger = logging.getLogger(__name__)
 
 
-def _strip_sql_fences(raw: str) -> str:
-    txt = (raw or "").strip()
-    if txt.startswith("```"):
-        txt = re.sub(r"^```(?:sql|json)?\s*", "", txt, flags=re.IGNORECASE)
-        txt = re.sub(r"\s*```$", "", txt).strip()
-    return txt
+def _mode(mode: str) -> str:
+    return "table" if mode.strip().lower() == "table" else "view"
 
 
-def _strip_quoted_strings(sql: str) -> str:
-    return re.sub(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`", "''", sql)
+def _location(ctx: PowerQueryContext, table_id: str) -> Tuple[str, Optional[SqlDialect], str]:
+    """``(pinned FQN, dialect, error)``; the error explains why a table has no materialization location."""
+    try:
+        fqn, dialect = materialized_object(ctx.tgt_plugin, ctx.model, ctx.tgt_cfg, table_id)
+    except ValueError as exc:
+        return "", None, str(exc)
+    return fqn, dialect, ""
 
 
-def _extract_transpiled_sql(raw_response: str) -> Tuple[str, str]:
-    """Parse AI transpile output whether returned as JSON, fenced SQL, or raw CREATE OR REPLACE DDL."""
-    txt = (raw_response or "").strip()
-    if not txt:
-        raise ValueError("AI provider returned an empty response. Try again or check Settings → AI Providers.")
-    cleaned = _strip_sql_fences(txt)
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start != -1 and end > start:
-        try:
-            parsed = json.loads(cleaned[start : end + 1], strict=False)
-            if isinstance(parsed, dict) and parsed.get("sql"):
-                return validate_materialization_sql(str(parsed["sql"])), str(parsed.get("notes") or "").strip()
-        except json.JSONDecodeError:
-            pass
-    fenced = re.search(r"```(?:sql)?\s*(CREATE\s+OR\s+REPLACE\s+[\s\S]*?)```", txt, flags=re.IGNORECASE)
-    if fenced:
-        return validate_materialization_sql(fenced.group(1)), ""
-    raw_ddl = re.search(r"(CREATE\s+OR\s+REPLACE\s+(?:TEMP\s+|TEMPORARY\s+)?(?:VIEW|TABLE)\s+[\s\S]+)", cleaned, flags=re.IGNORECASE)
-    if raw_ddl:
-        return validate_materialization_sql(raw_ddl.group(1)), ""
-    raise ValueError(f"AI response did not contain valid JSON or CREATE OR REPLACE VIEW/TABLE SQL (got: {txt[:160]}).")
+def _require_location(ctx: PowerQueryContext, table_id: str) -> Tuple[str, SqlDialect]:
+    fqn, dialect, error = _location(ctx, table_id)
+    if dialect is None:
+        raise ValueError(error)
+    return fqn, dialect
 
 
-def validate_materialization_sql(sql: str) -> str:
-    """Ensure user/AI DDL is a single safe CREATE OR REPLACE VIEW/TABLE statement."""
-    cleaned = _strip_sql_fences(sql).rstrip("; \t\r\n")
-    if not cleaned:
-        raise ValueError("SQL statement cannot be empty.")
-    unquoted = _strip_quoted_strings(cleaned)
-    if ";" in unquoted:
-        raise ValueError("Only a single CREATE OR REPLACE VIEW/TABLE statement is allowed.")
-    if not _CREATE_VIEW_OR_TABLE.match(unquoted):
-        raise ValueError("Materialization SQL must start with CREATE OR REPLACE VIEW or CREATE OR REPLACE TABLE.")
-    if _FORBIDDEN_SQL.search(unquoted):
-        raise ValueError("Destructive or mutating SQL keywords (DROP/DELETE/TRUNCATE/ALTER/INSERT/UPDATE/GRANT) are not allowed.")
-    return cleaned
+def _columns(ctx: PowerQueryContext, table_id: str) -> List[Dict[str, str]]:
+    tbl = ctx.table(table_id)
+    return [
+        {"column_id": c.column_id, "source_name": c.source_name, "data_type": c.data_type.value}
+        for c in (tbl.columns if tbl else ())
+    ]
 
 
-def _target_fqn(target_cfg: Mapping[str, Any], table_id: str) -> str:
-    """Build a 3-part warehouse table FQN dynamically from target_cfg keys (no endpoint-id branching)."""
-    catalog = str(target_cfg.get("catalog") or target_cfg.get("source_catalog") or "").strip().strip("`")
-    database = str(target_cfg.get("database") or "").strip().strip('"')
-    schema = str(target_cfg.get("schema") or target_cfg.get("source_schema") or "default").strip().strip('`"')
-    if catalog:
-        if "." in schema:
-            parts = [p.strip().strip("`") for p in schema.split(".") if p.strip()]
-            if len(parts) >= 2:
-                catalog, schema = parts[0], parts[-1]
-        return f"`{catalog}`.`{schema}`.`{table_id}`"
-    if database:
-        return f"{database.upper()}.{schema.upper()}.{table_id.upper()}"
-    return f"{schema}.{table_id}" if schema else table_id
-
-
-def _load_project_context(
-    store: ControlPlaneStore,
-    settings: SettingsService,
-    registry: EndpointRegistry,
-    *,
-    project_id: str,
-    actor_id: str,
-    tenant_id: str,
-    actor_creds: Optional[RunCredentials],
-    required_role: ProjectRole = ProjectRole.VIEWER,
-) -> Tuple[Dict[str, Any], Dict[str, Any], Any, RunCredentials, SIRModel]:
-    row = store.require_role(project_id, actor_id, required_role, tenant_id)
-    proj = store.get_project_dict(row)
-    src_plugin, tgt_plugin = registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
-
-    src_acc_cfg, src_acc_creds = settings.resolve_account_credentials(proj.get("source_account_id", ""), tenant_id)
-    tgt_acc_cfg, tgt_acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
-    watch_dirs = settings.watch_dir_paths(tenant_id)
-    src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
-    tgt_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id)
-    src_creds = src_acc_creds if src_acc_creds.auth_mode != "none" else (actor_creds or src_acc_creds)
-    tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else (actor_creds or tgt_acc_creds)
-
-    sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
-    sir_model = apply_ontology_overrides(sir_model, tgt_cfg.get("ontology_overrides"))
-    sir_model = apply_field_overrides_to_sir(sir_model, tgt_cfg.get("field_overrides"))
-    return proj, tgt_cfg, tgt_plugin, tgt_creds, sir_model
-
-
-def _save_target_config(
-    store: ControlPlaneStore,
-    *,
-    project_id: str,
-    tenant_id: str,
-    actor_id: str,
-    updates: Mapping[str, Any],
-    audit_action: str,
-    audit_diff: Dict[str, Any],
-) -> Dict[str, Any]:
-    with store.session(tenant_id, actor_id) as sess:
-        prow = sess.scalar(
-            select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id)
-        )
-        if prow is None:
-            raise ValueError(f"Project '{project_id}' not found.")
-        cfg = json.loads(prow.target_config_json or "{}")
-        cfg.update(updates)
-        prow.target_config_json = json.dumps(cfg)
-        store.record_audit(
-            sess, tenant_id=tenant_id, project_id=project_id, actor=actor_id,
-            action=audit_action, object_type="project", object_id=project_id, diff=audit_diff,
-        )
-        return cfg
-
-
-def _affected_metrics_by_table(model: SIRModel) -> Dict[str, int]:
-    counts: Dict[str, int] = {}
-    for m in model.metrics:
-        if m.home_table_id:
-            tid = m.home_table_id.lower()
-            counts[tid] = counts.get(tid, 0) + 1
-    return counts
+def _status(opt_in: PowerQueryOptIn, table_id: str) -> str:
+    if table_id.lower() in opt_in.executed and table_id.lower() in opt_in.marked:
+        return "materialized"
+    return "marked_materialized" if opt_in.covers(table_id) else "blocked"
 
 
 def list_power_query_tables(
@@ -171,59 +75,44 @@ def list_power_query_tables(
     tenant_id: str,
     actor_creds: Optional[RunCredentials] = None,
 ) -> Dict[str, Any]:
-    """Return every table in the project with unmigrated Power Query M steps plus materialization state."""
-    proj, tgt_cfg, tgt_plugin, _, sir_model = _load_project_context(
-        store, settings, registry,
-        project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds,
-        required_role=ProjectRole.VIEWER,
+    """Every table with unmigrated Power Query steps, its pinned materialization location and its state."""
+    ctx = load_power_query_context(
+        store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id,
+        actor_creds=actor_creds, required_role=ProjectRole.VIEWER,
     )
-    table_map: Dict[str, SIRTable] = {t.table_id.lower(): t for t in sir_model.tables}
-    metric_counts = _affected_metrics_by_table(sir_model)
-    materialized: Set[str] = {
-        str(t).strip().lower()
-        for t in (proj["target_config"].get("materialized_power_query_tables") or [])
-        if str(t).strip()
-    }
-    saved_sql: Mapping[str, Any] = proj["target_config"].get("materialized_power_query_sql") or {}
-    trust_all = bool(proj["target_config"].get("trust_materialized_power_query"))
+    opt_in = PowerQueryOptIn.from_config(ctx.tgt_cfg)
+    entries = saved_sql_entries(ctx.saved_config)
+    metric_counts: Dict[str, int] = {}
+    for m in ctx.model.metrics:
+        metric_counts[m.home_table_id.lower()] = metric_counts.get(m.home_table_id.lower(), 0) + 1
+    names = {t.table_id: t.source_name for t in ctx.model.tables}
 
     items: List[Dict[str, Any]] = []
-    for issue in sir_model.extraction_issues:
-        if issue.object_type != "table" or issue.reason_code != POWER_QUERY_REASON:
-            continue
-        tid = issue.object_id
-        tbl = table_map.get(tid.lower())
-        sql_entry = saved_sql.get(tid) or saved_sql.get(tid.lower()) or {}
-        if isinstance(sql_entry, str):
-            sql_entry = {"sql": sql_entry, "mode": "view"}
-        is_mat = trust_all or (tid.lower() in materialized)
-        status = (
-            "materialized"
-            if (is_mat and sql_entry.get("executed"))
-            else ("marked_materialized" if is_mat else "blocked")
-        )
+    for tid, steps in flagged_tables(ctx.model).items():
+        issue = ctx.flagged_issue(tid)
+        fqn, _, location_error = _location(ctx, tid)
+        entry = saved_entry(entries, tid)
         items.append({
             "table_id": tid,
-            "source_name": issue.source_name or (tbl.source_name if tbl else tid),
-            "target_fqn": _target_fqn(tgt_cfg, tid),
-            "steps_summary": issue.reason_detail,
+            "source_name": issue.source_name or names.get(tid, tid),
+            "target_fqn": fqn,
+            "location_error": location_error,
+            "ddl_prefix": {"view": ddl_prefix("view", fqn), "table": ddl_prefix("table", fqn)} if fqn else {},
+            "steps_summary": steps,
             "m_expression": issue.raw_formula or "",
-            "expected_columns": [
-                {"column_id": c.column_id, "source_name": c.source_name, "data_type": c.data_type.value}
-                for c in (tbl.columns if tbl else ())
-            ],
+            "expected_columns": _columns(ctx, tid),
             "affected_metrics_count": metric_counts.get(tid.lower(), 0),
-            "status": status,
-            "is_materialized": is_mat,
-            "generated_sql": str(sql_entry.get("sql") or ""),
-            "materialization_mode": str(sql_entry.get("mode") or "view"),
-            "notes": str(sql_entry.get("notes") or ""),
+            "status": _status(opt_in, tid),
+            "is_materialized": opt_in.covers(tid),
+            "provenance": opt_in.provenance(tid) if opt_in.covers(tid) else "",
+            "generated_sql": str(entry.get("sql") or ""),
+            "materialization_mode": _mode(str(entry.get("mode") or "view")),
+            "notes": str(entry.get("notes") or ""),
         })
-
     return {
-        "project_id": project_id, "project_name": proj["name"], "target_plugin": proj["target_plugin"],
-        "can_execute_sql": getattr(tgt_plugin, "role", None) == EndpointRole.DATA,
-        "trust_materialized_power_query": trust_all, "tables": items,
+        "project_id": project_id, "project_name": ctx.proj["name"], "target_plugin": ctx.proj["target_plugin"],
+        "can_execute_sql": getattr(ctx.tgt_plugin, "role", None) == EndpointRole.DATA,
+        "trust_materialized_power_query": opt_in.trust_all, "tables": items,
     }
 
 
@@ -240,82 +129,60 @@ def transpile_power_query_to_sql(
     actor_creds: Optional[RunCredentials] = None,
     llm_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Use the configured AI provider to transpile a table's Power Query M script into target warehouse SQL."""
-    clean_mode = "table" if str(mode).strip().lower() == "table" else "view"
-    proj, tgt_cfg, tgt_plugin, _, sir_model = _load_project_context(
-        store, settings, registry,
-        project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds,
-        required_role=ProjectRole.EDITOR,
+    """Draft the SELECT body for a table's materialization from its Power Query M script (AI provider)."""
+    clean_mode = _mode(mode)
+    ctx = load_power_query_context(
+        store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id,
+        actor_creds=actor_creds, required_role=ProjectRole.EDITOR,
     )
-    issue = next(
-        (
-            i for i in sir_model.extraction_issues
-            if i.object_type == "table"
-            and i.reason_code == POWER_QUERY_REASON
-            and i.object_id.lower() == table_id.strip().lower()
-        ),
-        None,
-    )
-    if issue is None:
-        raise ValueError(f"Table '{table_id}' does not have an unmigrated Power Query transform.")
-
+    issue = ctx.flagged_issue(table_id)
+    fqn, dialect = _require_location(ctx, issue.object_id)
     client = llm_client or build_llm_client(settings.resolve_default_ai_provider(tenant_id))
     if client is None:
         raise ValueError(
             "No AI provider API key found. Add ANTHROPIC_API_KEY in .env or configure a provider under Settings → AI Providers."
         )
-
-    tbl = next((t for t in sir_model.tables if t.table_id.lower() == issue.object_id.lower()), None)
-    target_fqn = _target_fqn(tgt_cfg, issue.object_id)
-    dialect_label = f"{getattr(tgt_plugin, 'display_name', proj['target_plugin'])} SQL"
-    ddl_prefix = f"CREATE OR REPLACE {clean_mode.upper()} {target_fqn} AS"
-
+    names = deployed_names_of(ctx.tgt_plugin, ctx.model, ctx.tgt_cfg)
+    dialect_label = f"{getattr(ctx.tgt_plugin, 'display_name', ctx.proj['target_plugin'])} SQL"
     system_prompt = (
-        f"You are the SemaBridge Power Query M to {dialect_label} compiler. "
-        f"Translate the Power Query M transformation script into a single valid {dialect_label} statement "
-        f"starting with `{ddl_prefix}`. Return ONLY a JSON object with keys: "
-        '"sql" (complete single statement, no markdown fences, no trailing semicolon) and '
-        '"notes" (1-2 sentence summary of assumptions/source tables). '
-        "Preserve exact output column names and compatible types from expected_columns. "
-        "Never output DROP, DELETE, TRUNCATE, ALTER, or multiple statements."
+        f"You are the SemaBridge Power Query M to {dialect_label} compiler. Translate the Power Query M script "
+        f"into ONE {dialect_label} SELECT query (WITH ... SELECT allowed). The server wraps it as "
+        f"`{ddl_prefix(clean_mode, fqn)} <your query>`; do not write CREATE, comments, or semicolons. "
+        'Return ONLY a JSON object with keys "sql" (the SELECT query) and "notes" (1-2 sentences on '
+        "assumptions and source tables). Preserve the exact output column names and compatible types of "
+        "expected_columns. Read source tables only from other_model_tables or the M script's own sources."
     )
-    user_prompt = json.dumps(
-        {
-            "target_dialect": dialect_label,
-            "target_fqn": target_fqn,
-            "materialization_mode": clean_mode,
-            "table_id": issue.object_id,
-            "source_name": issue.source_name,
-            "power_query_m": issue.raw_formula or "",
-            "detected_steps": issue.reason_detail,
-            "expected_columns": [
-                {"column_id": c.column_id, "source_name": c.source_name, "data_type": c.data_type.value}
-                for c in (tbl.columns if tbl else ())
-            ],
-            "other_model_tables": [
-                {"table_id": t.table_id, "target_fqn": _target_fqn(tgt_cfg, t.table_id)}
-                for t in sir_model.tables
-            ],
-        }
-    )
+    user_prompt = json.dumps({
+        "target_dialect": dialect_label,
+        "materialized_object": fqn,
+        "materialization_mode": clean_mode,
+        "table_id": issue.object_id,
+        "source_name": issue.source_name,
+        "power_query_m": issue.raw_formula or "",
+        "detected_steps": issue.reason_detail,
+        "expected_columns": _columns(ctx, issue.object_id),
+        "other_model_tables": [
+            {"table_id": tid, "target_fqn": loc}
+            for tid, loc in (names.physical_tables.items() if names else ())
+            if tid != issue.object_id
+        ],
+    })
+    body, notes = extract_transpiled_body(client.complete_json(system_prompt, user_prompt), fqn, dialect)
 
-    sql, notes = _extract_transpiled_sql(client.complete_json(system_prompt, user_prompt))
-
-    saved_sql = dict(proj["target_config"].get("materialized_power_query_sql") or {})
-    raw_prev = saved_sql.get(issue.object_id)
-    prev: Mapping[str, Any] = raw_prev if isinstance(raw_prev, Mapping) else {}
-    saved_sql[issue.object_id] = {
-        "sql": sql, "mode": clean_mode, "notes": notes, "executed": bool(prev.get("executed", False)),
-    }
-    _save_target_config(
+    entries = saved_sql_entries(ctx.saved_config)
+    prev = saved_entry(entries, issue.object_id)
+    entries = {k: v for k, v in entries.items() if k.lower() != issue.object_id.lower()}
+    entries[issue.object_id] = {**prev, "sql": body, "mode": clean_mode, "notes": notes, "executed": bool(prev.get("executed"))}
+    save_target_config(
         store, project_id=project_id, tenant_id=tenant_id, actor_id=actor_id,
-        updates={"materialized_power_query_sql": saved_sql},
+        updates={"materialized_power_query_sql": entries},
         audit_action="power_query.transpiled",
         audit_diff={"table_id": issue.object_id, "mode": clean_mode, "provider": client.provider_name},
     )
     return {
         "project_id": project_id, "table_id": issue.object_id, "target_dialect": dialect_label,
-        "target_fqn": target_fqn, "mode": clean_mode, "sql": sql, "notes": notes, "provider": client.provider_name,
+        "target_fqn": fqn, "ddl_prefix": ddl_prefix(clean_mode, fqn), "mode": clean_mode,
+        "sql": body, "notes": notes, "provider": client.provider_name,
     }
 
 
@@ -332,68 +199,77 @@ def materialize_power_query_table(
     tenant_id: str = "default",
     actor_creds: Optional[RunCredentials] = None,
 ) -> Dict[str, Any]:
-    """Execute validated CREATE OR REPLACE VIEW/TABLE DDL on the target warehouse and unblock the table."""
-    clean_sql = validate_materialization_sql(sql)
-    clean_mode = "table" if str(mode).strip().lower() == "table" else "view"
-    proj, tgt_cfg, tgt_plugin, tgt_creds, _ = _load_project_context(
-        store, settings, registry,
-        project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds,
-        required_role=ProjectRole.EDITOR,
+    """Build ``CREATE OR REPLACE VIEW|TABLE <pinned FQN> AS <reviewed SELECT>``, run it, and unblock the table."""
+    clean_mode = _mode(mode)
+    ctx = load_power_query_context(
+        store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id,
+        actor_creds=actor_creds, required_role=ProjectRole.EDITOR,
     )
-    if getattr(tgt_plugin, "role", None) != EndpointRole.DATA or not hasattr(tgt_plugin, "execute_query"):
-        raise ValueError(f"Target plugin '{proj['target_plugin']}' does not support live SQL materialization.")
+    tid = ctx.flagged_issue(table_id).object_id
+    if getattr(ctx.tgt_plugin, "role", None) != EndpointRole.DATA or not hasattr(ctx.tgt_plugin, "execute_query"):
+        raise ValueError(f"Target plugin '{ctx.proj['target_plugin']}' does not support live SQL materialization.")
+    fqn, dialect = _require_location(ctx, tid)
+    body = materialization_body(sql, fqn, dialect)
+    ddl = materialization_ddl(clean_mode, fqn, body)
 
-    result = tgt_plugin.execute_query(clean_sql, tgt_cfg, tgt_creds)
+    logger.info("Materializing Power Query table '%s' of project %s as %s", tid, project_id, fqn)
+    result = ctx.tgt_plugin.execute_query(ddl, ctx.tgt_cfg, ctx.tgt_creds)
     if result is None:
         raise ValueError(
-            f"No live {proj['target_plugin']} warehouse credentials configured. "
+            f"No live {ctx.proj['target_plugin']} warehouse credentials configured. "
             "Connect your target warehouse account in Settings, or use 'Mark Already Materialized'."
         )
 
-    materialized = list(proj["target_config"].get("materialized_power_query_tables") or [])
-    if table_id.lower() not in {str(t).lower() for t in materialized}:
-        materialized.append(table_id)
-    saved_sql = dict(proj["target_config"].get("materialized_power_query_sql") or {})
-    saved_sql[table_id] = {"sql": clean_sql, "mode": clean_mode, "executed": True}
-
-    _save_target_config(
+    marked = [str(t) for t in (ctx.saved_config.get("materialized_power_query_tables") or []) if str(t).strip()]
+    if tid.lower() not in {t.lower() for t in marked}:
+        marked.append(tid)
+    entries = {k: v for k, v in saved_sql_entries(ctx.saved_config).items() if k.lower() != tid.lower()}
+    entries[tid] = {"sql": body, "mode": clean_mode, "executed": True, "target_fqn": fqn}
+    save_target_config(
         store, project_id=project_id, tenant_id=tenant_id, actor_id=actor_id,
-        updates={"materialized_power_query_tables": materialized, "materialized_power_query_sql": saved_sql},
+        updates={"materialized_power_query_tables": marked, "materialized_power_query_sql": entries},
         audit_action="power_query.materialized",
-        audit_diff={"table_id": table_id, "mode": clean_mode, "target_plugin": proj["target_plugin"]},
+        audit_diff={"table_id": tid, "mode": clean_mode, "target_fqn": fqn, "sql": ddl},
     )
-    return {
-        "project_id": project_id, "table_id": table_id, "status": "materialized",
-        "target_fqn": _target_fqn(tgt_cfg, table_id), "sql": clean_sql,
-    }
+    return {"project_id": project_id, "table_id": tid, "status": "materialized", "target_fqn": fqn, "sql": ddl}
 
 
 def set_power_query_table_materialized(
     *,
     store: ControlPlaneStore,
+    settings: SettingsService,
+    registry: EndpointRegistry,
     project_id: str,
     table_id: str,
     materialized: bool,
     actor_id: str = "local_admin",
     tenant_id: str = "default",
+    actor_creds: Optional[RunCredentials] = None,
 ) -> Dict[str, Any]:
-    """Explicit opt-in: mark a Power Query table as already materialized in the warehouse (or revert to blocked)."""
-    row = store.require_role(project_id, actor_id, ProjectRole.EDITOR, tenant_id)
-    proj = store.get_project_dict(row)
-    current = [str(t) for t in (proj["target_config"].get("materialized_power_query_tables") or []) if str(t).strip()]
-    if materialized:
-        if table_id.lower() not in {t.lower() for t in current}:
-            current.append(table_id)
-    else:
-        current = [t for t in current if t.lower() != table_id.lower()]
+    """User-asserted opt-in: the table already exists at its pinned location (or revert to blocked).
 
-    _save_target_config(
+    Deploys then read the pinned object with a DropLedger entry noting the claim is user-asserted."""
+    ctx = load_power_query_context(
+        store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id,
+        actor_creds=actor_creds, required_role=ProjectRole.EDITOR,
+    )
+    tid = ctx.flagged_issue(table_id).object_id
+    fqn = _require_location(ctx, tid)[0] if materialized else _location(ctx, tid)[0]
+    current = [str(t) for t in (ctx.saved_config.get("materialized_power_query_tables") or []) if str(t).strip()]
+    current = [t for t in current if t.lower() != tid.lower()]
+    updates: Dict[str, Any] = {"materialized_power_query_tables": [*current, tid] if materialized else current}
+    if not materialized:
+        updates["materialized_power_query_sql"] = {
+            k: ({**v, "executed": False} if k.lower() == tid.lower() else v)
+            for k, v in saved_sql_entries(ctx.saved_config).items()
+        }
+    save_target_config(
         store, project_id=project_id, tenant_id=tenant_id, actor_id=actor_id,
-        updates={"materialized_power_query_tables": current},
+        updates=updates,
         audit_action="power_query.opt_in_updated",
-        audit_diff={"table_id": table_id, "materialized": materialized},
+        audit_diff={"table_id": tid, "materialized": materialized, "target_fqn": fqn},
     )
     return {
-        "project_id": project_id, "table_id": table_id, "is_materialized": materialized,
+        "project_id": project_id, "table_id": tid, "is_materialized": materialized, "target_fqn": fqn,
         "status": "marked_materialized" if materialized else "blocked",
     }

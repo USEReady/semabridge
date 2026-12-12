@@ -172,7 +172,8 @@ def test_drop_ledger_unresolved_metrics_excluded_across_advisor_and_governance(t
     assert next(m for m in after.models[0].all_measures if m.name == "Metric Bad").status == "pending"
 
     br = simulate_blast_radius(sir, object_type="column", target_id="amt", table_id="fact", unresolved_metric_ids={"m_bad"})
-    assert len(br.impacted_consumers) == 1
+    assert len(br.impacted_consumers) == 2
+    assert br.impacted_consumers[0].name == "Metric OK"
     assert len(br.unresolved_consumers) == 1
     assert br.unresolved_consumers[0].impact_level == "unresolved"
 

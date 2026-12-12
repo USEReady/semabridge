@@ -11,12 +11,11 @@ import logging
 import uuid
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
-from sqlalchemy import select
 
 from semabridge.endpoints.data.core.lease_store import bind_deploy_abort_check, bind_lease_journal_store
 from semabridge.engine.deploy_bookkeeping import record_deployment
 from semabridge.engine.model_build import build_comparable_model
-from semabridge.engine.post_deploy import compute_plan_digest, run_target_post_deploy, run_target_post_deploy_precheck
+from semabridge.engine.post_deploy import compute_plan_digest, execute_project_post_deploy, run_target_post_deploy_precheck
 from semabridge.engine.readiness import (
     SyncReadinessGateError,
     assert_sync_ready,
@@ -96,6 +95,7 @@ class SyncEngine:
         tenant_id: str,
         owner: str,
         creds: Optional[RunCredentials] = None,
+        force_full_override: bool = False,
     ) -> Dict[str, Any]:
         """Create the run already ``running`` for ``owner`` and execute it in this thread.
 
@@ -107,7 +107,7 @@ class SyncEngine:
         )
         return self.execute_run(
             project_id=project_id, run_kind=run_kind, run_id=job["run_id"], actor=actor,
-            tenant_id=tenant_id, creds=creds, worker_id=owner,
+            tenant_id=tenant_id, creds=creds, worker_id=owner, force_full_override=force_full_override,
         )
 
     def request_cancel(self, run_id: str, actor: str = "local_admin", tenant_id: str = "default") -> Dict[str, Any]:
@@ -150,6 +150,7 @@ class SyncEngine:
         sql_executor: Optional[SqlExecutorFn] = None,
         worker_id: str = "",
         from_queue: bool = False,
+        force_full_override: bool = False,
     ) -> Dict[str, Any]:
         owner = self.jobs.start(run_id, tenant_id, worker_id) if run_id else ""
         logger.info("Run %s started (project=%s kind=%s tenant=%s owner=%s)", run_id, project_id, run_kind, tenant_id, owner)
@@ -157,7 +158,8 @@ class SyncEngine:
             try:
                 return self._execute(
                     project_id=project_id, run_kind=run_kind, run_id=run_id, actor=actor, tenant_id=tenant_id,
-                    creds=creds, sql_executor=sql_executor, owner=owner, from_queue=from_queue, guard=guard,
+                    creds=creds, sql_executor=sql_executor, owner=owner, from_queue=from_queue,
+                    guard=guard, force_full_override=force_full_override,
                 )
             except RunCancelledError as exc:
                 logger.info("Run %s cancelled", run_id)
@@ -205,6 +207,7 @@ class SyncEngine:
         owner: str,
         from_queue: bool,
         guard: RunGuard,
+        force_full_override: bool = False,
     ) -> Dict[str, Any]:
         proj_row = self.store.require_role(project_id, actor, ProjectRole.EDITOR, tenant_id)
         proj = self.store.get_project_dict(proj_row)
@@ -212,7 +215,9 @@ class SyncEngine:
         src_acc_cfg, src_creds, tgt_acc_cfg, tgt_creds = self._resolve_credentials(proj, run_kind, tenant_id, creds, from_queue)
         watch_dirs = self.settings.watch_dir_paths(tenant_id) if self.settings is not None else ()
         src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
-        target_cfg = bound_config(tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id)
+        target_cfg = bound_config(
+            tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id, project_name=proj.get("name", "")
+        )
         guard.check()
 
         # Step 1: Extract into Typed 3-Layer SIR & Apply User Ontology / Field Overrides
@@ -263,6 +268,8 @@ class SyncEngine:
             sir_model, prior_model, active_names, merkle_diff.dirty_metrics, target_cfg.get("ai_resolved_metrics") or {}
         )
 
+        already_in_target = bool(prior_snap_row is not None or proj.get("deployed_view_fqn"))
+        sync_mode = "initial_full" if not already_in_target else ("upsert_noop" if merkle_diff.is_clean else "upsert_incremental")
         if run_kind == "dry_run":
             post_precheck = run_target_post_deploy_precheck(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, compiled)
             ready_state = record_dry_run_readiness(self.store, project_id, tenant_id, actor, symbolic.passed, fingerprint)
@@ -274,26 +281,21 @@ class SyncEngine:
                 "readiness_status": ready_state,
                 "readiness_fingerprint": fingerprint,
                 "model_hash": merkle_snap.model_hash,
+                "already_in_target": already_in_target,
+                "deployed_view_fqn": proj.get("deployed_view_fqn") or primary_view_fqn,
+                "sync_mode": sync_mode,
                 "symbolic_verification": {
-                    "passed": symbolic.passed,
-                    "elapsed_ms": symbolic.elapsed_ms,
+                    "passed": symbolic.passed, "elapsed_ms": symbolic.elapsed_ms,
                     "fanout_warnings": list(symbolic.fanout_warnings),
-                    "failed_metrics": [
-                        {"metric_id": r.metric_id, "error": r.error or "Verification failed"}
-                        for r in symbolic.metric_results
-                        if not r.passed
-                    ],
+                    "failed_metrics": [{"metric_id": r.metric_id, "error": r.error or "Verification failed"} for r in symbolic.metric_results if not r.passed],
                 },
                 "merkle_diff": {
-                    "is_clean": merkle_diff.is_clean,
-                    "changed_tables": sorted(merkle_diff.changed_tables),
-                    "dirty_metrics": sorted(merkle_diff.dirty_metrics),
+                    "is_clean": merkle_diff.is_clean, "changed_tables": sorted(merkle_diff.changed_tables),
+                    "removed_tables": sorted(merkle_diff.removed_tables), "dirty_metrics": sorted(merkle_diff.dirty_metrics),
+                    "removed_metrics": sorted(merkle_diff.removed_metrics),
                 },
-                "mappings": mappings_preview,
-                "name_changes": renames,
-                "drop_ledger": drop_ledger.model_dump(mode="json"),
-                "artifacts": artifacts,
-                "post_deploy_precheck": post_precheck,
+                "mappings": mappings_preview, "name_changes": renames, "drop_ledger": drop_ledger.model_dump(mode="json"),
+                "artifacts": artifacts, "post_deploy_precheck": post_precheck,
             }
             self._finalize_job(run_id, tenant_id, owner, str(summary["status"]), summary, "")
             return summary
@@ -311,6 +313,18 @@ class SyncEngine:
                     src_cfg, target_cfg, proj["active_names"], tgt_creds,
                 )
         assert_sync_ready(self.store, project_id, tenant_id, actor, fingerprint)
+
+        if prior_snap_row is not None and merkle_diff.is_clean and not force_full_override:
+            summary = {
+                "run_id": run_id or f"sync-{uuid.uuid4().hex[:8]}", "project_id": project_id, "run_kind": "sync",
+                "status": "succeeded", "deploy_status": "skipped_unchanged", "sync_mode": "upsert_noop",
+                "executed_sql_steps": 0, "deployed_view": proj.get("deployed_view_fqn") or primary_view_fqn,
+                "merkle_diff": {"is_clean": True, "dirty_metrics": []}, "mappings": mappings_preview,
+                "name_changes": renames, "drop_ledger": drop_ledger.model_dump(mode="json"),
+                "warnings": ["Target model is already up to date — skipped DDL (Upsert mode). Enable 'Force Full Override' to redeploy."],
+            }
+            self._finalize_job(run_id, tenant_id, owner, "succeeded", summary, "")
+            return summary
 
         guard.check(verify_ownership=True)
         logger.info("Run %s deploying to %s", run_id, proj["target_plugin"])
@@ -337,7 +351,9 @@ class SyncEngine:
             model_hash=merkle_snap.model_hash, drop_ledger=drop_ledger.model_dump(mode="json"), artifacts=artifacts,
             fingerprint=fingerprint, view_fqn=primary_view_fqn, active_names=active_names,
         )
-        post_deploy, warnings = self._run_post_deploy(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor)
+        post_deploy, warnings = execute_project_post_deploy(
+            self.store, tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor, ProjectRow,
+        )
         sync_summary: Dict[str, Any] = {
             "run_id": run_id or f"sync-{uuid.uuid4().hex[:8]}",
             "project_id": project_id,
@@ -360,31 +376,13 @@ class SyncEngine:
         return sync_summary
 
     def _run_post_deploy(
-        self,
-        tgt_plugin: Any,
-        sir_model: SIRModel,
-        view_fqn: str,
-        target_cfg: Dict[str, Any],
-        tgt_creds: RunCredentials,
-        project_id: str,
-        tenant_id: str,
-        actor: str,
+        self, tgt_plugin: Any, sir_model: SIRModel, view_fqn: str,
+        target_cfg: Dict[str, Any], tgt_creds: RunCredentials,
+        project_id: str, tenant_id: str, actor: str,
     ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
-        """Run the plugin hook after "deployed" is committed; a hook failure becomes a run warning."""
-        with self.store.session(tenant_id, actor) as sess:
-            prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
-        saved_cfg = prow.target_config_json if prow else None
-        try:
-            result = run_target_post_deploy(tgt_plugin, sir_model, view_fqn, target_cfg, tgt_creds, prow)
-        except Exception as exc:  # plugin hooks call external services with arbitrary error types
-            logger.exception("Post-deploy hook failed for project %s; deployment of %s stays committed", project_id, view_fqn)
-            return {"status": "failed", "error": str(exc)}, [f"Post-deploy hook failed: {exc}"]
-        if prow is not None and prow.target_config_json != saved_cfg:
-            with self.store.session(tenant_id, actor) as sess:
-                live = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
-                if live:
-                    live.target_config_json = prow.target_config_json
-        return result, []
+        return execute_project_post_deploy(
+            self.store, tgt_plugin, sir_model, view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor, ProjectRow,
+        )
 
     def list_runs(
         self, project_id: str = "", tenant_id: str = "default", project_ids: Optional[Collection[str]] = None

@@ -250,9 +250,10 @@ class SnowflakeEndpointPlugin:
         )
 
     def extract_to_sir(self, config: Mapping[str, Any], creds: RunCredentials) -> SIRModel:
+        view_name = str(config.get("view_name") or "sf_view")
         if config.get("cortex_yaml"):
-            return parse_cortex_yaml_to_sir(str(config["cortex_yaml"]), str(config.get("view_name") or "sf_view"))
-        fqn = str(config.get("semantic_view") or config.get("view_name") or "").strip()
+            return parse_cortex_yaml_to_sir(str(config["cortex_yaml"]), view_name)
+        fqn = str(config.get("semantic_view") or config.get("deployed_view_fqn") or config.get("view_name") or "").strip()
         if fqn:
             from semabridge.endpoints.data.snowflake.live_extract import extract_snowflake_semantic_view_to_sir
 

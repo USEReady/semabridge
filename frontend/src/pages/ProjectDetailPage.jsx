@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import { ArrowLeft, Eye, Play, Trash2, GitBranch, History } from "lucide-react";
 import { api } from "../lib/api";
+import { SyncScheduleCard } from "../components/SyncScheduleCard";
 import { unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 
@@ -155,6 +156,8 @@ export function ProjectDetailPage({ onRefresh, onSelectProject }) {
           </pre>
         </div>
       </div>
+
+      <SyncScheduleCard projectId={project.project_id} onRunCompleted={() => onRefresh && onRefresh(project.project_id)} />
 
       {runResult && (
         <div className="p-4 rounded-lg border border-emerald-500/40 bg-emerald-950/20 space-y-1 font-mono text-[11px]">

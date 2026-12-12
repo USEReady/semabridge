@@ -196,31 +196,20 @@ def _transform_issue(model: SIRModel, metric: SIRMetric, adj: Adjacency, transfo
     return None
 
 
-def relationship_demotions(
-    model: SIRModel,
-    *,
-    materialized_tables: Optional[Set[str]] = None,
-    trust_all_power_query: bool = False,
-) -> Dict[str, Tuple[str, str]]:
+def relationship_demotions(model: SIRModel) -> Dict[str, Tuple[str, str]]:
     """``{metric_id: (reason_code, detail)}`` for deployable metrics whose relationship path no target reproduces.
 
-    Also demotes metrics reading a table whose source query changes rows/values (``POWER_QUERY_TRANSFORM``),
-    unless that table is explicitly listed in ``materialized_tables`` or ``trust_all_power_query`` is set.
+    Also demotes metrics reading a table whose source query changes rows/values (``POWER_QUERY_TRANSFORM``).
+    A table the user materialized carries ``power_query_materialized`` instead (see
+    ``semabridge.engine.power_query_materialization``) and is read from that object, so it is not demoted.
     Mixed aggregation grains are the targets' own owner rule (``semabridge.sir.semantics.MIXED_GRAIN``).
     """
     paths = _Paths(model)
-    trusted = {t.strip().lower() for t in (materialized_tables or ()) if t and t.strip()}
-    transformed = (
-        {}
-        if trust_all_power_query
-        else {
-            i.object_id: i.reason_detail
-            for i in model.extraction_issues
-            if i.object_type == "table"
-            and i.reason_code == POWER_QUERY_TRANSFORM
-            and i.object_id.lower() not in trusted
-        }
-    )
+    transformed = {
+        i.object_id: i.reason_detail
+        for i in model.extraction_issues
+        if i.object_type == "table" and i.reason_code == POWER_QUERY_TRANSFORM
+    }
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
         if not m.is_deployable:

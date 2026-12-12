@@ -9,7 +9,11 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from semabridge.endpoints.data.core import plan_target_names, to_upper_identifier
-from semabridge.endpoints.data.snowflake.topology import resolve_snowflake_dim_ref, resolve_snowflake_metric_ref
+from semabridge.endpoints.data.snowflake.topology import (
+    resolve_snowflake_dim_ref,
+    resolve_snowflake_metric_ref,
+    snowflake_base_table_fqn,
+)
 from semabridge.sir import SIRModel, TableKind
 from semabridge.spi import DeployedNames
 from semabridge.sql_ast import SqlDialect, qualify_table
@@ -37,13 +41,7 @@ def snowflake_deployed_names(
     for t in model.tables:
         if t.kind == TableKind.FIELD_PARAMETER:
             continue
-        native = (t.physical_platform or "").strip().lower() == "snowflake"
-        tables[t.table_id] = qualify_table(
-            (t.physical_database if native else None) or database,
-            (t.physical_schema if native else None) or schema,
-            to_upper_identifier(t.physical_table or t.source_name),
-            SqlDialect.SNOWFLAKE,
-        )
+        tables[t.table_id] = snowflake_base_table_fqn(t, database, schema)
         for c in t.columns:
             columns[(t.table_id, c.column_id)] = to_upper_identifier(c.source_name)
             dims[(t.table_id, c.column_id)] = resolve_snowflake_dim_ref(model, t.table_id, c.source_name)

@@ -8,6 +8,7 @@ import logging
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.engine.plan_validator import validate_compiled_plan
+from semabridge.engine.power_query_materialization import apply_power_query_materializations, plugin_fqn_resolver
 from semabridge.engine.relationship_semantics import relationship_demotions, relationship_issues
 from semabridge.sir import MetricExpr, SIRModel, TableKind, UnresolvedExpr
 from semabridge.spi import CompiledArtifacts, EndpointRole, RunCredentials
@@ -80,23 +81,10 @@ def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
     return model.model_copy(update={"metrics": tuple(new_metrics)}).with_propagated_deployability()
 
 
-def _power_query_opt_in(target_cfg: Optional[Mapping[str, Any]]) -> Tuple[set[str], bool]:
-    if not target_cfg:
-        return set(), False
-    raw = target_cfg.get("materialized_power_query_tables") or []
-    tables = {str(t).strip().lower() for t in raw if str(t).strip()} if isinstance(raw, (list, tuple, set)) else set()
-    return tables, bool(target_cfg.get("trust_materialized_power_query"))
-
-
-def _apply_relationship_semantics(
-    model: SIRModel,
-    issues: Dict[str, Tuple[str, str]],
-    target_cfg: Optional[Mapping[str, Any]] = None,
-) -> SIRModel:
+def _apply_relationship_semantics(model: SIRModel, issues: Dict[str, Tuple[str, str]]) -> SIRModel:
     """Demote metrics whose relationship path no target reproduces and record many-to-many / bidirectional
     relationships in the DropLedger (see ``relationship_semantics``)."""
-    mat_tables, trust_all = _power_query_opt_in(target_cfg)
-    demotions = relationship_demotions(model, materialized_tables=mat_tables, trust_all_power_query=trust_all)
+    demotions = relationship_demotions(model)
     issues.update(demotions)
     current = _demote(model, demotions) if demotions else model
     new_issues = relationship_issues(current)
@@ -117,6 +105,8 @@ def demote_unrenderable_metrics(
     * Render failures -> ``unrenderable_sql_semantics``; time-intelligence / analytic windows ->
       ``target_window_unsupported``. On targets with native window measures (Databricks) eligible
       top-level YTD/QTD/MTD and running totals stay deployable once their inner metric renders.
+    * Tables whose Power Query transform the user materialized (``target_cfg``) are first pointed at that
+      object with a visible ledger entry (``power_query_materialization``); the rest still fail closed.
     * Relationship paths no flat target metric reproduces (many-side filters, many-to-many, bidirectional)
       are demoted target-neutrally; see ``relationship_semantics``.
     * Target structural rules (e.g. join reachability) come from the optional plugin hook
@@ -124,6 +114,9 @@ def demote_unrenderable_metrics(
       target layout, so the hook is re-applied until it reports nothing new.
     """
     dialect = target_dialect(target_plugin)
+    if target_cfg:
+        resolver = plugin_fqn_resolver(plugin, target_cfg) if plugin is not None else None
+        model = apply_power_query_materializations(model, target_cfg, resolver)
     caps = plugin.capabilities() if plugin is not None and hasattr(plugin, "capabilities") else None
     sup_win = bool(caps.native_window_metrics) if caps is not None else (dialect != SqlDialect.SNOWFLAKE)
     sup_semi = bool(caps.native_semi_additive) if caps is not None else True
@@ -151,7 +144,7 @@ def demote_unrenderable_metrics(
             if issue is not None:
                 issues[m.metric_id] = issue
     current = _demote(model, issues) if issues else model
-    current = _apply_relationship_semantics(current, issues, target_cfg=target_cfg)
+    current = _apply_relationship_semantics(current, issues)
     hook = getattr(plugin, "undeployable_metrics", None)
     if not callable(hook):
         return current
@@ -295,3 +288,34 @@ def run_target_post_deploy(
             saved_cfg["genie_space_id"] = result["space_id"]
             project_row.target_config_json = json.dumps(saved_cfg)
     return result
+
+
+def execute_project_post_deploy(
+    store: Any,
+    tgt_plugin: Any,
+    sir_model: SIRModel,
+    view_fqn: str,
+    target_cfg: Dict[str, Any],
+    tgt_creds: RunCredentials,
+    project_id: str,
+    tenant_id: str,
+    actor: str,
+    project_row_cls: Any,
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Run the plugin hook after 'deployed' is committed; a hook failure becomes a run warning."""
+    from sqlalchemy import select
+
+    with store.session(tenant_id, actor) as sess:
+        prow = sess.scalar(select(project_row_cls).where(project_row_cls.project_id == project_id, project_row_cls.tenant_id == tenant_id))
+    saved_cfg = prow.target_config_json if prow else None
+    try:
+        result = run_target_post_deploy(tgt_plugin, sir_model, view_fqn, target_cfg, tgt_creds, prow)
+    except Exception as exc:  # plugin hooks call external services with arbitrary error types
+        logger.exception("Post-deploy hook failed for project %s; deployment of %s stays committed", project_id, view_fqn)
+        return {"status": "failed", "error": str(exc)}, [f"Post-deploy hook failed: {exc}"]
+    if prow is not None and prow.target_config_json != saved_cfg:
+        with store.session(tenant_id, actor) as sess:
+            live = sess.scalar(select(project_row_cls).where(project_row_cls.project_id == project_id, project_row_cls.tenant_id == tenant_id))
+            if live:
+                live.target_config_json = prow.target_config_json
+    return result, []

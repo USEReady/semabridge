@@ -12,7 +12,7 @@ from typing import Any, Mapping, Optional
 from semabridge.endpoints.data.core import plan_target_names, to_snake_identifier
 from semabridge.endpoints.data.databricks.layout import build_metric_view_layout
 from semabridge.endpoints.data.databricks.measures import build_measure_entries
-from semabridge.endpoints.data.databricks.stubs import databricks_location, normalize_databricks_namespace
+from semabridge.endpoints.data.databricks.stubs import databricks_base_table, normalize_databricks_namespace
 from semabridge.sir import SIRModel
 from semabridge.spi import DeployedNames
 from semabridge.sql_ast import SIRRenderError, SqlAstRenderer, SqlDialect, qualify_table
@@ -60,13 +60,6 @@ def databricks_deployed_names(
         target_namespace=f"{catalog}.{schema}",
         metric_refs={m.metric_id: measure_names.get(m.metric_id, planned.get(m.metric_id, m.metric_id)) for m in deployable},
         dimension_refs=dict(layout.dimension_names),
-        physical_tables={
-            t.table_id: qualify_table(
-                *databricks_location(t, src_catalog, src_schema),
-                to_snake_identifier(t.physical_table or t.source_name),
-                SqlDialect.DATABRICKS,
-            )
-            for t in layout.physical_tables
-        },
+        physical_tables={t.table_id: databricks_base_table(t, src_catalog, src_schema)[1] for t in layout.physical_tables},
         physical_columns=dict(layout.column_names),
     )

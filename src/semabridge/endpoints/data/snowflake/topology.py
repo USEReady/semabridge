@@ -10,9 +10,9 @@ import re
 from typing import Dict, Mapping, Optional, Set, Tuple
 
 from semabridge.endpoints.data.core import to_upper_identifier, transitive_metric_tables
-from semabridge.sir import SIRMetric, SIRModel, TableKind, UnresolvedExpr
+from semabridge.sir import SIRMetric, SIRModel, SIRTable, TableKind, UnresolvedExpr
 from semabridge.sir.semantics import MIXED_GRAIN, UNKNOWN_TABLE, aggregate_tables, mixed_grain_detail
-from semabridge.sql_ast import SqlDialect, quote_ident
+from semabridge.sql_ast import SqlDialect, qualify_table, quote_ident
 
 SNOWFLAKE_RESERVED_WORDS: Set[str] = {
     "ACCOUNT", "ALL", "ALTER", "AND", "ANY", "AS", "BETWEEN", "BY", "CASE", "CAST", "CHECK",
@@ -160,3 +160,18 @@ def demote_rejected_metrics_from_error(
         for m in model.metrics
     ]
     return model.model_copy(update={"metrics": tuple(new_metrics)}).with_propagated_deployability()
+
+
+def snowflake_base_location(tbl: SIRTable, database: str, schema: str) -> Tuple[str, str, str]:
+    """``(database, schema, table)`` the semantic view reads for a base table: its recorded location
+    only when it was read from Snowflake, otherwise the target database/schema. The single naming rule shared
+    by the compiler and ``snowflake_deployed_names`` (and so by Power Query materialization)."""
+    name = to_upper_identifier(tbl.physical_table or tbl.source_name)
+    native = (tbl.physical_platform or "").strip().lower() == "snowflake"
+    db = (tbl.physical_database if native else None) or database
+    sch = (tbl.physical_schema if native else None) or schema
+    return db, sch, name
+
+
+def snowflake_base_table_fqn(tbl: SIRTable, database: str, schema: str) -> str:
+    return qualify_table(*snowflake_base_location(tbl, database, schema), SqlDialect.SNOWFLAKE)

@@ -117,6 +117,65 @@ def simulate_blast_radius(
                 edges.append({"from": cur, "to": child_id, "kind": "metric_derives_metric"})
                 queue.append(child_id)
 
+    # 1b. Relationships / Joins impacted by dropping or altering a table or join-key column
+    if otype in {"table", "column"}:
+        for j in model.joins:
+            hit_join = False
+            if otype == "table" and (j.from_table_id.lower() == tid_norm or j.to_table_id.lower() == tid_norm):
+                hit_join = True
+            elif otype == "column":
+                for k in j.keys:
+                    if (
+                        (k.from_column_id.lower() == tid_norm and (not tbl_norm or j.from_table_id.lower() == tbl_norm))
+                        or (k.to_column_id.lower() == tid_norm and (not tbl_norm or j.to_table_id.lower() == tbl_norm))
+                    ):
+                        hit_join = True
+                        break
+            if hit_join:
+                j_label = f"{j.from_table_id} → {j.to_table_id}"
+                key_desc = ", ".join(f"{k.from_column_id}={k.to_column_id}" for k in j.keys)
+                impacts.append(
+                    ConsumerImpact(
+                        name=f"Relationship: {j_label}",
+                        consumer_type="relationship",
+                        impact_level="direct",
+                        detail=f"{j.cardinality.value} join on ({key_desc}) breaks if '{target_id}' changes.",
+                    )
+                )
+                edges.append({"from": target_id, "to": j.join_id, "kind": "breaks_join"})
+
+        # 1c. Exposed semantic dimensions (slicing/filtering columns in the deployed semantic view)
+        tbl_map = {t.table_id.lower(): t for t in model.tables}
+        if otype == "table" and tid_norm in tbl_map:
+            tbl_obj = tbl_map[tid_norm]
+            visible_cols = [c.source_name for c in tbl_obj.columns if not c.presentation.is_hidden]
+            if visible_cols:
+                preview = ", ".join(visible_cols[:6]) + (f" (+{len(visible_cols) - 6} more)" if len(visible_cols) > 6 else "")
+                impacts.append(
+                    ConsumerImpact(
+                        name=f"{tbl_obj.source_name} ({len(visible_cols)} exposed dimension(s))",
+                        consumer_type="dimension",
+                        impact_level="direct",
+                        detail=f"Removes slicing/filtering dimensions from the semantic view: {preview}.",
+                    )
+                )
+                edges.append({"from": target_id, "to": f"{tbl_obj.table_id}:dimensions", "kind": "exposes_dimensions"})
+        elif otype == "column":
+            col_tbl = tbl_map.get(tbl_norm) if tbl_norm else next(
+                (t for t in model.tables if any(c.column_id.lower() == tid_norm for c in t.columns)), None
+            )
+            col_obj = next((c for c in col_tbl.columns if c.column_id.lower() == tid_norm), None) if col_tbl else None
+            if col_tbl and col_obj and not col_obj.presentation.is_hidden:
+                impacts.append(
+                    ConsumerImpact(
+                        name=f"Dimension: {col_tbl.source_name}.{col_obj.source_name}",
+                        consumer_type="dimension",
+                        impact_level="direct",
+                        detail=f"Slicing/filtering by '{col_tbl.source_name}.{col_obj.source_name}' in semantic queries will break.",
+                    )
+                )
+                edges.append({"from": target_id, "to": f"{col_tbl.table_id}.{col_obj.column_id}", "kind": "exposes_dimension"})
+
     # 2. BI Report Pages & Visuals (Power BI visuals / Tableau worksheets)
     for vb in model.visual_bindings:
         hit_fields: List[str] = []

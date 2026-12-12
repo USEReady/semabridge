@@ -133,7 +133,7 @@ def test_drift_monitoring_ontology_verified_queries_and_snapshot_rollback(tmp_pa
         assert sync1.status_code == 200
         snap1_id = sync1.json()["snapshot"]["snapshot_id"]
 
-        sync2 = client.post("/api/runs", json={"project_id": pid, "run_kind": "sync"})
+        sync2 = client.post("/api/runs", json={"project_id": pid, "run_kind": "sync", "force_full_override": True})
         assert sync2.status_code == 200
         snap2_id = sync2.json()["snapshot"]["snapshot_id"]
 
@@ -299,6 +299,17 @@ def test_power_query_transformed_sample_fails_closed_visibly(tmp_path: Path) -> 
     assert rev["summary"]["total_measures"] == 47
     assert rev["summary"]["business_metrics"] == 0
     assert len(rev["target_check"]["tables"]) >= 7
+    pq_flags = {t["table_id"]: (t["has_power_query_transform"], t["power_query_materialized"]) for t in rev["target_check"]["tables"]}
+    assert pq_flags["salesfact"] == (True, False)
+
+    # Marking one table as materialized shows it as such in preflight; the other tables stay blocked.
+    mark = client.put(f"/api/projects/{pid}/power-query/salesfact/mark-materialized", json={"materialized": True})
+    assert mark.status_code == 200
+    rev = client.post(f"/api/projects/{pid}/preflight-review").json()
+    pq_flags = {t["table_id"]: (t["has_power_query_transform"], t["power_query_materialized"]) for t in rev["target_check"]["tables"]}
+    assert pq_flags["salesfact"] == (True, True)
+    assert pq_flags["product"] == (True, False)
+    assert client.put(f"/api/projects/{pid}/power-query/salesfact/mark-materialized", json={"materialized": False}).status_code == 200
 
     fm = client.post(f"/api/projects/{pid}/field-mappings").json()
     shared_cols = [r for r in fm["rows"] if r["entity_kind"] == "column" and r["shared_name_tables"]]
@@ -425,5 +436,5 @@ def test_preflight_ontology_review_and_zero_unresolved_real_pbix(tmp_path: Path)
         for e in dry["drop_ledger"]["entries"]
         if e["object_type"] == "table" and e["reason_code"] == "power_query_transform_not_migrated"
     }
-    assert pq_tables == {"category", "indicators", "kpi", "manufacturer", "product", "salesfact", "sentiment"}
+    assert pq_tables == {"category", "date", "indicators", "kpi", "manufacturer", "product", "salesfact", "sentiment"}
     assert not any(m["status"] == "ready" for m in dry["mappings"])

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -10,6 +10,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api } from "../../lib/api";
+import { useAbortableLoad } from "../../hooks/useAbortableLoad";
+import { isCancelled } from "../../lib/requestOptions";
 
 const THRESHOLDS = [
   { value: 0.3, label: "≥ 30%" },
@@ -37,26 +39,19 @@ export function CrossPlatformPanel({
   const [compareResult, setCompareResult] = useState(null);
   const [manualErr, setManualErr] = useState("");
 
-  const runAutoScan = useCallback(async (th = threshold) => {
+  // Rescans whenever the threshold changes; a newer scan aborts the one in flight.
+  const rescan = useAbortableLoad(async (signal) => {
     setScanning(true);
     setScanErr("");
     try {
-      const res = await api.autoCrossCompare(th);
+      const res = await api.autoCrossCompare(threshold, { signal });
       setAutoData(res);
     } catch (err) {
-      setScanErr(err?.message || "Auto-compare scan failed.");
+      if (!isCancelled(err)) setScanErr(err?.message || "Auto-compare scan failed.");
     } finally {
-      setScanning(false);
+      if (!signal.aborted) setScanning(false);
     }
-  }, [threshold]);
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.resolve().then(() => {
-      if (!cancelled) void runAutoScan(threshold);
-    });
-    return () => { cancelled = true; };
-  }, [threshold, runAutoScan]);
+  }, threshold);
 
   const handleManualCompare = async () => {
     if (!activeProjectId || !compareRightId) return;
@@ -125,7 +120,7 @@ export function CrossPlatformPanel({
             <button
               type="button"
               disabled={scanning}
-              onClick={() => runAutoScan(threshold)}
+              onClick={() => rescan()}
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold text-white disabled:opacity-50"
               style={{ backgroundColor: "var(--accent-primary)" }}
             >

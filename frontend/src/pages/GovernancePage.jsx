@@ -1,29 +1,18 @@
 import React, { useState } from "react";
 import { Download, CheckCircle2, Layers, Award, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
-import { shortPlatformLabel } from "../lib/platformLabels";
 import { isCancelled, unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { BlastRadiusPanel } from "../components/BlastRadiusPanel";
-import { BiTruthGateBadge, ComparatorTabs } from "../components/ComparatorTabs";
 import { ParityMetricCard } from "../components/ParityMetricCard";
 import { ParityBatchErrors } from "../components/parity/ParityBatchErrors";
-import BiTruthPanel from "../components/bitruth/BiTruthPanel";
-import MetricComparisonPanel from "../components/comparison/MetricComparisonPanel";
+import { BiTruthPanel } from "../components/governance/BiTruthPanel";
+import { CrossPlatformPanel } from "../components/governance/CrossPlatformPanel";
 
 function formatFetchedAt(iso) {
   if (!iso) return "";
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const mins = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
-  const age = mins < 1 ? "just now" : mins < 60 ? `${mins}m ago` : `${Math.round(mins / 60)}h ago`;
-  return `${age} (${d.toLocaleTimeString()})`;
-}
-
-function isStaleCache(iso) {
-  if (!iso) return false;
-  const t = Date.parse(iso);
-  return !Number.isNaN(t) && Date.now() - t > 3600_000;
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
 }
 
 export function GovernancePage({ activeProjectId, projects = [], initialTab = "parity" }) {
@@ -36,11 +25,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
   }
   const [parity, setParity] = useState(null);
   const [approvals, setApprovals] = useState([]);
-  const [truthEval, setTruthEval] = useState(null);
-  const [truthGate, setTruthGate] = useState(null);
   const [ontology, setOntology] = useState(null);
-  const [compareRightId, setCompareRightId] = useState("");
-  const [compareResult, setCompareResult] = useState(null);
   const [merges, setMerges] = useState([]);
   const [conformance, setConformance] = useState(null);
   const [msg, setMsg] = useState("");
@@ -69,7 +54,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
         setConformance,
         unlessCancelled((err) => setLoadError(`Conformance report unavailable: ${err?.message || err}`))
       ),
-      api.getBiTruthGate(activeProjectId, options).then(setTruthGate, unlessCancelled(() => setTruthGate(null))),
     ]);
   }, activeProjectId);
 
@@ -93,36 +77,9 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
 
   const handleApproveEvidence = async () => {
     if (!activeProjectId) return;
-    setLoadError("");
-    try {
-      await api.approveEvidence(activeProjectId, "Certified via Governance Suite");
-      setApprovals(await api.listEvidenceApprovals(activeProjectId));
-      setMsg("Evidence approval saved to shared control-plane store.");
-    } catch (err) {
-      setLoadError(`Could not approve evidence: ${err?.message || err}`);
-    }
-  };
-
-  const handleRunTruth = async () => {
-    if (!activeProjectId) return;
-    setLoadError("");
-    try {
-      await api.generateBiTruth(activeProjectId);
-      const res = await api.evaluateBiTruth(activeProjectId);
-      setTruthEval(res);
-    } catch (err) {
-      setLoadError(`BI-Truth evaluation failed: ${err?.message || err}`);
-    }
-  };
-  const handleCrossCompare = async () => {
-    if (!activeProjectId || !compareRightId) return;
-    setLoadError("");
-    try {
-      setCompareResult(await api.crossCompare(activeProjectId, compareRightId));
-    } catch (err) {
-      setCompareResult(null);
-      setLoadError(`Cross-compare failed: ${err?.message || err}`);
-    }
+    await api.approveEvidence(activeProjectId, "Certified via Governance Suite");
+    setApprovals(await api.listEvidenceApprovals(activeProjectId));
+    setMsg("Evidence approval saved to shared control-plane store.");
   };
 
   const handlePromoteCanonical = async (metricId) => {
@@ -159,9 +116,8 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`px-3 py-1.5 rounded-md font-medium ${
-                tab === id ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
-              }`}
+              className={`px-3 py-1.5 rounded-md font-medium ${tab === id ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
+                }`}
             >
               {label}
             </button>
@@ -210,13 +166,12 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Approve Evidence ({approvals.length})
                   </button>
-                  <a href={api.evidenceExportUrl(activeProjectId)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">
+                  <a
+                    href={api.evidenceExportUrl(activeProjectId)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200"
+                  >
                     <Download className="w-3.5 h-3.5 text-cyan-400" />
                     Export .xlsx Pack
-                  </a>
-                  <a href={api.evidencePdfExportUrl(activeProjectId)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">
-                    <Download className="w-3.5 h-3.5 text-amber-400" />
-                    Export .pdf Pack
                   </a>
                 </div>
               </div>
@@ -238,12 +193,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
                       {live.warehouse_queries_executed} warehouse quer
                       {live.warehouse_queries_executed === 1 ? "y" : "ies"}
                       {" · "}
-                      warehouse last queried {formatFetchedAt(live.fetched_at)}
-                      {isStaleCache(live.fetched_at) && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
-                          Stale (&gt;1h)
-                        </span>
-                      )}
+                      fetched {formatFetchedAt(live.fetched_at)}
                       {" · "}
                       {live.elapsed_ms} ms
                       {live.status === "partial" && (
@@ -266,12 +216,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
               </div>
 
               <ParityBatchErrors live={live} />
-              <ComparatorTabs
-                activeProjectId={activeProjectId}
-                ontology={ontology}
-                live={live}
-                onRefreshSlice={(res) => setLive(res)}
-              />
               <div className="space-y-2.5">
                 {parity.checks.map((c) => (
                   <ParityMetricCard
@@ -289,19 +233,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
       )}
 
       {/* TAB 2: BI-TRUTH */}
-      {tab === "truth" && (
-        <BiTruthPanel
-          activeProjectId={activeProjectId}
-          project={projects.find((p) => p.project_id === activeProjectId)}
-          parity={parity}
-          ontology={ontology}
-          truthGate={truthGate}
-          truthEval={truthEval}
-          onRunTruth={handleRunTruth}
-          onClearTruth={() => setTruthEval(null)}
-          onMessage={setMsg}
-        />
-      )}
+      {tab === "truth" && <BiTruthPanel activeProjectId={activeProjectId} />}
 
       {/* TAB 3: BLAST RADIUS */}
       {tab === "blast" && (
@@ -310,84 +242,16 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
 
       {/* TAB 4: CROSS-PLATFORM AUTO-COMPARE, MERGE VIEWS & CANONICAL CONFORMANCE */}
       {tab === "enterprise" && (
-        <div className="space-y-4">
-          <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 space-y-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
-              Cross-Platform Deployed View Comparison
-            </h2>
-            <div className="flex gap-2">
-              <select aria-label="Project to compare against"
-                value={compareRightId}
-                onChange={(e) => setCompareRightId(e.target.value)}
-                className="flex-1 rounded-md bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs"
-              >
-                <option value="">Select peer project to compare against...</option>
-                {projects
-                  .filter((p) => p.project_id !== activeProjectId)
-                  .map((p) => (
-                    <option key={p.project_id} value={p.project_id} disabled={p.has_snapshot === false}>
-                      {p.name} ({shortPlatformLabel(p.target_plugin)}){p.has_snapshot === false ? " (not synced)" : ""}
-                    </option>
-                  ))}
-              </select>
-              <button
-                type="button"
-                onClick={handleCrossCompare}
-                className="px-3.5 py-1.5 rounded-md bg-cyan-500 text-slate-950 text-xs font-semibold"
-              >
-                Compare Views
-              </button>
-            </div>
-            {compareResult && (
-              <div className="space-y-2">
-                <div className="text-xs font-mono text-emerald-300">
-                  {compareResult.equivalent_count}/{compareResult.total_metrics} metrics mathematically equivalent between {compareResult.left_project} and {compareResult.right_project}
-                  {compareResult.metadata_diff_count > 0 ? ` (${compareResult.metadata_diff_count} presentation/schema-only diff)` : ""}.
-                </div>
-                {Array.isArray(compareResult.comparisons) && (
-                  <MetricComparisonPanel comparisons={compareResult.comparisons} />
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 space-y-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5" />
-              Overlapping Metric View Merge Suggestions ({merges.length})
-            </h2>
-            {merges.length === 0 ? (
-              <p className="text-xs text-slate-500">No overlapping views above threshold.</p>
-            ) : (
-              merges.map((m, i) => (
-                <div key={i} className="text-xs font-mono text-slate-300">
-                  {m.left_project_name} + {m.right_project_name} ({Math.round(m.overlap_score * 100)}% overlap) → keeps {m.merged_metrics_preview.length} metrics
-                </div>
-              ))
-            )}
-          </div>
-
-          {conformance && (
-            <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 text-xs space-y-1">
-              <div className="font-semibold text-slate-200">
-                Enterprise Canonical KPIs: {conformance.canonical_count} · Ontology Healthy:{" "}
-                <span className={conformance.healthy ? "text-emerald-400" : "text-amber-400"}>
-                  {String(conformance.healthy)}
-                </span>
-              </div>
-              {conformance.divergences.map((d, i) => (
-                <div key={i} className="text-rose-300 font-mono text-[11px]">
-                  Divergence: {d.project_name} differs on canonical metric '{d.metric_id}'
-                </div>
-              ))}
-              {(conformance.duplicate_model_domains || []).map((d, i) => (
-                <div key={`dup-${i}`} className="text-amber-300 font-mono text-[11px]">
-                  Duplicate model domain '{d.source_model_key}' on {shortPlatformLabel(d.target_plugin)}: {(d.projects || []).join(", ")} — splits drift, BI-Truth &amp; deployed views; consolidate into one project or retarget.
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <CrossPlatformPanel
+          activeProjectId={activeProjectId}
+          projects={projects}
+          merges={merges}
+          conformance={conformance}
+          onPromoteCanonical={(mid) => {
+            setMsg(`Promoted '${mid}' as canonical enterprise KPI.`);
+            api.getEnterpriseConformance().then(setConformance).catch(() => { });
+          }}
+        />
       )}
     </div>
   );

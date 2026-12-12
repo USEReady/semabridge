@@ -25,6 +25,7 @@ from semabridge.api.routers.health_router import router as health_router
 from semabridge.api.routers.ontology_router import router as ontology_router
 from semabridge.api.routers.ops_router import router as ops_router
 from semabridge.api.routers.power_query_router import router as power_query_router
+from semabridge.api.routers.schedule_router import router as schedule_router
 from semabridge.api.routers.settings_router import router as settings_router
 
 
@@ -79,6 +80,7 @@ def create_app(database_url: Optional[str] = None) -> FastAPI:
     from semabridge.api.routers.governance_ext_router import router as governance_ext_router
     app.include_router(bi_truth_router)
     app.include_router(power_query_router)
+    app.include_router(schedule_router)
     app.include_router(advisor_router)
     app.include_router(governance_ext_router)
 

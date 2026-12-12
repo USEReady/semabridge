@@ -33,12 +33,13 @@ from semabridge.endpoints.data.databricks.stubs import (
     DATABRICKS_EXTRA_TARGET_FIELDS,
     build_databricks_bridge_view_sql,
     build_databricks_stub_statements,
-    databricks_location,
+    databricks_base_table,
     normalize_databricks_namespace,
     normalize_databricks_schema_only,
 )
 from semabridge.endpoints.data.databricks.introspect import (
     call_databricks_genie,
+    extract_metric_view_yaml_from_rows,
     parse_metric_view_yaml_to_sir,
 )
 from semabridge.sir import SIRModel, UnresolvedExpr, compute_merkle_snapshot
@@ -76,6 +77,7 @@ def compile_databricks_plan(
             "before publishing Metric Views."
         )
     project_id = str(config.get("project_id") or model.model_id)
+    project_name = str(config.get("project_name") or model.name or project_id).strip()
     view_name = to_snake_identifier(str(config.get("view_name") or f"{model.name}_metric_view"))
 
     layout = build_metric_view_layout(model)
@@ -98,8 +100,7 @@ def compile_databricks_plan(
 
     physical_fqns: Dict[str, str] = {}
     for tbl in layout.physical_tables:
-        raw_tname = to_snake_identifier(tbl.physical_table or tbl.source_name)
-        raw_fqn = qualify_table(*databricks_location(tbl, src_catalog, src_schema), raw_tname, SqlDialect.DATABRICKS)
+        raw_tname, raw_fqn = databricks_base_table(tbl, src_catalog, src_schema)
         if not tbl.calculated_columns:
             physical_fqns[tbl.table_id] = raw_fqn
             continue
@@ -154,12 +155,13 @@ def compile_databricks_plan(
     statements.append(PlannedStatement(step, "stage", view_name, _mv_ddl(staging_fqn)))
     statements.append(PlannedStatement(step + 1, "promote", view_name, _mv_ddl(prod_fqn)))
     safe_pid = project_id.replace("'", "''")
+    safe_pname = project_name.replace("'", "''")[:255]
     statements.append(
         PlannedStatement(
             step + 2,
             "tag",
             view_name,
-            f"ALTER VIEW {prod_fqn} SET TAGS ('semabridge_managed' = 'true', 'semabridge_project' = '{safe_pid}')",
+            f"ALTER VIEW {prod_fqn} SET TAGS ('semabridge_managed' = 'true', 'semabridge_project' = '{safe_pid}', 'semabridge_project_name' = '{safe_pname}')",
         )
     )
 
@@ -231,11 +233,40 @@ class DatabricksEndpointPlugin:
         )
 
     def extract_to_sir(self, config: Mapping[str, Any], creds: RunCredentials) -> SIRModel:
+        view_name = str(config.get("view_name") or "dbx_view")
         if config.get("metric_view_yaml"):
-            return parse_metric_view_yaml_to_sir(str(config["metric_view_yaml"]), str(config.get("view_name") or "dbx_view"))
+            return parse_metric_view_yaml_to_sir(str(config["metric_view_yaml"]), view_name)
+        fqn = str(config.get("deployed_view_fqn") or "").strip()
+        if not fqn and config.get("view_name"):
+            cat, sch = normalize_databricks_namespace(str(config.get("catalog") or ""), str(config.get("schema") or ""))
+            fqn = qualify_table(cat, sch, to_snake_identifier(view_name), SqlDialect.DATABRICKS)
+        if not fqn:
+            raise ValueError(
+                "No deployed Databricks view FQN found for this project — run Sync first (or supply 'metric_view_yaml')."
+            )
+        last_preview = ""
+        last_err = ""
+        for stmt in (f"DESCRIBE TABLE EXTENDED {fqn}", f"DESCRIBE EXTENDED {fqn} AS JSON", f"SHOW CREATE TABLE {fqn}"):
+            try:
+                res = self.execute_query(stmt, config, creds)
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+            if res is None:
+                raise ValueError(
+                    f"No live Databricks SQL Warehouse credentials configured for '{fqn}'. "
+                    "Link a Databricks account with host, warehouse_id, and token in Settings."
+                )
+            yaml_text = extract_metric_view_yaml_from_rows(res.rows)
+            if yaml_text:
+                return parse_metric_view_yaml_to_sir(yaml_text, view_name)
+            if res.rows:
+                last_preview = str(res.rows[:2])[:180]
         raise ValueError(
-            "Databricks extraction requires 'metric_view_yaml' "
-            "(live SQL Warehouse extraction is not yet implemented for Databricks)."
+            f"Databricks view '{fqn}' did not return a YAML Metric View body"
+            + (f" (error: {last_err[:180]})" if last_err else "")
+            + (f" (preview: {last_preview})" if last_preview else " (empty result from warehouse)")
+            + "."
         )
 
     def compile_artifacts(
@@ -351,42 +382,3 @@ class DatabricksEndpointPlugin:
         if not config.get("create_genie_space"):
             return None
         return ensure_genie_space_on_deploy(model, view_fqn, config, creds)
-
-    def list_ai_consumers(
-        self, view_fqn: str, config: Mapping[str, Any], creds: Optional[RunCredentials] = None
-    ) -> Optional[List[Dict[str, str]]]:
-        """Query Databricks Genie Spaces API to find spaces referencing ``view_fqn``; None if offline/unknown."""
-        import httpx
-
-        host = str(config.get("host") or config.get("workspace_url") or "").strip().rstrip("/")
-        secrets = getattr(creds, "secrets", {}) or {} if creds else {}
-        token = str(secrets.get("token") or secrets.get("pat") or config.get("token") or "").strip()
-        if not host or not token or not view_fqn:
-            return None
-        if not host.startswith(("http://", "https://")):
-            host = f"https://{host}"
-        try:
-            resp = httpx.get(
-                f"{host}/api/2.0/genie/spaces",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=10.0,
-            )
-            if resp.status_code != 200:
-                return None
-            spaces = resp.json().get("spaces") or []
-            fqn_norm = view_fqn.replace("`", "").lower()
-            short_norm = fqn_norm.split(".")[-1]
-            matched: List[Dict[str, str]] = []
-            for sp in spaces:
-                sid = str(sp.get("space_id") or sp.get("id") or "")
-                title = str(sp.get("title") or sid or "Genie Space")
-                blob = f"{sp.get('table_identifiers', '')} {sp.get('serialized_space', '')}".replace("`", "").lower()
-                if fqn_norm in blob or (short_norm and short_norm in blob):
-                    matched.append({
-                        "name": f"Genie Space ({title})",
-                        "consumer_type": "genie_space",
-                        "detail": f"Databricks AI/BI Genie Space '{title}' ({sid}) references '{view_fqn}'.",
-                    })
-            return matched
-        except Exception:
-            return None

@@ -113,6 +113,11 @@ def detect_and_alert_drift(
 
     baseline = SIRModel.model_validate_json(latest.sir_json)
     unresolved = unresolved_metric_ids(getattr(latest, "drop_ledger_json", None))
+    if direction == "data_side":
+        # Target warehouses only materialize deployable SQL metrics (never excluded UI helpers or dropped losses).
+        baseline = baseline.model_copy(
+            update={"metrics": tuple(m for m in baseline.metrics if m.is_deployable)}
+        )
     diff = diff_sir_models(baseline, live_model)
     if direction == "data_side" and diff.has_baseline:
         diff = _reconcile_data_side_joins(baseline, live_model, diff)
