@@ -137,6 +137,11 @@ export function AiResolutionReviewPanel({
       </div>
 
       <div className="space-y-2.5">
+        {outcomes.some((o) => o.transport_error) && (
+          <div role="alert" className="p-2.5 rounded bg-amber-950/40 border border-amber-600/40 text-xs text-amber-200">
+            AI provider unreachable: {outcomes.find((o) => o.transport_error)?.error}
+          </div>
+        )}
         {outcomes.map((o) => {
           const isEditing = editingId === o.metric_id;
           const isBusy = busyId === o.metric_id;
@@ -153,10 +158,14 @@ export function AiResolutionReviewPanel({
                   <span className="font-semibold text-slate-100">{o.source_name || o.metric_id}</span>
                   <span
                     className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                      o.lifted ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
+                      o.lifted
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : o.transport_error
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "bg-rose-500/15 text-rose-300"
                     }`}
                   >
-                    {o.lifted ? (o.edited ? "Edited · DuckDB Verified" : "AI Resolved · DuckDB Verified") : "Could not lift"}
+                    {o.lifted ? (o.edited ? "Edited · DuckDB Verified" : "AI Resolved · DuckDB Verified") : o.transport_error ? "Not attempted" : "Could not lift"}
                   </span>
                   {o.lifted && (
                     <span
@@ -218,6 +227,8 @@ export function AiResolutionReviewPanel({
                   </div>
                   {o.lifted ? (
                     <div className="text-emerald-300 break-words">{o.rendered_sql || "Verified SIR MetricExpr"}</div>
+                  ) : o.transport_error ? (
+                    <div className="text-amber-300 break-words">Not attempted (AI provider unreachable).</div>
                   ) : (
                     <div className="text-rose-300 break-words">{o.error || "Rejected by DuckDB verifier."}</div>
                   )}

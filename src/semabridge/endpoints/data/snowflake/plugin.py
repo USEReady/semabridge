@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import httpx
@@ -22,6 +23,7 @@ from semabridge.endpoints.data.snowflake.discovery import (
 )
 from semabridge.endpoints.data.snowflake.executor import make_live_snowflake_executor, make_live_snowflake_query_runner
 from semabridge.endpoints.data.snowflake.topology import (
+    demote_rejected_metrics_from_error,
     resolve_snowflake_dim_ref,
     resolve_snowflake_metric_ref,
     snowflake_unreachable_metrics,
@@ -251,19 +253,12 @@ class SnowflakeEndpointPlugin:
         view_name = str(config.get("view_name") or "sf_view")
         if config.get("cortex_yaml"):
             return parse_cortex_yaml_to_sir(str(config["cortex_yaml"]), view_name)
-        fqn = str(config.get("deployed_view_fqn") or "").strip()
-        if not fqn and config.get("database") and config.get("schema") and config.get("view_name"):
-            fqn = f"{config['database']}.{config['schema']}.{view_name}"
+        fqn = str(config.get("semantic_view") or config.get("deployed_view_fqn") or config.get("view_name") or "").strip()
         if fqn:
-            safe_fqn = fqn.replace("'", "''")
-            res = self.execute_query(f"SELECT SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW('{safe_fqn}')", config, creds)
-            if res is not None and res.rows:
-                first_row = res.rows[0]
-                first_val = next(iter(first_row.values()), None) if isinstance(first_row, Mapping) else (first_row[0] if first_row else None)
-                if first_val:
-                    return parse_cortex_yaml_to_sir(str(first_val), view_name)
-                raise ValueError(f"Snowflake semantic view '{fqn}' returned an empty YAML definition.")
-        raise ValueError("Snowflake extraction requires 'cortex_yaml' or a live warehouse session.")
+            from semabridge.endpoints.data.snowflake.live_extract import extract_snowflake_semantic_view_to_sir
+
+            return extract_snowflake_semantic_view_to_sir(fqn, config, creds)
+        raise ValueError("Snowflake extraction requires 'cortex_yaml' or a 'semantic_view'/'view_name' FQN.")
 
     def compile_artifacts(
         self,
@@ -289,11 +284,25 @@ class SnowflakeEndpointPlugin:
         expected_plan_digest: Optional[str] = None,
     ) -> DeployReceipt:
         eff_executor = sql_executor or make_live_snowflake_executor(config, creds)
-        plan = self.compile_artifacts(model, config, prior_names, creds=creds)
-        receipt = default_deploy_coordinator.execute_plan(plan, eff_executor, expected_plan_digest)
-        if receipt.status == "failed":
-            raise RuntimeError(f"Snowflake deployment failed: {receipt.error}")
-        return receipt
+        eff_model = model
+        digest = expected_plan_digest
+        receipt: Optional[DeployReceipt] = None
+        for attempt in range(2):
+            plan = self.compile_artifacts(eff_model, config, prior_names, creds=creds)
+            receipt = default_deploy_coordinator.execute_plan(plan, eff_executor, digest)
+            if receipt.status != "failed":
+                return replace(receipt, effective_model=eff_model) if eff_model is not model else receipt
+            if attempt == 0:
+                demoted = demote_rejected_metrics_from_error(
+                    eff_model, plan.name_plan.active_names, receipt.error or ""
+                )
+                if demoted is not None:
+                    eff_model = demoted
+                    digest = None
+                    continue
+            break
+        assert receipt is not None
+        raise RuntimeError(f"Snowflake deployment failed: {receipt.error}")
 
     def deployed_names(
         self,
@@ -380,3 +389,9 @@ class SnowflakeEndpointPlugin:
         if runner is None:
             return None
         return runner(sql)
+
+    def list_ai_consumers(
+        self, view_fqn: str, config: Mapping[str, Any], creds: Optional[RunCredentials] = None
+    ) -> Optional[List[Dict[str, str]]]:
+        """Snowflake has no SQL catalog mapping external Cortex Analyst agents to a view; return None (unknown)."""
+        return None

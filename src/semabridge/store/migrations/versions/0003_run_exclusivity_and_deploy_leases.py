@@ -1,7 +1,7 @@
 """Per-project run exclusivity index and durable deployment leases / statement journal.
 
-Revision ID: 0003_run_exclusivity_and_deploy_leases
-Revises: 0002_account_ids_and_drift_resolved
+Revision ID: 0003_run_exclusivity_leases
+Revises: 0002_account_ids_drift
 Create Date: 2026-12-09
 
 """
@@ -10,8 +10,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0003_run_exclusivity_and_deploy_leases"
-down_revision: Union[str, Sequence[str], None] = "0002_account_ids_and_drift_resolved"
+revision: str = "0003_run_exclusivity_leases"
+down_revision: Union[str, Sequence[str], None] = "0002_account_ids_drift"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

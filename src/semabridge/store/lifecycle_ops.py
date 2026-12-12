@@ -103,32 +103,35 @@ class LifecycleStoreService:
                     "webhook_url": r.webhook_url,
                     "slack_webhook_url": r.slack_webhook_url,
                     "email_to": r.email_to,
+                    "last_run_at": r.last_run_at.isoformat() if r.last_run_at else None,
                 }
                 for r in rows
             ]
 
-    def list_drift_events(self, project_id: str = "", tenant_id: str = "default") -> List[Dict[str, Any]]:
+    def list_drift_events(
+        self,
+        project_id: str = "",
+        tenant_id: str = "default",
+        category: str = "",
+        state: str = "",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        from semabridge.governance.drift.findings_lifecycle import enrich_and_filter_events
+
         with self.store.session(tenant_id) as sess:
             stmt = select(DriftEventRow).where(DriftEventRow.tenant_id == tenant_id)
             if project_id:
                 stmt = stmt.where(DriftEventRow.project_id == project_id)
-            rows = sess.scalars(stmt.order_by(DriftEventRow.created_at.desc()).limit(50)).all()
-            return [
-                {
-                    "event_id": r.event_id,
-                    "project_id": r.project_id,
-                    "direction": r.direction,
-                    "severity": r.severity,
-                    "summary": r.summary,
-                    "details": json.loads(r.details_json or "{}"),
-                    "resolved": r.resolved,
-                    "alert_sent": r.alert_sent,
-                    "created_at": r.created_at.isoformat(),
-                }
-                for r in rows
-            ]
+            rows = sess.scalars(stmt.order_by(DriftEventRow.created_at.desc(), DriftEventRow.event_id.asc())).all()
+            return enrich_and_filter_events(
+                sess, rows, tenant_id=tenant_id, project_id=project_id,
+                category=category, state=state, limit=limit, offset=offset,
+            )
 
-    def resolve_drift_event(self, event_id: str, tenant_id: str = "default") -> None:
+    def resolve_drift_event(self, event_id: str, tenant_id: str = "default", action: str = "resolve") -> None:
+        from semabridge.store.models import DriftFindingRow
+
         with self.store.session(tenant_id) as sess:
             row = sess.scalar(
                 select(DriftEventRow).where(
@@ -138,6 +141,16 @@ class LifecycleStoreService:
             )
             if row:
                 row.resolved = True
+                target_state = "acknowledged" if action == "acknowledge" else "resolved"
+                f_rows = sess.scalars(
+                    select(DriftFindingRow).where(
+                        DriftFindingRow.event_id == event_id,
+                        DriftFindingRow.tenant_id == tenant_id,
+                    )
+                ).all()
+                for fr in f_rows:
+                    if fr.state in ("pending", "acknowledged"):
+                        fr.state = target_state
 
     def save_verified_query(
         self,
@@ -295,6 +308,14 @@ class LifecycleStoreService:
                 **{k: v for k, v in existing_tcfg.items() if k in {"ontology_overrides", "field_overrides"}},
                 **target_config,
             }
+            target_changed = (
+                prow.target_plugin != target_plugin.lower()
+                or prow.target_account_id != target_account_id
+                or any(
+                    existing_tcfg.get(k) != merged_tcfg.get(k)
+                    for k in ("database", "schema", "catalog", "view_name", "semantic_view")
+                )
+            )
             prow.name = name.strip()
             prow.description = description.strip()
             prow.source_plugin = source_plugin.lower()
@@ -304,4 +325,9 @@ class LifecycleStoreService:
             prow.source_model_key = source_model_key.strip().lower()
             prow.source_config_json = json.dumps(source_config)
             prow.target_config_json = json.dumps(merged_tcfg)
+            if target_changed:
+                prow.deployed_view_fqn = ""
+                prow.active_names_json = "{}"
+                if prow.readiness_status == "deployed":
+                    prow.readiness_status = "draft"
             return self.store._project_dict(prow)

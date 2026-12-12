@@ -31,6 +31,7 @@ export function MigrationAdvisorPage() {
   const [assessment, setAssessment] = useState(null);
   const [recentAssessments, setRecentAssessments] = useState([]);
   const [scanning, setScanning] = useState(false);
+  const [dryRun, setDryRun] = useState(false);
   const [scanError, setScanError] = useState("");
   const [activeFilter, setActiveFilter] = useState("suggested");
   const [searchQuery, setSearchQuery] = useState("");
@@ -156,9 +157,11 @@ export function MigrationAdvisorPage() {
     if (!assessment || !ids.length) return;
     setSyncing(true);
     try {
-      const res = await advisorApi.batchSync(assessment.assessment_id, ids, false);
+      const res = await advisorApi.batchSync(assessment.assessment_id, ids, dryRun);
       setBatchResult(res);
       setCheckedIds([]);
+      const refreshed = await advisorApi.getAssessment(assessment.assessment_id);
+      if (refreshed) setAssessment(refreshed);
     } catch (err) {
       setScanError(err.message || "Batch sync failed.");
     } finally {
@@ -172,7 +175,7 @@ export function MigrationAdvisorPage() {
     ["synced", `Synced (${models.filter((m) => m.sync_pct > 0 || m.target_exists).length})`],
     ["pending", `Pending (${models.filter((m) => m.sync_pct < 100).length})`],
     ["missing", `Missing Data (${models.filter((m) => !m.ready_to_sync).length})`],
-    ["conflicts", `Conflicts (${models.filter((m) => (m.conflicts || []).length > 0).length})`],
+    ["conflicts", `Conflicts (${models.filter((m) => (m.conflicts || []).length > 0).length} models)`],
   ];
 
   return (
@@ -246,6 +249,19 @@ export function MigrationAdvisorPage() {
             syncing={syncing}
             onSyncSelected={() => runBatchSync(checkedIds)}
           />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />
+              Dry-run only (validate without deploying)
+            </label>
+            <a
+              href={advisorApi.exportAssessmentUrl(assessment.assessment_id)}
+              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+            >
+              Export Report (.md)
+            </a>
+          </div>
 
           {assessment.warnings?.length > 0 && (
             <div className="rounded-xl p-3 text-xs space-y-1" style={{ background: "var(--color-warning-bg)", border: "1px solid var(--color-warning)", color: "var(--text-primary)" }}>

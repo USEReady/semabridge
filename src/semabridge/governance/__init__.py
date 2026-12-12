@@ -9,12 +9,14 @@ from semabridge.governance.ai_resolve import (
     update_ai_resolved_metric,
 )
 from semabridge.governance.ask_ai import execute_semantic_ai_question
-from semabridge.governance.bi_truth import (
+from semabridge.governance.truth_suite import (
+    clear_bi_truth_cases,
     evaluate_bi_truth_suite,
     generate_bi_truth_cases,
     set_bi_truth_source_value,
 )
 from semabridge.governance.blast_radius import BlastRadiusResult, ConsumerImpact, simulate_blast_radius
+from semabridge.governance.compare_values import Comparison, Verdict, compare_values
 from semabridge.governance.drift_and_ontology import (
     check_enterprise_metric_conformance,
     detect_and_alert_drift,
@@ -33,6 +35,12 @@ from semabridge.governance.parity_and_truth import (
     export_evidence_xlsx_bytes,
     list_evidence_approvals,
 )
+from semabridge.governance.evidence_pdf import export_evidence_pdf_bytes
+from semabridge.governance.golden_dataset import (
+    capture_golden_dataset,
+    compare_golden_dataset,
+    list_golden_datasets,
+)
 from semabridge.governance.preflight_review import (
     apply_ontology_overrides,
     build_preflight_review,
@@ -41,8 +49,11 @@ from semabridge.governance.webhooks import UnsafeWebhookError, post_webhook, val
 
 __all__ = [
     "BlastRadiusResult",
+    "Comparison",
     "ConsumerImpact",
     "UnsafeWebhookError",
+    "Verdict",
+    "compare_values",
     "apply_field_overrides_to_sir",
     "apply_ontology_overrides",
     "approve_evidence_pack",
@@ -54,7 +65,11 @@ __all__ = [
     "detect_and_alert_drift",
     "evaluate_bi_truth_suite",
     "execute_semantic_ai_question",
+    "export_evidence_pdf_bytes",
     "export_evidence_xlsx_bytes",
+    "capture_golden_dataset",
+    "compare_golden_dataset",
+    "list_golden_datasets",
     "fetch_live_metric_values",
     "generate_bi_truth_cases",
     "get_metric_definition",

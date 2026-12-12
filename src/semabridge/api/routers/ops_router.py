@@ -18,7 +18,7 @@ from semabridge.governance import (
 )
 from semabridge.governance.parity_and_truth import auto_compare_overlapping_projects
 from semabridge.platform import CALLER_IDENTITY_PROFILES
-from semabridge.sir import SIRModel
+from semabridge.sir import SIRModel, unresolved_metric_ids
 from semabridge.store import ProjectRole
 
 router = APIRouter(prefix="/api", tags=["operations_and_governance"])
@@ -169,6 +169,7 @@ def auto_cross_compare_projects(
 def cross_compare_projects(
     payload: CompareProjectsPayload,
     request: Request,
+    include_live: bool = False,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
@@ -179,6 +180,9 @@ def cross_compare_projects(
         actor=actor.user_id,
         tenant_id=actor.tenant_id,
         registry=c.registry,
+        include_live=include_live,
+        settings=c.settings,
+        actor_creds=actor.creds,
     )
 
 
@@ -194,6 +198,9 @@ def run_blast_radius(
     if snap is None:
         raise HTTPException(status_code=400, detail="Sync the project once before simulating Blast Radius.")
     model = SIRModel.model_validate_json(snap.sir_json)
+    acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
+    merged_tcfg = {**acc_cfg, **proj["target_config"]}
+    eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
     tgt = c.registry.get(proj["target_plugin"])
     res = simulate_blast_radius(
         model,
@@ -201,8 +208,13 @@ def run_blast_radius(
         target_id=payload.target_id,
         table_id=payload.table_id,
         change_type=payload.change_type,
+        project_target_plugin=proj["target_plugin"],
+        target_config=merged_tcfg,
         native_ai_agent=tgt.display_name if tgt.capabilities().supports_native_ai else "",
         deployed_view_fqn=proj["deployed_view_fqn"],
+        unresolved_metric_ids=unresolved_metric_ids(getattr(snap, "drop_ledger_json", None)),
+        target_plugin_obj=c.registry.get(proj["target_plugin"]),
+        target_creds=eff_creds,
     )
     return {
         "target_object": res.target_object,
@@ -210,6 +222,7 @@ def run_blast_radius(
         "change_type": res.change_type,
         "severity": res.severity,
         "impacted_consumers": [i.__dict__ for i in res.impacted_consumers],
+        "unresolved_consumers": [i.__dict__ for i in res.unresolved_consumers],
         "edges": list(res.edges),
     }
 

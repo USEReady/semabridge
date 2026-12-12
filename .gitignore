@@ -22,6 +22,14 @@ src/semabridge/_ui/
 .env.*
 !.env.example
 .semabridge_runtime/
+output/
+Config/
+Scratch/
+feature_test_results/
+ontology_tests/
+pytest-ci-local.log
+semantic_view_debug.log
+snowflake_keys/
 *.sqlite
 *.db
 *.duckdb

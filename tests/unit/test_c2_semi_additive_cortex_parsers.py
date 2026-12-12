@@ -144,11 +144,11 @@ def test_dax_semi_additive_compilation_and_calendar_refusals() -> None:
     assert last_date_fact.mode == SemiAdditiveMode.LAST_VALUE
     assert native_window_spec(model, last_date_fact, SqlDialect.SNOWFLAKE) is not None
 
-    # LASTDATE over a separate calendar table is NOT equivalent to target semi-additive -> refused by native_window_spec
+    # LASTDATE over a joined calendar table is resolved through SIRModel.joins -> eligible for native_window_spec
     last_date_cal = compiler.compile_measure("CALCULATE(SUM(Inventory[OnHand]), LASTDATE(DimDate[Date]))", "inventory")
     assert isinstance(last_date_cal, SemiAdditive)
-    assert native_window_spec(model, last_date_cal, SqlDialect.SNOWFLAKE) is None
-    assert native_window_spec(model, last_date_cal, SqlDialect.DATABRICKS) is None
+    assert native_window_spec(model, last_date_cal, SqlDialect.SNOWFLAKE) is not None
+    assert native_window_spec(model, last_date_cal, SqlDialect.DATABRICKS) is not None
 
     # Calendar period boundaries and mismatched LASTNONBLANK are refused at compile time
     for formula, expected_code in (
@@ -300,3 +300,62 @@ tables:
     m_sf = parsed_sf.metric_map()["multi_non_add"]
     assert not m_sf.is_deployable
     assert m_sf.expr.reason_code == "multi_non_additive_dimensions"
+
+
+def test_handwritten_max_date_semi_additive_shapes_and_ddl() -> None:
+    base = _inventory_model()
+    compiler = FormulaToSirCompiler(
+        base.table_map(),
+        base.joins,
+        {m.source_name: m.metric_id for m in base.metrics},
+    )
+    shapes = (
+        "CALCULATE(SUM(Inventory[OnHand]), Inventory[WarehouseCode] = \"WEST\", FILTER(ALL(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate])))",
+        "CALCULATE(SUM(Inventory[OnHand]), FILTER(ALLSELECTED(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate])))",
+        "CALCULATE(SUM(Inventory[OnHand]), KEEPFILTERS(FILTER(ALL(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate]))))",
+        "IF(HASONEVALUE(Inventory[AsOfDate]), CALCULATE(SUM(Inventory[OnHand]), FILTER(ALL(Inventory), Inventory[AsOfDate] = MAX(Inventory[AsOfDate]))), BLANK())",
+    )
+    for formula in shapes:
+        expr = compiler.compile_measure(formula, "inventory")
+        assert isinstance(expr, SemiAdditive), f"Expected SemiAdditive for {formula}, got {expr}"
+        assert expr.mode == SemiAdditiveMode.LAST_VALUE
+        assert expr.time_column == ColumnRef(table_id="inventory", column_id="as_of_date")
+
+    snap_expr = compiler.compile_measure(shapes[0], "inventory")
+    dep_compiler = FormulaToSirCompiler(
+        base.table_map(),
+        base.joins,
+        {**{m.source_name: m.metric_id for m in base.metrics}, "West Snapshot": "west_snapshot"},
+    )
+    dep_expr = dep_compiler.compile_measure("DIVIDE([West Snapshot], [Total On Hand])", "inventory")
+    assert dep_expr.kind != "unresolved_expr"
+
+    extended = base.model_copy(
+        update={
+            "metrics": (
+                *base.metrics,
+                SIRMetric(
+                    metric_id="west_snapshot",
+                    source_name="West Snapshot",
+                    home_table_id="inventory",
+                    expr=snap_expr,
+                ),
+                SIRMetric(
+                    metric_id="west_ratio",
+                    source_name="West Ratio",
+                    home_table_id="inventory",
+                    expr=dep_expr,
+                ),
+            )
+        }
+    )
+    from semabridge.engine.post_deploy import demote_unrenderable_metrics
+    from semabridge.verifier import verify_model_symbolically
+
+    demoted = demote_unrenderable_metrics(extended, "snowflake")
+    assert demoted.metric_map()["west_ratio"].is_deployable is True
+    assert verify_model_symbolically(demoted).passed is True
+    plan = compile_snowflake_plan(demoted, {"database": "ANALYTICS", "schema": "CORE"})
+    ddl = plan.artifacts["semantic_view.sql"]
+    assert 'INVENTORY."WEST_SNAPSHOT" NON ADDITIVE BY (INVENTORY."ASOFDATE" ASC NULLS FIRST)' in ddl
+    assert 'INVENTORY."WEST_RATIO" AS (CAST(INVENTORY."WEST_SNAPSHOT" AS DOUBLE) / NULLIF(CAST(INVENTORY."TOTAL_ON_HAND" AS DOUBLE), 0))' in ddl

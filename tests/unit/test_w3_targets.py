@@ -101,7 +101,10 @@ def test_databricks_metric_on_unjoined_table_is_a_ledger_entry() -> None:
     assert ledger["refunds"] == "unreachable_join_path"
     assert ledger["net"] == "unreachable_join_path"
     spec = yaml.safe_load(compile_databricks_plan(out, DBX_CFG).artifacts["metric_view.yaml"])
-    assert [m["name"] for m in spec["measures"]] == ["revenue"]
+    assert [m["name"] for m in spec["measures"]] == ["revenue", "refunds", "net"]
+    by_name = {m["name"]: m for m in spec["measures"]}
+    assert by_name["refunds"]["expr"] == "CAST(NULL AS DOUBLE)"
+    assert by_name["net"]["expr"] == "CAST(NULL AS DOUBLE)"
 
 
 def test_cortex_yaml_follows_semantic_model_spec() -> None:

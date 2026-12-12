@@ -35,11 +35,23 @@ def target_dialect(target_plugin: str) -> SqlDialect:
     return dialect
 
 
-def _render_issue(renderer: SqlAstRenderer, model: SIRModel, expr: MetricExpr, dialect: SqlDialect) -> Optional[Tuple[str, str]]:
+def _render_issue(
+    renderer: SqlAstRenderer,
+    model: SIRModel,
+    expr: MetricExpr,
+    dialect: SqlDialect,
+    *,
+    supports_window_metrics: Optional[bool] = None,
+    supports_semi_additive: Optional[bool] = None,
+) -> Optional[Tuple[str, str]]:
     """Return (reason_code, detail) when the metric cannot be deployed faithfully on this dialect."""
-    # ``native_window_spec`` narrows each dialect to the native measures its target deploys:
-    # Databricks every eligible window/semi-additive shape, Snowflake semi-additive (NON ADDITIVE BY) only.
-    window = native_window_spec(model, expr, dialect)
+    window = native_window_spec(
+        model,
+        expr,
+        dialect,
+        supports_window_metrics=supports_window_metrics,
+        supports_semi_additive=supports_semi_additive,
+    )
     try:
         renderer.render_metric(window.inner if window else expr)
     except SIRWindowRenderError as exc:
@@ -105,11 +117,30 @@ def demote_unrenderable_metrics(
     if target_cfg:
         resolver = plugin_fqn_resolver(plugin, target_cfg) if plugin is not None else None
         model = apply_power_query_materializations(model, target_cfg, resolver)
-    renderer = SqlAstRenderer(dialect, model=model)
+    caps = plugin.capabilities() if plugin is not None and hasattr(plugin, "capabilities") else None
+    sup_win = bool(caps.native_window_metrics) if caps is not None else (dialect != SqlDialect.SNOWFLAKE)
+    sup_semi = bool(caps.native_semi_additive) if caps is not None else True
+    metric_refs: Dict[str, str] = {}
+    if dialect == SqlDialect.SNOWFLAKE:
+        base_renderer = SqlAstRenderer(dialect, model=model)
+        # Iteratively collect metrics emitted in the same view so downstream MetricRefs resolve by name
+        for _ in range(len(model.metrics) + 1):
+            r = SqlAstRenderer(dialect, model=model, metric_refs=metric_refs)
+            added = False
+            for m in model.metrics:
+                if not m.is_deployable or m.metric_id in metric_refs:
+                    continue
+                if _render_issue(r, model, m.expr, dialect, supports_window_metrics=sup_win, supports_semi_additive=sup_semi) is None:
+                    metric_refs[m.metric_id] = f'{m.home_table_id.upper()}."{m.metric_id.upper()}"'
+                    added = True
+            if not added:
+                break
+        _ = base_renderer
+    renderer = SqlAstRenderer(dialect, model=model, metric_refs=metric_refs)
     issues: Dict[str, Tuple[str, str]] = {}
     for m in model.metrics:
         if m.is_deployable:
-            issue = _render_issue(renderer, model, m.expr, dialect)
+            issue = _render_issue(renderer, model, m.expr, dialect, supports_window_metrics=sup_win, supports_semi_additive=sup_semi)
             if issue is not None:
                 issues[m.metric_id] = issue
     current = _demote(model, issues) if issues else model
@@ -257,3 +288,34 @@ def run_target_post_deploy(
             saved_cfg["genie_space_id"] = result["space_id"]
             project_row.target_config_json = json.dumps(saved_cfg)
     return result
+
+
+def execute_project_post_deploy(
+    store: Any,
+    tgt_plugin: Any,
+    sir_model: SIRModel,
+    view_fqn: str,
+    target_cfg: Dict[str, Any],
+    tgt_creds: RunCredentials,
+    project_id: str,
+    tenant_id: str,
+    actor: str,
+    project_row_cls: Any,
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Run the plugin hook after 'deployed' is committed; a hook failure becomes a run warning."""
+    from sqlalchemy import select
+
+    with store.session(tenant_id, actor) as sess:
+        prow = sess.scalar(select(project_row_cls).where(project_row_cls.project_id == project_id, project_row_cls.tenant_id == tenant_id))
+    saved_cfg = prow.target_config_json if prow else None
+    try:
+        result = run_target_post_deploy(tgt_plugin, sir_model, view_fqn, target_cfg, tgt_creds, prow)
+    except Exception as exc:  # plugin hooks call external services with arbitrary error types
+        logger.exception("Post-deploy hook failed for project %s; deployment of %s stays committed", project_id, view_fqn)
+        return {"status": "failed", "error": str(exc)}, [f"Post-deploy hook failed: {exc}"]
+    if prow is not None and prow.target_config_json != saved_cfg:
+        with store.session(tenant_id, actor) as sess:
+            live = sess.scalar(select(project_row_cls).where(project_row_cls.project_id == project_id, project_row_cls.tenant_id == tenant_id))
+            if live:
+                live.target_config_json = prow.target_config_json
+    return result, []

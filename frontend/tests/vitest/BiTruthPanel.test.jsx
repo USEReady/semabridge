@@ -17,7 +17,7 @@ describe("BiTruthPanel", () => {
       checked_cases: 0,
       passed_cases: 0,
       results: [],
-      needs_source_value: [{ case_id: "tc-1", question: "What is the total Sales?" }],
+      awaiting_source: [{ case_id: "tc-1", question: "What is the total Sales?" }],
       message: "Live source values unavailable (status: offline).",
     };
     const fetchMock = routeFetch({

@@ -4,12 +4,34 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.governance.live_results import cached_execute
 from semabridge.sir import SIRDataType, SIRMetric, SIRModel, TableKind
 from semabridge.spi import EndpointRegistry, RunCredentials, bound_config
 from semabridge.store import ControlPlaneStore, ProjectRole, SettingsService
+
+
+def _match_unresolved_metric(question: str, model: SIRModel) -> Tuple[int, Optional[SIRMetric]]:
+    """Return (match_len, non-deployable metric) if the question explicitly names one."""
+    q_lower = question.strip().lower()
+    unres_scored: List[Tuple[int, SIRMetric]] = []
+    for m in model.metrics:
+        if m.is_deployable:
+            continue
+        candidates = [
+            m.source_name.lower(),
+            m.metric_id.lower(),
+            m.metric_id.replace("_", " ").lower(),
+            *(s.lower() for s in m.presentation.synonyms),
+        ]
+        best_len = max((len(c) for c in candidates if c and c in q_lower), default=0)
+        if best_len > 0:
+            unres_scored.append((best_len, m))
+    if not unres_scored:
+        return 0, None
+    unres_scored.sort(key=lambda item: item[0], reverse=True)
+    return unres_scored[0]
 
 
 def _match_metrics_and_dims(
@@ -121,11 +143,11 @@ def execute_semantic_ai_question(
 
     model = SIRModel.model_validate_json(snap.sir_json)
     tgt = registry.get(proj["target_plugin"])
-    view_fqn = proj["deployed_view_fqn"] or f"{model.model_id}_view"
-
     acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
     merged_tcfg = bound_config(acc_cfg, proj["target_config"], tenant_id)
     eff_creds = acc_creds if acc_creds.auth_mode != "none" else actor_creds
+    deployed_fqn = str(proj.get("deployed_view_fqn") or "").strip()
+    view_fqn: Optional[str] = deployed_fqn or None
     scope = (project_id, snap.model_hash)
 
     # 1. Verified Queries Library takes top precedence
@@ -146,7 +168,7 @@ def execute_semantic_ai_question(
             }
 
     # 2. Native Warehouse AI (Snowflake Cortex Analyst / Databricks AI/BI Genie)
-    native = tgt.ask_native_ai(question, view_fqn, merged_tcfg, eff_creds)
+    native = tgt.ask_native_ai(question, view_fqn or "", merged_tcfg, eff_creds)
     if native.answered:
         exec_info = _run_live_sql(tgt, native.generated_sql, merged_tcfg, eff_creds, scope)
         return {
@@ -171,10 +193,42 @@ def execute_semantic_ai_question(
             "columns": [],
             "rows": [],
             "row_count": 0,
+            "truncated": False,
+            "row_limit": None,
         }
 
     # 3. Governed SIR Compiler + Live Warehouse SQL Execution
     chosen_metrics, matched_dims = _match_metrics_and_dims(question, model)
+    q_lower = question.strip().lower()
+    best_dep_len = max(
+        (
+            len(c)
+            for m in chosen_metrics
+            for c in (m.source_name.lower(), m.metric_id.lower(), m.metric_id.replace("_", " ").lower(), *(s.lower() for s in m.presentation.synonyms))
+            if c and c in q_lower
+        ),
+        default=0,
+    )
+    unres_len, unres_metric = _match_unresolved_metric(question, model)
+    matched_unresolved = unres_metric if unres_metric is not None and unres_len > best_dep_len else None
+    if matched_unresolved is not None:
+        return {
+            "answered": False,
+            "source": "local_sir_compiler",
+            "is_offline_draft": True,
+            "generated_sql": "",
+            "explanation": (
+                f"Metric '{matched_unresolved.source_name}' ({matched_unresolved.metric_id}) is unresolved "
+                + (f"and absent from deployed view '{view_fqn}'." if view_fqn else "and the project has no deployed view.")
+            ),
+            "deployed_view": view_fqn,
+            "execution_status": "refused",
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "truncated": False,
+            "row_limit": None,
+        }
     if not chosen_metrics:
         return {
             "answered": False,
@@ -187,6 +241,8 @@ def execute_semantic_ai_question(
             "columns": [],
             "rows": [],
             "row_count": 0,
+            "truncated": False,
+            "row_limit": None,
         }
 
     chosen = chosen_metrics[0]
@@ -197,9 +253,38 @@ def execute_semantic_ai_question(
         tgt.qualify_dimension_ref(model, tid, cname) if hasattr(tgt, "qualify_dimension_ref") else cname
         for tid, cname in matched_dims
     ]
-    draft_sql = tgt.build_metric_query(view_fqn, [qual_m], dimensions=qual_dims)
-    exec_info = _run_live_sql(tgt, draft_sql, merged_tcfg, eff_creds, scope)
+    draft_sql = tgt.build_metric_query(view_fqn, [qual_m], dimensions=qual_dims) if view_fqn else ""
+    if not deployed_fqn:
+        exec_info = {
+            "execution_status": "not_deployed",
+            "execution_error": "Project is not deployed yet — run Sync first.",
+            "rows": [],
+        }
+    else:
+        exec_info = _run_live_sql(tgt, draft_sql, merged_tcfg, eff_creds, scope)
     ran_live = exec_info["execution_status"] == "succeeded"
+    exec_failed = exec_info["execution_status"] == "error"
+    stale_note = ""
+    if exec_failed:
+        from semabridge.engine.readiness import clear_deployed_state, is_stale_deployment_error
+
+        if is_stale_deployment_error(exec_info.get("execution_error")):
+            clear_deployed_state(store, project_id, tenant_id, actor_id, new_status="ready")
+            stale_note = " Deployed view appears stale against current base tables; readiness demoted — re-run Sync."
+
+    explanation = (
+        f"Compiled governed SIR metric '{chosen.source_name}' and executed live against '{view_fqn}'."
+        if ran_live
+        else (
+            "Project is not deployed yet (or deployment was demoted) — run Sync before executing live SQL."
+            if not deployed_fqn
+            else (
+                f"Live SQL execution failed on '{view_fqn}': {exec_info.get('execution_error') or 'Unknown SQL error'}.{stale_note}"
+                if exec_failed
+                else f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})"
+            )
+        )
+    )
     return {
         "answered": True,
         "source": (
@@ -210,11 +295,7 @@ def execute_semantic_ai_question(
         "is_offline_draft": not ran_live,
         "matched_metric": chosen.source_name,
         "generated_sql": draft_sql,
-        "explanation": (
-            f"Compiled governed SIR metric '{chosen.source_name}' and executed live against '{view_fqn}'."
-            if ran_live
-            else f"Matched governed SIR metric '{chosen.source_name}' on '{view_fqn}'. ({native.error or 'No live warehouse credentials configured'})"
-        ),
+        "explanation": explanation,
         "deployed_view": view_fqn,
         **exec_info,
     }

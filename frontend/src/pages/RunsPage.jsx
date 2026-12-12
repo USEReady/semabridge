@@ -310,8 +310,12 @@ export function RunsPage({ activeProjectId, projects = [] }) {
                       type="button"
                       onClick={async (e) => {
                         e.stopPropagation();
-                        await api.cancelRun(r.run_id);
-                        await refresh();
+                        try {
+                          await api.cancelRun(r.run_id);
+                          await refresh();
+                        } catch (err) {
+                          setError(err?.message || String(err));
+                        }
                       }}
                       className="inline-flex items-center gap-1 text-[10px] text-rose-300 hover:underline pt-1"
                     >
@@ -331,11 +335,15 @@ export function RunsPage({ activeProjectId, projects = [] }) {
           projectName={resolveProjectName(selected)}
           routeLabel={resolveRoute(selected)}
           onRunRefreshed={async (newDryRun) => {
-            const list = await api.listRuns(filterProject);
-            setRuns(list);
-            if (newDryRun?.run_id) {
-              const hit = list.find((item) => item.run_id === newDryRun.run_id);
-              if (hit) setSelected(hit);
+            try {
+              const list = await api.listRuns(filterProject);
+              setRuns(list);
+              if (newDryRun?.run_id) {
+                const hit = list.find((item) => item.run_id === newDryRun.run_id);
+                if (hit) setSelected(hit);
+              }
+            } catch (err) {
+              setError(err?.message || String(err));
             }
           }}
         />

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 from semabridge.sir.graph import SIRModel
 from semabridge.sir.metrics import (
@@ -16,7 +16,7 @@ from semabridge.sir.scalar import (
     ScalarFunc, ScalarIn, ScalarNullCheck, ScalarOp, ScalarUnary,
 )
 from semabridge.sir.types import (
-    AggOp, DivideByZeroPolicy, MetricBinaryOperator, ScalarFuncName, StatOp,
+    AggOp, DivideByZeroPolicy, MetricBinaryOperator, SIRDataType, ScalarFuncName, StatOp,
 )
 from semabridge.sql_ast.dialect import (
     SqlDialect, quote_ident, render_data_type, render_date_binary_op,
@@ -41,6 +41,9 @@ class SqlAstRenderer:
         column_names: Optional[Mapping[Tuple[str, str], str]] = None,
         inline_calc_cols: bool = False,
         bare_table_aliases: bool = False,
+        metric_refs: Optional[Mapping[str, str]] = None,
+        ignore_excluding_for_verifier: bool = False,
+        dimension_keys: Optional[Set[Tuple[str, str]]] = None,
     ) -> None:
         """``bare_table_aliases`` emits logical table aliases unquoted (Snowflake semantic-view syntax)."""
         self.dialect = dialect
@@ -49,6 +52,9 @@ class SqlAstRenderer:
         self.column_names = dict(column_names or {})
         self.inline_calc_cols = inline_calc_cols
         self.bare_table_aliases = bare_table_aliases
+        self._metric_refs = dict(metric_refs or {})
+        self._ignore_excluding = ignore_excluding_for_verifier
+        self._dimension_keys = set(dimension_keys) if dimension_keys is not None else None
         self._metric_lookup = model.metric_map() if model else {}
         self._calc_lookup: Dict[Tuple[str, str], ScalarExpr] = (
             {(t.table_id, rc.column_id): rc.expr for t in model.tables for rc in t.calculated_columns}
@@ -128,7 +134,9 @@ class SqlAstRenderer:
     def _render_scalar_func(self, fn: ScalarFunc) -> str:
         args = [self.render_scalar(a) for a in fn.args]
         if fn.func == ScalarFuncName.CAST:
-            target_t = render_data_type(fn.cast_type or fn.args[0].data_type, self.dialect)  # type: ignore[attr-defined]
+            arg0 = fn.args[0]
+            inferred = arg0.data_type if isinstance(arg0, Literal) else SIRDataType.STRING
+            target_t = render_data_type(fn.cast_type or inferred, self.dialect)
             return f"CAST({args[0]} AS {target_t})"
         arg_types = [scalar_temporal_type(a, self.model) for a in fn.args]
         return render_scalar_func_sql(fn.func.value, args, self.dialect, arg_types)
@@ -162,6 +170,8 @@ class SqlAstRenderer:
                 env[b.name] = sub(b.expr)
             return sub(expr.body)
         if isinstance(expr, MetricRef):
+            if not active_filters and expr.metric_id in self._metric_refs:
+                return self._metric_refs[expr.metric_id]
             target = self._metric_lookup.get(expr.metric_id)
             if target is None:
                 raise SIRRenderError(f"Unknown referenced metric '{expr.metric_id}'")
@@ -171,7 +181,16 @@ class SqlAstRenderer:
         if isinstance(expr, StatAgg):
             return self._render_stat_agg(expr, active_filters)
         if isinstance(expr, MetricOp):
-            return self._render_metric_op(expr.op, sub(expr.left), sub(expr.right))
+            left_null = not (isinstance(expr.left, MetricConst) and expr.left.value is not None)
+            right_null = not (isinstance(expr.right, MetricConst) and expr.right.value is not None)
+            return self._render_metric_op(
+                expr.op,
+                sub(expr.left),
+                sub(expr.right),
+                blank_as_zero=expr.blank_as_zero,
+                left_nullable=left_null,
+                right_nullable=right_null,
+            )
         if isinstance(expr, MetricCase):
             parts = ["CASE"]
             for br in expr.branches:
@@ -179,8 +198,14 @@ class SqlAstRenderer:
             parts.append(f"ELSE {sub(expr.else_expr)} END")
             return " ".join(parts)
         if isinstance(expr, Ratio):
-            den = sub(expr.denominator)
-            raw = f"(CAST({sub(expr.numerator)} AS DOUBLE) / NULLIF(CAST({den} AS DOUBLE), 0))"
+            den_node = expr.denominator
+            den = sub(den_node)
+            num_sql = f"CAST({sub(expr.numerator)} AS DOUBLE)"
+            if isinstance(den_node, MetricConst) and den_node.value not in (None, 0, 0.0):
+                den_sql = str(float(den_node.value)) if isinstance(den_node.value, (int, float)) else f"CAST({den} AS DOUBLE)"
+                raw = f"({num_sql} / {den_sql})"
+            else:
+                raw = f"({num_sql} / NULLIF(CAST({den} AS DOUBLE), 0))"
             # DAX DIVIDE substitutes only when the denominator is 0 or BLANK; a BLANK numerator stays BLANK.
             if expr.on_zero == DivideByZeroPolicy.ZERO:
                 return f"(CASE WHEN COALESCE({den}, 0) = 0 THEN 0 ELSE {raw} END)"
@@ -188,6 +213,28 @@ class SqlAstRenderer:
                 return f"(CASE WHEN COALESCE({den}, 0) = 0 THEN {sub(expr.alternate)} ELSE {raw} END)"
             return raw
         if isinstance(expr, ContextModifier):
+            if (expr.clear_columns or expr.clear_tables) and not expr.add_filters and not expr.keep_columns:
+                inner_expr = expr.metric
+                if self._ignore_excluding:
+                    if isinstance(inner_expr, MetricRef):
+                        target = self._metric_lookup.get(inner_expr.metric_id)
+                        inner_expr = target.expr if target is not None else inner_expr
+                    return sub(inner_expr, active_filters)
+                if self.dialect != SqlDialect.SNOWFLAKE:
+                    raise SIRRenderError("Filter clearing (ALL / REMOVEFILTERS / ALLEXCEPT) cannot be rendered faithfully as flat SQL.")
+                if isinstance(inner_expr, MetricRef) and inner_expr.metric_id in self._metric_refs:
+                    inner_sql = f"SUM({self._metric_refs[inner_expr.metric_id]})"
+                else:
+                    if isinstance(inner_expr, MetricRef):
+                        target = self._metric_lookup.get(inner_expr.metric_id)
+                        if target is None:
+                            raise SIRRenderError(f"Unknown metric '{inner_expr.metric_id}' in ContextModifier.")
+                        inner_expr = target.expr
+                    inner_sql = sub(inner_expr, active_filters)
+                excl_cols = self._excluding_cols(expr)
+                if not excl_cols:
+                    raise SIRRenderError("PARTITION BY EXCLUDING requires at least one declared dimension column.")
+                return f"({inner_sql} OVER (PARTITION BY EXCLUDING {', '.join(excl_cols)}))"
             return sub(expr.metric, merge_context_filters(expr, active_filters))
         if isinstance(expr, RelationshipScope):
             raise SIRRenderError(f"USERELATIONSHIP ('{expr.join_id}') cannot be rendered faithfully via active join path.")
@@ -212,6 +259,31 @@ class SqlAstRenderer:
                 "evaluated after grouping and its partitions would not follow the query's dimensions."
             )
         raise SIRRenderError(f"Unsupported metric node: {type(expr).__name__}")
+
+    def _excluding_cols(self, expr: ContextModifier) -> List[str]:
+        cols: List[str] = []
+        seen: Set[Tuple[str, str]] = set()
+        for c in expr.clear_columns:
+            key = (c.table_id, c.column_id)
+            if key not in seen:
+                seen.add(key)
+                cols.append(self._col_sql(c.table_id, c.column_id))
+        if expr.clear_tables and self.model is not None:
+            tmap = self.model.table_map()
+            for tid in expr.clear_tables:
+                tbl = tmap.get(tid)
+                if tbl is None:
+                    continue
+                for col in tbl.columns:
+                    key = (tbl.table_id, col.column_id)
+                    if self._dimension_keys is not None and key not in self._dimension_keys:
+                        continue
+                    if self.column_names and key not in self.column_names:
+                        continue
+                    if key not in seen:
+                        seen.add(key)
+                        cols.append(self._col_sql(tbl.table_id, col.column_id))
+        return cols
 
     def _filtered_scalar(self, base_sql: str, filters: Tuple[ActiveFilter, ...]) -> str:
         if not filters:
@@ -240,6 +312,11 @@ class SqlAstRenderer:
             return f"NULLIF(COUNT({distinct}{inner}), 0)"
         if agg.op == AggOp.COUNT_DISTINCT_NO_BLANK:
             return f"COUNT(DISTINCT {inner})"
+        if agg.op in {AggOp.SUM, AggOp.AVG} and isinstance(agg.expr, ColumnRef) and self.model is not None:
+            tbl = self.model.table_map().get(agg.expr.table_id)
+            col = tbl.get_column(agg.expr.column_id) if tbl is not None else None
+            if col is not None and col.data_type == SIRDataType.BOOLEAN:
+                return f"{agg.op.value.upper()}(CAST({inner} AS INT))"
         return f"{agg.op.value.upper()}({inner})"
 
     def _render_stat_agg(self, agg: StatAgg, filters: Tuple[ActiveFilter, ...]) -> str:
@@ -254,7 +331,24 @@ class SqlAstRenderer:
         return f"{agg.op.value.upper()}({inner})"
 
     @staticmethod
-    def _render_metric_op(op: MetricBinaryOperator, left: str, right: str) -> str:
+    def _render_metric_op(
+        op: MetricBinaryOperator,
+        left: str,
+        right: str,
+        *,
+        blank_as_zero: bool = False,
+        left_nullable: bool = True,
+        right_nullable: bool = True,
+    ) -> str:
+        if blank_as_zero and op in {MetricBinaryOperator.ADD, MetricBinaryOperator.SUB}:
+            sql_op = "+" if op == MetricBinaryOperator.ADD else "-"
+            if left_nullable and right_nullable:
+                return f"(CASE WHEN ({left}) IS NULL AND ({right}) IS NULL THEN NULL ELSE COALESCE({left}, 0) {sql_op} COALESCE({right}, 0) END)"
+            if left_nullable:
+                return f"(CASE WHEN ({left}) IS NULL THEN NULL ELSE ({left} {sql_op} {right}) END)"
+            if right_nullable:
+                return f"(CASE WHEN ({right}) IS NULL THEN NULL ELSE ({left} {sql_op} {right}) END)"
+            return f"({left} {sql_op} {right})"
         if op == MetricBinaryOperator.COALESCE:
             return f"COALESCE({left}, {right})"
         if op == MetricBinaryOperator.MIN_OF:
@@ -268,6 +362,12 @@ class SqlAstRenderer:
         if op == MetricBinaryOperator.ABS:
             return f"ABS({left})"
         if op == MetricBinaryOperator.ROUND:
+            try:
+                fval = float(right)
+                if fval.is_integer():
+                    return f"ROUND({left}, {int(fval)})"
+            except (TypeError, ValueError):
+                pass
             return f"ROUND({left}, CAST({right} AS INT))"
         if op == MetricBinaryOperator.IS_NULL:
             return f"({left} IS NULL)"

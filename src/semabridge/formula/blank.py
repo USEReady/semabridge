@@ -325,12 +325,4 @@ def metric_binop(
     if op not in {"+", "-"}:
         raise ValueError(f"Unsupported metric binary operator '{op}'")
     mop = MetricBinaryOperator.ADD if op == "+" else MetricBinaryOperator.SUB
-    if left_blank and right_blank:
-        alone_right = right if op == "+" else MetricOp(op=MetricBinaryOperator.SUB, left=_ZERO, right=right)
-        fallback = MetricOp(op=MetricBinaryOperator.COALESCE, left=left, right=alone_right)
-        return MetricOp(op=MetricBinaryOperator.COALESCE, left=MetricOp(op=mop, left=left, right=right), right=fallback)
-    return MetricOp(
-        op=mop,
-        left=_metric_or_zero(left) if left_blank else left,
-        right=_metric_or_zero(right) if right_blank else right,
-    )
+    return MetricOp(op=mop, left=left, right=right, blank_as_zero=dax_semantics)

@@ -75,6 +75,15 @@ export function AdvisorModelInspector({
             <span className="px-2 py-0.5 rounded-md font-mono" style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-secondary)" }}>
               Last Activity: <strong style={{ color: "var(--text-primary)" }}>{model.last_viewed || "Unknown"}</strong>
             </span>
+            <span
+              className="px-2 py-0.5 rounded-md font-mono"
+              style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-secondary)" }}
+              title="Priority score = (users × 12) + (views × 1) + (measures × 4) + (tables × 2)"
+            >
+              Score: <strong style={{ color: "var(--text-primary)" }}>{model.priority_score ?? 0}</strong>{" "}
+              ({usageTracked ? `${model.users_window ?? 0}u×12 + ${model.views_window ?? 0}v×1 + ` : ""}
+              {model.total_measures ?? 0}m×4 + {tables.length}t×2)
+            </span>
           </div>
         </div>
         <button
@@ -269,15 +278,22 @@ export function AdvisorModelInspector({
                         <span className="font-mono font-medium truncate" style={{ color: "var(--text-primary)" }}>{ms.name}</span>
                         {ms.table && <span className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>({ms.table})</span>}
                       </div>
-                      <span
-                        className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
-                        style={{
-                          background: ms.status === "synced" ? "var(--color-success-bg)" : "var(--color-warning-bg)",
-                          color: ms.status === "synced" ? "var(--color-success)" : "var(--color-warning)",
-                        }}
-                      >
-                        {ms.status === "synced" ? "Synced" : "Pending"}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ms.comparison_status === "not_comparable" && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium" style={{ background: "var(--bg-surface)", color: "var(--text-tertiary)", border: "1px solid var(--border-main)" }}>
+                            Not Comparable
+                          </span>
+                        )}
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{
+                            background: ms.status === "synced" ? "var(--color-success-bg)" : "var(--color-warning-bg)",
+                            color: ms.status === "synced" ? "var(--color-success)" : "var(--color-warning)",
+                          }}
+                        >
+                          {ms.status === "synced" ? "Synced" : "Pending"}
+                        </span>
+                      </div>
                     </button>
                     {isOpen && (
                       <div className="px-3 pb-3 pt-2 space-y-2" style={{ borderTop: "1px solid var(--border-main)" }}>
@@ -320,6 +336,7 @@ export function AdvisorModelInspector({
                   <button
                     type="button"
                     onClick={() => onToggleConflict(cf.id, !cf.resolved)}
+                    title="Records review acknowledgment in this assessment only; does not alter SyncEngine compilation."
                     className="px-3 py-1.5 rounded-lg font-semibold text-[11px]"
                     style={{
                       background: cf.resolved ? "var(--color-success-bg)" : "var(--bg-surface)",
@@ -327,10 +344,26 @@ export function AdvisorModelInspector({
                       border: `1px solid ${cf.resolved ? "var(--color-success)" : "var(--border-main)"}`,
                     }}
                   >
-                    {cf.resolved ? "✓ Approved Canonical" : "Approve Canonical"}
+                    {cf.resolved ? "✓ Acknowledged (Note Only)" : "Acknowledge (Note Only)"}
                   </button>
                 </div>
                 <div style={{ color: "var(--text-secondary)" }}>{cf.detail}</div>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <select
+                    disabled
+                    value={cf.canonical_choice || ""}
+                    aria-label={`Canonical choice for ${cf.item}`}
+                    className="rounded px-2 py-1 opacity-60 cursor-not-allowed"
+                    style={{ background: "var(--bg-surface)", color: "var(--text-secondary)", border: "1px solid var(--border-main)" }}
+                  >
+                    <option value="">Canonical override unavailable</option>
+                    <option value="source">Use Source</option>
+                    <option value="target">Use Target</option>
+                  </select>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    Unavailable: canonical_choice is not yet wired to SyncEngine deployment.
+                  </span>
+                </div>
               </div>
             ))
           )}

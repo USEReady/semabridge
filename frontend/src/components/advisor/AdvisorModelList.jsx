@@ -67,6 +67,9 @@ export function AdvisorModelList({
                     <span className="font-semibold truncate" style={{ color: "var(--text-primary)" }}>
                       {m.suggested ? `#${m.rank} ` : ""}{m.name}
                     </span>
+                    <span className="text-[10px] font-mono shrink-0" style={{ color: "var(--text-muted)" }}>
+                      ({m.id})
+                    </span>
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0" style={{ background: pill.bg, color: pill.fg }}>
                       {pill.text}
                     </span>

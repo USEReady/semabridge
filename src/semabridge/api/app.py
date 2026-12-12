@@ -19,6 +19,7 @@ from semabridge.api.routers.advisor_router import router as advisor_router
 from semabridge.api.routers.ai_router import router as ai_router
 from semabridge.api.routers.bi_truth_router import router as bi_truth_router
 from semabridge.api.routers.core_router import router as core_router
+from semabridge.api.routers.drift_findings_router import router as drift_findings_router
 from semabridge.api.routers.drift_history_router import router as drift_history_router
 from semabridge.api.routers.health_router import router as health_router
 from semabridge.api.routers.ontology_router import router as ontology_router
@@ -74,10 +75,14 @@ def create_app(database_url: Optional[str] = None) -> FastAPI:
     app.include_router(ai_router)
     app.include_router(settings_router)
     app.include_router(drift_history_router)
+    app.include_router(drift_findings_router)
     app.include_router(ontology_router)
+    from semabridge.api.routers.governance_ext_router import router as governance_ext_router
+    app.include_router(bi_truth_router)
     app.include_router(power_query_router)
     app.include_router(schedule_router)
     app.include_router(advisor_router)
+    app.include_router(governance_ext_router)
 
     ui_dir = _locate_ui_dist()
     if ui_dir is not None:

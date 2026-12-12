@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from semabridge.endpoints.data.core import (
@@ -21,9 +22,10 @@ from semabridge.sir import (
     SIRJoinKey,
     SIRModel,
     TableKind,
+    UnresolvedExpr,
     compute_merkle_snapshot,
 )
-from semabridge.sql_ast import SqlAstRenderer, SqlDialect, qualify_table, quote_ident, render_data_type
+from semabridge.sql_ast import SqlAstRenderer, SqlDialect, native_window_spec, qualify_table, quote_ident, render_data_type
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +71,9 @@ def compile_snowflake_plan(
     project_id = str(config.get("project_id") or model.model_id)
     view_name = to_upper_identifier(str(config.get("view_name") or f"{model.name}_SEMANTIC_VIEW"))
 
-    deployable_metrics = [m for m in model.metrics if m.is_deployable]
+    included_metrics = [m for m in model.metrics if m.is_deployable or isinstance(m.expr, UnresolvedExpr)]
     name_plan = plan_target_names(
-        [(m.metric_id, m.source_name) for m in deployable_metrics],
+        [(m.metric_id, m.source_name) for m in included_metrics],
         case_style="upper",
         prior_active_names=prior_names,
     )
@@ -185,6 +187,24 @@ def compile_snowflake_plan(
     dims_clauses: List[str] = []
     sem_col_names: Dict[Tuple[str, str], str] = dict(col_names)
     sem_names = SemanticNames(table_aliases=tbl_aliases, sem_col_names=sem_col_names)
+    hierarchy_cols = {(h.table_id, lvl.column_id) for h in model.hierarchies for lvl in h.levels}
+    semi_order_cols = {
+        (spec.order_column.table_id, spec.order_column.column_id)
+        for m in included_metrics
+        if m.is_deployable
+        for spec in (native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE, supports_window_metrics=False),)
+        if spec is not None
+    }
+    calendar_tables = (
+        {c.table_id for c in model.calendars}
+        | {tid for tid, _ in semi_order_cols}
+        | {
+            t.table_id
+            for t in physical_tables
+            if t.table_id.lower() in {"date", "calendar", "dim_date", "dimdate", "dates"}
+            or "calendar" in t.source_name.lower()
+        }
+    )
 
     for tbl in physical_tables:
         alias = tbl_aliases[tbl.table_id]
@@ -193,7 +213,8 @@ def compile_snowflake_plan(
         pk_sql = f" PRIMARY KEY ({', '.join(quote_ident(k, SqlDialect.SNOWFLAKE) for k in pks)})" if pks else ""
         syns = tbl.presentation.synonyms
         syn_sql = f" WITH SYNONYMS = ({', '.join(sql_str(s) for s in syns)})" if syns else ""
-        tables_clauses.append(f"  {alias} AS {physical_map[tbl.table_id]}{pk_sql}{syn_sql}")
+        tcomm = f" COMMENT = '{escape_comment(tbl.presentation.description)}'" if tbl.presentation.description else ""
+        tables_clauses.append(f"  {alias} AS {physical_map[tbl.table_id]}{pk_sql}{syn_sql}{tcomm}")
 
         cortex_tbl = cortex_tables[tbl.table_id]
         tbl_pks_set = set(pks)
@@ -210,6 +231,9 @@ def compile_snowflake_plan(
             priv = "PRIVATE " if col.presentation.is_hidden else ""
             is_numeric_fact = (
                 tbl.is_fact
+                and tbl.table_id not in calendar_tables
+                and (tbl.table_id, col.column_id) not in hierarchy_cols
+                and (tbl.table_id, col.column_id) not in semi_order_cols
                 and col.data_type in {SIRDataType.INTEGER, SIRDataType.DECIMAL, SIRDataType.FLOAT}
                 and phys_c not in tbl_pks_set
                 and col.column_id not in tbl_fks_set
@@ -241,16 +265,26 @@ def compile_snowflake_plan(
 
     rel_clauses: List[str] = []
     cortex_rels: List[Dict[str, Any]] = []
+    used_rel_names: Set[str] = set()
     for j in valid_joins:
         fa, ta = tbl_aliases[j.from_table_id], tbl_aliases[j.to_table_id]
+        raw_jid = j.join_id.strip()
+        if re.match(r"^(?:rel_?\d+|j_?\d+|f_?[0-9a-f]{8}_.+|[0-9a-f_]{16,})$", raw_jid, re.IGNORECASE):
+            fk_part = "_".join(to_upper_identifier(k.from_column_id) for k in j.keys)
+            rel_name = f"{fa}_{ta}" if f"{fa}_{ta}" not in used_rel_names else f"{fa}_{ta}_{fk_part}"
+        else:
+            rel_name = to_upper_identifier(raw_jid)
+        while rel_name in used_rel_names:
+            rel_name = f"{rel_name}_R"
+        used_rel_names.add(rel_name)
         fcols = ", ".join(quote_ident(col_names.get((j.from_table_id, k.from_column_id), to_upper_identifier(k.from_column_id)), SqlDialect.SNOWFLAKE) for k in j.keys)
         tcols = ", ".join(quote_ident(col_names.get((j.to_table_id, k.to_column_id), to_upper_identifier(k.to_column_id)), SqlDialect.SNOWFLAKE) for k in j.keys)
         rel_clauses.append(
-            f"  {to_upper_identifier(j.join_id)} AS {fa} ({fcols}) REFERENCES {ta} ({tcols})"
+            f"  {rel_name} AS {fa} ({fcols}) REFERENCES {ta} ({tcols})"
         )
         cortex_rels.append(
             {
-                "name": to_upper_identifier(j.join_id),
+                "name": rel_name,
                 "left_table": fa,
                 "right_table": ta,
                 "relationship_columns": [
@@ -265,7 +299,7 @@ def compile_snowflake_plan(
 
     # Semantic-view metrics reference FACTS/DIMENSIONS; table-level Cortex metrics reference physical columns.
     compiled_metrics = compile_metrics(
-        model, deployable_metrics, name_plan.active_names, join_adj, sem_names, col_names, cortex_tables
+        model, included_metrics, name_plan.active_names, join_adj, sem_names, col_names, cortex_tables
     )
     metric_clauses = compiled_metrics.clauses
 

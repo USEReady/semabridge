@@ -219,7 +219,7 @@ export function ProjectsOverviewPage({ projects = [], onRefresh, onSelectProject
               <tbody className="text-xs">
                 {groupedSections.map((sec) => {
                   const isCollapsed = Boolean(collapsedGroups[sec.key]);
-                  const deployedCnt = sec.items.filter((x) => x.readiness_status === "deployed").length;
+                  const deployedCnt = sec.items.filter((x) => x.readiness_status === "deployed" || Boolean(x.deployed_view_fqn)).length;
                   return (
                     <React.Fragment key={sec.key}>
                       {sec.label && (

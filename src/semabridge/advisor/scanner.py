@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from semabridge.advisor.models import AdvisorScanRequest, WorkspaceAssessment
 from semabridge.advisor.readiness import analyze_sir_workspace, normalize_identifier
 from semabridge.advisor.platforms import account_plugin_ids, platform_for, plugin_id_for
-from semabridge.sir.graph import SIRModel
 from semabridge.spi import RunCredentials, bound_config
 
 logger = logging.getLogger(__name__)
@@ -27,12 +26,23 @@ def resolve_plugin_account(
     if not aid:
         accounts = container.settings.list_accounts(tenant_id=tenant_id)
         aliases = account_plugin_ids(platform_for(plugin_id_for(plugin_id)))
-        for acc in accounts:
-            if str(acc.get("plugin_id") or "").lower() in aliases:
-                aid = str(acc.get("account_id") or "")
-                break
-    if not aid:
-        return "", {}, RunCredentials()
+        candidates = [
+            str(acc.get("account_id") or "")
+            for acc in accounts
+            if str(acc.get("plugin_id") or "").lower() in aliases and acc.get("account_id")
+        ]
+        fallback_res: Optional[Tuple[str, Dict[str, Any], RunCredentials]] = None
+        for cand_id in candidates:
+            try:
+                cfg, creds = container.settings.resolve_account_credentials(cand_id, tenant_id=tenant_id)
+                has_secret = bool(creds.private_key_pem or creds.password or creds.access_token or creds.client_secret)
+                if has_secret:
+                    return cand_id, dict(cfg or {}), creds
+                if fallback_res is None:
+                    fallback_res = (cand_id, dict(cfg or {}), creds)
+            except Exception as exc:
+                logger.warning("Could not decrypt credentials for account %s: %s", cand_id, exc)
+        return fallback_res or ("", {}, RunCredentials())
     try:
         cfg, creds = container.settings.resolve_account_credentials(aid, tenant_id=tenant_id)
         return aid, dict(cfg or {}), creds
@@ -41,20 +51,20 @@ def resolve_plugin_account(
         return aid, {}, RunCredentials()
 
 
-def _load_existing_projects_and_snapshots(
+def _load_existing_projects(
     container: Any,
     user_id: str,
     tenant_id: str,
-) -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
-    """Index existing SIR projects and their latest deployed SIR metric formulas."""
+    target_platform: Optional[str] = None,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Index existing SIR projects and their deployed_view_fqn by name / dataset_id / model_key."""
     project_index: Dict[str, str] = {}
-    deployed_metrics: Dict[str, Dict[str, str]] = {}
-
+    deployed_fqns: Dict[str, str] = {}
     try:
         projects = container.store.list_projects(user_id=user_id, tenant_id=tenant_id)
     except Exception as exc:
         logger.debug("Could not list SIR projects: %s", exc)
-        return project_index, deployed_metrics
+        return project_index, deployed_fqns
 
     for proj in projects:
         pid = str(proj.get("project_id") or "")
@@ -62,28 +72,98 @@ def _load_existing_projects_and_snapshots(
         src_cfg = proj.get("source_config") if isinstance(proj.get("source_config"), dict) else {}
         ds_id = str(src_cfg.get("dataset_id") or src_cfg.get("pbix_path") or "").strip().lower()
         model_key = str(proj.get("source_model_key") or "").strip().lower()
+        fqn = str(proj.get("deployed_view_fqn") or "").strip()
+
+        tgt_plugin_name = str(proj.get("target_plugin") or "").strip().lower()
+        if target_platform and tgt_plugin_name and tgt_plugin_name != target_platform.lower():
+            continue
 
         for key in (pname, ds_id, model_key):
             if key and pid:
                 project_index[key] = pid
+                if fqn:
+                    deployed_fqns[key] = fqn
+        tgt_cfg = proj.get("target_config") if isinstance(proj.get("target_config"), dict) else {}
+        for sk in ("schema", "source_schema", "base_schema"):
+            sv = str(tgt_cfg.get(sk) or "").strip()
+            if sv:
+                deployed_fqns[f"__schema__:{pid}:{sk}"] = sv
+    return project_index, deployed_fqns
 
-        if not pid:
+
+def _extract_target_deployed_metrics(
+    tgt_plugin: Any,
+    tgt_cfg: Dict[str, Any],
+    tgt_creds: RunCredentials,
+    target_objects: Set[str],
+    entries: List[Dict[str, Any]],
+    warnings: List[str],
+    existing_deployed_fqns: Optional[Dict[str, str]] = None,
+) -> Dict[str, Dict[str, Optional[str]]]:
+    """Build {model_key: {NORM_METRIC_NAME: target_info}} from the target plugin."""
+    deployed_metrics: Dict[str, Dict[str, Optional[str]]] = {}
+    caps = tgt_plugin.capabilities() if hasattr(tgt_plugin, "capabilities") else None
+    if not (getattr(caps, "supports_extract", False) and hasattr(tgt_plugin, "extract_to_sir")):
+        return deployed_metrics
+
+    db = str(tgt_cfg.get("database") or tgt_cfg.get("catalog") or "").strip()
+    sch = str(tgt_cfg.get("schema") or "").strip()
+    fqn_map = existing_deployed_fqns or {}
+    for entry in entries:
+        m_name = str(entry.get("name") or "").strip()
+        if not m_name:
             continue
+        m_id = str(entry.get("id") or "").strip().lower()
+        recorded_fqn = fqn_map.get(m_name.lower()) or (fqn_map.get(m_id) if m_id else "") or ""
+        if recorded_fqn:
+            fqn = recorded_fqn
+            matched_obj = recorded_fqn.split(".")[-1].upper()
+        else:
+            norm_model = normalize_identifier(m_name)
+            candidates = (
+                f"{norm_model}_SEMANTIC_VIEW",
+                f"{norm_model}_SEMANTIC",
+                f"{norm_model}_METRIC_VIEW",
+                norm_model,
+            )
+            matched_obj = next((c for c in candidates if c in target_objects), None)
+            if not matched_obj:
+                warnings.append(
+                    f"No target view matched expected names {candidates} for model '{m_name}'."
+                )
+                continue
+            fqn = ".".join(p for p in (db, sch, matched_obj) if p)
+        obj_cfg = {**tgt_cfg, "view_name": matched_obj, "semantic_view": fqn, "metric_view": fqn}
         try:
-            snap = container.store.get_latest_snapshot(pid, tenant_id=tenant_id)
-            if snap is not None and getattr(snap, "sir_json", None):
-                sir = SIRModel.model_validate_json(snap.sir_json)
-                m_map = {
-                    normalize_identifier(m.source_name): (m.source_formula or m.source_name)
-                    for m in sir.metrics
-                }
-                for key in (pname, ds_id, model_key, sir.name.strip().lower()):
-                    if key:
-                        deployed_metrics[key] = m_map
-        except Exception as exc:
-            logger.debug("Skipping snapshot for project %s: %s", pid, exc)
+            tgt_sir = tgt_plugin.extract_to_sir(obj_cfg, tgt_creds)
+            from semabridge.sir.metrics import MetricConst
 
-    return project_index, deployed_metrics
+            m_map: Dict[str, Any] = {
+                normalize_identifier(m.source_name): {
+                    "formula": (m.source_formula or None),
+                    "sir_metric": m,
+                }
+                for m in tgt_sir.metrics
+                if not (isinstance(m.expr, MetricConst) and m.expr.value is None)
+            }
+            deployed_metrics[m_name.lower()] = m_map
+            alias_map: Dict[str, str] = {}
+            for tbl in tgt_sir.tables:
+                psch = str(getattr(tbl, "physical_schema", "") or "").strip()
+                if psch:
+                    fqn_map[f"__extra_schema__:{psch.upper()}"] = psch
+                ptbl = str(getattr(tbl, "physical_table", "") or "").strip()
+                if ptbl:
+                    alias_map[normalize_identifier(tbl.source_name)] = ptbl.upper()
+                    alias_map[normalize_identifier(tbl.table_id)] = ptbl.upper()
+            if alias_map:
+                fqn_map[f"__aliases__:{m_name.lower()}"] = alias_map  # type: ignore[assignment]
+        except Exception as exc:
+            from semabridge.engine.readiness import is_stale_deployment_error
+
+            note = " (deployed object is stale — redeploy)" if is_stale_deployment_error(exc) else ""
+            warnings.append(f"Target metric introspection failed for '{matched_obj}': {exc}{note}")
+    return deployed_metrics
 
 
 def _discover_source_items(
@@ -204,7 +284,15 @@ def scan_workspace_sir(
     target_schema_columns: Dict[str, Set[str]] = {}
     target_objects: Set[str] = set()
 
-    if hasattr(tgt_plugin, "list_target_table_columns"):
+    has_cols = hasattr(tgt_plugin, "list_target_table_columns")
+    has_objs = hasattr(tgt_plugin, "list_target_objects")
+    if not has_cols and not has_objs:
+        warnings.append(
+            f"Target plugin '{req.target_platform}' implements neither list_target_table_columns nor "
+            "list_target_objects; target schema and deployed objects cannot be verified."
+        )
+
+    if has_cols:
         try:
             cols = tgt_plugin.list_target_table_columns(tgt_cfg, tgt_creds)
             if isinstance(cols, dict):
@@ -212,7 +300,7 @@ def scan_workspace_sir(
         except Exception as exc:
             warnings.append(f"Target column introspection failed: {exc}")
 
-    if hasattr(tgt_plugin, "list_target_objects"):
+    if has_objs:
         try:
             objs = tgt_plugin.list_target_objects(tgt_cfg, tgt_creds)
             if isinstance(objs, set):
@@ -220,10 +308,51 @@ def scan_workspace_sir(
         except Exception as exc:
             warnings.append(f"Target object introspection failed: {exc}")
 
-    existing_projects, deployed_metrics = _load_existing_projects_and_snapshots(
-        container, user_id=user_id, tenant_id=tenant_id
+    existing_projects, existing_deployed_fqns = _load_existing_projects(
+        container, user_id=user_id, tenant_id=tenant_id, target_platform=req.target_platform
     )
+    deployed_metrics = _extract_target_deployed_metrics(
+        tgt_plugin, tgt_cfg, tgt_creds, target_objects, extracted_entries, warnings,
+        existing_deployed_fqns=existing_deployed_fqns,
+    )
+    if has_cols:
+        extra_schemas = {
+            v for k, v in existing_deployed_fqns.items()
+            if (k.startswith("__schema__:") or k.startswith("__extra_schema__:")) and v and v.upper() != req.target_schema.upper()
+        }
+        for ent in extracted_entries:
+            sm = ent.get("sir_model")
+            if sm is not None:
+                for tbl in getattr(sm, "tables", ()):
+                    psch = str(getattr(tbl, "physical_schema", "") or "").strip()
+                    if psch and psch.upper() != req.target_schema.upper():
+                        extra_schemas.add(psch)
+        if extra_schemas and hasattr(tgt_plugin, "discover_resources"):
+            try:
+                schema_opts = tgt_plugin.discover_resources("schemas", tgt_cfg, tgt_creds)
+                avail_schemas = {str(o.value).upper() for o in (schema_opts or ()) if getattr(o, "value", None)}
+                if avail_schemas:
+                    extra_schemas = {s for s in extra_schemas if s.upper() in avail_schemas}
+            except Exception as exc:
+                logger.debug("Could not filter extra_schemas against target schemas: %s", exc)
+        for sch_name in sorted(extra_schemas):
+            try:
+                more_cols = tgt_plugin.list_target_table_columns({**tgt_cfg, "schema": sch_name}, tgt_creds)
+                if isinstance(more_cols, dict):
+                    for tbl_k, col_v in more_cols.items():
+                        target_schema_columns.setdefault(tbl_k.upper(), set()).update(c.upper() for c in col_v)
+            except Exception as exc:
+                warnings.append(f"Target column introspection failed for schema '{sch_name}': {exc}")
 
+    deployed_table_aliases = {
+        k[len("__aliases__:"):]: v
+        for k, v in existing_deployed_fqns.items()
+        if k.startswith("__aliases__:") and isinstance(v, dict)
+    }
+    clean_fqns = {
+        k: v for k, v in existing_deployed_fqns.items()
+        if not k.startswith("__") and isinstance(v, str)
+    }
     assessment = analyze_sir_workspace(
         assessment_id=f"adv-{uuid.uuid4().hex[:10]}",
         source_platform=req.source_platform,
@@ -241,6 +370,8 @@ def scan_workspace_sir(
         target_objects=target_objects,
         deployed_metrics_by_model=deployed_metrics,
         existing_projects=existing_projects,
+        existing_deployed_fqns=clean_fqns,
+        deployed_table_aliases_by_model=deployed_table_aliases,
         warnings=warnings,
     )
     return container.advisor.save(assessment, tenant_id=tenant_id)

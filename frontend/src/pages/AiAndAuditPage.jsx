@@ -59,15 +59,24 @@ export function AiAndAuditPage({ activeProjectId }) {
     await runQuestion(question);
   };
 
+  const canSaveVerified = answer?.execution_status === "succeeded";
+
   const handleSaveVerified = async () => {
-    if (!activeProjectId || !answer?.generated_sql) return;
-    await api.saveVerifiedQuery({
-      project_id: activeProjectId,
-      question: answer.askedQuestion || question,
-      sql_text: answer.generated_sql,
-    });
-    setSavedMsg("Saved to Verified Queries Library for Cortex Analyst & Genie grounding.");
-    await loadContext();
+    if (!activeProjectId || !answer?.generated_sql || !canSaveVerified) return;
+    setError("");
+    try {
+      await api.saveVerifiedQuery({
+        project_id: activeProjectId,
+        question: answer.askedQuestion || question,
+        sql_text: answer.generated_sql,
+        execution_status: answer.execution_status,
+        execution_error: answer.execution_error || "",
+      });
+      setSavedMsg("Saved to Verified Queries Library for Cortex Analyst & Genie grounding.");
+      await loadContext();
+    } catch (err) {
+      setError(err?.message || String(err));
+    }
   };
 
   const resultCols = answer?.columns || [];
@@ -90,12 +99,16 @@ export function AiAndAuditPage({ activeProjectId }) {
               Compiles or routes governed business questions and executes the resulting SQL live against your deployed semantic view.
             </p>
           </div>
-          {parity?.deployed_view && (
+          {parity?.deployed_view ? (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono text-[11px]">
               <ShieldCheck className="w-3.5 h-3.5" />
               Governed View: {parity.deployed_view} ({parity.target_kind})
             </span>
-          )}
+          ) : parity ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-[11px]">
+              No deployed view — run Sync
+            </span>
+          ) : null}
         </div>
 
         <form onSubmit={handleAsk} className="flex gap-2">
@@ -120,7 +133,7 @@ export function AiAndAuditPage({ activeProjectId }) {
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <span className="text-slate-400">Select metric question:</span>
             {sampleMetrics.map((m) => {
-              const qLabel = `What is ${m.synonyms?.[0] || m.name}?`;
+              const qLabel = `What is ${m.name || m.synonyms?.[0]}?`;
               return (
                 <button
                   key={m.metric_id}
@@ -177,8 +190,10 @@ export function AiAndAuditPage({ activeProjectId }) {
                 {answer.generated_sql && (
                   <button
                     type="button"
+                    disabled={!canSaveVerified}
                     onClick={handleSaveVerified}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px]"
+                    title={canSaveVerified ? "Save to Verified Queries Library" : "Cannot certify: live SQL execution must succeed first"}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-45 disabled:cursor-not-allowed border border-emerald-500/40 text-emerald-300 text-[11px]"
                   >
                     <BookmarkCheck className="w-3.5 h-3.5" />
                     Save as Verified Query

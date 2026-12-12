@@ -171,6 +171,12 @@ def ast_to_scalar(
             return negate_scalar(rec(node.args[0]), tables_by_key)
         if fn == "ISBLANK" and len(node.args) == 1:
             return ScalarNullCheck(expr=rec(node.args[0]), is_not_null=False)
+        if fn in {"AND", "OR"} and len(node.args) >= 2:
+            bin_op = ScalarBinaryOperator.AND if fn == "AND" else ScalarBinaryOperator.OR
+            acc = rec(node.args[0])
+            for arg in node.args[1:]:
+                acc = ScalarOp(op=bin_op, left=acc, right=rec(arg))
+            return acc
         if fn == "RELATED" and len(node.args) == 1 and isinstance(node.args[0], DaxColRef):
             target_col = resolve_column(tables_by_key, node.args[0], home_table_id)
             join_ids = tuple(
@@ -189,6 +195,48 @@ def ast_to_scalar(
             return ScalarCase(branches=(ScalarWhenBranch(condition=cond, result=rec(node.args[1])),), else_expr=else_e)
         if fn == "DIVIDE" and len(node.args) >= 2:
             return ScalarOp(op=ScalarBinaryOperator.DIV, left=rec(node.args[0]), right=rec(node.args[1]))
+        if fn == "CONCATENATE" and len(node.args) == 2:
+            return ScalarOp(op=ScalarBinaryOperator.CONCAT, left=rec(node.args[0]), right=rec(node.args[1]))
+        if fn == "SWITCH" and len(node.args) >= 3:
+            target = node.args[0]
+            is_true_switch = (isinstance(target, DaxLit) and target.value is True) or (
+                isinstance(target, DaxCall) and target.func.upper() == "TRUE" and not target.args
+            )
+            target_expr = None if is_true_switch else rec(target)
+            pairs = node.args[1:]
+            else_e = rec(pairs[-1]) if len(pairs) % 2 == 1 else None
+            branches = []
+            for i in range(0, len(pairs) - 1, 2):
+                k_expr = rec(pairs[i])
+                cond = k_expr if target_expr is None else ScalarOp(op=ScalarBinaryOperator.EQ, left=target_expr, right=k_expr)
+                v_expr = rec(pairs[i + 1])
+                branches.append(ScalarWhenBranch(condition=cond, result=v_expr))
+            if branches:
+                return ScalarCase(branches=tuple(branches), else_expr=else_e)
+        if fn == "DATEDIFF" and len(node.args) == 3:
+            unit_arg = node.args[2]
+            unit_str = unit_arg.name.upper() if isinstance(unit_arg, DaxIdent) else str(getattr(unit_arg, "value", "DAY")).upper()
+            return ScalarFunc(
+                func=ScalarFuncName.DATE_DIFF,
+                args=(Literal(value=unit_str, data_type=SIRDataType.STRING), rec(node.args[0]), rec(node.args[1])),
+            )
+        if fn == "VALUE" and len(node.args) == 1:
+            return ScalarFunc(func=ScalarFuncName.CAST, args=(rec(node.args[0]),), cast_type=SIRDataType.FLOAT)
+        if fn == "MROUND" and len(node.args) == 2:
+            val_e, mult_e = rec(node.args[0]), rec(node.args[1])
+            quotient = ScalarOp(op=ScalarBinaryOperator.DIV, left=val_e, right=mult_e)
+            rounded = ScalarFunc(func=ScalarFuncName.ROUND, args=(quotient,))
+            return ScalarOp(op=ScalarBinaryOperator.MUL, left=rounded, right=mult_e)
+        if fn == "LEFT" and len(node.args) == 2:
+            return ScalarFunc(
+                func=ScalarFuncName.SUBSTRING,
+                args=(rec(node.args[0]), Literal(value=1, data_type=SIRDataType.INTEGER), rec(node.args[1])),
+            )
+        if fn == "MID" and len(node.args) == 3:
+            return ScalarFunc(
+                func=ScalarFuncName.SUBSTRING,
+                args=(rec(node.args[0]), rec(node.args[1]), rec(node.args[2])),
+            )
         scalar_fns = {
             "COALESCE": ScalarFuncName.COALESCE,
             "YEAR": ScalarFuncName.YEAR,

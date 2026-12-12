@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
-import { ReactFlow, Background, Controls } from "@xyflow/react";
 import dagre from "dagre";
 import { Search, Focus, Download } from "lucide-react";
+import OntologyGraph from "../components/RepositoryMap/OntologyGraph";
 import { api } from "../lib/api";
 import { unlessCancelled } from "../lib/requestOptions";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
@@ -161,23 +161,13 @@ export function SemanticMapPage({ activeProjectId }) {
       </div>
 
       <div className="flex-1 rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
-        {filtered.nodes.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-xs text-slate-500">
-            Sync the selected project once to visualize its SIR table, join, and metric lineage graph.
-          </div>
-        ) : (
-          <ReactFlow
-            nodes={filtered.nodes}
-            edges={filtered.edges}
-            onNodeClick={(_, node) =>
-              setFocusedNodeId((prev) => (prev === node.id ? "" : node.id))
-            }
-            fitView
-          >
-            <Background color="#1e293b" gap={20} />
-            <Controls />
-          </ReactFlow>
-        )}
+        <OntologyGraph
+          nodes={filtered.nodes}
+          edges={filtered.edges}
+          onNodeClick={(_, node) =>
+            setFocusedNodeId((prev) => (prev === node.id ? "" : node.id))
+          }
+        />
       </div>
     </div>
   );

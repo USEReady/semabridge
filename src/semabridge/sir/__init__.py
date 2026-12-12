@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from semabridge.sir.drop_ledger import DropEntry, DropLedger, LedgerAdvisory
+from semabridge.sir.drop_ledger import (
+    DropEntry,
+    DropLedger,
+    LedgerAdvisory,
+    unresolved_metric_ids,
+    unresolved_metric_names,
+)
 from semabridge.sir.graph import (
     SIRCalendar,
     SIRColumn,

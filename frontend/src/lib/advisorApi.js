@@ -32,6 +32,11 @@ export const advisorApi = {
       ...options,
     }),
 
+  getAssessment: (assessmentId, options = {}) =>
+    request(`/api/advisor/assessments/${enc(assessmentId)}`, { ...options }),
+
+  exportAssessmentUrl: (assessmentId) => `/api/advisor/assessments/${enc(assessmentId)}/export`,
+
   batchSync: (assessmentId, modelIds, dryRun = false, options = {}) =>
     request(`/api/advisor/assessments/${enc(assessmentId)}/batch-sync`, {
       method: "POST",

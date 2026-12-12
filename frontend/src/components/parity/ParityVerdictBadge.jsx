@@ -51,6 +51,17 @@ export function ParityVerdictBadge({ verdict, loading }) {
         </span>
       );
       break;
+    case "zero_target":
+      badge = (
+        <span
+          className={`${BADGE} bg-amber-500/15 border border-amber-500/35 text-amber-300`}
+          title="Source has data while target returned 0; check if the target column is NULL or empty."
+        >
+          <MinusCircle className="w-3 h-3" aria-hidden="true" />
+          Target 0 (Check Empty Column)
+        </span>
+      );
+      break;
     case "empty_both":
       badge = (
         <span

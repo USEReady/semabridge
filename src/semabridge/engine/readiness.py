@@ -13,6 +13,22 @@ from semabridge.store import ControlPlaneStore, ProjectRow
 
 READINESS_MAX_AGE = timedelta(hours=24)
 
+STALE_DEPLOYMENT_TOKENS = (
+    "does not exist",
+    "not found",
+    "002003",
+    "42s02",
+    "unknown object",
+    "000904",
+    "invalid identifier",
+)
+
+
+def is_stale_deployment_error(err_or_msg: Any) -> bool:
+    """Return True when a warehouse error indicates a dropped or stale deployed view."""
+    msg = str(err_or_msg or "").lower()
+    return any(tok in msg for tok in STALE_DEPLOYMENT_TOKENS)
+
 
 class SyncReadinessGateError(RuntimeError):
     """Sync blocked because Dry-Run failed or readiness fingerprint is stale."""
@@ -23,6 +39,19 @@ def compute_readiness_fingerprint(model_hash: str, source_cfg: Dict[str, Any], t
     return hashlib.sha256(payload).hexdigest()
 
 
+def clear_deployed_state(
+    store: ControlPlaneStore, project_id: str, tenant_id: str, actor: str, *, new_status: str = "ready"
+) -> None:
+    """Clear stale deployed_view_fqn / active_names and demote readiness_status from 'deployed'."""
+    with store.session(tenant_id, actor) as sess:
+        prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
+        if prow:
+            prow.deployed_view_fqn = ""
+            prow.active_names_json = "{}"
+            if prow.readiness_status == "deployed" or new_status != "ready":
+                prow.readiness_status = new_status
+
+
 def record_dry_run_readiness(
     store: ControlPlaneStore, project_id: str, tenant_id: str, actor: str, passed: bool, fingerprint: str
 ) -> str:
@@ -30,9 +59,13 @@ def record_dry_run_readiness(
     with store.session(tenant_id, actor) as sess:
         prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
         if prow:
-            prow.readiness_status = ready_state
+            if not passed:
+                prow.readiness_status = "dry_run_failed"
+            elif not (prow.readiness_status == "deployed" and prow.deployed_view_fqn):
+                prow.readiness_status = "ready"
             prow.readiness_fingerprint = fingerprint if passed else ""
             prow.readiness_checked_at = datetime.now(timezone.utc)
+            return prow.readiness_status
     return ready_state
 
 

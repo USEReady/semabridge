@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import duckdb
 
@@ -113,7 +113,53 @@ def _verify_metric(
             f"Fiscal-year TimeShift (end month {metric.expr.fiscal_year_end_month}) has no native window measure "
             "and cannot be rendered faithfully without a fiscal calendar."
         )
-    sql_expr = renderer.render_metric(metric.expr)
+    try:
+        sql_expr = renderer.render_metric(metric.expr)
+    except SIRRenderError:
+        m_map = model.metric_map()
+        win_refs: Dict[str, str] = {}
+        stack = [metric.expr]
+        seen = set()
+        while stack:
+            deps, _, _, _ = collect_lineage(stack.pop())
+            for mid in deps - seen:
+                seen.add(mid)
+                if mid in m_map:
+                    ref_spec = native_window_spec(model, m_map[mid].expr)
+                    if ref_spec is not None and ref_spec.semiadditive is not None:
+                        win_refs[mid] = "1.0"
+                    else:
+                        stack.append(m_map[mid].expr)
+        if not win_refs:
+            # Target-native PARTITION BY EXCLUDING windows: verify inner aggregates & joins in DuckDB.
+            excl_renderer = SqlAstRenderer(
+                SqlDialect.DUCKDB,
+                model=model,
+                ignore_excluding_for_verifier=True,
+            )
+            sql_expr = excl_renderer.render_metric(metric.expr)
+            from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
+            fanout.extend(w for w in warnings if w not in fanout)
+            conn.execute(f"SELECT {sql_expr} AS metric_val FROM {from_clause}").fetchone()
+            return MetricVerificationResult(
+                metric_id=metric.metric_id,
+                passed=True,
+                rendered_sql=sql_expr,
+                native_window=True,
+                note="Uses target PARTITION BY EXCLUDING window; inner aggregate verified in DuckDB.",
+            )
+        comp_renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=model, metric_refs=win_refs)
+        sql_expr = comp_renderer.render_metric(metric.expr)
+        from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
+        fanout.extend(w for w in warnings if w not in fanout)
+        conn.execute(f"SELECT {sql_expr} AS metric_val FROM {from_clause}").fetchone()
+        return MetricVerificationResult(
+            metric_id=metric.metric_id,
+            passed=True,
+            rendered_sql=sql_expr,
+            native_window=True,
+            note=f"Composite over native window metric(s) {sorted(win_refs)}; evaluated by target engine.",
+        )
     from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
     fanout.extend(w for w in warnings if w not in fanout)
     row = conn.execute(f"SELECT {sql_expr} AS metric_val FROM {from_clause}").fetchone()

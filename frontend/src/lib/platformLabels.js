@@ -10,10 +10,16 @@ export const PLATFORM_LABELS = {
 const PLUGIN_SHORT = {
   powerbi_fabric: "Fabric",
   powerbi_desktop: "Pbix",
+  fabric: "Fabric",
+  powerbi: "Power BI",
   snowflake: "Snowflake",
   databricks: "Databricks",
   tableau: "Tableau",
 };
+
+export function shortPlatformLabel(pluginId) {
+  return PLUGIN_SHORT[pluginId] || pluginId || "";
+}
 
 export function routeLabel(p) {
   const s = PLUGIN_SHORT[p.source_plugin] || p.source_plugin || "Source";

@@ -26,8 +26,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
   const [parity, setParity] = useState(null);
   const [approvals, setApprovals] = useState([]);
   const [ontology, setOntology] = useState(null);
-  const [compareRightId, setCompareRightId] = useState("");
-  const [compareResult, setCompareResult] = useState(null);
   const [merges, setMerges] = useState([]);
   const [conformance, setConformance] = useState(null);
   const [msg, setMsg] = useState("");
@@ -67,7 +65,7 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
     setLiveLoading(Boolean(liveKey));
     if (!liveKey) return;
     try {
-      setLive(await api.getLiveParityValues(activeProjectId, refresh, { signal }));
+      setLive(await api.getLiveParityValues(activeProjectId, refresh, "", { signal }));
     } catch (e) {
       if (isCancelled(e)) return;
       setLive(null);
@@ -82,12 +80,6 @@ export function GovernancePage({ activeProjectId, projects = [], initialTab = "p
     await api.approveEvidence(activeProjectId, "Certified via Governance Suite");
     setApprovals(await api.listEvidenceApprovals(activeProjectId));
     setMsg("Evidence approval saved to shared control-plane store.");
-  };
-
-  const handleCrossCompare = async () => {
-    if (!activeProjectId || !compareRightId) return;
-    const res = await api.crossCompare(activeProjectId, compareRightId);
-    setCompareResult(res);
   };
 
   const handlePromoteCanonical = async (metricId) => {

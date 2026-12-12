@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from semabridge.sir import SIRModel, collect_lineage
 
@@ -32,6 +32,7 @@ class BlastRadiusResult:
     change_type: str  # "drop" | "modify" | "rename"
     severity: str  # "safe" | "moderate" | "high" | "critical"
     impacted_consumers: Tuple[ConsumerImpact, ...] = field(default_factory=tuple)
+    unresolved_consumers: Tuple[ConsumerImpact, ...] = field(default_factory=tuple)
     edges: Tuple[Dict[str, str], ...] = field(default_factory=tuple)
 
 
@@ -43,9 +44,15 @@ def simulate_blast_radius(
     table_id: Optional[str] = None,
     change_type: str = "drop",
     native_ai_agent: str = "",
+    project_target_plugin: str = "",
+    target_config: Optional[Mapping[str, Any]] = None,
     deployed_view_fqn: str = "",
     truth_cases: Sequence[Mapping[str, Any]] = (),
+    unresolved_metric_ids: AbstractSet[str] = frozenset(),
+    target_plugin_obj: Any = None,
+    target_creds: Any = None,
 ) -> BlastRadiusResult:
+    tcfg = dict(target_config or {})
     otype = object_type.strip().lower()
     tid_norm = target_id.strip().lower()
     tbl_norm = (table_id or "").strip().lower()
@@ -75,23 +82,38 @@ def simulate_blast_radius(
                 direct_metrics.add(m.metric_id)
                 edges.append({"from": target_id, "to": m.metric_id, "kind": "column_feeds_metric"})
 
-    all_impacted_metrics: Set[str] = set(direct_metrics)
+    unresolved_set = set(unresolved_metric_ids)
+    all_impacted_metrics: Set[str] = set()
+    seen_metrics: Set[str] = set(direct_metrics)
+    unresolved_impacts: List[ConsumerImpact] = []
     queue: deque[str] = deque(sorted(direct_metrics))
     while queue:
         cur = queue.popleft()
         m_obj = metric_map.get(cur)
-        lvl = "direct" if cur in direct_metrics else "transitive"
-        impacts.append(
-            ConsumerImpact(
-                name=m_obj.source_name if m_obj else cur,
-                consumer_type="metric",
-                impact_level=lvl,
-                detail=f"{lvl.capitalize()} metric dependency ({cur}).",
+        if cur in unresolved_set or (m_obj is not None and not m_obj.is_deployable):
+            unresolved_impacts.append(
+                ConsumerImpact(
+                    name=m_obj.source_name if m_obj else cur,
+                    consumer_type="metric",
+                    impact_level="unresolved",
+                    detail=f"Not deployed (unresolved in drop ledger: {cur}).",
+                )
             )
-        )
+            continue
+        all_impacted_metrics.add(cur)
+        if not (otype == "metric" and cur in direct_metrics):
+            lvl = "direct" if cur in direct_metrics else "transitive"
+            impacts.append(
+                ConsumerImpact(
+                    name=m_obj.source_name if m_obj else cur,
+                    consumer_type="metric",
+                    impact_level=lvl,
+                    detail=f"{lvl.capitalize()} metric dependency ({cur}).",
+                )
+            )
         for child_id in downstream_adj.get(cur, ()):
-            if child_id not in all_impacted_metrics:
-                all_impacted_metrics.add(child_id)
+            if child_id not in seen_metrics:
+                seen_metrics.add(child_id)
                 edges.append({"from": cur, "to": child_id, "kind": "metric_derives_metric"})
                 queue.append(child_id)
 
@@ -139,20 +161,20 @@ def simulate_blast_radius(
                 )
                 edges.append({"from": target_id, "to": f"{tbl_obj.table_id}:dimensions", "kind": "exposes_dimensions"})
         elif otype == "column":
-            tbl_obj = tbl_map.get(tbl_norm) if tbl_norm else next(
+            col_tbl = tbl_map.get(tbl_norm) if tbl_norm else next(
                 (t for t in model.tables if any(c.column_id.lower() == tid_norm for c in t.columns)), None
             )
-            col_obj = next((c for c in tbl_obj.columns if c.column_id.lower() == tid_norm), None) if tbl_obj else None
-            if tbl_obj and col_obj and not col_obj.presentation.is_hidden:
+            col_obj = next((c for c in col_tbl.columns if c.column_id.lower() == tid_norm), None) if col_tbl else None
+            if col_tbl and col_obj and not col_obj.presentation.is_hidden:
                 impacts.append(
                     ConsumerImpact(
-                        name=f"Dimension: {tbl_obj.source_name}.{col_obj.source_name}",
+                        name=f"Dimension: {col_tbl.source_name}.{col_obj.source_name}",
                         consumer_type="dimension",
                         impact_level="direct",
-                        detail=f"Slicing/filtering by '{tbl_obj.source_name}.{col_obj.source_name}' in semantic queries will break.",
+                        detail=f"Slicing/filtering by '{col_tbl.source_name}.{col_obj.source_name}' in semantic queries will break.",
                     )
                 )
-                edges.append({"from": target_id, "to": f"{tbl_obj.table_id}.{col_obj.column_id}", "kind": "exposes_dimension"})
+                edges.append({"from": target_id, "to": f"{col_tbl.table_id}.{col_obj.column_id}", "kind": "exposes_dimension"})
 
     # 2. BI Report Pages & Visuals (Power BI visuals / Tableau worksheets)
     for vb in model.visual_bindings:
@@ -180,19 +202,36 @@ def simulate_blast_radius(
             for hf in set(hit_fields):
                 edges.append({"from": hf, "to": label, "kind": "visualizes"})
 
-    # 3. The target platform's native AI agent (e.g. Genie Space / Cortex Analyst) over the deployed view
-    if native_ai_agent and deployed_view_fqn and (all_impacted_metrics or otype in {"table", "column"}):
-        agent_lbl = f"{native_ai_agent} ({deployed_view_fqn})"
-        impacts.append(
-            ConsumerImpact(
-                name=agent_lbl,
-                consumer_type="native_ai_agent",
-                impact_level="transitive",
-                detail=f"{native_ai_agent} answers natural-language questions against '{deployed_view_fqn}'.",
-            )
+    # 3. Warehouse AI Agents (real plugin lookup; report 'unknown' when plugin cannot verify)
+    if (all_impacted_metrics or otype in {"table", "column"}) and deployed_view_fqn:
+        consumers = (
+            target_plugin_obj.list_ai_consumers(deployed_view_fqn, tcfg, target_creds)
+            if target_plugin_obj is not None and hasattr(target_plugin_obj, "list_ai_consumers")
+            else None
         )
-        for mid in sorted(all_impacted_metrics) or [target_id]:
-            edges.append({"from": mid, "to": agent_lbl, "kind": "queried_by_native_ai"})
+        if consumers is None:
+            unresolved_impacts.append(
+                ConsumerImpact(
+                    name=f"AI Consumers ({project_target_plugin or 'warehouse'})",
+                    consumer_type="ai_consumer",
+                    impact_level="unknown",
+                    detail=f"Target plugin could not verify which AI agents reference '{deployed_view_fqn}'.",
+                )
+            )
+        else:
+            for c_item in consumers:
+                lbl = str(c_item.get("name") or "AI Consumer")
+                ctype = str(c_item.get("consumer_type") or "ai_consumer")
+                impacts.append(
+                    ConsumerImpact(
+                        name=lbl,
+                        consumer_type=ctype,
+                        impact_level="transitive",
+                        detail=str(c_item.get("detail") or f"References '{deployed_view_fqn}'."),
+                    )
+                )
+                for mid in sorted(all_impacted_metrics) or [target_id]:
+                    edges.append({"from": mid, "to": lbl, "kind": f"queried_by_{ctype}"})
 
     # 4. Approved BI-Truth Benchmark Questions
     for tc in truth_cases:
@@ -219,6 +258,7 @@ def simulate_blast_radius(
         change_type=change_type,
         severity=severity,
         impacted_consumers=tuple(impacts),
+        unresolved_consumers=tuple(unresolved_impacts),
         edges=tuple(edges),
     )
 

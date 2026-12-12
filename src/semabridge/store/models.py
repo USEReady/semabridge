@@ -171,6 +171,9 @@ class RunJobRow(Base):
 
 class TruthCaseRow(Base):
     __tablename__ = "sb_truth_cases"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "project_id", "metric_id", name="uq_truth_case_metric"),
+    )
 
     case_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
@@ -259,6 +262,37 @@ class DriftEventRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
+class DriftFindingRow(Base):
+    """Per-object SIR drift finding with lifecycle state and review audit."""
+
+    __tablename__ = "sb_drift_findings"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "project_id", "direction", "object_kind", "object_id",
+            name="ux_drift_finding_identity",
+        ),
+    )
+
+    finding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
+    project_id: Mapped[str] = mapped_column(String(64), index=True)
+    event_id: Mapped[str] = mapped_column(String(64), index=True, default="")
+    direction: Mapped[str] = mapped_column(String(24))
+    object_kind: Mapped[str] = mapped_column(String(16))  # metric | table | join
+    object_id: Mapped[str] = mapped_column(String(255))
+    category: Mapped[str] = mapped_column(String(32))  # MODIFIED | REMOVED | JOIN_CHANGED
+    severity: Mapped[str] = mapped_column(String(24), default="warning")
+    baseline_hash: Mapped[str] = mapped_column(String(128), default="")
+    live_hash: Mapped[str] = mapped_column(String(128), default="")
+    detail_json: Mapped[str] = mapped_column(Text, default="{}")
+    state: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    review_actor: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    review_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str] = mapped_column(Text, default="")
+
+
 class AuditEventRow(Base):
     __tablename__ = "sb_audit_events"
     __table_args__ = (Index("ix_audit_proj_created", "project_id", "created_at"),)
@@ -310,4 +344,27 @@ class AdvisorAssessmentRow(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="default")
     assessment_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class GoldenDatasetRow(Base):
+    """Version-pinned reference dataset for a deployed metric/slice."""
+
+    __tablename__ = "sb_golden_datasets"
+    __table_args__ = (Index("ix_golden_proj_metric", "project_id", "metric_id", "version"),)
+
+    dataset_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True, default="default")
+    project_id: Mapped[str] = mapped_column(String(64), index=True)
+    metric_id: Mapped[str] = mapped_column(String(128))
+    dimension_key: Mapped[str] = mapped_column(String(160), default="")
+    name: Mapped[str] = mapped_column(String(160), default="")
+    snapshot_hash: Mapped[str] = mapped_column(String(128), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    headers_json: Mapped[str] = mapped_column(Text, default="[]")
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    duplicate_keys_count: Mapped[int] = mapped_column(Integer, default=0)
+    null_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(128), default="local_admin")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)

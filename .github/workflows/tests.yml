@@ -36,7 +36,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install -e ".[pbix]"
           pip install -r requirements.txt pytest-asyncio
 
       - name: Lint (ruff, genuine-defect rules from pyproject.toml)
@@ -136,7 +136,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install -e ".[pbix]"
           pip install -r requirements.txt pytest-asyncio
 
       - name: Run slow backend tests

@@ -92,10 +92,24 @@ export const api = {
   getStorageSummary: (options) => get("/api/settings/storage", options),
 
   // Drift Monitoring, Ontology Explorer, Verified Queries & History/Rollback
-  listDriftEvents: (projectId = "", options) =>
-    get(withProjectFilter("/api/drift/events", projectId), options),
+  listDriftEvents: (projectId = "", options, filters = {}) => {
+    const q = new URLSearchParams();
+    if (projectId) q.set("project_id", projectId);
+    if (filters.state) q.set("state", filters.state);
+    if (filters.category) q.set("category", filters.category);
+    const qs = q.toString();
+    return get(qs ? `/api/drift/events?${qs}` : "/api/drift/events", options);
+  },
   resolveDriftEvent: (eventId, options) =>
     send("POST", `/api/drift/events/${enc(eventId)}/resolve`, undefined, options),
+  acknowledgeDriftEvent: (eventId, options) =>
+    send("POST", `/api/drift/events/${enc(eventId)}/acknowledge`, undefined, options),
+  acknowledgeDriftFinding: (findingId, note = "", options) =>
+    send("POST", `/api/drift/findings/${enc(findingId)}/acknowledge`, { note }, options),
+  approveWarehouseChangeFinding: (findingId, note = "", options) =>
+    send("POST", `/api/drift/findings/${enc(findingId)}/approve-warehouse-change`, { note }, options),
+  ignoreDriftFinding: (findingId, note = "", options) =>
+    send("POST", `/api/drift/findings/${enc(findingId)}/ignore`, { note }, options),
   triggerDriftCheck: (payload, options) => send("POST", "/api/drift/check", payload, options),
   listDriftSchedules: (projectId = "", options) =>
     get(withProjectFilter("/api/drift/schedules", projectId), options),
@@ -122,13 +136,16 @@ export const api = {
 
   // Governance, Parity, BI-Truth & Blast Radius
   getParity: (projectId, options) => get(`/api/governance/parity/${enc(projectId)}`, options),
-  getLiveParityValues: (projectId, refresh = false, options) =>
-    send(
+  getLiveParityValues: (projectId, refresh = false, parityDimension = "", options) => {
+    const qs = new URLSearchParams({ refresh: refresh ? "true" : "false" });
+    if (parityDimension) qs.set("parity_dimension", parityDimension);
+    return send(
       "POST",
-      `/api/governance/parity/${enc(projectId)}/live-values?refresh=${refresh ? "true" : "false"}`,
+      `/api/governance/parity/${enc(projectId)}/live-values?${qs.toString()}`,
       undefined,
       long(options)
-    ),
+    );
+  },
   crossCompare: (leftProjectId, rightProjectId, options) =>
     send(
       "POST",
@@ -142,6 +159,30 @@ export const api = {
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/generate`, undefined, options),
   evaluateBiTruth: (projectId, options) =>
     send("POST", `/api/governance/bi-truth/${enc(projectId)}/evaluate`, undefined, options),
+  clearBiTruthCases: (projectId, options) =>
+    send("DELETE", `/api/governance/bi-truth/${enc(projectId)}/cases`, undefined, options),
+  getBiTruthGate: (projectId, options) =>
+    get(`/api/governance/bi-truth/${enc(projectId)}/gate`, options),
+  addWindowTruthCase: (projectId, payload, options) =>
+    send("POST", `/api/governance/bi-truth/${enc(projectId)}/window-case`, payload, options),
+  listWindowTruthCases: (projectId, options) =>
+    get(`/api/governance/bi-truth/${enc(projectId)}/window-case`, options),
+  listGoldenDatasets: (projectId, options) =>
+    get(`/api/governance/golden-dataset/${enc(projectId)}`, options),
+  captureGoldenDataset: (projectId, payload, options) =>
+    send("POST", `/api/governance/golden-dataset/${enc(projectId)}/capture`, payload, long(options)),
+  compareGoldenDataset: (projectId, payload, options) =>
+    send("POST", `/api/governance/golden-dataset/${enc(projectId)}/compare`, payload, long(options)),
+  injectTruthCases: (projectId, caseIds = [], options) =>
+    send("POST", `/api/governance/bi-truth/${enc(projectId)}/inject`, { case_ids: caseIds }, options),
+  runDueDriftSchedules: (projectId = "", options) =>
+    send("POST", `/api/drift/schedules/run-due${projectId ? `?project_id=${enc(projectId)}` : ""}`, undefined, options),
+  getSirLinter: (projectId, options) =>
+    get(`/api/governance/linter/${enc(projectId)}`, options),
+  simulateAiImpact: (payload, options) =>
+    send("POST", "/api/governance/ai-impact", payload, options),
+  getSecurityPolicies: (projectId, options) =>
+    get(`/api/governance/security/${enc(projectId)}`, options),
   setBiTruthSourceValue: (projectId, caseId, value, options) =>
     send(
       "PUT",
@@ -165,6 +206,7 @@ export const api = {
   listEvidenceApprovals: (projectId, options) =>
     get(`/api/governance/evidence/${enc(projectId)}/approvals`, options),
   evidenceExportUrl: (projectId) => `/api/governance/evidence/${enc(projectId)}/export.xlsx`,
+  evidencePdfExportUrl: (projectId) => `/api/governance/evidence/${enc(projectId)}/export.pdf`,
 
   // Audit & Ask AI
   listAudit: (projectId = "", options) => get(withProjectFilter("/api/audit", projectId), options),

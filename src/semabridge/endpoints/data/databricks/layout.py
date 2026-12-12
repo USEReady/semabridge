@@ -129,7 +129,7 @@ def _claim_dimensions(layout: MetricViewLayout) -> None:
             if col.presentation.is_hidden:
                 continue
             cname = layout.column_names[(tbl.table_id, col.column_id)]
-            raw_dim = cname if (is_fact or cname.startswith(f"{prefix}_")) else f"{prefix}_{cname}"
+            raw_dim = cname if (is_fact or cname == prefix or cname.startswith(f"{prefix}_")) else f"{prefix}_{cname}"
             dim_name = layout.names.claim(raw_dim)
             if dim_name != raw_dim:
                 layout.renames.append(
@@ -142,9 +142,10 @@ def _claim_dimensions(layout: MetricViewLayout) -> None:
                     )
                 )
             entry: Dict[str, str] = {"name": dim_name, "expr": f"{prefix}.{cname}"}
-            if col.presentation.description or col.presentation.synonyms:
+            desc = col.presentation.description or col.presentation.label
+            if desc or col.presentation.synonyms:
                 syn_note = f" Synonyms: {', '.join(col.presentation.synonyms)}" if col.presentation.synonyms else ""
-                entry["comment"] = f"{col.presentation.description}{syn_note}".strip()
+                entry["comment"] = f"{desc}{syn_note}".strip()
             layout.dimensions.append(entry)
             layout.dimension_names[(tbl.table_id, col.column_id)] = dim_name
 
