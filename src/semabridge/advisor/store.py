@@ -104,5 +104,10 @@ class AdvisorStore:
                     found = True
         if not found:
             return None
-        assessment.summary.open_conflicts = sum(1 for m in assessment.models for c in m.conflicts if not c.resolved)
+        assessment.summary.open_conflicts = sum(
+            1 for m in assessment.models for c in m.conflicts if not c.resolved and c.type != "Not Comparable"
+        )
+        assessment.summary.not_comparable_count = sum(
+            1 for m in assessment.models for c in m.conflicts if not c.resolved and c.type == "Not Comparable"
+        )
         return self.save(assessment, tenant_id=tenant_id)

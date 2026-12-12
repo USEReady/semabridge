@@ -85,3 +85,22 @@ def has_sir_formula_drift(
 def is_deployed_metric_map(value: Any) -> bool:
     """Return True if a deployed_metrics_by_model entry map is non-empty."""
     return bool(value)
+
+
+def not_comparable_detail(
+    tgt_metric: Optional[SIRMetric],
+    src_metric: Optional[SIRMetric],
+    tgt_formula: Optional[str],
+) -> str:
+    """Explain why two metric expressions could not be compared, preserving UnresolvedExpr reason_code/detail."""
+    if tgt_metric is not None and isinstance(tgt_metric.expr, UnresolvedExpr):
+        code = tgt_metric.expr.reason_code or "unsupported_sql_expression"
+        extra = f" ({tgt_metric.expr.reason_detail})" if tgt_metric.expr.reason_detail else ""
+        return f"target expression could not be parsed back into SIR: {code}{extra}"
+    if src_metric is not None and isinstance(src_metric.expr, UnresolvedExpr):
+        code = src_metric.expr.reason_code or "untranslatable_expression"
+        extra = f" ({src_metric.expr.reason_detail})" if src_metric.expr.reason_detail else ""
+        return f"source expression could not be parsed into SIR: {code}{extra}"
+    if not tgt_formula:
+        return "target expression missing; formula comparison could not be performed."
+    return "target expression could not be parsed back into SIR: unsupported_sql_expression"

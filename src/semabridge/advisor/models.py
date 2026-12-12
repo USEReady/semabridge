@@ -63,7 +63,7 @@ class ConflictItem(BaseModel):
     """Formula drift, cross-model overlap, or schema mismatch conflict."""
 
     id: str
-    type: Literal["Formula Drift", "Cross-Model Overlap", "Schema Mismatch"]
+    type: Literal["Formula Drift", "Cross-Model Overlap", "Schema Mismatch", "Not Comparable"]
     item: str
     detail: str
     source_expression: Optional[str] = None
@@ -116,6 +116,7 @@ class WorkspaceSummary(BaseModel):
     missing_tables_total: int = 0
     missing_columns_total: int = 0
     open_conflicts: int = 0
+    not_comparable_count: int = 0
     usage_tracked: bool = False
 
 

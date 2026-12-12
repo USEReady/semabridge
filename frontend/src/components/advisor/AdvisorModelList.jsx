@@ -27,7 +27,8 @@ export function AdvisorModelList({
           models.map((m) => {
             const isActive = activeModelId === m.id;
             const isChecked = checkedIds.includes(m.id);
-            const openConf = (m.conflicts || []).filter((c) => !c.resolved).length;
+            const openConf = (m.conflicts || []).filter((c) => !c.resolved && c.type !== "Not Comparable").length;
+            const notComp = (m.conflicts || []).filter((c) => !c.resolved && c.type === "Not Comparable").length;
             const pill = m.sync_pct === 100
               ? { text: "Synced 100%", bg: "var(--color-success-bg)", fg: "var(--color-success)" }
               : m.sync_pct > 0
@@ -86,7 +87,9 @@ export function AdvisorModelList({
                         ? `${m.missing_tables.length}T · ${m.missing_columns.length}C missing`
                         : openConf > 0
                           ? `${openConf} conflict${openConf > 1 ? "s" : ""}`
-                          : "Ready"}
+                          : notComp > 0
+                            ? `${notComp} not comparable`
+                            : "Ready"}
                     </span>
                   </div>
                 </div>

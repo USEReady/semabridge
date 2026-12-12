@@ -214,7 +214,10 @@ export function AdvisorSummaryStrip({
             <div className="text-lg font-bold" style={{ color: "var(--text-primary)" }}>
               {s.open_conflicts ?? 0} Open Conflict{(s.open_conflicts ?? 0) === 1 ? "" : "s"}
             </div>
-            <div className="mt-0.5" style={{ color: "var(--text-tertiary)" }}>Formula Drift &amp; Cross-Model Overlap (per model)</div>
+            <div className="mt-0.5" style={{ color: "var(--text-tertiary)" }}>
+              Formula Drift &amp; Cross-Model Overlap (per model)
+              {(s.not_comparable_count ?? 0) > 0 && ` · ${s.not_comparable_count} not comparable`}
+            </div>
           </div>
         </button>
       </div>

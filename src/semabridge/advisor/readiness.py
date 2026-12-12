@@ -8,7 +8,12 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from semabridge.advisor.formula_check import compare_sir_formulas, extract_target_metric_entry, has_sir_formula_drift
+from semabridge.advisor.formula_check import (
+    compare_sir_formulas,
+    extract_target_metric_entry,
+    has_sir_formula_drift,
+    not_comparable_detail,
+)
 from semabridge.advisor.sir_parts import (
     extract_sir_parts as _extract_sir_parts,
     match_column as _match_column,
@@ -90,7 +95,8 @@ def _build_summary(models: List[ModelAssessment]) -> WorkspaceSummary:
         blocked_models=len(blocked),
         missing_tables_total=sum(len(m.missing_tables) for m in models),
         missing_columns_total=sum(len(m.missing_columns) for m in models),
-        open_conflicts=sum(1 for m in models for c in m.conflicts if not c.resolved),
+        open_conflicts=sum(1 for m in models for c in m.conflicts if not c.resolved and c.type != "Not Comparable"),
+        not_comparable_count=sum(1 for m in models for c in m.conflicts if not c.resolved and c.type == "Not Comparable"),
         usage_tracked=any(m.usage_tracked for m in models),
     )
 
@@ -272,6 +278,14 @@ def analyze_sir_workspace(
                 )
                 if cmp_res == "not_comparable":
                     comp_status = "not_comparable"
+                    conflicts.append(ConflictItem(
+                        id=_make_conflict_id(m_id, "Not Comparable", msr["name"]),
+                        type="Not Comparable",
+                        item=msr["name"],
+                        detail=not_comparable_detail(tgt_sir_metric, msr.get("sir_metric"), tgt_expr),
+                        source_expression=msr["expression"],
+                        target_expression=tgt_expr,
+                    ))
                 elif cmp_res == "drift":
                     has_conflict = True
                     conflicts.append(ConflictItem(
