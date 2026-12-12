@@ -169,9 +169,6 @@ def _record_transforms(tid: str, tname: str, expressions: List[str], log: IssueL
                 raw_formula="\n".join(expressions))
 
 
-_DUNDER_RESERVED = re.compile(r"")  # unused; kept minimal
-
-
 def _hierarchies(rt: Mapping[str, Any], tid: str) -> List[SIRHierarchy]:
     out: List[SIRHierarchy] = []
     for rh in rt.get("hierarchies") or []:
