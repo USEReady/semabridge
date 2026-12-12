@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, List, Mapping, Optional, Tuple
 
 from semabridge.ai_lifter import apply_ai_resolutions_to_sir
+from semabridge.engine.let_lowering import lower_let_bindings
 from semabridge.engine.post_deploy import demote_for_target
 from semabridge.engine.window_lowering import lower_window_operands
 from semabridge.sir import DropEntry, SIRModel, apply_field_overrides_to_sir, apply_ontology_overrides
@@ -30,11 +31,14 @@ def build_comparable_model(
     sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
     sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
     sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
+    target_plugin = str(project.get("target_plugin") or "")
     sir_model = lower_window_operands(sir_model)
     sir_model = demote_for_target(
         sir_model,
-        str(project.get("target_plugin") or ""),
+        target_plugin,
         target_plugin_obj,
         target_cfg=target_cfg,
     )
+    if target_plugin.strip().lower() == "snowflake":
+        sir_model = lower_let_bindings(sir_model)
     return demote_failing_calculated_columns(sir_model)
