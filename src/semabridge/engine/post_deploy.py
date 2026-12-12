@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from semabridge.engine.plan_validator import validate_compiled_plan
 from semabridge.engine.power_query_materialization import apply_power_query_materializations, plugin_fqn_resolver
-from semabridge.engine.relationship_semantics import relationship_demotions, relationship_issues
+from semabridge.engine.relationship_semantics import relationship_demotions_with_tables, relationship_issues
 from semabridge.sir import MetricExpr, SIRModel, TableKind, UnresolvedExpr
 from semabridge.spi import CompiledArtifacts, EndpointRole, RunCredentials
 from semabridge.sql_ast import SIRRenderError, SIRWindowRenderError, SqlAstRenderer, SqlDialect, native_window_spec
@@ -62,7 +62,11 @@ def _render_issue(
     return None
 
 
-def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
+def _demote(
+    model: SIRModel,
+    issues: Mapping[str, Tuple[str, str]],
+    blocker_tables: Optional[Mapping[str, Tuple[str, ...]]] = None,
+) -> SIRModel:
     new_metrics = [
         m.model_copy(
             update={
@@ -71,6 +75,7 @@ def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
                     raw_formula=m.source_formula,
                     reason_code=issues[m.metric_id][0],
                     reason_detail=issues[m.metric_id][1],
+                    referenced_tables=tuple((blocker_tables or {}).get(m.metric_id, ())),
                 )
             }
         )
@@ -84,9 +89,9 @@ def _demote(model: SIRModel, issues: Mapping[str, Tuple[str, str]]) -> SIRModel:
 def _apply_relationship_semantics(model: SIRModel, issues: Dict[str, Tuple[str, str]]) -> SIRModel:
     """Demote metrics whose relationship path no target reproduces and record many-to-many / bidirectional
     relationships in the DropLedger (see ``relationship_semantics``)."""
-    demotions = relationship_demotions(model)
+    demotions, blocker_tables = relationship_demotions_with_tables(model)
     issues.update(demotions)
-    current = _demote(model, demotions) if demotions else model
+    current = _demote(model, demotions, blocker_tables=blocker_tables) if demotions else model
     new_issues = relationship_issues(current)
     if new_issues:
         current = current.model_copy(update={"extraction_issues": (*current.extraction_issues, *new_issues)})

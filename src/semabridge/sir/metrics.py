@@ -194,6 +194,7 @@ class UnresolvedExpr(_ImmutableMetric):
     reason_detail: str = ""
     referenced_metrics: Tuple[str, ...] = Field(default_factory=tuple)
     referenced_columns: Tuple[ColumnRef, ...] = Field(default_factory=tuple)
+    referenced_tables: Tuple[str, ...] = Field(default_factory=tuple)
 
 
 MetricExpr = Annotated[
