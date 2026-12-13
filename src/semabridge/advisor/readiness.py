@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from semabridge.advisor.formula_check import (
     compare_sir_formulas,
@@ -117,7 +117,7 @@ def analyze_sir_workspace(
     entries: List[Dict[str, Any]],
     target_schema_columns: Dict[str, Set[str]],
     target_objects: Set[str],
-    deployed_metrics_by_model: Dict[str, Dict[str, str]],
+    deployed_metrics_by_model: Dict[str, Dict[str, Any]],
     existing_projects: Dict[str, str],
     existing_deployed_fqns: Optional[Dict[str, str]] = None,
     deployed_table_aliases_by_model: Optional[Dict[str, Dict[str, str]]] = None,
@@ -154,9 +154,9 @@ def analyze_sir_workspace(
         raw = item["raw"]
         m_id = item["id"]
         m_name = item["name"]
-        tables_map: Dict[str, List[str]] = item["tables"]
-        table_kinds: Dict[str, str] = item.get("table_kinds", {})
-        metrics_list: List[Dict[str, Any]] = item["metrics"]
+        tables_map = item["tables"]
+        table_kinds = item.get("table_kinds", {})
+        metrics_list = item["metrics"]
         col_reqs: Dict[Tuple[str, str], List[str]] = defaultdict(list, item["visual_reqs"])
 
         refs_by_metric: Dict[str, List[str]] = {}
@@ -271,7 +271,7 @@ def analyze_sir_workspace(
                 deployed_count += 1
 
             has_conflict = False
-            comp_status = "comparable" if not is_unresolved else "not_comparable"
+            comp_status: Literal["comparable", "not_comparable"] = "comparable" if not is_unresolved else "not_comparable"
             if is_synced and comp_status == "comparable":
                 cmp_res = compare_sir_formulas(
                     msr.get("sir_metric"), tgt_sir_metric, msr["expression"], tgt_expr, normalize_expression

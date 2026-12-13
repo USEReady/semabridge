@@ -98,10 +98,10 @@ def _extract_target_deployed_metrics(
     target_objects: Set[str],
     entries: List[Dict[str, Any]],
     warnings: List[str],
-    existing_deployed_fqns: Optional[Dict[str, str]] = None,
-) -> Dict[str, Dict[str, Optional[str]]]:
+    existing_deployed_fqns: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Build {model_key: {NORM_METRIC_NAME: target_info}} from the target plugin."""
-    deployed_metrics: Dict[str, Dict[str, Optional[str]]] = {}
+    deployed_metrics: Dict[str, Dict[str, Any]] = {}
     caps = tgt_plugin.capabilities() if hasattr(tgt_plugin, "capabilities") else None
     if not (getattr(caps, "supports_extract", False) and hasattr(tgt_plugin, "extract_to_sir")):
         return deployed_metrics
@@ -126,12 +126,13 @@ def _extract_target_deployed_metrics(
                 f"{norm_model}_METRIC_VIEW",
                 norm_model,
             )
-            matched_obj = next((c for c in candidates if c in target_objects), None)
-            if not matched_obj:
+            matched_obj_opt = next((c for c in candidates if c in target_objects), None)
+            if not matched_obj_opt:
                 warnings.append(
                     f"No target view matched expected names {candidates} for model '{m_name}'."
                 )
                 continue
+            matched_obj = matched_obj_opt
             fqn = ".".join(p for p in (db, sch, matched_obj) if p)
         obj_cfg = {**tgt_cfg, "view_name": matched_obj, "semantic_view": fqn, "metric_view": fqn}
         try:
@@ -157,7 +158,7 @@ def _extract_target_deployed_metrics(
                     alias_map[normalize_identifier(tbl.source_name)] = ptbl.upper()
                     alias_map[normalize_identifier(tbl.table_id)] = ptbl.upper()
             if alias_map:
-                fqn_map[f"__aliases__:{m_name.lower()}"] = alias_map  # type: ignore[assignment]
+                fqn_map[f"__aliases__:{m_name.lower()}"] = alias_map
         except Exception as exc:
             from semabridge.engine.readiness import is_stale_deployment_error
 
@@ -344,9 +345,10 @@ def scan_workspace_sir(
             except Exception as exc:
                 warnings.append(f"Target column introspection failed for schema '{sch_name}': {exc}")
 
-    deployed_table_aliases = {
-        k[len("__aliases__:"):]: v
-        for k, v in existing_deployed_fqns.items()
+    existing_items: Dict[str, Any] = dict(existing_deployed_fqns)
+    deployed_table_aliases: Dict[str, Dict[str, str]] = {
+        k[len("__aliases__:"):]: dict(v)
+        for k, v in existing_items.items()
         if k.startswith("__aliases__:") and isinstance(v, dict)
     }
     clean_fqns = {
