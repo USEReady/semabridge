@@ -289,3 +289,18 @@ def physical_column_names(columns: Sequence[Mapping[str, Any]], expressions: Seq
             output = renames.get(source, source)
             out[name] = aliases.get(output, output)
     return out
+
+
+def with_physical_columns(tables: Mapping[str, Any], physical: Mapping[str, Mapping[str, str]]) -> Dict[str, Any]:
+    """Point column ``source_name`` at the physical column once DAX is compiled (labels keep display names)."""
+    out: Dict[str, Any] = {}
+    for tid, tbl in tables.items():
+        names = physical.get(tid, {})
+        cols = tuple(
+            c.model_copy(update={"source_name": names[c.presentation.label]})
+            if names.get(c.presentation.label) and names[c.presentation.label] != c.source_name
+            else c
+            for c in tbl.columns
+        )
+        out[tid] = tbl.model_copy(update={"columns": cols})
+    return out

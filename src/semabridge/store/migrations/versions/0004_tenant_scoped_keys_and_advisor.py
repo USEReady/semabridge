@@ -6,8 +6,8 @@ conflict leaked the other tenant's row). Both become composite ``(tenant_id, <id
 Existing rows already carry a tenant id and the old keys were globally unique, so every
 existing row stays valid under the new key.
 
-Revision ID: 0004_tenant_scoped_keys_and_advisor
-Revises: 0003_run_exclusivity_and_deploy_leases
+Revision ID: 0004_tenant_keys_advisor
+Revises: 0003_run_exclusivity_leases
 Create Date: 2026-12-09
 
 """
@@ -16,8 +16,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0004_tenant_scoped_keys_and_advisor"
-down_revision: Union[str, Sequence[str], None] = "0003_run_exclusivity_and_deploy_leases"
+revision: str = "0004_tenant_keys_advisor"
+down_revision: Union[str, Sequence[str], None] = "0003_run_exclusivity_leases"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

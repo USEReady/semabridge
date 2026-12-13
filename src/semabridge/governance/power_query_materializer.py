@@ -15,8 +15,15 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from semabridge.ai_lifter import build_llm_client
-from semabridge.engine.power_query_materialization import PowerQueryOptIn, flagged_tables, materialized_object
+from semabridge.engine.post_deploy import _apply_relationship_semantics
+from semabridge.engine.power_query_materialization import (
+    PowerQueryOptIn,
+    apply_power_query_materializations,
+    flagged_tables,
+    materialized_object,
+)
 from semabridge.engine.power_query_sql import ddl_prefix, extract_transpiled_body, materialization_body, materialization_ddl
+from semabridge.sir.blocker_ranking import rank_blockers
 from semabridge.governance.power_query_context import (
     PowerQueryContext,
     load_power_query_context,
@@ -82,6 +89,12 @@ def list_power_query_tables(
     )
     opt_in = PowerQueryOptIn.from_config(ctx.tgt_cfg)
     entries = saved_sql_entries(ctx.saved_config)
+    demoted_model = _apply_relationship_semantics(
+        apply_power_query_materializations(ctx.model, ctx.tgt_cfg, None),
+        {},
+    )
+    blocker_ranking = rank_blockers(demoted_model, "table")
+    rank_by_table = {r["object_id"].lower(): r for r in blocker_ranking}
     metric_counts: Dict[str, int] = {}
     for m in ctx.model.metrics:
         metric_counts[m.home_table_id.lower()] = metric_counts.get(m.home_table_id.lower(), 0) + 1
@@ -92,6 +105,7 @@ def list_power_query_tables(
         issue = ctx.flagged_issue(tid)
         fqn, _, location_error = _location(ctx, tid)
         entry = saved_entry(entries, tid)
+        r = rank_by_table.get(tid.lower(), {})
         items.append({
             "table_id": tid,
             "source_name": issue.source_name or names.get(tid, tid),
@@ -102,6 +116,8 @@ def list_power_query_tables(
             "m_expression": issue.raw_formula or "",
             "expected_columns": _columns(ctx, tid),
             "affected_metrics_count": metric_counts.get(tid.lower(), 0),
+            "blocks": int(r.get("blocks", 0)),
+            "recovers_alone": int(r.get("recovers_alone", 0)),
             "status": _status(opt_in, tid),
             "is_materialized": opt_in.covers(tid),
             "provenance": opt_in.provenance(tid) if opt_in.covers(tid) else "",
@@ -109,10 +125,13 @@ def list_power_query_tables(
             "materialization_mode": _mode(str(entry.get("mode") or "view")),
             "notes": str(entry.get("notes") or ""),
         })
+    items.sort(key=lambda it: (-it["recovers_alone"], -it["blocks"], it["table_id"]))
     return {
         "project_id": project_id, "project_name": ctx.proj["name"], "target_plugin": ctx.proj["target_plugin"],
         "can_execute_sql": getattr(ctx.tgt_plugin, "role", None) == EndpointRole.DATA,
-        "trust_materialized_power_query": opt_in.trust_all, "tables": items,
+        "trust_materialized_power_query": opt_in.trust_all,
+        "blocker_ranking": blocker_ranking,
+        "tables": items,
     }
 
 

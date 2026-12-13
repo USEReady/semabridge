@@ -61,10 +61,30 @@ def presented_accounts(c: AppContainer, actor: RequestActor) -> List[Dict[str, A
     return out
 
 
+def _has_usable_credentials(creds: Any) -> bool:
+    return bool(
+        creds.private_key_pem
+        or creds.password
+        or creds.access_token
+        or creds.client_secret
+        or str(getattr(creds, "authenticator", "") or "").lower() == "externalbrowser"
+    )
+
+
 def usable_account_id(c: AppContainer, actor: RequestActor, plugin_ids: Iterable[str]) -> Optional[str]:
-    """First account the actor may use for one of ``plugin_ids`` (for implicit account selection)."""
+    """First manageable account for ``plugin_ids``, preferring one with usable credentials."""
     wanted = {p.lower() for p in plugin_ids}
+    fallback_id: Optional[str] = None
     for acc in presented_accounts(c, actor):
-        if acc["can_manage"] and str(acc.get("plugin_id") or "").lower() in wanted:
-            return str(acc["account_id"])
-    return None
+        if not (acc["can_manage"] and str(acc.get("plugin_id") or "").lower() in wanted):
+            continue
+        aid = str(acc["account_id"])
+        if fallback_id is None:
+            fallback_id = aid
+        try:
+            _, creds = c.settings.resolve_account_credentials(aid, tenant_id=actor.tenant_id)
+        except Exception:
+            continue
+        if _has_usable_credentials(creds):
+            return aid
+    return fallback_id

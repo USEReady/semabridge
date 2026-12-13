@@ -18,7 +18,7 @@ from semabridge.api.background import BackgroundSettings, StaleRunSweeper
 from semabridge.api.deps import RequestActor
 from semabridge.api.errors import GENERIC_500_DETAIL, install_exception_handlers
 from semabridge.spi import RunCredentials
-from semabridge.store import AccessDeniedError, ControlPlaneStore, ProjectRole, RunJobQueue, SettingsService
+from semabridge.store import AccessDeniedError, ControlPlaneStore, RunJobQueue, SettingsService
 from semabridge.store.models import RunJobRow
 from semabridge.store.vault import SecretVault
 

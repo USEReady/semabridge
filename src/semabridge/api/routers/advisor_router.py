@@ -6,7 +6,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from semabridge.advisor.models import (
     AdvisorScanRequest,
@@ -158,6 +158,30 @@ async def get_assessment(request: Request, assessment_id: str) -> WorkspaceAsses
     if not found:
         raise HTTPException(status_code=404, detail=f"Assessment '{assessment_id}' not found.")
     return found
+
+
+@router.get("/assessments/{assessment_id}/export")
+async def export_assessment(request: Request, assessment_id: str) -> Response:
+    actor = get_actor(request)
+    found = request.app.state.container.advisor.get(assessment_id, tenant_id=actor.tenant_id)
+    if not found:
+        raise HTTPException(status_code=404, detail=f"Assessment '{assessment_id}' not found.")
+    lines = [
+        f"# SemaBridge Migration Advisor Report ({found.assessment_id})",
+        f"- Source: {found.source_platform} ({found.workspace_name})",
+        f"- Target: {found.target_platform} ({found.target_database}.{found.target_schema})",
+        f"- Summary: {found.summary.all_synced}/{found.summary.all_total} measures synced ({found.summary.all_pct}%)",
+        "",
+        "| Model | ID | Synced Measures | Missing Tables | Ready |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for m in found.models:
+        lines.append(f"| {m.name} | `{m.id}` | {m.deployed_measures}/{m.total_measures} | {len(m.missing_tables)} | {m.ready_to_sync} |")
+    return Response(
+        content="\n".join(lines),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="advisor_{assessment_id}.md"'},
+    )
 
 
 @router.post("/assessments/{assessment_id}/conflicts/{conflict_id}/decision", response_model=WorkspaceAssessment)

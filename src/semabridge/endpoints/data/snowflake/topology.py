@@ -6,10 +6,11 @@ all three agree on which table owns each metric.
 
 from __future__ import annotations
 
+import re
 from typing import Dict, Mapping, Optional, Set, Tuple
 
 from semabridge.endpoints.data.core import to_upper_identifier, transitive_metric_tables
-from semabridge.sir import SIRMetric, SIRModel, SIRTable, TableKind
+from semabridge.sir import SIRMetric, SIRModel, SIRTable, TableKind, UnresolvedExpr
 from semabridge.sir.semantics import MIXED_GRAIN, UNKNOWN_TABLE, aggregate_tables, mixed_grain_detail
 from semabridge.sql_ast import SqlDialect, qualify_table, quote_ident
 
@@ -122,6 +123,43 @@ def resolve_snowflake_dim_ref(model: SIRModel, table_id: str, col_source_name: s
     aliases, _ = build_table_aliases_and_joins(model)
     alias = aliases.get(table_id, to_upper_identifier(table_id))
     return f"{alias}.{quote_ident(safe_snowflake_ident(col_source_name, 'COL'), SqlDialect.SNOWFLAKE)}"
+
+
+def demote_rejected_metrics_from_error(
+    model: SIRModel,
+    active_names: Mapping[str, str],
+    error_msg: str,
+) -> Optional[SIRModel]:
+    """Parse Snowflake 010256/metric rejection text and demote matching metrics."""
+    upper_err = (error_msg or "").upper()
+    if "010256" not in upper_err and "010259" not in upper_err and "METRIC" not in upper_err:
+        return None
+    matched_ids: set[str] = set()
+    for m in sorted(model.metrics, key=lambda x: len(x.metric_id), reverse=True):
+        if not m.is_deployable:
+            continue
+        dep_name = safe_snowflake_ident(active_names.get(m.metric_id, m.metric_id), "METRIC")
+        candidates = (dep_name.upper(), m.metric_id.upper())
+        if any(re.search(rf"(?<![A-Z0-9_]){re.escape(c)}(?![A-Z0-9_])", upper_err) for c in candidates if c):
+            matched_ids.add(m.metric_id)
+    if not matched_ids:
+        return None
+    new_metrics = [
+        m.model_copy(
+            update={
+                "expr": UnresolvedExpr(
+                    source_dialect="snowflake",
+                    raw_formula=m.source_formula,
+                    reason_code="target_rejected_metric",
+                    reason_detail=error_msg,
+                )
+            }
+        )
+        if m.metric_id in matched_ids
+        else m
+        for m in model.metrics
+    ]
+    return model.model_copy(update={"metrics": tuple(new_metrics)}).with_propagated_deployability()
 
 
 def snowflake_base_location(tbl: SIRTable, database: str, schema: str) -> Tuple[str, str, str]:

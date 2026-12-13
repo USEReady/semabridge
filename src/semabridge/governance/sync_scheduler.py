@@ -288,7 +288,7 @@ def tick_due_sync_schedules(engine: Any, store: ControlPlaneStore) -> int:
             except ValueError:
                 continue
             if nxt <= now:
-                due.append((prow.project_id, prow.tenant_id, prow.created_by or "local_admin"))
+                due.append((prow.project_id, prow.tenant_id, getattr(prow, "created_by", None) or "local_admin"))
 
     ran = 0
     for pid, tid, actor in due:

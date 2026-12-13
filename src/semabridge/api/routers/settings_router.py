@@ -226,15 +226,18 @@ def save_ai_provider(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     require_tenant_admin(actor)
-    return _container(request).settings.save_ai_provider(
-        provider_kind=payload.provider_kind,
-        display_name=payload.display_name,
-        model_name=payload.model_name,
-        endpoint_url=payload.endpoint_url,
-        api_key=payload.api_key,
-        is_default=payload.is_default,
-        tenant_id=actor.tenant_id,
-    )
+    try:
+        return _container(request).settings.save_ai_provider(
+            provider_kind=payload.provider_kind,
+            display_name=payload.display_name,
+            model_name=payload.model_name,
+            endpoint_url=payload.endpoint_url,
+            api_key=payload.api_key,
+            is_default=payload.is_default,
+            tenant_id=actor.tenant_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/ai-providers/{provider_id}")

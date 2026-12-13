@@ -108,7 +108,9 @@ def test_renderer_raises_on_lossy_nodes_and_overrides_calculate_filters() -> Non
     base = model.metrics[0].expr
 
     with pytest.raises(SIRRenderError):
-        r.render_metric(ContextModifier(metric=base, clear_tables=("sales",)))
+        SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric(ContextModifier(metric=base, clear_tables=("sales",)))
+    with pytest.raises(SIRRenderError):
+        r.render_metric(ContextModifier(metric=base, keep_columns=(ColumnRef(table_id="sales", column_id="status"),)))
     with pytest.raises(SIRRenderError):
         r.render_metric(RelationshipScope(metric=base, join_id="inactive_j"))
     with pytest.raises(SIRRenderError):

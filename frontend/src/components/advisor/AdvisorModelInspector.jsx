@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { CheckCircle2, AlertTriangle, XCircle, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { NOT_TRACKED, formatUsageCount, isUsageTracked } from "../../lib/advisorUsage";
+import { AdvisorConflictsTab } from "./AdvisorConflictsTab";
 
 export function AdvisorModelInspector({
   model,
@@ -32,7 +33,8 @@ export function AdvisorModelInspector({
   const tables = model.tables || [];
   const allMeasures = model.all_measures || [];
   const conflicts = model.conflicts || [];
-  const openConflicts = conflicts.filter((c) => !c.resolved).length;
+  const openConflicts = conflicts.filter((c) => !c.resolved && c.type !== "Not Comparable").length;
+  const notComparableCount = conflicts.filter((c) => !c.resolved && c.type === "Not Comparable").length;
   const blocked = !model.ready_to_sync;
 
   const q = measureQuery.trim().toLowerCase();
@@ -50,7 +52,9 @@ export function AdvisorModelInspector({
     ? { bg: "var(--color-error-bg)", border: "var(--color-error)", color: "var(--color-error)" }
     : openConflicts > 0
       ? { bg: "var(--color-warning-bg)", border: "var(--color-warning)", color: "var(--color-warning)" }
-      : { bg: "var(--color-success-bg)", border: "var(--color-success)", color: "var(--color-success)" };
+      : notComparableCount > 0
+        ? { bg: "var(--bg-app)", border: "var(--border-main)", color: "var(--text-secondary)" }
+        : { bg: "var(--color-success-bg)", border: "var(--color-success)", color: "var(--color-success)" };
 
   return (
     <div
@@ -74,6 +78,15 @@ export function AdvisorModelInspector({
             </span>
             <span className="px-2 py-0.5 rounded-md font-mono" style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-secondary)" }}>
               Last Activity: <strong style={{ color: "var(--text-primary)" }}>{model.last_viewed || "Unknown"}</strong>
+            </span>
+            <span
+              className="px-2 py-0.5 rounded-md font-mono"
+              style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--text-secondary)" }}
+              title="Priority score = (users × 12) + (views × 1) + (measures × 4) + (tables × 2)"
+            >
+              Score: <strong style={{ color: "var(--text-primary)" }}>{model.priority_score ?? 0}</strong>{" "}
+              ({usageTracked ? `${model.users_window ?? 0}u×12 + ${model.views_window ?? 0}v×1 + ` : ""}
+              {model.total_measures ?? 0}m×4 + {tables.length}t×2)
             </span>
           </div>
         </div>
@@ -112,6 +125,8 @@ export function AdvisorModelInspector({
             <><strong style={{ color: verdict.color }}>Action Needed Before Sync: </strong>{missingTables.length} missing table{missingTables.length === 1 ? "" : "s"} and {missingCols.length} missing column{missingCols.length === 1 ? "" : "s"} on target.</>
           ) : openConflicts > 0 ? (
             <><strong style={{ color: verdict.color }}>Data Layer Ready · {openConflicts} Conflict{openConflicts === 1 ? "" : "s"}: </strong>All target tables and columns exist. Review conflicts below.</>
+          ) : notComparableCount > 0 ? (
+            <><strong style={{ color: verdict.color }}>Data Layer Ready · {notComparableCount} Not Comparable: </strong>Target expression could not be parsed back into SIR for {notComparableCount} metric{notComparableCount === 1 ? "" : "s"} (neither verified nor drifted).</>
           ) : (
             <><strong style={{ color: verdict.color }}>Ready for Clean Sync: </strong>All {tables.length} required tables and columns are present on target.</>
           )}
@@ -122,7 +137,7 @@ export function AdvisorModelInspector({
         {[
           ["data", `Tables & Columns (${missingTables.length + missingCols.length} missing)`],
           ["measures", `All Measures (${allMeasures.length} · ${model.sync_pct}%)`],
-          ["conflicts", `Conflicts (${openConflicts})`],
+          ["conflicts", notComparableCount > 0 ? `Conflicts (${openConflicts} · ${notComparableCount} unknown)` : `Conflicts (${openConflicts})`],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -269,15 +284,26 @@ export function AdvisorModelInspector({
                         <span className="font-mono font-medium truncate" style={{ color: "var(--text-primary)" }}>{ms.name}</span>
                         {ms.table && <span className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>({ms.table})</span>}
                       </div>
-                      <span
-                        className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
-                        style={{
-                          background: ms.status === "synced" ? "var(--color-success-bg)" : "var(--color-warning-bg)",
-                          color: ms.status === "synced" ? "var(--color-success)" : "var(--color-warning)",
-                        }}
-                      >
-                        {ms.status === "synced" ? "Synced" : "Pending"}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ms.comparison_status === "not_comparable" && (
+                          <span
+                            title="Unknown: target expression could not be parsed back into SIR (neither verified clean nor flagged as drift)"
+                            className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                            style={{ background: "var(--bg-surface)", color: "var(--text-secondary)", border: "1px solid var(--border-main)" }}
+                          >
+                            Not Comparable
+                          </span>
+                        )}
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{
+                            background: ms.status === "synced" ? "var(--color-success-bg)" : "var(--color-warning-bg)",
+                            color: ms.status === "synced" ? "var(--color-success)" : "var(--color-warning)",
+                          }}
+                        >
+                          {ms.status === "synced" ? "Synced" : "Pending"}
+                        </span>
+                      </div>
                     </button>
                     {isOpen && (
                       <div className="px-3 pb-3 pt-2 space-y-2" style={{ borderTop: "1px solid var(--border-main)" }}>
@@ -300,41 +326,7 @@ export function AdvisorModelInspector({
       )}
 
       {tab === "conflicts" && (
-        <div className="space-y-2.5">
-          {conflicts.length === 0 ? (
-            <div className="p-3.5 rounded-lg" style={{ background: "var(--bg-app)", border: "1px solid var(--border-main)", color: "var(--color-success)" }}>
-              ✓ Zero formula drift, cross-model overlap, or schema conflicts detected.
-            </div>
-          ) : (
-            conflicts.map((cf) => (
-              <div
-                key={cf.id}
-                className="p-3.5 rounded-lg space-y-2.5"
-                style={{ background: "var(--bg-app)", border: `1px solid ${cf.resolved ? "var(--color-success)" : "var(--color-warning)"}` }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded font-mono font-semibold text-[11px]" style={{ background: "var(--color-warning-bg)", color: "var(--color-warning)" }}>{cf.type}</span>
-                    <strong style={{ color: "var(--text-primary)" }}>{cf.item}</strong>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleConflict(cf.id, !cf.resolved)}
-                    className="px-3 py-1.5 rounded-lg font-semibold text-[11px]"
-                    style={{
-                      background: cf.resolved ? "var(--color-success-bg)" : "var(--bg-surface)",
-                      color: cf.resolved ? "var(--color-success)" : "var(--text-primary)",
-                      border: `1px solid ${cf.resolved ? "var(--color-success)" : "var(--border-main)"}`,
-                    }}
-                  >
-                    {cf.resolved ? "✓ Approved Canonical" : "Approve Canonical"}
-                  </button>
-                </div>
-                <div style={{ color: "var(--text-secondary)" }}>{cf.detail}</div>
-              </div>
-            ))
-          )}
-        </div>
+        <AdvisorConflictsTab conflicts={conflicts} onToggleConflict={onToggleConflict} />
       )}
     </div>
   );

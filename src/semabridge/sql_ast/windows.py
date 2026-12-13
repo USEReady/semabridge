@@ -38,8 +38,6 @@ _PERIOD_OF_WINDOW = {
     TimeWindowKind.MTD: "month",
 }
 _ADDITIVE_OPS = frozenset({AggOp.SUM, AggOp.COUNT, AggOp.COUNT_ROWS})
-# Targets only support native windows of these kinds; ``None`` (dialect-agnostic) accepts every shape.
-_SEMI_ADDITIVE_ONLY = frozenset({SqlDialect.SNOWFLAKE})
 _LAST_MODES = frozenset({SemiAdditiveMode.LAST_NON_BLANK, SemiAdditiveMode.LAST_VALUE})
 _FACT_DATE_MODES = frozenset({SemiAdditiveMode.LAST_VALUE, SemiAdditiveMode.FIRST_VALUE})
 
@@ -61,12 +59,17 @@ class NativeWindowSpec:
 
 
 def native_window_spec(
-    model: SIRModel, expr: MetricExpr, dialect: Optional[SqlDialect] = None
+    model: SIRModel,
+    expr: MetricExpr,
+    dialect: Optional[SqlDialect] = None,
+    *,
+    supports_window_metrics: Optional[bool] = None,
+    supports_semi_additive: Optional[bool] = None,
 ) -> Optional[NativeWindowSpec]:
     """Return the native window shape of a top-level metric expression, or None if ineligible.
 
-    ``dialect`` restricts the shapes to what that target deploys natively (Snowflake: semi-additive
-    only); ``None`` accepts every shape any target supports (used by the target-neutral verifier).
+    ``supports_window_metrics`` / ``supports_semi_additive`` are supplied from the target
+    plugin's ``capabilities()``; ``None`` (dialect-agnostic) accepts every shape any target supports.
 
     Eligible shapes:
     * ``TimeShift`` YTD/QTD/MTD on a calendar year (fiscal_year_end_month == 12) over a DATE/DATETIME column
@@ -79,9 +82,25 @@ def native_window_spec(
       whose inner metric is additive (so summing per-date values equals aggregating all prior rows).
     * ``SemiAdditive`` over a DATE/DATETIME column (see ``_semi_additive_spec``).
     """
-    if isinstance(expr, SemiAdditive):
-        return _semi_additive_spec(model, expr)
-    if dialect in _SEMI_ADDITIVE_ONLY:
+    if supports_semi_additive is not False:
+        if isinstance(expr, SemiAdditive):
+            return _semi_additive_spec(model, expr)
+        if (
+            isinstance(expr, ContextModifier)
+            and not (expr.clear_columns or expr.clear_tables or expr.keep_columns)
+            and isinstance(expr.metric, MetricRef)
+        ):
+            target = model.metric_map().get(expr.metric.metric_id)
+            if target is not None and isinstance(target.expr, SemiAdditive):
+                inner_spec = _semi_additive_spec(model, target.expr)
+                if inner_spec is not None:
+                    return NativeWindowSpec(
+                        inner=ContextModifier(metric=inner_spec.inner, add_filters=expr.add_filters),
+                        order_column=inner_spec.order_column,
+                        period=None,
+                        semiadditive=inner_spec.semiadditive,
+                    )
+    if supports_window_metrics is False:
         return None
     if isinstance(expr, TimeShift):
         period = _PERIOD_OF_WINDOW.get(expr.window)
@@ -105,24 +124,46 @@ def native_window_spec(
     return None
 
 
+def _is_joined_or_same_table(model: SIRModel, agg_tables: set[str], target_table_id: str) -> bool:
+    if agg_tables == {target_table_id}:
+        return True
+    adj: dict[str, set[str]] = {}
+    for j in model.joins:
+        if j.is_active:
+            adj.setdefault(j.from_table_id, set()).add(j.to_table_id)
+            adj.setdefault(j.to_table_id, set()).add(j.from_table_id)
+    seen = set(agg_tables)
+    queue = list(agg_tables)
+    while queue:
+        cur = queue.pop(0)
+        if cur == target_table_id:
+            return True
+        for nxt in adj.get(cur, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return False
+
+
+def _is_orderable_column(model: SIRModel, col: ColumnRef) -> bool:
+    if _is_temporal(model, col):
+        return True
+    tbl = model.table_map().get(col.table_id)
+    c_obj = tbl.get_column(col.column_id) if tbl is not None else None
+    if c_obj is None:
+        return False
+    from semabridge.sir.types import SIRDataType
+    return c_obj.data_type in {SIRDataType.INTEGER, SIRDataType.DECIMAL, SIRDataType.FLOAT}
+
+
 def _semi_additive_spec(model: SIRModel, expr: SemiAdditive) -> Optional[NativeWindowSpec]:
-    """Both targets aggregate the rows at the last (first) date *present in the query group*.
-
-    Every aggregate of the inner metric must read one table (a target metric sorts that table's rows).
-
-    * LAST/FIRST_NON_BLANK (DAX LASTNONBLANK / LASTNONBLANKVALUE): the last date where the measure is
-      non-blank, i.e. the last date with rows of the measure's table: eligible on any reachable date column
-      (a date whose rows all hold NULL is the one divergence; see ``semi_additive_advisories``).
-    * LAST/FIRST_VALUE (DAX LASTDATE / FIRSTDATE): the last date *visible in the date column*. That equals
-      the last date with data only when the column belongs to the aggregated table; over a calendar table
-      it is the last calendar date (BLANK when it has no data), which no target expresses.
-    """
-    if not _is_temporal(model, expr.time_column):
+    """Both targets aggregate the rows at the last (first) date/period *present in the query group*."""
+    if not _is_orderable_column(model, expr.time_column):
         return None
     agg_tables = aggregate_tables(model, expr.metric)
     if len(agg_tables) != 1 or UNKNOWN_TABLE in agg_tables:
         return None
-    if expr.mode in _FACT_DATE_MODES and agg_tables != {expr.time_column.table_id}:
+    if expr.mode in _FACT_DATE_MODES and not _is_joined_or_same_table(model, agg_tables, expr.time_column.table_id):
         return None
     direction = "last" if expr.mode in _LAST_MODES else "first"
     return NativeWindowSpec(inner=expr.metric, order_column=expr.time_column, period=None, semiadditive=direction)

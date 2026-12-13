@@ -7,6 +7,7 @@ import { GeniePrecheckCard } from "./GeniePrecheckCard";
 import { TargetTablePrecheckCard } from "./TargetTablePrecheckCard";
 import { CompiledPlanPrecheckCard } from "./CompiledPlanPrecheckCard";
 import { LedgerAdvisories } from "./LedgerAdvisories";
+import { summarizeDryRunCounts } from "../lib/dryRunCounts";
 import { DropLedgerSection } from "./DropLedgerSection";
 import { PowerQueryDrawerModal } from "./PowerQueryDrawerModal";
 
@@ -24,9 +25,10 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
 
   const effProjectId = projectId || dryRunResult.project_id;
   const mappings = dryRunResult.mappings || [];
-  const readyCount = mappings.filter((m) => m.status === "ready").length;
-  const excludedCount = mappings.filter((m) => m.status === "excluded").length;
-  const droppedCount = mappings.filter((m) => m.status === "dropped").length;
+  const counts = summarizeDryRunCounts(dryRunResult);
+  const readyCount = counts.sqlVerified;
+  const excludedCount = counts.excludedHelpers;
+  const droppedCount = counts.unresolvedMetrics;
   const entries = dryRunResult.drop_ledger?.entries || [];
   const reasonById = new Map(entries.map((e) => [e.object_id, e.reason_code]));
   const aiResolvableEntries = entries.filter(
@@ -50,10 +52,11 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
           return Array.from(merged.values());
         });
       }
+      const hasTransportErr = (res.outcomes || []).some((o) => o.transport_error);
       const errDetail = (res.outcomes || [])
         .filter((o) => !o.lifted && o.error)
-        .map((o) => `${o.metric_id}: ${o.error}`)
-        .slice(0, 2)
+        .map((o) => (hasTransportErr ? o.error : `${o.metric_id}: ${o.error}`))
+        .slice(0, hasTransportErr ? 1 : 2)
         .join(" · ");
       setAiBanner({
         ok: res.resolved_count > 0,
@@ -61,6 +64,8 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
           res.resolved_count > 0
             ? `${res.provider} resolved & DuckDB-verified ${res.resolved_count} metric(s)` +
               (res.failed_count > 0 ? ` (${res.failed_count} could not be lifted: ${errDetail})` : ".")
+            : hasTransportErr
+            ? `${res.provider} unreachable: ${errDetail || "Request failed."}`
             : `${res.provider} could not lift the metric(s): ${errDetail || "DuckDB verification rejected candidate."}`,
       });
     } catch (err) {
@@ -108,8 +113,8 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
             <span className="text-emerald-300">{dryRunResult.readiness_status.toUpperCase()}</span>
           </h2>
           <p className="text-[11px] font-mono text-slate-400">
-            {readyCount} SQL metrics verified · {excludedCount} UI text helpers excluded by design ·{" "}
-            {droppedCount} unresolved · Verified in {dryRunResult.symbolic_verification?.elapsed_ms}ms
+            {readyCount} SQL metrics verified · {excludedCount} UI text helpers excluded ·{" "}
+            {droppedCount} unresolved metrics ({counts.dropLedgerTotal} DropLedger items · {counts.nameChangesCount} target renames) · Verified in {dryRunResult.symbolic_verification?.elapsed_ms}ms
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

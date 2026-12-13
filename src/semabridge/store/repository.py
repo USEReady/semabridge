@@ -145,6 +145,7 @@ class ControlPlaneStore:
                 owner_id=owner_id,
             )
             sess.add(row)
+            sess.flush()
             sess.add(
                 ProjectMemberRow(
                     tenant_id=tenant_id,
@@ -251,7 +252,8 @@ class ControlPlaneStore:
                 )
                 .order_by(ProjectRow.updated_at.desc())
             ).all()
-            return [self.get_project_dict(r) for r in rows]
+            snapped_pids = set(sess.scalars(select(SirSnapshotRow.project_id).where(SirSnapshotRow.tenant_id == tenant_id, SirSnapshotRow.project_id.in_([r.project_id for r in rows])).distinct()).all()) if rows else set()
+            return [{**self.get_project_dict(r), "has_snapshot": r.project_id in snapped_pids} for r in rows]
 
     def check_duplicate_model_sync(
         self,

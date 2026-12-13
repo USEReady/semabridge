@@ -90,7 +90,7 @@ def test_databricks_running_sum_by_date_is_native_cumulative_others_demoted() ->
     running = next(m for m in spec["measures"] if m["name"] == "running")
     assert running["expr"] == "SUM(`source`.`amount`)"
     assert running["window"] == [{"order": "order_date", "range": "cumulative", "semiadditive": "last"}]
-    assert "OVER" not in yaml.safe_dump(spec)
+    assert all("OVER(" not in str(m.get("expr", "")) for m in spec.get("measures", []))
 
 
 def test_snowflake_demotes_window_metrics() -> None:

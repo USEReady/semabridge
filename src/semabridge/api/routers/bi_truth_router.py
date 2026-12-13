@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field, field_validator
 
 from semabridge.api.access import require_project
 from semabridge.api.deps import AppContainer, RequestActor, get_actor
-from semabridge.governance import (
+from semabridge.governance import fetch_live_metric_values
+from semabridge.governance.truth_suite import (
+    clear_bi_truth_cases,
     evaluate_bi_truth_suite,
-    fetch_live_metric_values,
     generate_bi_truth_cases,
     set_bi_truth_source_value,
 )
@@ -87,15 +88,38 @@ def set_truth_source_value(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.delete("/{project_id}/cases")
+def delete_truth_cases(project_id: str, request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
+    c = _container(request)
+    require_project(c, actor, project_id, ProjectRole.EDITOR)
+    return clear_bi_truth_cases(c.store, project_id=project_id, actor=actor.user_id, tenant_id=actor.tenant_id)
+
+
 @router.post("/{project_id}/evaluate")
 def run_truth_suite(project_id: str, request: Request, actor: RequestActor = Depends(get_actor)) -> Dict[str, Any]:
     """Compares approved source numbers with live target numbers; nothing synthetic is ever compared."""
     c = _container(request)
-    require_project(c, actor, project_id, ProjectRole.EDITOR)
-    target_values, message = _live_values(c, actor, project_id, "target")
-    rel_tolerance = float(c.settings.get_preferences(actor.tenant_id)["default_parity_tolerance"])
-    result = evaluate_bi_truth_suite(
-        c.store, project_id=project_id, actor=actor.user_id, target_values=target_values,
-        rel_tolerance=rel_tolerance, tenant_id=actor.tenant_id,
+    proj = c.store.get_project_dict(require_project(c, actor, project_id, ProjectRole.EDITOR))
+    if not (proj.get("deployed_view_fqn") or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Project is not deployed yet (or deployment was demoted) — run Sync before running live BI-Truth evaluation.",
+        )
+    tgt = c.registry.get(proj["target_plugin"])
+    tgt_acc_cfg, tgt_acc_creds = c.settings.resolve_account_credentials(proj.get("target_account_id", ""), actor.tenant_id)
+    tgt_cfg = {**tgt_acc_cfg, **proj["target_config"]}
+    tgt_creds = tgt_acc_creds if tgt_acc_creds.auth_mode != "none" else actor.creds
+    target_exec = (
+        (lambda sql: tgt.execute_query(sql, tgt_cfg, tgt_creds) or [])
+        if hasattr(tgt, "execute_query") and tgt_creds.auth_mode != "none"
+        else None
     )
-    return {**result, "message": message}
+    rel_tolerance = float(c.settings.get_preferences(actor.tenant_id)["default_parity_tolerance"])
+    return evaluate_bi_truth_suite(
+        c.store,
+        project_id=project_id,
+        actor=actor.user_id,
+        target_executor=target_exec,
+        rel_tolerance=rel_tolerance,
+        tenant_id=actor.tenant_id,
+    )

@@ -18,7 +18,7 @@ from semabridge.governance import (
     detect_and_alert_drift,
     validate_webhook_url,
 )
-from semabridge.spi import bound_config
+from semabridge.governance.drift.scheduler import run_due_drift_schedules
 from semabridge.store import ProjectRole, ProjectRow
 
 router = APIRouter(prefix="/api", tags=["drift_ontology_and_history"])
@@ -29,6 +29,7 @@ class DriftCheckPayload(BaseModel):
     direction: str = "bi_side"  # "bi_side" | "data_side"
     webhook_url: str = ""
     slack_webhook_url: str = ""
+    force_refresh: bool = False
 
 
 class DriftSchedulePayload(BaseModel):
@@ -44,6 +45,8 @@ class SaveVerifiedQueryPayload(BaseModel):
     project_id: str
     question: str
     sql_text: str
+    execution_status: str | None = None
+    execution_error: str = ""
 
 
 class SnapshotComparePayload(BaseModel):
@@ -67,21 +70,30 @@ def _require_safe_webhooks(*urls: str) -> None:
             continue
         try:
             validate_webhook_url(url)
-        except UnsafeWebhookError as exc:
+        except (UnsafeWebhookError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/drift/events")
 def list_drift_events(
     project_id: str = "",
+    category: str = "",
+    state: str = "",
+    limit: int = 50,
+    offset: int = 0,
     request: Request = None,  # type: ignore[assignment]
     actor: RequestActor = Depends(get_actor),
 ) -> List[Dict[str, Any]]:
     c = _container(request)
-    return scoped_rows(c, actor, project_id, c.lifecycle.list_drift_events(project_id=project_id, tenant_id=actor.tenant_id))
+    rows = c.lifecycle.list_drift_events(
+        project_id=project_id, tenant_id=actor.tenant_id,
+        category=category, state=state, limit=limit, offset=offset,
+    )
+    return scoped_rows(c, actor, project_id, rows)
 
 
 @router.post("/drift/events/{event_id}/resolve")
+@router.post("/drift/events/{event_id}/acknowledge")
 def resolve_drift_event(
     event_id: str,
     request: Request,
@@ -89,8 +101,9 @@ def resolve_drift_event(
 ) -> Dict[str, str]:
     c = _container(request)
     require_project(c, actor, c.lifecycle.owning_project("drift_event", event_id, actor.tenant_id), ProjectRole.EDITOR)
-    c.lifecycle.resolve_drift_event(event_id, tenant_id=actor.tenant_id)
-    return {"status": "resolved"}
+    act = "acknowledge" if request.url.path.endswith("/acknowledge") else "resolve"
+    c.lifecycle.resolve_drift_event(event_id, tenant_id=actor.tenant_id, action=act)
+    return {"status": "acknowledged"}
 
 
 @router.post("/drift/check")
@@ -104,46 +117,28 @@ def trigger_drift_check(
     _require_safe_webhooks(payload.webhook_url, payload.slack_webhook_url)
     proj = c.store.get_project_dict(row)
 
-    # Extract live model from the requested side:
-    # - bi_side: re-extract live source BI model and re-apply saved project overrides/demotions
-    # - data_side: introspect the live deployed target warehouse view (Databricks / Snowflake)
+    # Re-extract live model via the exact same transform chain as Sync (cached + deployed_view_fqn wired)
     try:
-        if payload.direction == "data_side":
-            tgt_plugin = c.registry.get(proj["target_plugin"])
-            t_acc_cfg, t_acc_creds = c.settings.resolve_account_credentials(proj["target_account_id"], actor.tenant_id)
-            merged_tgt_cfg = bound_config(
-                t_acc_cfg,
-                proj["target_config"],
-                actor.tenant_id,
-                project_id=payload.project_id,
-                deployed_view_fqn=proj.get("deployed_view_fqn") or "",
-            )
-            tgt_creds = t_acc_creds if t_acc_creds.auth_mode != "none" else actor.creds
-            live_model = tgt_plugin.extract_to_sir(merged_tgt_cfg, tgt_creds)
-        else:
-            from semabridge.ai_lifter import apply_ai_resolutions_to_sir
-            from semabridge.engine.post_deploy import demote_for_target
-            from semabridge.sir import apply_field_overrides_to_sir, apply_ontology_overrides
-            from semabridge.verifier import demote_failing_calculated_columns
+        from semabridge.governance.drift.extractor import extract_live_drift_model
 
-            src_plugin = c.registry.get(proj["source_plugin"])
-            acc_cfg, acc_creds = c.settings.resolve_account_credentials(proj["source_account_id"], actor.tenant_id)
-            watch_dirs = c.settings.watch_dir_paths(actor.tenant_id)
-            merged_src_cfg = bound_config(acc_cfg, proj["source_config"], actor.tenant_id, _watch_dirs=watch_dirs)
-            creds = acc_creds if acc_creds.auth_mode != "none" else actor.creds
-            raw_model = src_plugin.extract_to_sir(merged_src_cfg, creds)
-            raw_model = apply_ontology_overrides(raw_model, proj["target_config"].get("ontology_overrides"))
-            raw_model = apply_field_overrides_to_sir(raw_model, proj["target_config"].get("field_overrides"))
-            raw_model = apply_ai_resolutions_to_sir(raw_model, proj["target_config"].get("ai_resolved_metrics"))
-            raw_model = demote_for_target(
-                raw_model,
-                proj["target_plugin"],
-                c.registry.get(proj["target_plugin"]),
-                target_cfg=proj["target_config"],
-            )
-            live_model, _ = demote_failing_calculated_columns(raw_model)
+        live_model, early = extract_live_drift_model(
+            proj=proj,
+            direction=payload.direction,
+            settings=c.settings,
+            registry=c.registry,
+            tenant_id=actor.tenant_id,
+            fallback_creds=actor.creds,
+            force_refresh=payload.force_refresh,
+        )
+        if early is not None:
+            return early
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Live drift extraction ({payload.direction}) failed: {exc}") from exc
+        if payload.direction == "data_side":
+            from semabridge.engine.readiness import clear_deployed_state, is_stale_deployment_error
+
+            if is_stale_deployment_error(exc):
+                clear_deployed_state(c.store, payload.project_id, actor.tenant_id, actor.user_id, new_status="ready")
+        raise HTTPException(status_code=400, detail=f"Live drift extraction failed: {exc}") from exc
 
     return detect_and_alert_drift(
         c.store,
@@ -173,6 +168,12 @@ def create_drift_schedule(
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
     c = _container(request)
+    for url in (payload.webhook_url, payload.slack_webhook_url):
+        if (url or "").strip():
+            try:
+                validate_webhook_url(url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
     _require_safe_webhooks(payload.webhook_url, payload.slack_webhook_url)
     return c.lifecycle.save_drift_schedule(
@@ -198,6 +199,18 @@ def remove_drift_schedule(
     return {"status": "deleted"}
 
 
+@router.post("/drift/schedules/run-due")
+def run_due_schedules(
+    project_id: str = "",
+    request: Request = None,  # type: ignore[assignment]
+    actor: RequestActor = Depends(get_actor),
+) -> Dict[str, Any]:
+    c = _container(request)
+    if project_id:
+        require_project(c, actor, project_id, ProjectRole.EDITOR)
+    return run_due_drift_schedules(c.store, c.settings, c.registry, tenant_id=actor.tenant_id, project_id=project_id)
+
+
 @router.get("/ai/verified-queries/{project_id}")
 def list_verified_queries(
     project_id: str,
@@ -217,6 +230,10 @@ def save_verified_query(
 ) -> Dict[str, Any]:
     c = _container(request)
     require_project(c, actor, payload.project_id, ProjectRole.EDITOR)
+    if payload.execution_status is not None and payload.execution_status.strip().lower() != "succeeded":
+        raise HTTPException(status_code=400, detail="Cannot save verified query: SQL execution did not succeed.")
+    if payload.execution_error.strip():
+        raise HTTPException(status_code=400, detail=f"Cannot save verified query: SQL execution failed ({payload.execution_error}).")
     return c.lifecycle.save_verified_query(
         payload.project_id, payload.question, payload.sql_text, actor=actor.user_id, tenant_id=actor.tenant_id
     )

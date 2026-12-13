@@ -16,7 +16,7 @@ from semabridge.store import ControlPlaneStore, DbLeaseJournalStore
 from semabridge.store.migrate import alembic_config, current_revision
 from semabridge.store.models import Base
 
-HEAD = "0005_truth_case_provenance"
+HEAD = "0008_truth_case_provenance"
 
 
 def _plan(statements: List[PlannedStatement]) -> DeploymentPlan:
@@ -146,3 +146,21 @@ def test_alembic_adopts_legacy_create_all_database(tmp_path: Path) -> None:
         assert "resolved" in {c["name"] for c in inspect(conn).get_columns("sb_drift_events")}
     assert statuses == {"run-0": "failed", "run-1": "queued"}
     eng.dispose()
+
+
+def test_0005_truth_case_provenance_stamp_rewrites_and_upgrades_loudly(tmp_path: Path, caplog) -> None:
+    import logging
+    from alembic import command
+    url = f"sqlite:///{tmp_path / 'fd69b4b5.db'}"
+    eng = create_engine(url)
+    with eng.begin() as conn:
+        command.upgrade(alembic_config(conn), "0004_tenant_keys_advisor")
+        conn.execute(text("ALTER TABLE sb_truth_cases ADD COLUMN source_value_origin VARCHAR(24) NOT NULL DEFAULT ''"))
+        conn.execute(text("ALTER TABLE sb_truth_cases ADD COLUMN source_value_entered_by VARCHAR(128) NOT NULL DEFAULT ''"))
+        conn.execute(text("UPDATE alembic_version SET version_num = '0005_truth_case_provenance'"))
+    eng.dispose()
+
+    with caplog.at_level(logging.WARNING):
+        ControlPlaneStore(url)
+    _assert_at_head_and_matches_models(url)
+    assert any("0005_truth_case_provenance" in rec.message and "0004_tenant_keys_advisor" in rec.message for rec in caplog.records)

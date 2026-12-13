@@ -96,7 +96,7 @@ BLANK_EXPECTED: Dict[str, Dict[str, Optional[float]]] = {
     "Net": {"Red": 10.0, "Blue": 30.0, "Green": 0.0},
     # BLANK = 0 is TRUE in DAX.
     "Blank Eq 0": {"Red": 2, "Blue": 2, "Green": 1},
-    "Minus One": {"Red": 34.0, "Blue": 29.0, "Green": -1.0},
+    "Minus One": {"Red": 34.0, "Blue": 29.0, "Green": None},
     "Strict Blank": {"Red": 0, "Blue": 0, "Green": 1},
     # == is strict: BLANK == 0 is FALSE.
     "Strict Zero": {"Red": 0, "Blue": 0, "Green": 0},

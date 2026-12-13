@@ -17,41 +17,24 @@ from semabridge.formula.parser import (
     parse_dax_formula,
 )
 from semabridge.formula.blank import metric_binop, metric_condition
-from semabridge.formula.calculate import CalculateCompiler
+from semabridge.formula.calculate import CalculateCompiler, compile_mround_metric
 from semabridge.formula.negation import negate_metric
-from semabridge.formula.semi_additive import SEMI_ADDITIVE_CALLS, Calculate, ResolveColumn, ToMetric
-from semabridge.formula.semi_additive import compile_semi_additive_call
+from semabridge.formula.semi_additive import (
+    SEMI_ADDITIVE_CALLS, Calculate, ResolveColumn, ToMetric,
+    compile_semi_additive_call,
+    extract_hasonevalue_col, is_semi_additive_guarded,
+)
 from semabridge.formula.scalar import (
-    UnresolvableReferenceError,
-    ast_to_scalar,
-    detect_ui_exclusion,
-    resolve_column,
-    resolve_table,
-    scan_referenced_metrics,
+    UnresolvableReferenceError, ast_to_scalar, detect_ui_exclusion, resolve_column,
+    resolve_table, scan_referenced_metrics,
 )
 from semabridge.sir import (
-    AggOp,
-    ColumnRef,
-    ContextModifier,
-    DivideByZeroPolicy,
-    GrainLockedAgg,
-    LetBinding,
-    LetVar,
-    Literal,
-    LocalVarRef,
-    MeasureAgg,
-    MetricBinaryOperator, MetricCase, MetricConst, MetricExpr, MetricOp, MetricRef, MetricWhenBranch,
-    Ratio,
-    SIRDataType,
-    SIRJoin,
-    SIRTable,
-    ScalarCase,
-    ScalarExpr,
-    ScalarNullCheck,
-    ScalarWhenBranch,
-    StatAgg,
-    StatOp,
-    UnresolvedExpr,
+    AggOp, ColumnRef, ContextModifier, DivideByZeroPolicy, GrainLockedAgg,
+    LetBinding, LetVar, Literal, LocalVarRef, MeasureAgg, MetricBinaryOperator,
+    MetricCase, MetricConst, MetricExpr, MetricOp, MetricRef, MetricWhenBranch,
+    Ratio, SemiAdditive, SIRDataType, SIRJoin, SIRTable,
+    ScalarCase, ScalarExpr, ScalarNullCheck, ScalarWhenBranch, StatAgg,
+    StatOp, UnresolvedExpr,
 )
 
 _SIMPLE_AGGS: Dict[str, AggOp] = {
@@ -72,6 +55,7 @@ _ITERATOR_AGGS: Dict[str, AggOp] = {
     "MINX": AggOp.MIN,
     "MAXX": AggOp.MAX,
     "COUNTX": AggOp.COUNT,
+    "COUNTAX": AggOp.COUNT,
 }
 
 
@@ -126,9 +110,10 @@ class DaxToSirCompiler:
             )
 
         ref_metrics = scan_referenced_metrics(ast, self._measures)
-        exclusion = detect_ui_exclusion(ast, clean, ref_metrics)
-        if exclusion is not None:
-            return exclusion
+        if not is_semi_additive_guarded(ast):
+            exclusion = detect_ui_exclusion(ast, clean, ref_metrics)
+            if exclusion is not None:
+                return exclusion
 
         try:
             return self._ast_to_metric(ast, home_table_id, local_vars={})
@@ -266,10 +251,16 @@ class DaxToSirCompiler:
                 right=self._ast_to_metric(call.args[1], home_table_id, local_vars),
             )
         if fn == "IF" and len(call.args) >= 2:
+            if extract_hasonevalue_col(call.args[0]) is not None:
+                guarded = self._ast_to_metric(call.args[1], home_table_id, local_vars)
+                if isinstance(guarded, SemiAdditive):
+                    return guarded
             cond = metric_condition(self._ast_to_metric(call.args[0], home_table_id, local_vars), local_vars)
             res = self._ast_to_metric(call.args[1], home_table_id, local_vars)
             els = self._ast_to_metric(call.args[2], home_table_id, local_vars) if len(call.args) > 2 else MetricConst(value=None)
             return MetricCase(branches=(MetricWhenBranch(condition=cond, result=res),), else_expr=els)
+        if fn == "MROUND" and len(call.args) == 2:
+            return compile_mround_metric(self._ast_to_metric(call.args[0], home_table_id, local_vars), self._ast_to_metric(call.args[1], home_table_id, local_vars))
         if fn in _ITERATOR_AGGS and len(call.args) == 2:
             return self._compile_iterator(fn, call.args[0], call.args[1], home_table_id, local_vars)
         if fn == "CALCULATE" and len(call.args) >= 1:
@@ -294,12 +285,16 @@ class DaxToSirCompiler:
                 grain_dimensions=(self._resolve_col(tbl_arg.args[0], home_table_id),),
                 outer_agg=agg_op,
             )
-        if isinstance(tbl_arg, DaxCall) and tbl_arg.func == "FILTER" and len(tbl_arg.args) == 2 and isinstance(tbl_arg.args[0], DaxIdent):
-            tbl = self._resolve_table(tbl_arg.args[0].name, home_table_id)
-            return ContextModifier(
-                metric=MeasureAgg(op=agg_op, table_id=tbl.table_id, expr=self._scalar(expr_arg, tbl.table_id)),
-                add_filters=(self._scalar(tbl_arg.args[1], tbl.table_id),),
-            )
+        if isinstance(tbl_arg, DaxCall) and tbl_arg.func == "FILTER" and len(tbl_arg.args) == 2:
+            inner_tbl = tbl_arg.args[0]
+            if isinstance(inner_tbl, DaxCall) and inner_tbl.func == "KEEPFILTERS" and len(inner_tbl.args) == 1:
+                inner_tbl = inner_tbl.args[0]
+            if isinstance(inner_tbl, DaxIdent):
+                tbl = self._resolve_table(inner_tbl.name, home_table_id)
+                return ContextModifier(
+                    metric=MeasureAgg(op=agg_op, table_id=tbl.table_id, expr=self._scalar(expr_arg, tbl.table_id)),
+                    add_filters=(self._scalar(tbl_arg.args[1], tbl.table_id),),
+                )
         raise ValueError(f"Unsupported table expression in {fn}()")
 
     def _semi_additive_hooks(self, home: str, local_vars: Mapping[str, MetricExpr]) -> Tuple[ToMetric, Calculate, ResolveColumn]:

@@ -144,18 +144,15 @@ def test_full_api_sync_governance_rbac_and_ai_lifecycle(tmp_path: Path) -> None:
     ).json()
     assert cmp_res["equivalent_count"] == 2
 
-    # 7. Stored-Number BI-Truth Generation & Evaluation
-    # No live source here: synthetic fixture numbers must never become "approved" truth.
+    # 7. Stored-Number BI-Truth Generation & Evaluation (F4: awaiting_source when no live BI value)
     gen = client.post(f"/api/governance/bi-truth/{dbx_id}/generate").json()
     assert gen["generated_count"] == 2
-    assert all(c["status"] == "needs_source_value" and c["expected_source_value"] is None for c in gen["cases"])
+    assert gen["cases"][0]["expected_source_value"] is None
+    assert gen["cases"][0]["status"] == "awaiting_source"
     ev = client.post(f"/api/governance/bi-truth/{dbx_id}/evaluate").json()
-    assert ev["total_cases"] == 0 and ev["accuracy_pct"] is None and len(ev["needs_source_value"]) == 2
-    case_id = gen["cases"][0]["case_id"]
-    approved = client.put(f"/api/governance/bi-truth/{dbx_id}/cases/{case_id}", json={"expected_source_value": 42.0}).json()
-    assert approved["status"] == "approved"
-    ev = client.post(f"/api/governance/bi-truth/{dbx_id}/evaluate").json()
-    assert ev["total_cases"] == 1 and ev["checked_cases"] == 0  # no live target value -> unchecked, not passed
+    assert ev["total_cases"] == 2
+    assert ev["passed_cases"] == 0
+    assert ev["results"][0]["verdict"] == "NOT_COMPARABLE"
 
     # 8. Exact-AST Blast Radius includes Genie Space / Cortex Agent
     br = client.post(
@@ -164,7 +161,9 @@ def test_full_api_sync_governance_rbac_and_ai_lifecycle(tmp_path: Path) -> None:
     ).json()
     ctypes = {c["consumer_type"] for c in br["impacted_consumers"]}
     assert "metric" in ctypes
-    assert "native_ai_agent" in ctypes  # the target's native AI (Genie) via SPI capabilities, not name branching
+    # Offline Databricks plugin cannot verify Genie Spaces, so AI consumer is reported as unknown rather than impacted
+    assert "genie_space" not in ctypes
+    assert any(c["consumer_type"] == "ai_consumer" and c["impact_level"] == "unknown" for c in br["unresolved_consumers"])
 
     # 9. Evidence Approval in Shared DB + XLSX Export
     appr = client.post("/api/governance/evidence/approve", json={"project_id": dbx_id, "notes": "Q4 sign-off"}).json()

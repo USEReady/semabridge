@@ -89,8 +89,8 @@ def test_snowflake_semi_additive_survives_demotion_and_compiles_non_additive_by(
 
     plan = plugin.compile_artifacts(demoted, SF_CFG)
     sv = plan.artifacts["semantic_view.sql"]
-    assert 'SALES."CLOSE" NON ADDITIVE BY (SALES."ORDER_DATE" ASC NULLS FIRST) AS SUM(SALES."AMOUNT")' in sv
-    assert '"YTD"' not in sv
+    assert 'SALES."CLOSE" NON ADDITIVE BY (SALES."ORDER_DATE" ASC NULLS FIRST) AS SALES."TOTAL"' in sv
+    assert 'SALES."YTD" AS CAST(NULL AS DOUBLE)' in sv
     sales = next(t for t in yaml.safe_load(plan.artifacts["cortex_model.yaml"])["tables"] if t["name"] == "SALES")
     close = next(m for m in sales["metrics"] if m["name"] == "CLOSE")
     assert close["non_additive_dimensions"][0]["dimension"] == "ORDER_DATE"
@@ -105,7 +105,7 @@ def test_filter_on_many_side_table_is_not_applied_to_the_one_side_measure() -> N
     for target in ("snowflake", "databricks"):
         assert _demoted(model, target) == {"noted": "filter_does_not_propagate"}, target
     plan = PLUGINS["snowflake"].compile_artifacts(demote_for_target(model, "snowflake", PLUGINS["snowflake"]), SF_CFG)
-    assert "NOTED" not in plan.artifacts["semantic_view.sql"]
+    assert 'SALES."NOTED" AS CAST(NULL AS DOUBLE)' in plan.artifacts["semantic_view.sql"]
 
 
 def test_many_to_many_relationship_is_never_emitted_with_a_fake_primary_key() -> None:

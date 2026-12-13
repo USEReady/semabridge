@@ -19,7 +19,13 @@ export function SyncScheduleCard({ projectId, onRunCompleted }) {
     }
   }, [projectId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) void load();
+    });
+    return () => { cancelled = true; };
+  }, [load]);
 
   const handleSave = async (override = null) => {
     if (!sched) return;

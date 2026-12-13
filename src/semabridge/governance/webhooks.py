@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_HOSTS_ENV = "SEMABRIDGE_WEBHOOK_ALLOWED_HOSTS"
 WEBHOOK_TIMEOUT_SECONDS = 10.0
+_INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
 
 IpAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -100,7 +101,9 @@ def validate_webhook_url(url: str, env: Optional[Mapping[str, str]] = None) -> s
 
 def resolve_webhook(url: str, env: Optional[Mapping[str, str]] = None) -> PinnedWebhook:
     """Vet ``url`` and pin it to one resolved public address (every resolved address must be public)."""
-    parts = urlsplit(str(url or "").strip())
+    if not url or not isinstance(url, str) or not url.strip():
+        raise UnsafeWebhookError("Webhook URL cannot be empty.")
+    parts = urlsplit(url.strip())
     if parts.scheme.lower() != "https":
         raise UnsafeWebhookError("Webhook URLs must use https.")
     if parts.username or parts.password:
@@ -108,6 +111,8 @@ def resolve_webhook(url: str, env: Optional[Mapping[str, str]] = None) -> Pinned
     host = (parts.hostname or "").lower()
     if not host:
         raise UnsafeWebhookError("Webhook URL has no host.")
+    if host == "localhost" or host.endswith(_INTERNAL_HOST_SUFFIXES):
+        raise UnsafeWebhookError(f"Webhook URL targets an internal or loopback host: '{host}'.")
     suffixes = _allowed_host_suffixes(env)
     if suffixes and not _host_allowed(host, suffixes):
         raise UnsafeWebhookError(f"Webhook host '{host}' is not in {ALLOWED_HOSTS_ENV}.")

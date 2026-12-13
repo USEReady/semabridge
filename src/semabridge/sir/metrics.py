@@ -68,6 +68,7 @@ class MetricOp(_ImmutableMetric):
     op: MetricBinaryOperator
     left: "MetricExpr"
     right: "MetricExpr"
+    blank_as_zero: bool = False
 
 
 class MetricWhenBranch(_ImmutableMetric):
@@ -193,6 +194,7 @@ class UnresolvedExpr(_ImmutableMetric):
     reason_detail: str = ""
     referenced_metrics: Tuple[str, ...] = Field(default_factory=tuple)
     referenced_columns: Tuple[ColumnRef, ...] = Field(default_factory=tuple)
+    referenced_tables: Tuple[str, ...] = Field(default_factory=tuple)
 
 
 MetricExpr = Annotated[

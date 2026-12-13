@@ -6,11 +6,21 @@ import io
 import uuid
 import xml.sax.saxutils as saxutils
 import zipfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
+from semabridge.advisor.formula_check import has_sir_formula_drift
+from semabridge.governance.compare_values import (
+    compare_values,
+)
+from semabridge.governance.truth_suite import (
+    clear_bi_truth_cases as clear_bi_truth_cases,
+    evaluate_bi_truth_suite as evaluate_bi_truth_suite,
+    generate_bi_truth_cases as generate_bi_truth_cases,
+)
 from semabridge.sir import SIRModel, compute_merkle_snapshot
+from semabridge.sir.metrics import UnresolvedExpr
 from semabridge.spi import (
     DeployedNames,
     EndpointRegistry,
@@ -73,7 +83,7 @@ def build_parity_preview(
     tgt = reg.get(proj["target_plugin"])
     src = reg.get(proj["source_plugin"])
     names = project_deployed_names(tgt, model, proj, tenant_id=tenant_id)
-    view_fqn = deployed_view_ref(proj, names)
+    view_fqn: Optional[str] = (proj.get("deployed_view_fqn") or "").strip() or None
     target_kind = names.view_kind or "bi_model"
 
     checks: List[Dict[str, Any]] = []
@@ -87,7 +97,7 @@ def build_parity_preview(
                 "source_name": m.source_name,
                 "target_kind": target_kind,
                 "source_query": src.build_metric_query(model.name, [m.source_name]),
-                "target_query": tgt.build_metric_query(view_fqn, [qual_metric]),
+                "target_query": tgt.build_metric_query(view_fqn, [qual_metric]) if view_fqn else "",
             }
         )
     return {
@@ -99,14 +109,19 @@ def build_parity_preview(
     }
 
 
+def _exec_single_scalar(plugin: Any, sql: str, proj: Mapping[str, Any], settings: Any, creds: Any, tenant_id: str) -> Any:
+    if not sql or not hasattr(plugin, "execute_query"):
+        return None
+    acc_cfg, acc_creds = settings.resolve_account_credentials(proj.get("target_account_id", ""), tenant_id)
+    eff = acc_creds if acc_creds.auth_mode != "none" else creds
+    rows = plugin.execute_query(sql, {**acc_cfg, **proj["target_config"]}, eff)
+    return next(iter(rows[0].values())) if rows else None
+
+
 def compare_deployed_projects(
-    store: ControlPlaneStore,
-    *,
-    left_project_id: str,
-    right_project_id: str,
-    actor: str,
-    tenant_id: str = "default",
-    registry: Optional[EndpointRegistry] = None,
+    store: ControlPlaneStore, *, left_project_id: str, right_project_id: str, actor: str,
+    tenant_id: str = "default", registry: Optional[EndpointRegistry] = None,
+    include_live: bool = False, settings: Optional[Any] = None, actor_creds: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Compare two deployed projects (e.g. Snowflake vs Databricks from one BI source) measure by measure."""
     reg = registry or endpoint_registry
@@ -116,36 +131,36 @@ def compare_deployed_projects(
     right_snap = store.get_latest_snapshot(right_project_id, tenant_id)
     if not left_snap or not right_snap:
         raise ValueError("Both projects must have at least one synced snapshot to compare.")
+    left_model, right_model = SIRModel.model_validate_json(left_snap.sir_json), SIRModel.model_validate_json(right_snap.sir_json)
+    left_map, right_map = left_model.metric_map(), right_model.metric_map()
+    left_hashes, right_hashes = compute_merkle_snapshot(left_model).metric_hashes, compute_merkle_snapshot(right_model).metric_hashes
+    left_tgt, right_tgt = reg.get(left_proj["target_plugin"]), reg.get(right_proj["target_plugin"])
+    left_fqn, right_fqn = (left_proj.get("deployed_view_fqn") or "").strip(), (right_proj.get("deployed_view_fqn") or "").strip()
 
-    left_m = SIRModel.model_validate_json(left_snap.sir_json)
-    right_m = SIRModel.model_validate_json(right_snap.sir_json)
-
-    left_hashes = compute_merkle_snapshot(left_m).metric_hashes
-    right_hashes = compute_merkle_snapshot(right_m).metric_hashes
-    left_tgt = reg.get(left_proj["target_plugin"])
-    right_tgt = reg.get(right_proj["target_plugin"])
-    left_names = project_deployed_names(left_tgt, left_m, left_proj, tenant_id=tenant_id)
-    right_names = project_deployed_names(right_tgt, right_m, right_proj, tenant_id=tenant_id)
-
-    all_ids = sorted(set(left_hashes) | set(right_hashes))
     rows: List[Dict[str, Any]] = []
-    for mid in all_ids:
-        lh, rh = left_hashes.get(mid), right_hashes.get(mid)
-        status = "equivalent" if (lh and rh and lh == rh) else ("missing_on_one_side" if not (lh and rh) else "diverged")
-        rows.append(
-            {
-                "metric_id": mid,
-                "status": status,
-                "left_query": left_tgt.build_metric_query(deployed_view_ref(left_proj, left_names), [left_names.metric_refs.get(mid, mid)]) if lh else "",
-                "right_query": right_tgt.build_metric_query(deployed_view_ref(right_proj, right_names), [right_names.metric_refs.get(mid, mid)]) if rh else "",
-            }
+    for mid in sorted(set(left_map) | set(right_map)):
+        lm, rm = left_map.get(mid), right_map.get(mid)
+        # UnresolvedExpr is filtered out above, so has_sir_formula_drift always takes the SIR AST path here.
+        status = (
+            "missing_on_one_side" if not (lm and rm)
+            else ("not_comparable" if (isinstance(lm.expr, UnresolvedExpr) or isinstance(rm.expr, UnresolvedExpr))
+                  else ("diverged" if has_sir_formula_drift(lm, rm, lm.source_formula, rm.source_formula, lambda s: s) else "equivalent"))
         )
+        lq, rq = (left_tgt.build_metric_query(left_fqn, [mid]) if (lm and left_fqn) else ""), (right_tgt.build_metric_query(right_fqn, [mid]) if (rm and right_fqn) else "")
+        row: Dict[str, Any] = {"metric_id": mid, "status": status, "left_query": lq, "right_query": rq, "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn)}
+        if status == "equivalent" and left_hashes.get(mid) != right_hashes.get(mid):
+            row.update(metadata_differs=True, metadata_note="presentation_or_schema_diff")
+        if not left_fqn or not right_fqn:
+            row["reason"] = "not_deployed"
+        if include_live and settings is not None and lq and rq:
+            lv, rv = _exec_single_scalar(left_tgt, lq, left_proj, settings, actor_creds, tenant_id), _exec_single_scalar(right_tgt, rq, right_proj, settings, actor_creds, tenant_id)
+            comp = compare_values(lv, rv)
+            row.update(left_value=lv, right_value=rv, live_verdict=comp.verdict.value, live_reason=comp.reason)
+        rows.append(row)
     return {
-        "left_project": left_proj["name"],
-        "right_project": right_proj["name"],
-        "equivalent_count": sum(1 for r in rows if r["status"] == "equivalent"),
-        "total_metrics": len(rows),
-        "comparisons": rows,
+        "left_project": left_proj["name"], "right_project": right_proj["name"], "left_deployed": bool(left_fqn), "right_deployed": bool(right_fqn),
+        "equivalent_count": sum(1 for r in rows if r["status"] == "equivalent"), "metadata_diff_count": sum(1 for r in rows if r.get("metadata_differs")),
+        "not_comparable_count": sum(1 for r in rows if r["status"] == "not_comparable"), "total_metrics": len(rows), "comparisons": rows,
     }
 
 

@@ -158,7 +158,7 @@ export function AdvisorSetupStep({
                   → {PLATFORM_LABELS[item.target_platform] || item.target_platform} · {item.target_database}{item.target_schema ? `.${item.target_schema}` : ""}
                 </div>
                 <div className="flex items-center justify-between mt-2 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                  <span>{item.summary?.all_total ?? 0} models · {item.summary?.suggested_pct ?? 0}% priority synced</span>
+                  <span>{item.summary?.all_total ?? 0} measures · {item.summary?.suggested_pct ?? 0}% priority synced</span>
                   <span style={{ color: "var(--accent-primary)" }}>Open →</span>
                 </div>
               </button>

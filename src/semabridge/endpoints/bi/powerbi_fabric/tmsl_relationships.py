@@ -15,6 +15,11 @@ _CARDINALITY = {
 }
 
 
+def _is_auto_date_table(name: str) -> bool:
+    low = name.strip().lower()
+    return low.startswith("localdatetable_") or low.startswith("datetabletemplate_")
+
+
 def _ends(rel: Mapping[str, Any]) -> tuple[str, str, str, str, JoinCardinality]:
     """(from table, from column, to table, to column, cardinality) with a one->many edge flipped to many->one."""
     from_side = str(rel.get("fromCardinality") or "many").lower()
@@ -30,6 +35,8 @@ def build_joins(raw_rels: List[Mapping[str, Any]], tables: Mapping[str, SIRTable
     used_ids: set[str] = set()
     for idx, rr in enumerate(raw_rels):
         from_t, from_c, to_t, to_c, cardinality = _ends(rr)
+        if _is_auto_date_table(from_t) or _is_auto_date_table(to_t):
+            continue
         ft, fc, tt, tc = (to_snake_identifier(v) for v in (from_t, from_c, to_t, to_c))
         label = f"{rr.get('fromTable')}[{rr.get('fromColumn')}] -> {rr.get('toTable')}[{rr.get('toColumn')}]"
         join_id = to_snake_identifier(str(rr.get("name") or f"j_{ft}_{tt}_{idx}"))

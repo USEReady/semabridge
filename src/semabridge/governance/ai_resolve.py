@@ -20,7 +20,7 @@ from semabridge.verifier import demote_failing_calculated_columns, verify_model_
 
 logger = logging.getLogger(__name__)
 
-_METRIC_ADAPTER = TypeAdapter(MetricExpr)
+_METRIC_ADAPTER: TypeAdapter[MetricExpr] = TypeAdapter(MetricExpr)
 AI_RESOLVE_OWNER = "inline-ai"
 
 

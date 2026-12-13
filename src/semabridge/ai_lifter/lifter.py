@@ -89,6 +89,7 @@ class LiftOutcome:
     provider: str
     error: Optional[str] = None
     rendered_sql: str = ""
+    transport_error: bool = False
     lifted_expr: Optional[Dict[str, Any]] = None
 
 
@@ -244,7 +245,7 @@ def lift_unresolved_metrics(
     ]
 
     blocked_tables = {t.strip().lower() for t in (blocked_table_ids or ()) if t and t.strip()}
-    for metric in targets:
+    for idx, metric in enumerate(targets):
         if metric.expr.reason_code == "empty_formula" or not (metric.expr.raw_formula or "").strip():
             outcomes.append(
                 LiftOutcome(
@@ -285,6 +286,30 @@ def lift_unresolved_metrics(
         user_prompt = json.dumps(req_payload)
         try:
             raw_response = llm_client.complete_json(system_prompt, user_prompt)
+        except Exception as exc:
+            err_text = str(exc)
+            outcomes.append(
+                LiftOutcome(
+                    metric_id=metric.metric_id,
+                    lifted=False,
+                    provider=llm_client.provider_name,
+                    error=err_text,
+                    transport_error=True,
+                )
+            )
+            for rem in targets[idx + 1 :]:
+                outcomes.append(
+                    LiftOutcome(
+                        metric_id=rem.metric_id,
+                        lifted=False,
+                        provider=llm_client.provider_name,
+                        error=f"Not attempted (AI provider unreachable: {err_text})",
+                        transport_error=True,
+                    )
+                )
+            break
+
+        try:
             try:
                 probe_model, candidate_expr, rendered_sql = _parse_and_verify_candidate(
                     raw_response, metric, working

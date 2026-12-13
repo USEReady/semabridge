@@ -111,6 +111,9 @@ export function AdvisorSourceCard({
                 <option value={30}>Last 30 Days</option>
                 <option value={180}>Last 180 Days</option>
               </select>
+              <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                If usage telemetry is untracked by the workspace, models rank by size (measures × 4 + tables × 2).
+              </div>
             </div>
           </>
         )}

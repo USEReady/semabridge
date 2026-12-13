@@ -7,6 +7,7 @@ Every construct that cannot be represented faithfully is recorded in the returne
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -19,6 +20,7 @@ from semabridge.endpoints.bi.powerbi_fabric.m_source import (
     parse_m_source_location,
     partition_m_expressions,
     physical_column_names,
+    with_physical_columns as _with_physical_columns,
 )
 from semabridge.endpoints.bi.powerbi_fabric.pbip_reader import read_pbip_as_tmsl
 from semabridge.endpoints.bi.powerbi_fabric.pbix_reader import read_pbix_as_tmsl
@@ -29,6 +31,7 @@ from semabridge.endpoints.bi.powerbi_fabric.tmsl_semantics import (
     exclude_calculation_group,
     extract_security_policies,
     linguistic_synonyms,
+    reclassify_dropped_calc_expr,
     record_perspectives,
 )
 from semabridge.endpoints.data.core.naming import to_snake_identifier
@@ -75,11 +78,31 @@ def _formula(raw: Any) -> str:
     return "\n".join(str(p) for p in raw) if isinstance(raw, list) else str(raw or "")
 
 
+def derive_name_synonyms(label: str) -> Tuple[str, ...]:
+    """Deterministically derive label, UPPER_SNAKE, and lowercase space-separated synonyms."""
+    clean = str(label or "").strip()
+    if not clean:
+        return ()
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", clean)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", spaced) if w]
+    if not words:
+        return (clean,)
+    upper_snake = "_".join(w.upper() for w in words)
+    lower_space = " ".join(w.lower() for w in words)
+    out: List[str] = []
+    for cand in (clean, upper_snake, lower_space):
+        if cand not in out:
+            out.append(cand)
+    return tuple(out)
+
+
 def _presentation(
     raw: Mapping[str, Any], label: str, authored: Tuple[str, ...], report_aliases: Tuple[str, ...]
 ) -> SIRPresentation:
+    derived = derive_name_synonyms(label)
     origins = {s: SynonymOrigin.AUTHORED for s in authored}
-    for alias in report_aliases:
+    for alias in (*report_aliases, *derived):
         origins.setdefault(alias, SynonymOrigin.REPORT_ALIAS)
     return SIRPresentation(
         label=label,
@@ -87,7 +110,7 @@ def _presentation(
         display_folder=str(raw.get("displayFolder") or ""),
         format_string=str(raw.get("formatString") or ""),
         is_hidden=bool(raw.get("isHidden", False)),
-        synonyms=SIRPresentation(label=label, synonyms=authored).merged_synonyms(report_aliases),
+        synonyms=SIRPresentation(label=label, synonyms=authored).merged_synonyms((*report_aliases, *derived)),
         synonym_origins=origins,
     )
 
@@ -147,21 +170,6 @@ def _record_transforms(tid: str, tname: str, expressions: List[str], log: IssueL
                 raw_formula="\n".join(expressions))
 
 
-def _with_physical_columns(tables: Dict[str, SIRTable], physical: Mapping[str, Mapping[str, str]]) -> Dict[str, SIRTable]:
-    """Point column ``source_name`` at the physical column once DAX is compiled (labels keep display names)."""
-    out: Dict[str, SIRTable] = {}
-    for tid, tbl in tables.items():
-        names = physical.get(tid, {})
-        cols = tuple(
-            c.model_copy(update={"source_name": names[c.presentation.label]})
-            if names.get(c.presentation.label) and names[c.presentation.label] != c.source_name
-            else c
-            for c in tbl.columns
-        )
-        out[tid] = tbl.model_copy(update={"columns": cols})
-    return out
-
-
 def _hierarchies(rt: Mapping[str, Any], tid: str) -> List[SIRHierarchy]:
     out: List[SIRHierarchy] = []
     for rh in rt.get("hierarchies") or []:
@@ -186,9 +194,10 @@ def _resolve_calculated_columns(
     measure_ids: Mapping[str, str],
     calc_cols: List[_CalcColumn],
     log: IssueLog,
-) -> Dict[str, SIRTable]:
+) -> Tuple[Dict[str, SIRTable], Dict[Tuple[str, str], str]]:
     """Compile calculated columns; untranslatable ones are removed from the table (never kept as physical)."""
     pending = list(calc_cols)
+    dropped: Dict[Tuple[str, str], str] = {}
     while True:
         compiler = DaxToSirCompiler(tables, tuple(joins), measure_ids)
         compiled: Dict[str, List[RowCalc]] = {}
@@ -204,12 +213,15 @@ def _resolve_calculated_columns(
                 RowCalc(column_id=cid, table_id=tid, expr=expr, data_type=dtype, source_formula=formula)
             )
         if not failed:
-            return {
+            resolved = {
                 tid: t.model_copy(update={"calculated_columns": tuple(compiled.get(tid, ()))}) for tid, t in tables.items()
             }
+            return resolved, dropped
         for (tid, cid, cname, formula, _), reason in failed:
             log.add("calculated_column", f"{tid}.{cid}", f"{tables[tid].source_name}[{cname}]",
                     "calculated_column_untranslatable", reason, raw_formula=formula)
+            dropped[(tables[tid].source_name.casefold(), cname.casefold())] = reason
+            dropped[(tid, cid)] = reason
             tbl = tables[tid]
             tables[tid] = tbl.model_copy(update={"columns": tuple(c for c in tbl.columns if c.column_id != cid)})
         failed_entries = {entry for entry, _ in failed}
@@ -292,7 +304,7 @@ def tmsl_dict_to_sir_with_issues(
         )
 
     joins = build_joins(list(model_body.get("relationships") or []), tables, log)
-    tables = _resolve_calculated_columns(tables, joins, measure_ids, calc_cols, log)
+    tables, dropped_calc = _resolve_calculated_columns(tables, joins, measure_ids, calc_cols, log)
     surviving = [
         j for j in joins
         if tables[j.from_table_id].get_column(j.keys[0].from_column_id) and tables[j.to_table_id].get_column(j.keys[0].to_column_id)
@@ -312,12 +324,13 @@ def tmsl_dict_to_sir_with_issues(
         formula = _formula(rm.get("expression"))
         authored = _authored(rm, linguistic, (tables[tid].source_name.casefold(), mname.casefold()))
         aliases = tuple(alias_lookup.get((tid, mid), ())) + tuple(alias_lookup.get(("", mid), ()))
+        expr = reclassify_dropped_calc_expr(compiler.compile_measure(formula, tid), dropped_calc)
         metrics.append(
             SIRMetric(
                 metric_id=mid,
                 source_name=mname,
                 home_table_id=tid,
-                expr=compiler.compile_measure(formula, tid),
+                expr=expr,
                 source_formula=formula,
                 presentation=_presentation(rm, mname, authored, aliases),
             )

@@ -4,8 +4,8 @@
 project editor); ``source_value_entered_by`` is that user, so evidence can flag self-certified
 values (entered by the same user who deployed). Existing rows get empty strings (unknown).
 
-Revision ID: 0005_truth_case_provenance
-Revises: 0004_tenant_scoped_keys_and_advisor
+Revision ID: 0008_truth_case_provenance
+Revises: 0007_truth_case_unique_key
 Create Date: 2026-12-10
 
 """
@@ -14,8 +14,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0005_truth_case_provenance"
-down_revision: Union[str, Sequence[str], None] = "0004_tenant_scoped_keys_and_advisor"
+revision: str = "0008_truth_case_provenance"
+down_revision: Union[str, Sequence[str], None] = "0007_truth_case_unique_key"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

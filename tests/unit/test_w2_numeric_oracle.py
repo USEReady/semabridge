@@ -219,6 +219,9 @@ def test_untranslatable_measures_land_in_drop_ledger(target: str) -> None:
     model = demote_unrenderable_metrics(_build_model({"Total": MEASURES["Total"], **NOT_DEPLOYABLE}), target)
     ledger_ids = {e.object_id for e in DropLedger.from_model(model).unresolved_entries}
     for name in NOT_DEPLOYABLE:
+        if target == "snowflake" and name in {"Pct Of All", "Remove Filters"}:
+            assert model.metric_map()[_mid(name)].is_deployable, f"{name} uses Snowflake PARTITION BY EXCLUDING"
+            continue
         assert not model.metric_map()[_mid(name)].is_deployable, f"{name} must not deploy on {target}"
         assert _mid(name) in ledger_ids, f"{name} must be a visible DropLedger loss on {target}"
     assert model.metric_map()["total"].is_deployable

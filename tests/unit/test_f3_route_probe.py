@@ -7,7 +7,7 @@ project, account, watch folders, AI providers or preferences, on any route.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
@@ -58,15 +58,60 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tuple[TestClient
     mp.undo()
 
 
-def _routes() -> List[Tuple[str, str]]:
-    app = create_app(database_url="sqlite://")
-    out = []
-    for route in app.routes:
-        path = getattr(route, "path", "")
+def _route_path(route: Any) -> str:
+    raw = getattr(route, "path", None)
+    if raw is None:
+        raw = getattr(route, "path_format", None)
+    if raw is None:
+        raw = getattr(route, "raw_path", None)
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="ignore")
+    return str(raw or "")
+
+
+def _collect_routes(routes: Any, prefix: str = "") -> List[Tuple[str, str]]:
+    out: List[Tuple[str, str]] = []
+    for route in routes:
+        nested = getattr(route, "routes", None)
+        if nested is None:
+            sub = getattr(route, "router", None) or getattr(route, "app", None)
+            if sub is not None:
+                nested = getattr(sub, "routes", None)
+        if nested is not None:
+            sub_prefix = prefix + (
+                getattr(route, "prefix", None)
+                or getattr(getattr(route, "router", None), "prefix", None)
+                or getattr(route, "path", None)
+                or ""
+            )
+            out.extend(_collect_routes(nested, sub_prefix))
+            continue
+        path = prefix + _route_path(route)
         for method in sorted(getattr(route, "methods", None) or ()):
             if path.startswith("/api") and method not in {"HEAD", "OPTIONS"}:
                 out.append((method, path))
-    return sorted(out)
+    return out
+
+
+def _routes(routes_override: Optional[List[Any]] = None) -> List[Tuple[str, str]]:
+    raw_routes = create_app(database_url="sqlite://").routes if routes_override is None else routes_override
+    return sorted(_collect_routes(raw_routes))
+
+
+def test_route_probe_discovers_the_api_surface() -> None:
+    discovered = _routes()
+    assert len(discovered) >= 80, f"Tenant-isolation probe expected >= 80 /api routes, found {len(discovered)}"
+
+
+def test_collect_routes_handles_nested_router_and_missing_path() -> None:
+    from types import SimpleNamespace
+
+    leaf_with_path_format = SimpleNamespace(path=None, path_format="/items", methods={"GET", "HEAD"})
+    nested_wrapper = SimpleNamespace(
+        path=None,
+        router=SimpleNamespace(prefix="/api", routes=[leaf_with_path_format]),
+    )
+    assert _routes([nested_wrapper]) == [("GET", "/api/items")]
 
 
 def _body(pid: str, aid: str) -> Dict[str, Any]:

@@ -11,19 +11,37 @@ import logging
 import uuid
 from typing import Any, Collection, Dict, List, Optional, Tuple
 
-from sqlalchemy import select
 
-from semabridge.ai_lifter import apply_ai_resolutions_to_sir
-from semabridge.ai_lifter.lifter import ai_resolution_flags
 from semabridge.endpoints.data.core.lease_store import bind_deploy_abort_check, bind_lease_journal_store
 from semabridge.engine.deploy_bookkeeping import record_deployment
-from semabridge.engine.post_deploy import compute_plan_digest, demote_for_target, run_target_post_deploy, run_target_post_deploy_precheck
-from semabridge.engine.readiness import SyncReadinessGateError, assert_sync_ready, compute_readiness_fingerprint, record_dry_run_readiness
+from semabridge.engine.model_build import build_comparable_model
+from semabridge.engine.post_deploy import compute_plan_digest, execute_project_post_deploy, run_target_post_deploy_precheck
+from semabridge.engine.readiness import (
+    SyncReadinessGateError,
+    assert_sync_ready,
+    clear_deployed_state,
+    compute_readiness_fingerprint,
+    record_dry_run_readiness,
+)
 from semabridge.engine.run_heartbeat import RunCancelledError, RunGuard, RunOwnershipLostError, run_heartbeat
-from semabridge.sir import DropLedger, SIRModel, apply_field_overrides_to_sir, apply_ontology_overrides, compute_merkle_snapshot, diff_sir_models
+from semabridge.engine.window_lowering import build_mappings_preview, demote_failed_symbolic_metrics, recompile_demoted_plan
+from semabridge.sir import (
+    DropLedger,
+    SIRModel,
+    compute_merkle_snapshot,
+    diff_sir_models,
+)
 from semabridge.spi import EndpointRegistry, RunCredentials, SqlExecutorFn, bound_config, endpoint_registry
-from semabridge.store import ControlPlaneStore, DbLeaseJournalStore, ProjectRole, ProjectRow, RunJobQueue, SettingsService, invalidate_project_results
-from semabridge.verifier import demote_failing_calculated_columns, verify_model_symbolically
+from semabridge.store import (
+    ControlPlaneStore,
+    DbLeaseJournalStore,
+    ProjectRole,
+    ProjectRow,
+    RunJobQueue,
+    SettingsService,
+    invalidate_project_results,
+)
+from semabridge.verifier import verify_model_symbolically
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +167,8 @@ class SyncEngine:
                 raise
             except Exception as exc:
                 logger.warning("Run %s failed: %s", run_id, exc)
+                if run_kind == "sync":
+                    clear_deployed_state(self.store, project_id, tenant_id, actor, new_status="ready")
                 self._finalize_job(run_id, tenant_id, owner, "failed", {"status": "failed", "error": str(exc)}, str(exc))
                 raise
 
@@ -193,7 +213,7 @@ class SyncEngine:
         proj = self.store.get_project_dict(proj_row)
         src_plugin, tgt_plugin = self.registry.validate_sync_pair(proj["source_plugin"], proj["target_plugin"])
         src_acc_cfg, src_creds, tgt_acc_cfg, tgt_creds = self._resolve_credentials(proj, run_kind, tenant_id, creds, from_queue)
-        watch_dirs = self.settings.watch_dir_paths(tenant_id)
+        watch_dirs = self.settings.watch_dir_paths(tenant_id) if self.settings is not None else ()
         src_cfg = bound_config(src_acc_cfg, proj["source_config"], tenant_id, _watch_dirs=watch_dirs)
         target_cfg = bound_config(
             tgt_acc_cfg, proj["target_config"], tenant_id, project_id=project_id, project_name=proj.get("name", "")
@@ -201,12 +221,9 @@ class SyncEngine:
         guard.check()
 
         # Step 1: Extract into Typed 3-Layer SIR & Apply User Ontology / Field Overrides
-        sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
-        sir_model = apply_ontology_overrides(sir_model, target_cfg.get("ontology_overrides"))
-        sir_model = apply_field_overrides_to_sir(sir_model, target_cfg.get("field_overrides"))
-        sir_model = apply_ai_resolutions_to_sir(sir_model, target_cfg.get("ai_resolved_metrics"))
-        sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin, target_cfg=target_cfg)
-        sir_model, calc_col_drops = demote_failing_calculated_columns(sir_model)
+        sir_model, calc_col_drops = build_comparable_model(
+            proj, src_plugin, src_cfg, src_creds, target_plugin_obj=tgt_plugin
+        )
         guard.check()
 
         # Step 2: AI lifting is never applied here; only human-approved resolutions (applied above) deploy.
@@ -230,7 +247,8 @@ class SyncEngine:
         artifacts: Dict[str, str] = {}
         primary_view_fqn = ""
         if hasattr(compiled, "name_plan"):
-            active_names = dict(compiled.name_plan.active_names)
+            plan_obj: Any = compiled
+            active_names = dict(plan_obj.name_plan.active_names)
             renames = [
                 {
                     "logical_id": r.logical_id,
@@ -239,43 +257,32 @@ class SyncEngine:
                     "previous_deployed_name": r.previous_deployed_name,
                     "reason": r.reason,
                 }
-                for r in compiled.name_plan.renames
+                for r in plan_obj.name_plan.renames
             ]
-            artifacts = dict(compiled.artifacts)
-            primary_view_fqn = f"{compiled.target_namespace}.{compiled.primary_view_name}".strip(".")
+            artifacts = dict(plan_obj.artifacts)
+            primary_view_fqn = f"{plan_obj.target_namespace}.{plan_obj.primary_view_name}".strip(".")
         elif isinstance(compiled, dict):
             artifacts = {k: str(v) for k, v in compiled.items()}
 
-        prior_metric_ids = {pm.metric_id for pm in prior_model.metrics} if prior_model else set()
-        mappings_preview = [
-            {
-                "metric_id": m.metric_id,
-                "source_name": m.source_name,
-                "target_field": active_names.get(m.metric_id, m.source_name),
-                "home_table": m.home_table_id,
-                "status": "ready" if m.is_deployable else ("excluded" if m.expr.kind == "excluded_by_design" else "dropped"),
-                "change_state": (
-                    "new"
-                    if m.metric_id not in prior_metric_ids
-                    else ("modified" if m.metric_id in merkle_diff.dirty_metrics else "unchanged")
-                ),
-                "dirty": m.metric_id in merkle_diff.dirty_metrics,
-                **ai_resolution_flags(m.metric_id, target_cfg.get("ai_resolved_metrics") or {}),
-                "synonyms": list(m.presentation.synonyms),
-            }
-            for m in sir_model.metrics
-        ]
+        mappings_preview = build_mappings_preview(
+            sir_model, prior_model, active_names, merkle_diff.dirty_metrics, target_cfg.get("ai_resolved_metrics") or {}
+        )
 
         already_in_target = bool(prior_snap_row is not None or proj.get("deployed_view_fqn"))
         sync_mode = "initial_full" if not already_in_target else ("upsert_noop" if merkle_diff.is_clean else "upsert_incremental")
         if run_kind == "dry_run":
             post_precheck = run_target_post_deploy_precheck(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, compiled)
             ready_state = record_dry_run_readiness(self.store, project_id, tenant_id, actor, symbolic.passed, fingerprint)
-            summary = {
-                "run_id": run_id or f"dry-{uuid.uuid4().hex[:8]}", "project_id": project_id, "run_kind": "dry_run",
-                "status": "succeeded" if symbolic.passed else "failed", "readiness_status": ready_state,
-                "readiness_fingerprint": fingerprint, "model_hash": merkle_snap.model_hash,
-                "already_in_target": already_in_target, "deployed_view_fqn": proj.get("deployed_view_fqn") or primary_view_fqn,
+            summary: Dict[str, Any] = {
+                "run_id": run_id or f"dry-{uuid.uuid4().hex[:8]}",
+                "project_id": project_id,
+                "run_kind": "dry_run",
+                "status": "succeeded" if symbolic.passed else "failed",
+                "readiness_status": ready_state,
+                "readiness_fingerprint": fingerprint,
+                "model_hash": merkle_snap.model_hash,
+                "already_in_target": already_in_target,
+                "deployed_view_fqn": proj.get("deployed_view_fqn") or primary_view_fqn,
                 "sync_mode": sync_mode,
                 "symbolic_verification": {
                     "passed": symbolic.passed, "elapsed_ms": symbolic.elapsed_ms,
@@ -290,14 +297,21 @@ class SyncEngine:
                 "mappings": mappings_preview, "name_changes": renames, "drop_ledger": drop_ledger.model_dump(mode="json"),
                 "artifacts": artifacts, "post_deploy_precheck": post_precheck,
             }
-            self._finalize_job(run_id, tenant_id, owner, summary["status"], summary, "")
+            self._finalize_job(run_id, tenant_id, owner, str(summary["status"]), summary, "")
             return summary
 
-        # Plan-Once Honest Readiness Gate for Sync!
+        # Demote metrics that fail symbolic verification rather than blocking the entire sync.
         if not symbolic.passed:
-            failed = [f"{r.metric_id}: {r.error}" for r in symbolic.metric_results if not r.passed]
-            detail = "; ".join(failed[:3]) or "Circular metric dependency detected"
-            raise SyncReadinessGateError(f"Sync blocked: Dry-Run symbolic verification failed ({detail}).")
+            demoted_sir = demote_failed_symbolic_metrics(sir_model, symbolic)
+            if demoted_sir is not sir_model:
+                sir_model = demoted_sir
+                (
+                    drop_ledger, merkle_snap, merkle_diff, compiled,
+                    plan_digest, fingerprint, active_names, artifacts, primary_view_fqn,
+                ) = recompile_demoted_plan(
+                    sir_model, prior_model, calc_col_drops, tgt_plugin,
+                    src_cfg, target_cfg, proj["active_names"], tgt_creds,
+                )
         assert_sync_ready(self.store, project_id, tenant_id, actor, fingerprint)
 
         if prior_snap_row is not None and merkle_diff.is_clean and not force_full_override:
@@ -319,6 +333,12 @@ class SyncEngine:
                 sir_model, target_cfg, tgt_creds, sql_executor=sql_executor, prior_names=proj["active_names"],
                 expected_plan_digest=getattr(compiled, "plan_digest", None),
             )
+        eff_model = getattr(receipt, "effective_model", None)
+        if eff_model is not None:
+            sir_model = eff_model
+            drop_ledger = DropLedger.from_model(sir_model, extra=calc_col_drops)
+            merkle_snap = compute_merkle_snapshot(sir_model)
+            merkle_diff = diff_sir_models(prior_model, sir_model)
         deploy_status = getattr(receipt, "status", receipt.get("status") if isinstance(receipt, dict) else "deployed")
         if deploy_status != "deployed":
             err_detail = getattr(receipt, "error", None) or f"Target deployment did not complete (status='{deploy_status}'). Connect live target credentials."
@@ -331,8 +351,10 @@ class SyncEngine:
             model_hash=merkle_snap.model_hash, drop_ledger=drop_ledger.model_dump(mode="json"), artifacts=artifacts,
             fingerprint=fingerprint, view_fqn=primary_view_fqn, active_names=active_names,
         )
-        post_deploy, warnings = self._run_post_deploy(tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor)
-        summary = {
+        post_deploy, warnings = execute_project_post_deploy(
+            self.store, tgt_plugin, sir_model, primary_view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor, ProjectRow,
+        )
+        sync_summary: Dict[str, Any] = {
             "run_id": run_id or f"sync-{uuid.uuid4().hex[:8]}",
             "project_id": project_id,
             "run_kind": "sync",
@@ -350,35 +372,17 @@ class SyncEngine:
             "warnings": [*([bookkeeping_error] if bookkeeping_error else []), *warnings],
             "bookkeeping_error": bookkeeping_error,
         }
-        self._finalize_job(run_id, tenant_id, owner, summary["status"], summary, bookkeeping_error)
-        return summary
+        self._finalize_job(run_id, tenant_id, owner, str(sync_summary["status"]), sync_summary, bookkeeping_error)
+        return sync_summary
 
     def _run_post_deploy(
-        self,
-        tgt_plugin: Any,
-        sir_model: SIRModel,
-        view_fqn: str,
-        target_cfg: Dict[str, Any],
-        tgt_creds: RunCredentials,
-        project_id: str,
-        tenant_id: str,
-        actor: str,
+        self, tgt_plugin: Any, sir_model: SIRModel, view_fqn: str,
+        target_cfg: Dict[str, Any], tgt_creds: RunCredentials,
+        project_id: str, tenant_id: str, actor: str,
     ) -> Tuple[Optional[Dict[str, Any]], List[str]]:
-        """Run the plugin hook after "deployed" is committed; a hook failure becomes a run warning."""
-        with self.store.session(tenant_id, actor) as sess:
-            prow = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
-        saved_cfg = prow.target_config_json if prow else None
-        try:
-            result = run_target_post_deploy(tgt_plugin, sir_model, view_fqn, target_cfg, tgt_creds, prow)
-        except Exception as exc:  # plugin hooks call external services with arbitrary error types
-            logger.exception("Post-deploy hook failed for project %s; deployment of %s stays committed", project_id, view_fqn)
-            return {"status": "failed", "error": str(exc)}, [f"Post-deploy hook failed: {exc}"]
-        if prow is not None and prow.target_config_json != saved_cfg:
-            with self.store.session(tenant_id, actor) as sess:
-                live = sess.scalar(select(ProjectRow).where(ProjectRow.project_id == project_id, ProjectRow.tenant_id == tenant_id))
-                if live:
-                    live.target_config_json = prow.target_config_json
-        return result, []
+        return execute_project_post_deploy(
+            self.store, tgt_plugin, sir_model, view_fqn, target_cfg, tgt_creds, project_id, tenant_id, actor, ProjectRow,
+        )
 
     def list_runs(
         self, project_id: str = "", tenant_id: str = "default", project_ids: Optional[Collection[str]] = None

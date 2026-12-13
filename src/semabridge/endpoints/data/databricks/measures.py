@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 from semabridge.endpoints.data.core import RenameRecord
 from semabridge.endpoints.data.databricks.layout import MetricViewLayout
-from semabridge.sir import ColumnRef, SIRMetric, SIRModel
+from semabridge.sir import ColumnRef, SIRMetric, SIRModel, UnresolvedExpr
 from semabridge.sql_ast import NativeWindowSpec, SIRRenderError, SqlAstRenderer, SqlDialect, native_window_spec
 
 
@@ -76,6 +76,8 @@ def build_measure_entries(
     period_dims: Dict[Tuple[str, str], str] = {}
     windows: Dict[str, Tuple[NativeWindowSpec, List[Dict[str, str]]]] = {}
     for m in metrics:
+        if isinstance(m.expr, UnresolvedExpr):
+            continue
         spec = native_window_spec(model, m.expr, SqlDialect.DATABRICKS)
         if spec is not None:
             windows[m.metric_id] = (spec, _window_entries(layout, spec, period_dims))
@@ -83,13 +85,17 @@ def build_measure_entries(
     entries: List[Dict[str, Any]] = []
     deployed: Dict[str, str] = {}
     for m in metrics:
-        window = windows.get(m.metric_id)
-        msql = renderer.render_metric(window[0].inner if window else m.expr)
         orig = active_names[m.metric_id]
         name = layout.names.claim(orig, suffix_hint="metric")
         if name != orig:
             layout.renames.append(RenameRecord(m.metric_id, m.source_name, name, orig, "metric_view_name_collision"))
         deployed[m.metric_id] = name
+        if isinstance(m.expr, UnresolvedExpr):
+            reason = m.expr.reason_detail or getattr(m.expr, "remediation_hint", "") or m.expr.reason_code
+            entries.append({"name": name, "expr": "CAST(NULL AS DOUBLE)", "comment": reason})
+            continue
+        window = windows.get(m.metric_id)
+        msql = renderer.render_metric(window[0].inner if window else m.expr)
         entry: Dict[str, Any] = {"name": name, "expr": msql}
         if window:
             entry["window"] = window[1]

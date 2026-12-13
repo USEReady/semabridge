@@ -29,8 +29,13 @@ export function OntologyExplorerPage({ activeProjectId }) {
 
   const handlePromote = async (metricId) => {
     if (!activeProjectId) return;
-    await api.promoteCanonicalMetric(activeProjectId, metricId);
-    setMsg(`Promoted '${metricId}' as an Enterprise Canonical KPI.`);
+    setLoadError("");
+    try {
+      await api.promoteCanonicalMetric(activeProjectId, metricId);
+      setMsg(`Promoted '${metricId}' as an Enterprise Canonical KPI.`);
+    } catch (err) {
+      setLoadError(`Could not promote '${metricId}': ${err?.message || err}`);
+    }
   };
 
   if (!data || !data.synced) {

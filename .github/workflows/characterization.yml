@@ -2,8 +2,7 @@ name: Characterization (golden SQL & real PBIX)
 
 # Conversion + DDL output is pinned by the golden-SQL tests and the real sample report
 # (Examples/*.pbix). The sample report needs pbixray's native decoder, so this lane installs
-# the `pbix` extra and runs those suites on Linux. (The former Tests/characterization snapshot
-# builder no longer exists; every path below is checked by tests/unit/test_f3_ops.py.)
+# the `pbix` extra and runs those suites on Linux.
 
 on:
   pull_request:
@@ -34,17 +33,24 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[pbix]"
-          pip install -r requirements.txt
+          pip install -r requirements.txt pytest
 
       - name: Golden SQL and real-PBIX characterization tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
         run: >
           python -m pytest -q -p no:cacheprovider -o addopts="" -rs
           tests/unit/test_w2_golden_sql.py
+          tests/unit/test_c2_semi_additive_cortex_parsers.py
           tests/unit/test_endpoints_and_roundtrip.py
+          tests/unit/test_w3_render_semantics.py
+          tests/unit/test_w3_targets.py
+          tests/unit/test_dax_blank_arithmetic.py
+          tests/unit/test_presentation_and_private_rules.py
           tests/unit/test_c1_powerbi.py
           tests/unit/test_w4_extractors.py 2>&1 | tee characterization-output.log
 

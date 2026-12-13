@@ -145,6 +145,20 @@ def _login_worker(key: ConnKey, conn_kwargs: dict[str, Any], fut: Future) -> Non
     fut.set_result(conn)
 
 
+def _invalidate_sf_conn(config: Mapping[str, Any], creds: RunCredentials) -> None:
+    """Evict and close a cached Snowflake connection (e.g. after 390114 session expiry)."""
+    account = str(config.get("account") or "").strip()
+    user = str(config.get("user") or "").strip()
+    auth_mode = str(config.get("authenticator") or creds.auth_mode or "").strip().lower()
+    with _CONN_LOCK:
+        old = _SF_CONN_CACHE.pop((account, user, auth_mode), None)
+    if old is not None:
+        try:
+            old.close()
+        except Exception:
+            pass
+
+
 def _get_or_create_sf_conn(
     config: Mapping[str, Any],
     creds: RunCredentials,
@@ -337,29 +351,17 @@ def list_snowflake_table_columns(
     if not (account and db and has_auth):
         return None
 
-    sql = (
-        f"SELECT TABLE_NAME, COLUMN_NAME FROM {_q(db)}.INFORMATION_SCHEMA.COLUMNS "
-        f"WHERE UPPER(TABLE_SCHEMA) = '{_escape_literal(sch)}'"
-    )
+    sql = f"SHOW COLUMNS IN SCHEMA {_schema_ref(db, sch)}"
     if creds.access_token:
+        from semabridge.endpoints.data.snowflake.sql_api_helpers import sql_api_show_columns
+
         host = str(config.get("host") or f"{account}.snowflakecomputing.com").strip()
-        resp = httpx.post(
-            f"https://{host}/api/v2/statements",
-            headers={
-                "Authorization": f"Bearer {creds.access_token}",
-                "Content-Type": "application/json",
-                "X-Snowflake-Authorization-Token-Type": "OAUTH",
-            },
-            json={"statement": sql, "timeout": 15},
-            timeout=15.0,
-        )
-        if resp.status_code != 200:
-            raise _query_failed(sql, f"SQL API returned HTTP {resp.status_code}")
-        out: Dict[str, set[str]] = {}
-        for r in resp.json().get("data") or []:
-            if len(r) >= 2 and r[0] and r[1]:
-                out.setdefault(str(r[0]).upper(), set()).add(str(r[1]).upper())
-        return out
+        headers = {
+            "Authorization": f"Bearer {creds.access_token}",
+            "Content-Type": "application/json",
+            "X-Snowflake-Authorization-Token-Type": "OAUTH",
+        }
+        return sql_api_show_columns(host, headers, sql, _query_failed)
 
     try:
         conn = _get_or_create_sf_conn(config, creds)

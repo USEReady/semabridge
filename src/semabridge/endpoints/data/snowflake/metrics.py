@@ -17,7 +17,7 @@ from typing import Dict, List, Mapping, Set, Tuple
 
 from semabridge.endpoints.data.snowflake.cortex import CortexTable
 from semabridge.endpoints.data.snowflake.topology import JoinAdjacency, effective_home_table, safe_snowflake_ident
-from semabridge.sir import MetricExpr, SIRColumn, SIRMetric, SIRModel, collect_lineage
+from semabridge.sir import MetricExpr, SIRColumn, SIRMetric, SIRModel, UnresolvedExpr, collect_lineage
 from semabridge.sql_ast import NativeWindowSpec, SqlAstRenderer, SqlDialect, native_window_spec, quote_ident
 
 ColumnKey = Tuple[str, str]
@@ -102,10 +102,37 @@ def compile_metrics(
 ) -> CompiledMetrics:
     """Render METRICS clauses (logical names) and place each metric in the Cortex YAML."""
     aliases = names.table_aliases
-    renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=names.sem_col_names, bare_table_aliases=True)
+    metric_refs: Dict[str, str] = {}
+    for m in metrics:
+        if isinstance(m.expr, UnresolvedExpr):
+            continue
+        m_home = effective_home_table(model, m, join_adj)
+        if m_home is not None:
+            dep_name = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
+            metric_refs[m.metric_id] = f"{aliases[m_home]}.{quote_ident(dep_name, SqlDialect.SNOWFLAKE)}"
+    renderer = SqlAstRenderer(
+        SqlDialect.SNOWFLAKE,
+        model=model,
+        table_aliases=aliases,
+        column_names=names.sem_col_names,
+        bare_table_aliases=True,
+        metric_refs=metric_refs,
+        dimension_keys=names.dimension_keys,
+    )
     physical_renderer = SqlAstRenderer(SqlDialect.SNOWFLAKE, model=model, table_aliases=aliases, column_names=physical_col_names, bare_table_aliases=True)
     out = CompiledMetrics(clauses=[], yaml_omissions=[])
     for m in metrics:
+        if isinstance(m.expr, UnresolvedExpr):
+            home = effective_home_table(model, m, join_adj)
+            if home is None:
+                home = m.home_table_id if m.home_table_id in aliases else next(iter(aliases))
+            deployed = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
+            reason = m.expr.reason_detail or getattr(m.expr, "remediation_hint", "") or m.expr.reason_code
+            out.clauses.append(
+                f"  {aliases[home]}.{quote_ident(deployed, SqlDialect.SNOWFLAKE)} AS CAST(NULL AS DOUBLE) "
+                f"COMMENT = '{escape_comment(reason)}'"
+            )
+            continue
         home = effective_home_table(model, m, join_adj)
         if home is None:
             raise ValueError(
@@ -113,7 +140,7 @@ def compile_metrics(
                 "several tables' grains); it must be demoted (unreachable_join_path / mixed_grain_aggregation) "
                 "before compiling the semantic view."
             )
-        spec = native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE)
+        spec = native_window_spec(model, m.expr, SqlDialect.SNOWFLAKE, supports_window_metrics=False)
         body = spec.inner if spec else m.expr
         non_add_sql, non_add_yaml = _non_additive(spec, names) if spec else ("", None)
         deployed = safe_snowflake_ident(active_names[m.metric_id], "METRIC")
@@ -127,7 +154,13 @@ def compile_metrics(
         )
 
         tables, cols = _expr_tables(model, body)
-        if tables <= {home}:
+        dep_mids, _, _, _ = collect_lineage(body)
+        m_map = model.metric_map()
+        refs_window = any(
+            mid in m_map and native_window_spec(model, m_map[mid].expr, SqlDialect.SNOWFLAKE, supports_window_metrics=False) is not None
+            for mid in dep_mids
+        )
+        if tables <= {home} and not refs_window:
             entry = cortex_tables[home].add_metric(deployed, physical_renderer.render_metric(body), desc, syns)
             if non_add_yaml is not None:
                 _expose(names, cortex_tables, (spec.order_column.table_id, spec.order_column.column_id))  # type: ignore[union-attr]
