@@ -267,8 +267,19 @@ export function PowerQueryStudioPage({ activeProjectId, projects = [] }) {
                             : "Blocked"}
                         </span>
                         <span className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                          {t.expected_columns.length} cols · {t.affected_metrics_count} metric(s)
+                          {t.expected_columns.length} cols ·{" "}
+                          {typeof t.recovers_alone === "number"
+                            ? `recovers ${t.recovers_alone} alone (${t.blocks ?? 0} blocked)`
+                            : `${t.affected_metrics_count} metric(s)`}
                         </span>
+                        {!t.is_materialized && (t.recovers_alone ?? 0) > 0 && tables[0]?.table_id === t.table_id && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                            style={{ backgroundColor: "var(--accent-faint)", color: "var(--accent-primary)" }}
+                          >
+                            Start here
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
