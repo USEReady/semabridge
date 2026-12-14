@@ -88,6 +88,11 @@ test('Update all Genie spaces: row rules, per-model option, exact confirm items'
   assert.equal(st.E.reason, 'no connection');
   assert.equal(st.F.selectable, false);            // nothing verified to put in it
   assert.equal(incompleteViewCount(spaces[1]), 2);
+  // built with incomplete views and still matching: up to date, not ticked
+  const G = genieRowState({ status: { state: 'needs_update' }, incomplete_status: { state: 'up_to_date' }, included: [], left_out: [{ code: 'incomplete' }] });
+  assert.deepEqual([G.selectable, G.defaultOn, G.label, G.reason], [false, false, 'up to date', 'includes incomplete views']);
+  const H = genieRowState({ status: { state: 'needs_update' }, incomplete_status: { state: 'needs_update' }, included: [], left_out: [{ code: 'incomplete' }] });
+  assert.equal(H.label, 'needs update');
 
   const req = geniePreviewModels(spaces, new Set(['A', 'B', 'D']), { B: true, A: false });
   assert.deepEqual(req, [{ model_key: 'A', include_incomplete: false }, { model_key: 'B', include_incomplete: true }]);   // D refused

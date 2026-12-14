@@ -136,6 +136,10 @@ export function genieRowState(space) {
     return { selectable: false, defaultOn: false, tone: 'n', label: 'nothing deployed and verified', reason: 'deploy this model first' };
   }
   if (state === 'up_to_date') return { selectable: false, defaultOn: false, tone: 'ok', label: 'up to date', reason: '' };
+  // built with "Include incomplete views" and still matching: up to date, not out of date
+  if (space?.incomplete_status?.state === 'up_to_date') {
+    return { selectable: false, defaultOn: false, tone: 'ok', label: 'up to date', reason: 'includes incomplete views' };
+  }
   const label = state === 'not_created' ? 'not created yet' : 'needs update';
   // only placeholder views: it can be updated once "include incomplete views" is ticked
   return { selectable: true, defaultOn: views > 0, tone: 'n', label, reason: views ? '' : 'only incomplete views: tick "Include incomplete views"' };

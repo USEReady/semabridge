@@ -392,3 +392,24 @@ def test_batch_deploy_preview_carries_the_full_single_preview(monkeypatch):
     body = bc.BatchPreviewRequest(models=[bc.BatchModel(model_subdir="A")])
     out = bc._model_preview("p", {}, body.models[0], body)
     assert out["preview"] is pv                               # nothing trimmed: the same data as the single preview
+
+
+def test_genie_list_row_up_to_date_when_built_with_incomplete_views(monkeypatch):
+    """A space built with "Include incomplete views" is not called out of date by the list."""
+    from types import SimpleNamespace
+    from semabridge.api.controllers import databricks_genie_controller as g
+
+    off = SimpleNamespace(left_out=({"code": "incomplete", "view": "v"},))
+    on = SimpleNamespace(left_out=())
+    monkeypatch.setattr(g, "_spec", lambda pid, mk, inc, target: (None, on if inc else off, "r1"))
+    sync = SimpleNamespace(status=lambda spec: {"state": "up_to_date" if spec is on else "needs_update"})
+    needs = {"state": "needs_update"}
+
+    assert g._incomplete_status("p", "M", {}, sync, None, False, off, needs) == {"state": "up_to_date"}
+    # not asked again when the row already includes them, is not "needs update", or has none
+    assert g._incomplete_status("p", "M", {}, sync, None, True, off, needs) is None
+    assert g._incomplete_status("p", "M", {}, sync, None, False, off, {"state": "up_to_date"}) is None
+    assert g._incomplete_status("p", "M", {}, sync, None, False, on, needs) is None
+    # a real difference stays "needs update"
+    sync2 = SimpleNamespace(status=lambda spec: {"state": "needs_update"})
+    assert g._incomplete_status("p", "M", {}, sync2, None, False, off, needs) == {"state": "needs_update"}

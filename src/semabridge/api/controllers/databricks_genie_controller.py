@@ -243,6 +243,24 @@ def _status(sync, spec, problem: Optional[str]) -> Dict[str, Any]:
         return {"state": "unreachable", "message": f"the Genie space record cannot be read: {exc}"}
 
 
+def _incomplete_status(project_id: str, model_key: str, target, sync, problem,
+                       include_incomplete: bool, spec, status: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The space's state as it would be WITH incomplete views, when that can differ.
+
+    Read only, and only when the row says "needs update" without them and the model has
+    incomplete (placeholder-backed) views: a space built with "Include incomplete views"
+    then still matches, and the row must not call it out of date. None otherwise."""
+    if include_incomplete or status.get("state") != "needs_update":
+        return None
+    if not any((x or {}).get("code") == "incomplete" for x in spec.left_out):
+        return None
+    try:
+        _m, spec_inc, _r = _spec(project_id, model_key, True, target)
+    except Exception:
+        return None
+    return _status(sync, spec_inc, problem)
+
+
 @router.get('/api/projects/{project_id}/databricks/genie/spaces')
 def list_genie_spaces(project_id: str, request: Request, include_incomplete: bool = False) -> Dict[str, Any]:
     from semabridge.api.ai_wiring import ask_ai_settings_from_target
@@ -257,7 +275,11 @@ def list_genie_spaces(project_id: str, request: Request, include_incomplete: boo
     for mk in model_keys:
         model, spec, _rev = _spec(project_id, mk, include_incomplete, ctx["target"])
         sync, problem = _sync_for(project_id, mk, ctx["target"])
-        models.append(_summary(model, spec, _status(sync, spec, problem)))
+        status = _status(sync, spec, problem)
+        row = _summary(model, spec, status)
+        row["incomplete_status"] = _incomplete_status(project_id, mk, ctx["target"], sync, problem,
+                                                      include_incomplete, spec, status)
+        models.append(row)
     settings = ask_ai_settings_from_target(ctx["target"])
     return {"project_id": project_id, "models": models,
             "ask_ai": {"enabled": settings.enabled, "allowed_users": len(settings.users),
