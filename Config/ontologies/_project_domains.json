@@ -7,6 +7,20 @@
     },
     "shared": []
   },
+  "proj-feature-test-models": {
+    "models": {
+      "ai_pipeline_copy": [
+        "feature_test_models__ai_pipeline_copy"
+      ],
+      "marketing_synonyms_copy": [
+        "feature_test_models__marketing_synonyms_copy"
+      ],
+      "store_sales_copy": [
+        "feature_test_models__store_sales_copy"
+      ]
+    },
+    "shared": []
+  },
   "proj-multi-prefix-test": {
     "models": {
       "artificial_intelligence_sample_2": [
