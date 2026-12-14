@@ -370,6 +370,8 @@ def api(monkeypatch):
 
     cfgs = {}
     monkeypatch.setattr(mc, "_stored_config", lambda pid: cfgs.get(pid, {}))
+    monkeypatch.setattr(c, "_claim_inputs", lambda pid, sub, uid: {
+        "model_names": [f"deploy test model {pid}"], "duplicate_names": [], "viewer": uid})
     app = FastAPI()
     app.include_router(c.router)
     return TestClient(app), cfgs, c

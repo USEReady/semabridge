@@ -140,6 +140,9 @@ class DeployExecution:
                                                    "new_preview": pv.as_dict()})
             self.identity = (pv.platform or {}).get("identity")
             self.pv = pv
+            refused = self._take_claim(pv, req)
+            if refused:
+                return self._finish("superseded", {"reason": refused, "code": "model_claim"})
             self.writer = self.make_writer(pv.write_plan()) if pv.statements else None
             try:
                 self._execute(pv)
@@ -171,6 +174,32 @@ class DeployExecution:
                     self.store.release_lease(key, self.run_id)
                 except Exception:
                     logger.warning("could not release lease %s", key)
+
+    def _take_claim(self, pv, req) -> Optional[str]:
+        """One model, one project, one schema: hold the model's name for this project and
+        schema BEFORE anything is written (under the schema lease). Returns why not."""
+        from semabridge.target_backends.databricks.deploy import claims
+
+        if req.model_names is None:
+            return "this preview was made before model claims existed: preview the deploy again"
+        if not pv.statements:
+            return None                                 # nothing to write: nothing to claim
+        metastore = (pv.platform or {}).get("metastore")
+        if not metastore:
+            return claims.message(claims.Problem(claims.METASTORE_UNKNOWN, ""), lambda _p: False)
+        dest = pv.destination or {}
+        try:
+            problems = claims.acquire(req.model_names, metastore_id=metastore, project_id=req.project_id,
+                                      model_key=req.model_key, catalog=str(dest.get("catalog") or ""),
+                                      schema=str(dest.get("schema") or ""), run_id=self.run_id, live=self.live,
+                                      store=self.store)
+        except Exception as exc:                        # the lock cannot be taken: never write without it
+            logger.exception("model claim for %s could not be taken", self.run_id)
+            return f"the model claim could not be taken ({type(exc).__name__}): try again"
+        if problems:
+            see = claims.viewer_access(req.viewer)
+            return " ".join(claims.message(p, see) for p in problems)
+        return None
 
     def _acquire(self, keys: List[str]) -> bool:
         for key in sorted(k for k in set(keys) if k):          # fixed order: no deadlock between two runs

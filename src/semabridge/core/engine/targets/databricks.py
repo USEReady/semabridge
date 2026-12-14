@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Literal, Mapping, Optional
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple
 import yaml
 from pydantic import Field
 from semabridge.connectors.snowflake_emitter import MissingSourceTableWarning
@@ -273,6 +273,49 @@ def confirmed_sources_allowed(context: RunContext) -> bool:
     return confirmations.allowed(getattr(getattr(context, "config", None), "target", None))
 
 
+def _claim_model_names(context: RunContext) -> Tuple[List[str], List[str]]:
+    """(names of the model this run plans, names two models of the project share). The
+    model is the run's source entry; else the plan slot of this run's namespace in the
+    run's config; else the project's saved settings."""
+    from semabridge.target_backends.databricks import active_plans
+    from semabridge.target_backends.databricks.deploy import claims
+
+    payload = getattr(context, "config_payload", None) or {}
+    cfg = payload if isinstance(payload.get("source"), dict) else (active_plans.saved_config(
+        owning_project_id(context)) or {})
+    names: List[str] = []
+    if payload.get("databricks_source_ref"):
+        names = [claims.display_model_name(payload["databricks_source_ref"])]
+    if not [n for n in names if n]:
+        names = claims.model_names_for(cfg, getattr(context, "physical_namespace", None) or "")
+    return [n for n in names if n], claims.duplicate_names(cfg)
+
+
+def _check_model_claim(context: RunContext, client: Any, catalog: str, schema: str) -> None:
+    """Refuse to plan a model that another project holds on Databricks, or that this
+    project holds in another schema (claims.py). A claim proven free is released here.
+    Remembers the metastore for re-planning."""
+    from semabridge.target_backends.databricks.deploy import claims
+    from semabridge.target_backends.databricks.deploy.live import DatabricksLive
+
+    rows = client.execute("SELECT current_metastore() AS m").rows
+    metastore = str((rows[0] or {}).get("m") or "") if rows else ""
+    context.databricks_metastore = metastore or None
+    names, duplicates = _claim_model_names(context)
+    payload = getattr(context, "config_payload", None) or {}
+    stamp = payload.get("databricks_check_stamp") if isinstance(payload.get("databricks_check_stamp"), dict) else {}
+    viewer = stamp.get("requested_by") or payload.get("user_id")
+    try:
+        live = DatabricksLive(client)
+    except Exception:                       # not a read-only client: check without releasing
+        live = None
+    problems = claims.evaluate(names, metastore_id=metastore, project_id=owning_project_id(context),
+                               catalog=catalog, schema=schema, live=live, duplicates=duplicates)
+    if problems:
+        see = claims.viewer_access(str(viewer) if viewer else None)
+        raise ConversionError(" ".join(claims.message(p, see) for p in problems))
+
+
 def _step6b_databricks_tables(self, context: RunContext) -> None:
     """Match the model's tables to Unity Catalog (bind / stub / skip) and
     rewrite the measures' SQL to the real column names, BEFORE Step 7
@@ -330,6 +373,8 @@ def _step6b_databricks_tables(self, context: RunContext) -> None:
         if info.catalog and info.schema:
             # Objects already in the output schema: proposed table names never take one (3.7).
             context.databricks_existing_objects = read_existing_objects(client, info.catalog, info.schema)
+            # One model, one project, one schema: a model held elsewhere is never planned here.
+            _check_model_claim(context, client, info.catalog, info.schema)
     except (DatabricksSqlError, DatabricksAuthError, DatabricksGuardError) as exc:
         raise ConversionError(f"{LIVE_SCHEMA_UNAVAILABLE} ({', '.join(f'{c}.{s}' for c, s in schemas)}): {exc}") from None
     own_tables = _semabridge_tables(client, catalog_meta, owning_project_id(context))
@@ -577,6 +622,8 @@ def _run_databricks_planner(self, context: RunContext, table_plan) -> None:
                     "reserved_table_names": dict(settings.reserved_table_names or {}),
                     "stub_form": stub_form_for_run(context),
                     "names_history": getattr(context, "databricks_names_history", "none"),
+                    # the metastore the model claim was checked in (re-planning checks it again)
+                    "metastore": getattr(context, "databricks_metastore", None),
                     # an undecided naming (history unreadable) is never cached: the next
                     # dry run or re-plan decides it from the real history
                     **({"naming": dict(settings.naming)}

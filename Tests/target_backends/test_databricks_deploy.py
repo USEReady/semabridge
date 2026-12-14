@@ -397,7 +397,10 @@ def proof():
 def _req(tmp_path, plan, host, **kw) -> DeployRequest:
     kw.setdefault("staging", (CAT, STG))
     kw.setdefault("deploy_principals", [ADMINS])
-    return DeployRequest(project_id=kw.pop("project_id", _pid()), model_key="", out_dir=tmp_path, plan=plan,
+    project_id = kw.pop("project_id", _pid())
+    # every deploy carries its model's name (one model, one project, one schema): one per project here
+    kw.setdefault("model_names", (f"deploy test model {project_id}",))
+    return DeployRequest(project_id=project_id, model_key="", out_dir=tmp_path, plan=plan,
                          workspace_host=host, warehouse_id=WH, allow_list=kw.pop("allow_list", []), **kw)
 
 

@@ -62,7 +62,9 @@ def request_fields(req: DeployRequest) -> Dict[str, Any]:
             "publish_incomplete": bool(req.publish_incomplete), "stub_form": req.stub_form,
             "staging": list(req.staging) if req.staging else None,
             "deploy_principals": sorted(req.deploy_principals or []),
-            "allow_confirmed_sources": bool(req.allow_confirmed_sources)}
+            "allow_confirmed_sources": bool(req.allow_confirmed_sources),
+            "model_names": list(req.model_names) if req.model_names is not None else None,
+            "duplicate_names": list(req.duplicate_names or ()), "viewer": req.viewer}
 
 
 def new_ids() -> Dict[str, str]:
@@ -115,4 +117,6 @@ def rebuild_request(intent: Dict[str, Any], *, plan: Dict[str, Any], lease_run_i
                          staging=tuple(r["staging"]) if r.get("staging") else None,
                          deploy_principals=r["deploy_principals"], lease_run_id=lease_run_id,
                          allow_confirmed_sources=bool(r.get("allow_confirmed_sources")),
-                         run_id=intent["run_id"])
+                         run_id=intent["run_id"],
+                         model_names=tuple(r["model_names"]) if r.get("model_names") is not None else None,
+                         duplicate_names=tuple(r.get("duplicate_names") or ()), viewer=r.get("viewer"))

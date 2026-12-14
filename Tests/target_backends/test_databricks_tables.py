@@ -283,6 +283,8 @@ def _connected(monkeypatch, catalog_meta=None, error=None):
     # Step 6b also lists the objects already in the output schema (3.7): one existing
     # object, so proposed table names must avoid it.
     monkeypatch.setattr(tables, "read_existing_objects", lambda client, c, s: frozenset({"sales"}))
+    # the model claim check is tested in test_databricks_model_claims.py
+    monkeypatch.setattr(step, "_check_model_claim", lambda ctx, client, catalog, schema: None)
 
 
 def test_step6b_rewrites_measures_and_sets_the_plan(monkeypatch) -> None:

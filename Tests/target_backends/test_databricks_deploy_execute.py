@@ -421,6 +421,9 @@ def api_client(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "false")
     cfgs = {}
     monkeypatch.setattr(mc, "_stored_config", lambda pid: cfgs.get(pid, {}))
+    # the model names a deploy claims: one per test project
+    monkeypatch.setattr(c, "_claim_inputs", lambda pid, sub, uid: {
+        "model_names": [f"deploy test model {pid}"], "duplicate_names": [], "viewer": uid})
     app = FastAPI()
     app.include_router(c.router)
     return TestClient(app), cfgs, c

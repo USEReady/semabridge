@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, true, false
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, true, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from semabridge.repository.orm.base import Base
@@ -439,3 +439,34 @@ class DatabricksSourceConfirmation(Base):
     confirmed_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False)
     revoked_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(_UTC_DT, nullable=True)
+
+
+class DatabricksModelClaim(Base):
+    """Which project holds a model on Databricks (sb0014): one row per model NAME per
+    Unity Catalog metastore. The holding project may plan and deploy the model only
+    into its catalog.schema; every other project is refused. ``state``:
+    held | released (nothing of it is left in Databricks) | conflict (found held by
+    several projects or schemas: blocked until resolved; no holder is chosen).
+    The unique constraint is the lock: two deploys can never both hold a name."""
+
+    __tablename__ = "databricks_model_claims"
+    __table_args__ = (
+        UniqueConstraint("metastore_id", "model_name", name="uq_dbx_model_claim"),
+        Index("ix_dbx_model_claim_project", "project_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    metastore_id: Mapped[str] = mapped_column(String(255), nullable=False)      # normalized (lower case)
+    model_name: Mapped[str] = mapped_column(String(512), nullable=False)        # normalized (claims.normalize_model_name)
+    display_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(PROJECT_ID_LENGTH), nullable=False)
+    model_key: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    catalog: Mapped[str] = mapped_column(String(255), nullable=False)
+    schema_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    run_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)   # the run that last took it
+    details_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # origin, conflict parties, release
+    # +1 on every change: compare-and-set on this (a timestamp can repeat within a clock tick)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_UTC_DT, nullable=False)

@@ -116,6 +116,11 @@ def deployed_model(project_id: str, model_key: str, *, store: Any = None, base: 
     for fqn in sorted(states):
         entry = states[fqn]
         latest, verified = entry.get("latest") or {}, entry.get("verified")
+        if latest.get("outcome") == "absent":
+            # its model's claim was released: the view was removed from Databricks (history
+            # stays; Genie, Ask AI and BI-Truth never use it again)
+            result.left_out.append({"fqn": fqn, "reason": "it was removed from Databricks"})
+            continue
         if not verified or latest.get("run_id") != verified.get("run_id") or not latest.get("verified"):
             result.left_out.append({"fqn": fqn, "reason": "its latest change is not verified"})
             continue

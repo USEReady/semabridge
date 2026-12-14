@@ -237,6 +237,17 @@ async def preview_deploy(project_id: str, request: Request, body: PreviewRequest
     return await asyncio.to_thread(_preview_now, project_id, ctx, body)
 
 
+def _claim_inputs(project_id: str, model_subdir: Optional[str], user_id: Optional[str]) -> Dict[str, Any]:
+    """What the model claim check needs for one model of a project, from its SAVED
+    settings: the model's names, names two models of the project share, the viewer."""
+    from semabridge.target_backends.databricks.active_plans import saved_config
+    from semabridge.target_backends.databricks.deploy import claims
+
+    cfg = saved_config(project_id) or {}
+    return {"model_names": claims.model_names_for(cfg, model_subdir),
+            "duplicate_names": claims.duplicate_names(cfg), "viewer": user_id}
+
+
 def _preview_now(project_id: str, ctx: Dict[str, Any], body: "PreviewRequest") -> Dict[str, Any]:
     """One model's deploy preview (read-only; stores its intent). Shared by the single
     preview and the batch preview so both run exactly the same checks."""
@@ -260,6 +271,10 @@ def _preview_now(project_id: str, ctx: Dict[str, Any], body: "PreviewRequest") -
             stub_form=stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
             staging=_staging(target), deploy_principals=[str(p) for p in target.get("deploy_principals") or []],
             allow_confirmed_sources=_allows_confirmed(target))
+        claim = _claim_inputs(project_id, body.model_subdir, ctx["user_id"])
+        req.model_names = tuple(claim["model_names"])
+        req.duplicate_names = tuple(claim["duplicate_names"])
+        req.viewer = claim["viewer"]
         return create_intent(req, live, created_by=ctx["user_id"])
 
     return work()
@@ -347,6 +362,8 @@ def _confirm_inputs(project_id: str, ctx: Dict[str, Any], body: "ConfirmRequest"
         "deploy_principals": [str(p) for p in target.get("deploy_principals") or []],
         "allow_confirmed_sources": _allows_confirmed(target),
         "stub_form": stub_form_for_run(SimpleNamespace(config=SimpleNamespace(target=SimpleNamespace(**target)))),
+        # the CURRENT model names: a renamed or duplicated model is checked as it is now
+        **_claim_inputs(project_id, body.model_subdir, ctx["user_id"]),
     }
     return {"intent": intent, "plan": plan, "current": current, "live": live,
             "write_client": write_client, "overrides": overrides}
@@ -412,6 +429,25 @@ async def reconcile_deploy(project_id: str, request: Request, body: ScopeRequest
         return out
 
     return await asyncio.to_thread(work)
+
+
+@router.get('/api/projects/{project_id}/databricks/claims')
+async def project_model_claims(project_id: str, request: Request):
+    """The models this project holds on Databricks (one model, one project, one schema):
+    read-only, from the claims as recorded. Only this project's own claims are shown."""
+    from semabridge.target_backends.databricks.deploy import claims
+
+    _project(project_id, request)
+
+    def work():
+        return [{"model": c.display_name, "model_key": c.model_key, "state": c.state, "catalog": c.catalog,
+                 "schema": c.schema} for c in claims.project_claims(project_id) if c.state != claims.RELEASED]
+
+    try:
+        return {"claims": await asyncio.to_thread(work)}
+    except Exception as exc:                 # unreadable store: say so, never "no claims"
+        logger.warning("model claims of %s unreadable: %s", project_id, exc)
+        raise HTTPException(status_code=503, detail="the model claims could not be read") from None
 
 
 @router.get('/api/projects/{project_id}/databricks/deploy/open-steps')

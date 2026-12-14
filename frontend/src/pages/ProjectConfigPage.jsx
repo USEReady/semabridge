@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { parseDocument as parseYamlDocument, stringify as stringifyYaml } from 'yaml';
 import { applyDatabricksTarget, databricksFields } from '../utils/projectTargetSettings';
+import { destinationWarning } from '../utils/modelClaims';
 import PbixSourceFiles from '../components/project/PbixSourceFiles';
 import { showsPbixFileList } from '../utils/pbixSourceFiles';
 import CodeMirror from '@uiw/react-codemirror';
@@ -264,6 +265,21 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
     };
   }, [isDatabricksTarget, isTargetConnected, projectKey]);
   const targetUsesDefaults = isDatabricksTarget && !isTargetConnected && databricksDefaults === true;
+  // One model, one project, one schema: the models this project already holds on Databricks
+  // (a warning only; checks and deploys enforce the rule).
+  const [heldClaims, setHeldClaims] = useState([]);
+  useEffect(() => {
+    if (!isDatabricksTarget || !projectKey) return undefined;
+    let alive = true;
+    api.listDatabricksClaims(projectKey)
+      .then((d) => alive && setHeldClaims(d?.claims || []))
+      .catch(() => alive && setHeldClaims([]));
+    return () => {
+      alive = false;
+    };
+  }, [isDatabricksTarget, projectKey]);
+  const schemaWarning = isDatabricksTarget
+    ? destinationWarning(heldClaims, configForm.target_catalog, configForm.target_schema) : '';
 
   return (
     <div style={{ maxWidth: 900, margin: '0 auto', paddingBottom: 120 }}>
@@ -308,6 +324,11 @@ function ProjectDashboard({ project, configForm, setConfigForm, connectionStatus
                 <FormInput value={configForm.target_schema || ''} onChange={e => updateField('target_schema', e.target.value)}
                   placeholder="e.g. semabridge_dev" />
               </div>
+              {schemaWarning && (
+                <div role="alert" style={{ gridColumn: 'span 2', fontSize: 12, color: 'var(--color-warning)' }}>
+                  {schemaWarning}
+                </div>
+              )}
               <div style={{ gridColumn: 'span 2' }}>
                 <FormLabel>Source schemas (where the data tables are)</FormLabel>
                 <FormInput value={configForm.target_source_schemas || ''}

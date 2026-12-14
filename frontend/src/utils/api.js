@@ -1951,6 +1951,12 @@ export const api = {
     },
 
     // F2 (display only): what a deploy would change, and what changed in the model.
+    /** Models this project holds on Databricks (one model, one project, one schema). */
+    async listDatabricksClaims(projectId) {
+        const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/claims`);
+        return handleResponse(res);
+    },
+
     async getProjectCheckChanges(projectId, modelKey = '') {
         const q = new URLSearchParams({ model_key: modelKey || '' });
         const res = await authFetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/databricks/check/changes?${q}`);

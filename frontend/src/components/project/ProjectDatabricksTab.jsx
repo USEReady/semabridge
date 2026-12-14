@@ -20,6 +20,7 @@ import DriftCheck from './DriftCheck';
 import DeployAllModels from './DeployAllModels';
 import GenieBatchUpdate from './GenieBatchUpdate';
 import { modelName } from '../../utils/deployBatch';
+import { claimForModel, claimLine } from '../../utils/modelClaims';
 import { Pill } from './projectUi';
 import { btnSmall, card, faint, lbl, muted } from './projectStyles';
 
@@ -37,6 +38,26 @@ function Row({ label, children }) {
       <span style={faint}>{label}</span>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', minWidth: 0 }}>{children}</div>
     </div>
+  );
+}
+
+/** "Held by this project in catalog.schema" (one model, one project, one schema). */
+function ModelClaim({ projectId, modelKey }) {
+  const [claims, setClaims] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    api.listDatabricksClaims(projectId)
+      .then((d) => alive && setClaims(d?.claims || []))
+      .catch(() => alive && setClaims(null));
+    return () => { alive = false; };
+  }, [projectId]);
+  const claim = claimForModel(claims, modelKey);
+  if (!claim) return null;
+  return (
+    <Row label="Model held">
+      <Pill tone={claim.state === 'conflict' ? 'err' : 'n'}>{claim.state === 'conflict' ? 'conflict' : 'held here'}</Pill>
+      <span style={muted}>{claimLine(claim)}</span>
+    </Row>
   );
 }
 
@@ -71,6 +92,7 @@ function ModelStatus({ projectId, model }) {
           <span style={muted}>{model.deploy_error || 'Nothing deployed and verified yet'}</span>
         )}
       </Row>
+      <ModelClaim projectId={projectId} modelKey={model.model_key || ''} />
       {differs && (
         <div style={{ ...muted, display: 'flex', gap: 6, alignItems: 'center' }}>
           <Info size={13} /> The latest plan differs from what is deployed. Deploy to bring Databricks up to date.

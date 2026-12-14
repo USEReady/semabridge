@@ -59,6 +59,11 @@ class DeployRequest:
     lease_run_id: Optional[str] = None   # set when prepare runs inside a deploy (leases held)
     allow_confirmed_sources: bool = False   # the project's setting: placeholders confirmed as real sources
     run_id: Optional[str] = None
+    # One model, one project, one schema (claims.py). None = not a deploy (e.g. a source
+    # confirmation): no claim check. Every deploy preview and run passes the names.
+    model_names: Optional[Tuple[str, ...]] = None
+    duplicate_names: Tuple[str, ...] = ()       # names two models of the project share
+    viewer: Optional[str] = None                # who asks: decides how much of a holder is shown
 
 
 @dataclass
@@ -223,6 +228,17 @@ def prepare(req: DeployRequest, live: Live, *, store: Any = None, now: Optional[
                    "warehouse_can_use": True}   # the reads above ran on this warehouse
     if not identity:
         pv.block_model("identity_unknown", "the deploying identity could not be read")
+
+    # 3b. model claim: one model, one project, one schema (read-only; a claim proven free
+    #     is released). Inside a deploy the run takes the claim itself, before writing.
+    if req.model_names is not None:
+        from semabridge.target_backends.databricks.deploy import claims
+
+        for problem in claims.evaluate(req.model_names, metastore_id=metastore, project_id=req.project_id,
+                                       catalog=catalog, schema=schema, live=live, lease_run_id=req.lease_run_id,
+                                       duplicates=req.duplicate_names, store=store):
+            b = problem.as_blocker(claims.viewer_access(req.viewer))
+            pv.block_model(b["code"], b["message"], **b["details"])
 
     # 4. leases and journal (destination and staging schema) -----------------------------------------
     pv.lease_key = store.lease_key(metastore, catalog, schema)

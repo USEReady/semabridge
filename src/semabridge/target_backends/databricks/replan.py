@@ -265,6 +265,33 @@ def _settings(cache: Dict[str, Any], rows: List[Dict[str, Any]], planner_opts: O
     return PlannerSettings(**values)
 
 
+class ModelClaimError(RuntimeError):
+    pass
+
+
+def _check_model_claim(cache: Dict[str, Any]) -> None:
+    """Re-planning follows the same rule as the check: a model another project holds
+    (or this project holds in another schema) is not planned. Offline: uses the
+    metastore recorded by the check and the claims as recorded (a claim is released
+    only by a check or deploy that can see Databricks). A cache from before claims has
+    no metastore: the deploy enforces the rule then."""
+    from semabridge.target_backends.databricks import active_plans
+    from semabridge.target_backends.databricks.deploy import claims
+
+    out, ref = cache.get("output") or {}, cache.get("cache_ref") or {}
+    metastore = out.get("metastore")
+    if not metastore:
+        return
+    project_id = str(ref.get("binding_project_id") or ref.get("project_id") or "")
+    cfg = active_plans.saved_config(project_id) or {}
+    problems = claims.evaluate(claims.model_names_for(cfg, ref.get("model_subdir")), metastore_id=metastore,
+                               project_id=project_id, catalog=str(out.get("catalog") or ""),
+                               schema=str(out.get("schema") or ""), duplicates=claims.duplicate_names(cfg))
+    problems = [p for p in problems if p.code != claims.NAME_UNKNOWN]     # e.g. a wizard preview project
+    if problems:
+        raise ModelClaimError(" ".join(claims.message(p, lambda _pid: False) for p in problems))
+
+
 def replan(out_dir: Path, rows: List[Dict[str, Any]], planner_opts: Optional[Dict[str, Any]],
            revision: int, title: str, adjust_table_plan: Optional[Any] = None) -> Dict[str, Any]:
     """Re-plan from the cache. Returns {status, plan, revision, superseded, stale, error}.
@@ -278,6 +305,7 @@ def replan(out_dir: Path, rows: List[Dict[str, Any]], planner_opts: Optional[Dic
 
     try:
         cache = read_cache(out_dir)
+        _check_model_claim(cache)
         settings = _settings(cache, rows, planner_opts)
         model = SMLModel.model_validate(cache["sml_model"])
         table_plan = table_plan_from_dict(cache.get("table_plan"))
