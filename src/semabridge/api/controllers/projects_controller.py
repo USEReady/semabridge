@@ -298,6 +298,47 @@ def _attach_migration_report(response: Any, report: Optional[Dict[str, Any]]) ->
     return response
 
 
+def _databricks_plans_after_save(project_id: str, fields: Dict[str, Any], user_id: str | None,
+                                  *, config_saved: bool) -> None:
+    """Databricks only (active_plans): the preview ids an edit sends mark its wizard plans
+    pending; a successful config save then promotes them (a cancelled wizard never saves,
+    so its plans never become active) and invalidates open deploy previews. Never raises;
+    nothing happens for other targets."""
+    try:
+        from semabridge.api.services.project_shared import _compat_stored_target_type
+
+        if _compat_stored_target_type(project_id) != "databricks":
+            return
+        from semabridge.target_backends.databricks import active_plans
+
+        if any(fields.get(key) for key in _PREVIEW_MIGRATION_FIELDS):
+            active_plans.mark_pending(project_id, _collect_preview_project_ids(fields, user_id), user_id)
+        if config_saved:
+            active_plans.on_config_saved(project_id, active_plans.saved_config(project_id), user_id)
+            active_plans.invalidate_previews(project_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Databricks active plans of %s not updated: %s", project_id, type(exc).__name__)
+
+
+_config_save_locks: Dict[str, asyncio.Lock] = {}
+
+
+def _check_base_version(project_id: str, base_version: Any) -> None:
+    """Optional optimistic check: a client that sends the version it loaded is refused
+    (409) when someone saved since -- two tabs or the wizard and the project page never
+    silently overwrite each other. Clients that send nothing behave as before."""
+    if base_version in (None, ""):
+        return
+    from semabridge.api.services.project_config_store import latest_config_row
+
+    row = latest_config_row(project_id)
+    current = getattr(row, "version", None)
+    if current is not None and str(current) != str(base_version):
+        raise HTTPException(status_code=409, detail={
+            "code": "config_changed", "current_version": current,
+            "message": "The project settings were saved elsewhere since you opened them: reload, then save again."})
+
+
 def _link_preview_dry_runs(target_project_id: str, fields: Dict[str, Any], user_id: str | None) -> None:
     """Re-associates dry run job(s) from a transient preview project id to the
     real target project id after project save. Never raises."""
@@ -398,6 +439,7 @@ async def create_project(request: Request, payload: CreateProjectRequest):
     if isinstance(created, dict):
         new_id = str(created.get("id") or created.get("project_id") or "").strip()
         await asyncio.to_thread(_link_preview_dry_runs, new_id, migration_fields, user_id)
+        await asyncio.to_thread(_databricks_plans_after_save, new_id, migration_fields, user_id, config_saved=True)
         report = await asyncio.to_thread(_migrate_preview_synonyms, new_id, migration_fields, user_id)
         return _attach_migration_report(created, report)
     return created
@@ -420,6 +462,7 @@ async def patch_project(project_id: str, payload: PatchProjectRequest, request: 
     migration_fields = _pop_preview_migration_fields(payload_dict)
     response = await patch_project_compat(project_id, payload_dict)
     await asyncio.to_thread(_link_preview_dry_runs, project_id, migration_fields, user_id)
+    await asyncio.to_thread(_databricks_plans_after_save, project_id, migration_fields, user_id, config_saved=False)
     report = await asyncio.to_thread(_migrate_preview_synonyms, project_id, migration_fields, user_id)
     return _attach_migration_report(response, report)
 
@@ -449,8 +492,13 @@ async def save_project_config(project_id: str, payload: SaveProjectConfigRequest
         require_source_type({"type": _yaml_source_type(payload_dict.get("config_yaml"))}, where="project config")
         await asyncio.to_thread(_validate_fabric_models_on_save, _yaml_mapping(payload_dict.get("config_yaml")))
     migration_fields = _pop_preview_migration_fields(payload_dict)
-    response = await save_project_config_compat(project_id, payload_dict)
+    base_version = payload_dict.pop("base_version", None)
+    lock = _config_save_locks.setdefault(str(project_id), asyncio.Lock())
+    async with lock:
+        await asyncio.to_thread(_check_base_version, project_id, base_version)
+        response = await save_project_config_compat(project_id, payload_dict)
     await asyncio.to_thread(_link_preview_dry_runs, project_id, migration_fields, user_id)
+    await asyncio.to_thread(_databricks_plans_after_save, project_id, migration_fields, user_id, config_saved=True)
     report = await asyncio.to_thread(_migrate_preview_synonyms, project_id, migration_fields, user_id)
     return _attach_migration_report(response, report)
 

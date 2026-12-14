@@ -936,8 +936,19 @@ async def get_project_config_compat(project_id: str, prefer_repo: bool = Query(d
     return {
         "project_id": project_id,
         "config_yaml": yaml_text,
+        # The saved version this text is (clients may send it back as base_version).
+        "version": await asyncio.to_thread(_latest_config_version, project_id),
         "yaml_path": str(_compat_project_yaml_path(project_id).resolve()).replace('\\', '/'),
     }
+
+def _latest_config_version(project_id: str):
+    try:
+        from semabridge.api.services.project_config_store import latest_config_row
+
+        return getattr(latest_config_row(project_id), "version", None)
+    except Exception:  # noqa: BLE001 -- the version is informational
+        return None
+
 
 async def save_project_config_compat(project_id: str, payload: dict):
     await asyncio.to_thread(_compat_ensure_loaded)

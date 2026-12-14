@@ -8,6 +8,10 @@ export function buildDryRunPayload({
   snowflakeSchema,
   targetDatabase,
   targetSchema,
+  databricksAccountId,
+  databricksCatalog,
+  databricksSchema,
+  databricksSourceSchemas,
   selectedModelNames,
   pbixPath,
 }) {
@@ -43,6 +47,17 @@ export function buildDryRunPayload({
   if (targetConfig.type === 'fabric') {
     if (fabricAccountId) targetConfig.identity_id = fabricAccountId;
     if (fabricWorkspaceId) targetConfig.workspace_id = fabricWorkspaceId;
+  }
+
+  if (targetConfig.type === 'databricks') {
+    // Unity Catalog destination; empty values fall back to the Settings defaults.
+    if (databricksAccountId) targetConfig.identity_id = databricksAccountId;
+    const catalog = String(databricksCatalog || '').trim();
+    const schema = String(databricksSchema || '').trim();
+    if (catalog) targetConfig.catalog = catalog;
+    if (schema) targetConfig.schema = schema;
+    const sources = String(databricksSourceSchemas || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (sources.length) targetConfig.source_schemas = sources;
   }
 
   return { sourceConfig, targetConfig };
@@ -165,6 +180,9 @@ export function buildMappingSignature(input = {}) {
     targetAccount: input.targetAccount || '',
     targetWarehouse: input.targetWarehouse || '',
     databricksAccountId: input.databricksAccountId || '',
+    databricksCatalog: input.databricksCatalog || '',
+    databricksSchema: input.databricksSchema || '',
+    databricksSourceSchemas: input.databricksSourceSchemas || '',
     selectedModels: sorted(input.selectedModels),
     selectedModelNames: sorted(input.selectedModelNames),
     selectedDatabricksTables: sorted(input.selectedDatabricksTables),
@@ -175,4 +193,15 @@ export function buildMappingSignature(input = {}) {
     pbixFilePaths: Array.isArray(input.pbixFilePaths) ? input.pbixFilePaths.map(String) : [],
     effectiveSources: Array.isArray(input.effectiveSources) ? input.effectiveSources.map(String) : [],
   });
+}
+
+/**
+ * Wizard step 4 for Fabric -> Databricks reads each Fabric model live (Fabric returns
+ * a definition as a background job), so it may take longer than the standard request
+ * limit. Every other source and target keeps the standard limit.
+ */
+export function ontologyReviewNeedsLongWait(payload) {
+  const source = String(payload?.source_config?.type || '').toLowerCase();
+  const target = String(payload?.target_type || '').toLowerCase();
+  return source === 'fabric' && target.includes('databricks');
 }

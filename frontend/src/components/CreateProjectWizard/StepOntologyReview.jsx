@@ -15,6 +15,7 @@
  * State lives in the parent (`review`, `setReview`) so Back/Next keeps it.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ALL_MODELS, filterReviewByModel, reviewModelOptions } from '../../utils/reviewModels.js';
 import { Loader2, AlertTriangle, CheckCircle2, Info, GitMerge, RefreshCw } from 'lucide-react';
 import { api } from '../../utils/api';
 
@@ -232,8 +233,11 @@ function GlossaryGaps({ gaps, descriptions, onChange, onFillAll, onClearAll }) {
   );
 }
 
-export function StepOntologyReview({ review, setReview, sourceConnector, buildRequest, projectName, projectId }) {
+export function StepOntologyReview({ review, setReview, sourceConnector, buildRequest, projectName, projectId, targetType = '' }) {
+  // The "Snowflake match" check reads Snowflake semantic views: only for Snowflake targets.
+  const showSnowflakeMatch = !String(targetType || '').toLowerCase().includes('databricks');
   const [tab, setTab] = useState('duplicates');
+  const [modelSel, setModelSel] = useState(ALL_MODELS);
   const [sfSim, setSfSim] = useState({ loading: false, data: null, error: '' });
   const request = useMemo(() => buildRequest(), [buildRequest]);
   const signature = useMemo(() => JSON.stringify(request), [request]);
@@ -242,7 +246,7 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
   const analyze = useCallback(async () => {
     patch({ status: 'loading', message: '', signature, saved: null, saveError: '' });
     try {
-      const res = await api.analyzeOntologyReview({ ...request, project_id: projectId || undefined });
+      const res = await api.analyzeOntologyReview({ ...request, project_id: projectId || undefined, target_type: targetType || undefined });
       if (res?.supported === false) {
         patch({ status: 'unsupported', message: res.message || '', analysis: null });
         return;
@@ -268,7 +272,7 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
         : (raw || 'The selected models could not be read.');
       patch({ status: 'error', message });
     }
-  }, [patch, request, signature, projectId, projectName]);
+  }, [patch, request, signature, projectId, projectName, targetType]);
 
   useEffect(() => {
     if (review.signature !== signature && review.status !== 'loading') analyze();
@@ -279,7 +283,12 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
   const conflicts = a?.conflicts || [];
   const gaps = a?.glossary_gaps || [];
   const unassigned = a?.unassigned || [];
-  const exactMergeable = dups.filter(d => !review.merges[d.id]);
+  // What is SHOWN follows the model selector (Databricks reviews of 2+ models only);
+  // saving and the open-conflict count always use every model's findings.
+  const modelOptions = reviewModelOptions(a);
+  const shownModel = modelOptions.some(o => o.id === modelSel) ? modelSel : ALL_MODELS;
+  const shown = filterReviewByModel(a, shownModel);
+  const exactMergeable = shown.duplicates.filter(d => !review.merges[d.id]);
   const decided = Object.values(review.merges).filter(m => m?.decision).length
     + Object.values(review.conflicts).filter(c => c?.resolution).length;
   const openConflicts = conflicts.filter(c => c.kind === 'ontology' && !review.conflicts[c.id]?.resolution).length;
@@ -289,7 +298,7 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
   const setDescription = (name, text) => patch(prev => ({ descriptions: { ...prev.descriptions, [name]: text }, saved: null }));
   const mergeAll = () => patch(prev => {
     const merges = { ...prev.merges };
-    dups.forEach(d => { if (!merges[d.id]) merges[d.id] = { decision: 'merge', name: d.suggested_id }; });
+    shown.duplicates.forEach(d => { if (!merges[d.id]) merges[d.id] = { decision: 'merge', name: d.suggested_id }; });
     return { merges, saved: null };
   });
 
@@ -300,6 +309,7 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
         analysis_id: a.analysis_id,
         ...request,
         project_id: projectId || undefined,
+        target_type: targetType || undefined,
         domain_name: review.domainName.trim(),
         owner: review.owner.trim() || undefined,
         merges: dups
@@ -367,12 +377,17 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
 
   const fillAllSuggestions = () => {
     const next = { ...(review.descriptions || {}) };
-    for (const g of gaps) {
+    for (const g of shown.glossary_gaps) {
       if (g.name && g.suggested_description) next[g.name] = g.suggested_description;
     }
     patch({ descriptions: next, saved: null });
   };
-  const clearAllDescriptions = () => patch({ descriptions: {}, saved: null });
+  const clearAllDescriptions = () => {
+    if (shownModel === ALL_MODELS) { patch({ descriptions: {}, saved: null }); return; }
+    const next = { ...(review.descriptions || {}) };
+    for (const g of shown.glossary_gaps) delete next[g.name];
+    patch({ descriptions: next, saved: null });
+  };
 
   const runSnowflakeCheck = async () => {
     setSfSim({ loading: true, data: null, error: '' });
@@ -397,11 +412,11 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
   const sfHitCount = sfMatches.filter(m => m.status !== 'NEW').length;
 
   const tabs = [
-    ['duplicates', 'Duplicates', dups.length, 'var(--color-warning)'],
-    ['conflicts', 'Conflicts', conflicts.length, 'var(--color-error)'],
-    ['glossary', 'Glossary gaps', gaps.length, null],
-    ['new', 'New metrics', unassigned.length, null],
-    ['snowflake', 'Snowflake match', sfSim.data ? sfHitCount : '?', sfHitCount ? 'var(--accent-blue)' : null],
+    ['duplicates', 'Duplicates', shown.duplicates.length, 'var(--color-warning)'],
+    ['conflicts', 'Conflicts', shown.conflicts.length, 'var(--color-error)'],
+    ['glossary', 'Glossary gaps', shown.glossary_gaps.length, null],
+    ['new', 'New metrics', shown.unassigned.length, null],
+    ...(showSnowflakeMatch ? [['snowflake', 'Snowflake match', sfSim.data ? sfHitCount : '?', sfHitCount ? 'var(--accent-blue)' : null]] : []),
   ];
 
   return (
@@ -415,7 +430,16 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
           </span>
         </div>
       )}
-      <SummaryCards s={a.summary} />
+      {modelOptions.length > 0 && (
+        <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', fontSize: 12.5 }}>
+          <span style={faint}>Model</span>
+          <select value={shownModel} onChange={e => setModelSel(e.target.value)} aria-label="Show findings for model">
+            {modelOptions.map(o => <option key={o.id || 'all'} value={o.id}>{o.name}</option>)}
+          </select>
+          <span style={faint}>Each model is checked only against its own dictionary.</span>
+        </label>
+      )}
+      <SummaryCards s={shown.summary || a.summary} />
 
       <div role="tablist" style={{ display: 'flex', gap: 18, borderBottom: '1px solid var(--border-main)' }}>
         {tabs.map(([id, text, n, color]) => (
@@ -440,8 +464,8 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
 
       {tab === 'duplicates' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {dups.length === 0 && <span style={faint}>No duplicate measures found.</span>}
-          {dups.length > 0 && (
+          {shown.duplicates.length === 0 && <span style={faint}>No duplicate measures found.</span>}
+          {shown.duplicates.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={faint}>Merging keeps one metric bound to every copy, so all reports get the same business name and description.</span>
               <span style={{ flex: 1 }} />
@@ -450,7 +474,7 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
               )}
             </div>
           )}
-          {dups.map(d => (
+          {shown.duplicates.map(d => (
             <DuplicateGroup key={d.id} group={d} decision={review.merges[d.id]} onChange={v => setMerge(d.id, v)} />
           ))}
         </div>
@@ -458,21 +482,21 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
 
       {tab === 'conflicts' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {conflicts.length === 0 && <span style={faint}>No conflicting definitions.</span>}
-          {conflicts.map(c => (
+          {shown.conflicts.length === 0 && <span style={faint}>No conflicting definitions.</span>}
+          {shown.conflicts.map(c => (
             <ConflictCard key={c.id} conflict={c} decision={review.conflicts[c.id]} onChange={v => setConflict(c.id, v)} />
           ))}
         </div>
       )}
 
       {tab === 'glossary' && (
-        gaps.length === 0
+        shown.glossary_gaps.length === 0
           ? <span style={faint}>Every business metric has a description.</span>
           : (
             <>
               <span style={faint}>Descriptions are saved to the ontology and sent to the target as comments on each metric.</span>
               <GlossaryGaps
-                gaps={gaps}
+                gaps={shown.glossary_gaps}
                 descriptions={review.descriptions}
                 onChange={setDescription}
                 onFillAll={fillAllSuggestions}
@@ -486,13 +510,13 @@ export function StepOntologyReview({ review, setReview, sourceConnector, buildRe
         <div style={{ ...card }}>
           <span style={faint}>These metrics are not in any domain yet. Saving adds them to the new domain below.</span>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {unassigned.slice(0, 200).map(n => <span key={n} style={chip}>{n}</span>)}
-            {unassigned.length > 200 && <span style={faint}>+{unassigned.length - 200} more</span>}
+            {shown.unassigned.slice(0, 200).map(n => <span key={n} style={chip}>{n}</span>)}
+            {shown.unassigned.length > 200 && <span style={faint}>+{shown.unassigned.length - 200} more</span>}
           </div>
         </div>
       )}
 
-      {tab === 'snowflake' && (
+      {showSnowflakeMatch && tab === 'snowflake' && (
         <div style={{ ...card, gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span style={faint}>

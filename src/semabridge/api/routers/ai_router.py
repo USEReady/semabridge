@@ -233,6 +233,45 @@ def _require_project_access(project_id: Optional[str], request: Optional[Request
 
 
 # ---------------------------------------------------------------------------
+# Registered Ask AI platforms (e.g. Databricks Genie)
+# ---------------------------------------------------------------------------
+
+def _registered_platform_target(project_id: Optional[str]) -> Optional[str]:
+    """The project's target when an Ask AI platform is registered for it
+    (Databricks), else None -- Snowflake and projects without a stored target
+    keep today's behaviour exactly."""
+    if not project_id:
+        return None
+    from semabridge.api.services.target_features import stored_target_type
+
+    target = stored_target_type(project_id)
+    from semabridge.api.ai_wiring import PLATFORM_NAMES, ask_ai_service
+
+    # Targets without a platform (Snowflake) stop here: the service is never built for them.
+    if not target or target not in PLATFORM_NAMES:
+        return None
+    return target if ask_ai_service().is_registered(target) else None
+
+
+def _refuse_if_platform_lacks(project_id: Optional[str], capability: str, action: str) -> None:
+    """Server-side capability check for the existing endpoints: a registered
+    platform cannot use an action its capabilities rule out (no bypass, whatever
+    the client sends). Unregistered platforms are never refused here."""
+    target = _registered_platform_target(project_id)
+    if target is None:
+        return
+    from semabridge.api.ai_wiring import ask_ai_service
+
+    caps = ask_ai_service().capabilities_for(target, str(project_id))
+    if caps is None or not getattr(caps, capability, False):
+        raise HTTPException(status_code=409, detail={
+            "code": "not_available_for_platform", "capability": capability, "target": target,
+            "message": f"{action} is not available for {target.capitalize()} projects: their Ask AI answers come "
+                       "from the platform's own AI, which runs the query itself.",
+        })
+
+
+# ---------------------------------------------------------------------------
 # Status / search
 # ---------------------------------------------------------------------------
 
@@ -380,6 +419,9 @@ def resolve_natural_language_query(req: NLQueryRequest, request: Request) -> Que
     if not engine:
         raise HTTPException(status_code=500, detail="NL Query Engine not initialized.")
     _require_project_access(req.project_id, request)
+    # Registered platforms (Databricks) answer through /api/ai/ask; this path
+    # (Cortex / local engine / offline draft) is refused for them.
+    _refuse_if_platform_lacks(req.project_id, "local_draft", "This Ask AI path")
 
     dialect = _normalize_dialect(req)
     scope = _scope_for(req.project_id, explicit_view=req.semantic_view or req.view_name)
@@ -623,6 +665,7 @@ def execute_semantic_query(
 def execute_query_endpoint(req: ExecuteQueryRequest, request: Request) -> ExecuteQueryResponse:
     """Execute read-only semantic SQL on the selected project's warehouse."""
     _require_project_access(req.project_id, request)
+    _refuse_if_platform_lacks(req.project_id, "run_sql", "Running SQL from Ask AI")
     if req.limit > 1000:
         req.limit = 1000
     return execute_semantic_query(
@@ -658,6 +701,7 @@ def save_verified_query(req: SaveVerifiedQueryRequest, request: Request) -> Save
     if not req.confirmed:
         raise HTTPException(status_code=400, detail="Explicit user confirmation is required to save a verified query.")
     _require_project_access(req.project_id, request)
+    _refuse_if_platform_lacks(req.project_id, "certify", "Saving verified queries")
     _check_certification(req)
     scope = _scope_for(req.project_id, explicit_view=req.view_name)
     route_scope_to_view(req.question or "", scope)
@@ -716,3 +760,130 @@ def reindex_search_engine() -> Dict[str, Any]:
     """Manually trigger a full re-index of the semantic search engine."""
     ontology_store._refresh_index()
     return {"success": True, "indexed_documents": len(ontology_store.search_index.docs)}
+
+
+# ---------------------------------------------------------------------------
+# Ask AI on registered platforms (Databricks: Genie)
+#
+# Checks on EVERY call, in order: project access (owner / admin), then
+# platform support (TargetFeatures.live_query), project enablement and the
+# Ask AI allowed-users list (semabridge.ai.access). Polls and follow-ups also
+# need a signed conversation token bound to the user, project, model,
+# workspace, space and execution identity (semabridge.ai.scope).
+# ---------------------------------------------------------------------------
+
+class AskRequest(BaseModel):
+    project_id: str
+    question: str
+    model_key: Optional[str] = None      # set when the user picked a model after "needs_choice"
+    confirm_model: bool = False          # the user confirmed this model (no "another model?" check)
+
+    @field_validator("project_id", "question")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("must not be empty")
+        return v.strip()
+
+
+class AskPollRequest(BaseModel):
+    project_id: str
+    token: str
+
+
+class AskFollowUpRequest(BaseModel):
+    project_id: str
+    token: str
+    question: str
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("must not be empty")
+        return v.strip()
+
+
+def _ask_target(project_id: str, request: Request) -> str:
+    if not project_id or not project_id.strip():
+        raise HTTPException(status_code=400, detail="project_id is required.")
+    _require_project_access(project_id, request)
+    target = _registered_platform_target(project_id)
+    if target is None:
+        raise HTTPException(status_code=409, detail={
+            "code": "feature_not_available_for_target",
+            "message": "This Ask AI path is for Databricks projects. Use the existing Ask AI flow for this project."})
+    return target
+
+
+def _ask_ai_http(exc: Exception) -> HTTPException:
+    from semabridge.ai.errors import AskAiError
+
+    if isinstance(exc, AskAiError):
+        return HTTPException(status_code=exc.http_status, detail={"code": exc.code, "message": exc.message})
+    logger.error("Ask AI failed: %s", exc, exc_info=True)
+    return HTTPException(status_code=500, detail={"code": "ask_ai_failed", "message": "Ask AI failed unexpectedly."})
+
+
+@router.get("/ask/capabilities", response_model=Dict[str, Any])
+def ask_capabilities(request: Request, project_id: str) -> Dict[str, Any]:
+    """Which Ask AI path a project uses. ``registered`` False (Snowflake):
+    today's page behaviour, ``capabilities`` null."""
+    _require_project_access(project_id, request)
+    target = _registered_platform_target(project_id)
+    if target is None:
+        return {"registered": False, "platform": None, "capabilities": None}
+    from semabridge.api.ai_wiring import ask_ai_service
+
+    service = ask_ai_service()
+    caps = service.capabilities_for(target, project_id)
+    try:
+        models = service.models(target, project_id)     # a multi-pbix project: the user picks the model
+    except Exception as exc:
+        logger.warning("Ask AI models of %s unreadable: %s", project_id, type(exc).__name__)
+        models = []
+    return {"registered": True, "platform": target, "capabilities": caps.as_dict() if caps else None,
+            "models": models}
+
+
+@router.post("/ask", response_model=Dict[str, Any])
+def ask_platform(req: AskRequest, request: Request) -> Dict[str, Any]:
+    target = _ask_target(req.project_id, request)
+    from semabridge.ai.service import response_to_dict
+    from semabridge.api.ai_wiring import ask_ai_service
+
+    try:
+        resp = ask_ai_service().ask(user_id=_request_user_id(request), project_id=req.project_id, target_type=target,
+                                    question=req.question, model_key=req.model_key,
+                                    confirm_model=req.confirm_model)
+    except Exception as exc:
+        raise _ask_ai_http(exc) from None
+    return response_to_dict(resp)
+
+
+@router.post("/ask/poll", response_model=Dict[str, Any])
+def ask_platform_poll(req: AskPollRequest, request: Request) -> Dict[str, Any]:
+    target = _ask_target(req.project_id, request)
+    from semabridge.ai.service import response_to_dict
+    from semabridge.api.ai_wiring import ask_ai_service
+
+    try:
+        resp = ask_ai_service().poll(user_id=_request_user_id(request), project_id=req.project_id,
+                                     target_type=target, token=req.token)
+    except Exception as exc:
+        raise _ask_ai_http(exc) from None
+    return response_to_dict(resp)
+
+
+@router.post("/ask/follow-up", response_model=Dict[str, Any])
+def ask_platform_follow_up(req: AskFollowUpRequest, request: Request) -> Dict[str, Any]:
+    target = _ask_target(req.project_id, request)
+    from semabridge.ai.service import response_to_dict
+    from semabridge.api.ai_wiring import ask_ai_service
+
+    try:
+        resp = ask_ai_service().follow_up(user_id=_request_user_id(request), project_id=req.project_id,
+                                          target_type=target, token=req.token, question=req.question)
+    except Exception as exc:
+        raise _ask_ai_http(exc) from None
+    return response_to_dict(resp)

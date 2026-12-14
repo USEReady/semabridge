@@ -1,4 +1,37 @@
 {
+  "proj-fabric-hr-test": {
+    "models": {
+      "human_resources_sample_pbix_2": [
+        "fabric_hr_test"
+      ]
+    },
+    "shared": []
+  },
+  "proj-feature-test-models": {
+    "models": {
+      "ai_pipeline_copy": [
+        "feature_test_models__ai_pipeline_copy"
+      ],
+      "marketing_synonyms_copy": [
+        "feature_test_models__marketing_synonyms_copy"
+      ],
+      "store_sales_copy": [
+        "feature_test_models__store_sales_copy"
+      ]
+    },
+    "shared": []
+  },
+  "proj-multi-prefix-test": {
+    "models": {
+      "artificial_intelligence_sample_2": [
+        "multi_prefix_test__artificial_intelligence_sample_2"
+      ],
+      "store_sales": [
+        "multi_prefix_test__store_sales"
+      ]
+    },
+    "shared": []
+  },
   "proj-multi_sync": {
     "models": {
       "competitive_marketing_analysis": [
@@ -12,5 +45,11 @@
       ]
     },
     "shared": []
+  },
+  "proj-snowtest": {
+    "models": {},
+    "shared": [
+      "snowtest"
+    ]
   }
 }

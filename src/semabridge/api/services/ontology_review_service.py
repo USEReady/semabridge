@@ -205,11 +205,19 @@ async def run_analysis(
     source_config: Dict[str, Any],
     selected_sources: List[str],
     project_id: Optional[str] = None,
+    target_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     models, errors = await read_source_models(source_config, selected_sources, project_id)
     if not models:
         return {"analysis_id": None, "errors": errors, "summary": None}
-    result = analyze(models)
+    if target_type == "databricks":
+        # Databricks projects: their own rules (per model, DAX with DAX); never used for
+        # any other target, whose analysis below is unchanged.
+        from semabridge.ontology.review_databricks import analyze as analyze_databricks
+
+        result = analyze_databricks(models, project_id)
+    else:
+        result = analyze(models)
     result["analysis_id"] = _cache_put(models)
     result["errors"] = errors
     return result

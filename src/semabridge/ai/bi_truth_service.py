@@ -16,18 +16,38 @@ def _suite_path() -> Path:
 
 
 def _load_suite() -> Dict[str, Any]:
-    p = _suite_path()
-    if not p.exists():
-        return {"cases": [], "runs": []}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return {"cases": list(data.get("cases") or []), "runs": list(data.get("runs") or [])}
-    except Exception:
-        return {"cases": [], "runs": []}
+    """The suite file. A damaged file raises StoreDamaged (never read as empty)."""
+    from semabridge.ai.bi_truth.storage import read_json
+
+    data = read_json(_suite_path(), lambda: {"cases": [], "runs": []})
+    return {"cases": list(data.get("cases") or []), "runs": list(data.get("runs") or [])}
 
 
 def _save_suite(data: Dict[str, Any]) -> None:
-    _suite_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+    """Atomic: never half a file."""
+    from semabridge.ai.bi_truth.storage import write_json
+
+    write_json(_suite_path(), data)
+
+
+def suite_lock():
+    """THE lock of the suite file, shared by every writer (Snowflake and Databricks paths,
+    this process and others): hold it for a whole read-change-write."""
+    from semabridge.ai.bi_truth.storage import lock_for
+
+    return lock_for(_suite_path())
+
+
+def _locked(fn):
+    """Run a read-change-write of the suite file under ``suite_lock``."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with suite_lock():
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def generate_truth_cases(
@@ -179,15 +199,17 @@ def generate_truth_cases(
                 break
 
     if created:
-        state = _load_suite()
-        existing_qs = {(str(c.get("project_id") or "").removeprefix("proj-").strip().casefold(), (c.get("question") or "").strip().casefold()) for c in state["cases"]}
-        added = [c for c in created if (str(c.get("project_id") or "").removeprefix("proj-").strip().casefold(), (c.get("question") or "").strip().casefold()) not in existing_qs]
-        state["cases"] = added + state["cases"]
-        _save_suite(state)
+        with suite_lock():
+            state = _load_suite()
+            existing_qs = {(str(c.get("project_id") or "").removeprefix("proj-").strip().casefold(), (c.get("question") or "").strip().casefold()) for c in state["cases"]}
+            added = [c for c in created if (str(c.get("project_id") or "").removeprefix("proj-").strip().casefold(), (c.get("question") or "").strip().casefold()) not in existing_qs]
+            state["cases"] = added + state["cases"]
+            _save_suite(state)
         return added
     return []
 
 
+@_locked
 def clear_truth_cases(project_id: Optional[str] = None) -> int:
     """Clear truth test cases and past run results for a specific project or all projects."""
     state = _load_suite()
@@ -203,6 +225,7 @@ def clear_truth_cases(project_id: Optional[str] = None) -> int:
     return orig_len - len(state.get("cases") or [])
 
 
+@_locked
 def add_manual_truth_case(
     *,
     project_id: Optional[str] = None,
@@ -359,7 +382,6 @@ def import_truth_cases_from_content(
     if not parsed_pairs:
         return []
 
-    state = _load_suite()
     now = datetime.now(timezone.utc).isoformat()
     created: List[Dict[str, Any]] = []
 
@@ -379,10 +401,12 @@ def import_truth_cases_from_content(
             "source": f"doc:{filename}",
         })
 
-    existing_qs = {(c.get("project_id"), c.get("question")) for c in state.get("cases") or []}
-    added = [c for c in created if (c.get("project_id"), c.get("question")) not in existing_qs]
-    state["cases"] = added + (state.get("cases") or [])
-    _save_suite(state)
+    with suite_lock():
+        state = _load_suite()
+        existing_qs = {(c.get("project_id"), c.get("question")) for c in state.get("cases") or []}
+        added = [c for c in created if (c.get("project_id"), c.get("question")) not in existing_qs]
+        state["cases"] = added + (state.get("cases") or [])
+        _save_suite(state)
     return added
 
 
@@ -478,11 +502,12 @@ def generate_golden_questions_from_pbix_dir(
     # Spread across reports round-robin / capped at limit
     selected = candidates[:limit]
     if selected:
-        state = _load_suite()
-        existing_qs = {(c.get("project_id"), c.get("question")) for c in state["cases"]}
-        added = [c for c in selected if (c.get("project_id"), c.get("question")) not in existing_qs]
-        state["cases"] = added + state["cases"]
-        _save_suite(state)
+        with suite_lock():
+            state = _load_suite()
+            existing_qs = {(c.get("project_id"), c.get("question")) for c in state["cases"]}
+            added = [c for c in selected if (c.get("project_id"), c.get("question")) not in existing_qs]
+            state["cases"] = added + state["cases"]
+            _save_suite(state)
         return added
     return []
 
@@ -532,6 +557,7 @@ def list_truth_cases(project_id: Optional[str] = None) -> List[Dict[str, Any]]:
     return cases
 
 
+@_locked
 def set_truth_case_status(case_id: str, status: str, question: Optional[str] = None) -> Optional[Dict[str, Any]]:
     state = _load_suite()
     for c in state["cases"]:
@@ -545,6 +571,7 @@ def set_truth_case_status(case_id: str, status: str, question: Optional[str] = N
     return None
 
 
+@_locked
 def set_batch_truth_case_status(
     *,
     status: str,
@@ -737,8 +764,12 @@ def run_truth_suite(
         "results": results,
         "ran_at": datetime.now(timezone.utc).isoformat(),
     }
-    state["runs"] = ([run_rec] + (state.get("runs") or []))[:50]
-    _save_suite(state)
+    from semabridge.ai.bi_truth.storage import trim_runs
+
+    with suite_lock():                       # re-read: other writers may have changed the file meanwhile
+        fresh = _load_suite()
+        fresh["runs"] = trim_runs([run_rec] + (fresh.get("runs") or []), 50, key=lambda r: str(r.get("project_id") or ""))
+        _save_suite(fresh)
     return run_rec
 
 

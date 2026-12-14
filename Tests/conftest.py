@@ -139,9 +139,6 @@ def pytest_configure(config: pytest.Config) -> None:
     """Ensure pytest cache basetemp directory exists on clean checkouts."""
     Path(".pytest_cache/temp").mkdir(parents=True, exist_ok=True)
 
-# -----------------------------------------------------------------------------
-# Database environment — force in-memory SQLite for all tests
-# -----------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True, scope="session")
 def _set_test_database_env(request: pytest.FixtureRequest):
@@ -558,7 +555,3 @@ def dax_expressions():
         "tier3_time_intel": "TOTALYTD(SUM([Revenue]), 'Date'[Date])",
         "tier3_iterator": "SUMX(Sales, Sales[Quantity] * Sales[Price])",
     }
-
-
-
-

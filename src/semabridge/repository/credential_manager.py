@@ -295,6 +295,7 @@ class CredentialManager:
         mask_secrets: bool = True,
         user_id: int = 0,
         include_env_fallback: bool = True,
+        include_global_fallback: bool = True,
     ) -> Dict[str, str]:
         """Retrieve stored credentials for a service.
 
@@ -311,6 +312,8 @@ class CredentialManager:
             include_env_fallback: If True, fill missing keys from the current
                                   process environment. If False, return only
                                   credentials persisted in the database.
+            include_global_fallback: If False, never fall back to the global
+                                  rows (only the user's own rows are read).
 
         Returns:
             Dictionary of credential key-value pairs.
@@ -359,7 +362,7 @@ class CredentialManager:
                 result = _rows_to_dict(user_rows)
 
         # --- Step 2: Fall back to global rows (owner_id=0) ---
-        if not result:
+        if not result and (include_global_fallback or user_id <= 0):
             global_rows = None
             try:
                 with self._session() as session:
@@ -501,7 +504,31 @@ class CredentialManager:
         Raises:
             RepositoryError: If the service has no stored credentials.
         """
-        credentials = self.get_credentials(service, mask_secrets=False, user_id=user_id)
+        values = self.credential_values(service, user_id=user_id)
+        env_map = _ENV_MAP.get(service, {})
+        injected = 0
+        for key, value in values.items():
+            env_var = env_map.get(key)
+            if env_var and value:
+                os.environ[env_var] = value
+                injected += 1
+                logger.debug("Injected %s into os.environ", env_var)
+
+        logger.info("Injected %d environment variables for '%s'", injected, service)
+        return injected
+
+    def credential_values(self, service: str, user_id: int = 0, *,
+                          include_env_fallback: bool = True) -> Dict[str, str]:
+        """The credentials ``inject_credentials_to_env`` would inject, WITHOUT touching
+        ``os.environ``: ``{credential key: value}`` after the same precedence and the
+        same skip rules (ephemeral tokens never leave the store). Request paths use
+        this so one user's credentials never land in process-wide state.
+
+        Raises:
+            RepositoryError: If the service has no stored credentials.
+        """
+        credentials = self.get_credentials(service, mask_secrets=False, user_id=user_id,
+                                           include_env_fallback=include_env_fallback)
         if not credentials:
             raise RepositoryError(
                 f"No stored credentials for '{service}'. "
@@ -509,8 +536,6 @@ class CredentialManager:
             )
 
         env_map = _ENV_MAP.get(service, {})
-        injected = 0
-
         skip_keys: set = set()
         if service == "fabric":
             # NEVER inject ephemeral tokens into env vars.  They are
@@ -534,17 +559,8 @@ class CredentialManager:
                 skip_keys = {"access_token", "refresh_token", "expires_at",
                              "account_username", "tenant_id"}
 
-        for key, value in credentials.items():
-            if key in skip_keys:
-                continue
-            env_var = env_map.get(key)
-            if env_var and value:
-                os.environ[env_var] = value
-                injected += 1
-                logger.debug("Injected %s into os.environ", env_var)
-
-        logger.info("Injected %d environment variables for '%s'", injected, service)
-        return injected
+        return {key: value for key, value in credentials.items()
+                if key not in skip_keys and env_map.get(key) and value}
 
     def inject_all(self) -> Dict[str, int]:
         """Inject credentials for all configured services.

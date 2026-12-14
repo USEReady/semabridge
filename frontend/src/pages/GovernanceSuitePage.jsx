@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { authFetch } from '../utils/api';
 import Modal from '../components/common/Modal';
 import { ImpactReport } from '../components/ontology/GovernancePanels';
+import DatabricksTruthView from '../components/biTruth/DatabricksTruthView';
 import {
   Play, Check, X, RefreshCw, Clock, Layers, ShieldCheck, ArrowLeftRight,
   Trash2, CheckCircle2, AlertTriangle, Code, Sparkles, HelpCircle,
@@ -1773,6 +1774,9 @@ const TITLES = {
 export default function GovernanceSuitePage({ mode = 'drift' }) {
   const { projects, projectId, setProjectId } = useProjects();
   const [title, subtitle] = TITLES[mode] || TITLES.drift;
+  // BI-Truth for Databricks projects has its own view; every other project keeps the existing one.
+  const selected = projects.find((p) => (p.id || p.name) === projectId);
+  const isDatabricksProject = String(selected?.target_type || selected?.target?.type || '').toLowerCase() === 'databricks';
   return (
     <div style={{ height: '100%', overflow: 'auto', padding: '24px 28px', background: 'var(--bg-app)' }}>
       <div style={{ maxWidth: 1200, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1790,7 +1794,9 @@ export default function GovernanceSuitePage({ mode = 'drift' }) {
         </div>
         {mode === 'drift' && <DriftView projectId={projectId} />}
         {mode === 'reverse-sync' && <ReverseSyncView projectId={projectId} />}
-        {mode === 'bi-truth' && <BiTruthView projectId={projectId} />}
+        {mode === 'bi-truth' && (isDatabricksProject
+          ? <DatabricksTruthView key={projectId} projectId={projectId} />
+          : <BiTruthView projectId={projectId} />)}
         {mode === 'cross-platform' && <CrossPlatformView projectId={projectId} />}
       </div>
     </div>

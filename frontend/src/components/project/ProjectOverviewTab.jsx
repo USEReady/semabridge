@@ -20,14 +20,16 @@ function openRun(navigate, run) {
   navigate('/runs', { state: { runId: runId(run), autoExpand: true } });
 }
 
-function LastRunCard({ run, summary, runNumber, loading }) {
+function LastRunCard({ run, summary, runNumber, loading, databricks = false }) {
   const navigate = useNavigate();
   if (loading) return <div style={card}><span style={lbl}>Last run</span><span style={faint}>Loading runs…</span></div>;
   if (!run) {
     return (
       <div style={card}>
         <span style={lbl}>Last run</span>
-        <span style={muted}>This project has not run yet. Use “Run now” to migrate it.</span>
+        <span style={muted}>{databricks
+          ? 'Nothing has run here yet. Databricks metric views are deployed from the Deploy and Genie tab.'
+          : 'This project has not run yet. Use “Run now” to migrate it.'}</span>
       </div>
     );
   }
@@ -251,7 +253,8 @@ export default function ProjectOverviewTab({ project, runs, runsLoading, summari
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'stretch' }}>
         <div style={{ flex: '1.5 1 340px', minWidth: 0, display: 'flex' }}>
-          <div style={{ flex: 1, display: 'flex' }}><LastRunCard run={last} summary={lastSummary} runNumber={runs.length} loading={runsLoading} /></div>
+          <div style={{ flex: 1, display: 'flex' }}><LastRunCard run={last} summary={lastSummary} runNumber={runs.length} loading={runsLoading}
+            databricks={String(project?.target_type || project?.target || '').toLowerCase() === 'databricks'} /></div>
         </div>
         <div style={{ flex: '1 1 220px', minWidth: 0, display: 'flex' }}><div style={{ flex: 1, display: 'flex' }}><TrendCard runs={runs} summaries={summaries} /></div></div>
         <div style={{ flex: '1 1 220px', minWidth: 0, display: 'flex' }}><div style={{ flex: 1, display: 'flex' }}><MigratedCard project={project} summary={reportedSummary} /></div></div>

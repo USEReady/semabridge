@@ -14,6 +14,7 @@ import { Loader2, ArrowLeft } from 'lucide-react';
 import { api } from '../utils/api';
 import { parseConfigYamlToInitialData } from '../utils/parseConfigYamlToInitialData';
 import { normalizeSyncMode } from '../utils/syncMode';
+import { carrySettingsOwnedKeysInYaml } from '../utils/projectTargetSettings';
 import { useUIStore } from '../store/uiStore';
 import CreateProjectPage from './CreateProjectPage';
 
@@ -99,7 +100,9 @@ export default function EditProjectPage() {
     if (nextSyncMode && typeof localStorage !== 'undefined') {
       localStorage.setItem(`project_${id}_syncMode`, nextSyncMode);
     }
-    await api.saveProjectConfig(id, yamlText);
+    // The wizard rebuilds the target from its own fields; keep the settings only the
+    // Settings page edits (Databricks Ask AI). Unchanged for every other project.
+    await api.saveProjectConfig(id, carrySettingsOwnedKeysInYaml(configYaml, yamlText));
     // Clear stale draft so ProjectConfigPage loads fresh data from backend
     useUIStore.getState().setProjectConfigDraft(id, null);
     // Navigation is handled after createdProject state is set in the wizard

@@ -89,6 +89,11 @@ dev = [
 orm = [
     "sqlmodel>=0.0.14",
 ]
+# BI-Truth / Golden Reconciliation against Power BI Desktop (Windows): pythonnet loads the
+# ADOMD.NET client that Power BI Desktop already ships; nothing else to install.
+powerbi-desktop = [
+    "pythonnet>=3.0.3",
+]
 
 [project.scripts]
 semabridge = "semabridge.cli.main:main"

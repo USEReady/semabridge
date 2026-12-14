@@ -1,4 +1,5 @@
 import { Check, Play, Loader2, AlertTriangle } from 'lucide-react';
+import ReadableDryRunError from './common/ReadableDryRunError';
 import { useState, useMemo, useEffect } from 'react';
 import { getConnectorPresentation } from '../utils/projectHelpers';
 
@@ -106,7 +107,7 @@ export function DryRunCTA({ mappingLoading, dryRunFailed, dryRunError, mappingEr
       {dryRunFailed && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--color-error)', lineHeight: 1.5 }}>
           <AlertTriangle size={13} style={{ color: 'var(--color-error)' }} />
-          <span>{dryRunError || mappingError || 'Dry run failed. Review connector settings and selected sources, then retry.'}</span>
+          <ReadableDryRunError error={dryRunError || mappingError} fallback="Dry run failed. Review connector settings and selected sources, then retry." />
         </div>
       )}
       <button

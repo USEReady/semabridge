@@ -154,6 +154,8 @@ def _ast_cache_key(
 
     allow_window_enrichment: bool = False,
 
+    dialect_name: str = "snowflake",
+
 ) -> tuple:
 
     items = tuple(sorted((measure_sql_map or {}).items()))
@@ -224,9 +226,20 @@ def _ast_cache_key(
 
         allow_window_enrichment,
 
+        # The SQL dialect is part of the key: the same DAX renders
+        # differently per target platform, so a cached Snowflake result must
+        # never answer a request for another dialect.
+        dialect_name or "snowflake",
+
     )
 
 from semabridge.utils.naming import sanitize_column, to_alias
+from semabridge.target_rules.base import ReasonCode, SqlDialect
+from semabridge.target_rules.snowflake import SNOWFLAKE_RULES
+
+# Dialect used when a caller does not pass one: Snowflake, which is what
+# every existing caller expects (unchanged behaviour).
+_DEFAULT_DIALECT: SqlDialect = SNOWFLAKE_RULES.dialect
 
 
 
@@ -2023,17 +2036,17 @@ class DaxSqlRenderer:
         for arg in search_args:
             if isinstance(arg, ColumnRefNode) and arg.column:
                 alias = self._resolve_table_alias(arg.table) if arg.table else self.date_alias
-                return f'{alias}."{sanitize_column(arg.column)}"'
+                return self.dialect.column_ref(alias, arg.column)
             if isinstance(arg, IdentifierNode) and getattr(arg, "name", None):
                 alias = self.date_alias
-                return f'{alias}."{sanitize_column(arg.name)}"'
+                return self.dialect.column_ref(alias, arg.name)
         for arg in args:
             if isinstance(arg, ColumnRefNode) and arg.column:
                 alias = self._resolve_table_alias(arg.table) if arg.table else self.date_alias
-                return f'{alias}."{sanitize_column(arg.column)}"'
+                return self.dialect.column_ref(alias, arg.column)
             if isinstance(arg, IdentifierNode) and getattr(arg, "name", None):
                 alias = self.date_alias
-                return f'{alias}."{sanitize_column(arg.name)}"'
+                return self.dialect.column_ref(alias, arg.name)
         raise self.DaxRenderError("no date column found for time-intelligence function")
 
 
@@ -2075,7 +2088,21 @@ class DaxSqlRenderer:
         dataset_col_lookup: Optional[Dict[str, set]] = None,
         current_measure_name: Optional[str] = None,
         measure_dax_map: Optional[Dict[str, str]] = None,
+        dialect: Optional[SqlDialect] = None,
+        rules: Optional[Any] = None,
     ) -> None:
+
+        # The target platform's rules (default Snowflake, which every
+        # existing caller expects): its policies say what a declined
+        # measure's placeholder SQL looks like; its dialect spells SQL
+        # (quoting, casts, function names) unless `dialect` is given.
+        self.rules = rules or SNOWFLAKE_RULES
+        self.dialect: SqlDialect = dialect or (rules.dialect if rules is not None else _DEFAULT_DIALECT)
+        # Regex pieces for reading the renderer's own SQL back (e.g. finding
+        # alias.<quoted column> refs, or stripping a trailing float cast),
+        # derived from the dialect so they match what it writes.
+        self._ident_quote_re: str = re.escape(self.dialect.identifier_quote)
+        self._float_cast_re: str = re.escape(self.dialect.float_cast_suffix)
 
         # Keep alias as provided (caller passes the correct form)
 
@@ -2338,7 +2365,13 @@ class DaxSqlRenderer:
             sql = self._render_node(node)
             if not validate_emitted_sql(sql):
                 raise self.DaxRenderError(f"Emitted SQL contains un-translated DAX syntax: {sql}")
-            if "CURRENT_DATE()" in sql.upper() and not _ast_contains_func(node, {"TODAY", "NOW"}):
+            # Window metrics (OVER ..., precomputed window columns) are a
+            # platform capability; a platform without them declines.
+            if not self.rules.capabilities.window_metrics and (
+                self.window_precompute_columns or re.search(r"\bOVER\s*\(", sql, re.IGNORECASE)
+            ):
+                raise self.DaxRenderError(self.rules.policies.reason_text(ReasonCode.NEEDS_WINDOW))
+            if self.dialect.current_date().upper() in sql.upper() and not _ast_contains_func(node, {"TODAY", "NOW"}):
                 if ADVISORY_CATEGORY_TI_ANCHORED_TO_CURRENT_DATE not in self._advisory_categories:
                     self._advisory_categories.append(ADVISORY_CATEGORY_TI_ANCHORED_TO_CURRENT_DATE)
             return sql
@@ -2724,7 +2757,7 @@ class DaxSqlRenderer:
             return s
         unwrapped = self._unwrap_str(s)
         u = unwrapped.upper()
-        if (u.startswith("COALESCE(") and (u.endswith(", 0)") or u.endswith(", 0.0)"))) or (u.startswith("IFF(") and u.endswith(", 0)")):
+        if (u.startswith("COALESCE(") and (u.endswith(", 0)") or u.endswith(", 0.0)"))) or (u.startswith(f"{self.dialect.iff_function.upper()}(") and u.endswith(", 0)")):
             return s
         return f"COALESCE({s}, 0)"
 
@@ -2806,7 +2839,7 @@ class DaxSqlRenderer:
                 return var_sql
             if col_cf in self._measure_sql_map_by_casefold:
                 val = self._measure_sql_map_by_casefold[col_cf]
-                if "CAST(NULL AS" in val.upper():
+                if self.rules.policies.is_placeholder(val):
                     raise self.DaxRenderError(f"depends on untranslatable part: [{col_clean}]")
                 if val.strip().upper() == "NULL":
                     return "NULL"
@@ -2820,7 +2853,7 @@ class DaxSqlRenderer:
         elif qualified_cf:
             if qualified_cf in self._measure_sql_map_by_casefold:
                 val = self._measure_sql_map_by_casefold[qualified_cf]
-                if "CAST(NULL AS" in val.upper():
+                if self.rules.policies.is_placeholder(val):
                     raise self.DaxRenderError(f"depends on untranslatable part: [{node.raw}]")
                 if val.strip().upper() == "NULL":
                     return "NULL"
@@ -2837,7 +2870,7 @@ class DaxSqlRenderer:
             alias = self._resolve_table_alias(self.row_context_stack[-1])
         else:
             alias = self.table_alias
-        return f'{alias}."{col}"'
+        return self.dialect.qualify(alias, col)
 
     def _resolve_table_alias(self, table_name: str) -> str:
         name_clean = str(table_name or "").strip().strip("'\"")
@@ -2932,7 +2965,7 @@ class DaxSqlRenderer:
         tbl = self.row_context_stack[-1]
         const_probe = re.sub(r"'(?:''|[^'])*'", "''", measure_sql)
         if not self._AGG_CALL_START.search(const_probe) and not re.search(
-            r"\b[A-Za-z_][A-Za-z0-9_$]*\s*\.\s*(?:\"|[A-Za-z_])", const_probe
+            rf"\b[A-Za-z_][A-Za-z0-9_$]*\s*\.\s*(?:{self._ident_quote_re}|[A-Za-z_])", const_probe
         ) and not re.search(r"\b(CURRENT_DATE|CURRENT_TIMESTAMP)\b", const_probe, re.IGNORECASE):
             # A constant measure has the same value in every row context.
             return f"({self._unwrap_str(measure_sql)})"
@@ -2949,8 +2982,8 @@ class DaxSqlRenderer:
             close = self._find_balanced_close_paren(s, m.end() - 1)
             if close == len(s) - 1:
                 arg = s[m.end():close].strip()
-                arg = re.sub(r"::FLOAT\s*$", "", arg, flags=re.IGNORECASE).strip()
-                refs = re.findall(r"\b([A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*(?=\"|[A-Za-z_])", re.sub(r"'(?:''|[^'])*'", "''", arg))
+                arg = re.sub(rf"{self._float_cast_re}\s*$", "", arg, flags=re.IGNORECASE).strip()
+                refs = re.findall(rf"\b([A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*(?={self._ident_quote_re}|[A-Za-z_])", re.sub(r"'(?:''|[^'])*'", "''", arg))
                 if not self._AGG_CALL_START.search(arg) and all(r.casefold() == str(self.table_alias).casefold() for r in refs):
                     return f"({arg})"
         raise self.DaxRenderError(
@@ -3028,7 +3061,7 @@ class DaxSqlRenderer:
                     raise self.DaxRenderError(f"not applicable: invalid DATE({y},{m},{d}) in {func_name}")
                 return f"DATE '{y:04d}-{m:02d}-{d:02d}'"
             if fn in ("TODAY", "NOW") and not node.args:
-                return "CURRENT_DATE()"
+                return self.dialect.current_date()
         raise self.DaxRenderError(
             f"not applicable: {func_name} bounds must be literal dates (DATE(y,m,d)), TODAY() or BLANK()"
         )
@@ -3061,8 +3094,8 @@ class DaxSqlRenderer:
             if n < 0 and unit == "MONTH":
                 flag = self.anchor_flag_map.get((f"R{abs(n)}M",)) if self.anchor_flag_map else None
                 if flag:
-                    return f'{self.table_alias}."{flag}"'
-            anchor = "CURRENT_DATE()"
+                    return self.dialect.qualify(self.table_alias, flag)
+            anchor = self.dialect.current_date()
         else:
             anchor = self._render_date_bound(start, "DATESINPERIOD")
             if anchor is None:
@@ -3070,8 +3103,8 @@ class DaxSqlRenderer:
         if n == 0:
             return "FALSE"
         if n < 0:
-            return f"{d_sql} > DATEADD({unit}, {n}, {anchor}) AND {d_sql} <= {anchor}"
-        return f"{d_sql} >= {anchor} AND {d_sql} < DATEADD({unit}, {n}, {anchor})"
+            return f"{d_sql} > {self.dialect.date_add(unit, n, anchor)} AND {d_sql} <= {anchor}"
+        return f"{d_sql} >= {anchor} AND {d_sql} < {self.dialect.date_add(unit, n, anchor)}"
 
     _ALL_LIKE_FUNCS = ("ALL", "ALLEXCEPT", "REMOVEFILTERS", "ALLNOBLANKROW", "ALLSELECTED")
 
@@ -3124,7 +3157,7 @@ class DaxSqlRenderer:
         name_cf = node.name.casefold()
         if name_cf in self._measure_sql_map_by_casefold:
             val = self._measure_sql_map_by_casefold[name_cf]
-            if "CAST(NULL AS" in val.upper():
+            if self.rules.policies.is_placeholder(val):
                 raise self.DaxRenderError(f"depends on untranslatable part: [{node.name}]")
             if val.strip().upper() == "NULL":
                 return "NULL"
@@ -3138,7 +3171,7 @@ class DaxSqlRenderer:
             ):
                 curr_flag = self._comparison_context["curr_flag"]
                 filtered = self._inject_case_filter_into_rendered_aggregate(
-                    val, f'{self.table_alias}."{curr_flag}"'
+                    val, self.dialect.qualify(self.table_alias, curr_flag)
                 )
                 if filtered:
                     return f"({filtered})"
@@ -3213,10 +3246,10 @@ class DaxSqlRenderer:
                     f"Unresolved column or measure reference [{node.name}] in table '{alias}'"
                 )
             col = sanitize_column(matching_col)
-            return f'{alias}."{col}"'
+            return self.dialect.qualify(alias, col)
 
         col = sanitize_column(node.name)
-        return f'{alias}."{col}"'
+        return self.dialect.qualify(alias, col)
 
 
 
@@ -3727,7 +3760,7 @@ class DaxSqlRenderer:
                     case_expr = f"CASE WHEN {pred_sql} THEN 1 END"
                 else:
                     case_expr = f"CASE WHEN {pred_sql} THEN {expr_sql} END"
-                cast = "::FLOAT" if sql_func in ("SUM", "AVG") else ""
+                cast = self.dialect.float_cast_suffix if sql_func in ("SUM", "AVG") else ""
                 return f"{sql_func}({case_expr}{cast})"
 
             iter_tbl = self._extract_table_name(table_arg)
@@ -3772,7 +3805,7 @@ class DaxSqlRenderer:
 
                         break
 
-                cleaned = re.sub(r"::FLOAT$", "", cleaned, flags=re.IGNORECASE).strip()
+                cleaned = re.sub(rf"{self._float_cast_re}$", "", cleaned, flags=re.IGNORECASE).strip()
 
                 sum_unroll = re.match(r"^SUM\s*\((.*)\)$", cleaned, re.IGNORECASE | re.DOTALL)
 
@@ -3780,11 +3813,11 @@ class DaxSqlRenderer:
 
                     inner_row_expr = sum_unroll.group(1).strip()
 
-                    inner_row_expr = re.sub(r"::FLOAT$", "", inner_row_expr, flags=re.IGNORECASE).strip()
+                    inner_row_expr = re.sub(rf"{self._float_cast_re}$", "", inner_row_expr, flags=re.IGNORECASE).strip()
 
                     return f"AVG({inner_row_expr})"
 
-            cast = "::FLOAT" if sql_func in ("SUM", "AVG") else ""
+            cast = self.dialect.float_cast_suffix if sql_func in ("SUM", "AVG") else ""
 
             return f"{sql_func}({expr_sql}{cast})"
 
@@ -3848,7 +3881,7 @@ class DaxSqlRenderer:
 
             interval_clean = interval_str.strip("'\" ").upper()
 
-            return f"DATEDIFF({interval_clean}, {start_sql}, {end_sql})"
+            return self.dialect.date_diff(interval_clean, start_sql, end_sql)
 
 
 
@@ -3978,7 +4011,7 @@ class DaxSqlRenderer:
 
             arg_sql = self._render_node(node.args[0])
 
-            return f"TRY_TO_NUMBER({arg_sql})"
+            return self.dialect.try_to_number(arg_sql)
 
 
 
@@ -4066,7 +4099,10 @@ class DaxSqlRenderer:
 
             alt_sql = self._render_node(node.args[1]) if len(node.args) > 1 else "NULL"
 
-            return f"IFF(COUNT(DISTINCT {col_sql}) + MAX(IFF({col_sql} IS NULL, 1, 0)) = 1, MAX({col_sql}), {alt_sql})"
+            is_null_flag = self.dialect.iff(f"{col_sql} IS NULL", "1", "0")
+            return self.dialect.iff(
+                f"COUNT(DISTINCT {col_sql}) + MAX({is_null_flag}) = 1", f"MAX({col_sql})", alt_sql
+            )
 
 
 
@@ -4092,7 +4128,7 @@ class DaxSqlRenderer:
 
             "ROUND": "ROUND",
 
-            "INT": "FLOOR", "NOW": "CURRENT_TIMESTAMP()", "TODAY": "CURRENT_DATE()",
+            "INT": "FLOOR", "NOW": self.dialect.current_timestamp(), "TODAY": self.dialect.current_date(),
 
         }
 
@@ -4221,7 +4257,7 @@ class DaxSqlRenderer:
 
         # Snowflake: cast to FLOAT for SUM/AVG to handle BOOLEAN columns safely
 
-        cast = "::FLOAT" if func in ("SUM", "AVERAGE", "AVERAGEX", "AVG") else ""
+        cast = self.dialect.float_cast_suffix if func in ("SUM", "AVERAGE", "AVERAGEX", "AVG") else ""
 
         
 
@@ -4289,7 +4325,7 @@ class DaxSqlRenderer:
             alt = self._render_node(alt_node)
             if alt.upper() in ("NULL", "NONE", "", "BLANK()"):
                 return f"{num_expr} / NULLIF({den_expr}, 0)"
-            return f"IFF(COALESCE({den_expr}, 0) = 0, {alt}, {num_expr} / {den_expr})"
+            return self.dialect.iff(f"COALESCE({den_expr}, 0) = 0", alt, f"{num_expr} / {den_expr}")
         return f"{num_expr} / NULLIF({den_expr}, 0)"
 
     def _render_if(self, args: List[DaxNode]) -> str:
@@ -4414,7 +4450,8 @@ class DaxSqlRenderer:
 
         fallback = self._render_node(args[1])
 
-        return f"IFF(TRY_TO_NUMBER(TO_VARCHAR({expr})) IS NULL, {fallback}, {expr})"
+        as_number = self.dialect.try_to_number(self.dialect.to_varchar(expr))
+        return self.dialect.iff(f"{as_number} IS NULL", fallback, expr)
 
 
 
@@ -4494,7 +4531,7 @@ class DaxSqlRenderer:
 
                 case_expr = f"CASE WHEN {condition_sql} THEN {expr_sql} END"
 
-            cast = "::FLOAT" if sql_func in ("SUM", "AVG") else ""
+            cast = self.dialect.float_cast_suffix if sql_func in ("SUM", "AVG") else ""
 
             return f"{sql_func}({case_expr}{cast})"
 
@@ -4526,7 +4563,7 @@ class DaxSqlRenderer:
 
 
 
-        cast = "::FLOAT" if func in ("SUM", "AVERAGE") else ""
+        cast = self.dialect.float_cast_suffix if func in ("SUM", "AVERAGE") else ""
 
         return f"{sql_func}({case_expr}{cast})"
 
@@ -4689,7 +4726,7 @@ class DaxSqlRenderer:
         for start, end, _f, _a in sorted(calls, key=lambda c: c[0], reverse=True):
             outside = outside[:start] + " 0 " + outside[end + 1:]
         outside = re.sub(r"'(?:''|[^'])*'", "''", outside)
-        if re.search(r"\b[A-Za-z_][A-Za-z0-9_$]*\s*\.\s*(?:\"|[A-Za-z_])", outside):
+        if re.search(rf"\b[A-Za-z_][A-Za-z0-9_$]*\s*\.\s*(?:{self._ident_quote_re}|[A-Za-z_])", outside):
             return None
         rewritten = clean
         for start, end, func, arg in sorted(calls, key=lambda c: c[0], reverse=True):
@@ -4711,7 +4748,7 @@ class DaxSqlRenderer:
 
                     san_col = sanitize_column(key_col)
 
-                    col_ref = f"{self.table_alias}.{san_col}" if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", san_col) else f'{self.table_alias}."{san_col}"'
+                    col_ref = f"{self.table_alias}.{san_col}" if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", san_col) else self.dialect.qualify(self.table_alias, san_col)
 
                     replacement = f"{func}(CASE WHEN {condition_sql} THEN {col_ref} END)"
 
@@ -5005,6 +5042,12 @@ class DaxSqlRenderer:
             calc_node = FunctionCallNode(func="CALCULATE", args=args)
             pat = match_whole_table_all_ast(calc_node, fact_table=self.primary_table_name or self.table_alias)
             if pat:
+                # Both forms below are platform capabilities: a leave-one-out
+                # window total, or a helper column precomputed on an
+                # enriched view. A platform without them declines here.
+                caps = self.rules.capabilities
+                if not (caps.window_metrics if getattr(self, "_current_loo_info", None) else caps.enriched_helper_columns):
+                    raise self.DaxRenderError(self.rules.policies.reason_text(ReasonCode.NEEDS_WINDOW))
                 # Leave-One-Out (LOO) total expression substitution:
                 # When CALCULATE(..., ALL(FactTable)) is evaluated inside a leave-one-out context (e.g. CSAT Impact),
                 # directly use the precomputed total calculation expression rather than referencing an external helper column.
@@ -5044,7 +5087,7 @@ class DaxSqlRenderer:
 
         try:
             agg_expr = self._render_node(filtered_args[0])
-            if not agg_expr or agg_expr.strip().upper() == "NULL" or "CAST(NULL AS" in agg_expr.upper():
+            if not agg_expr or agg_expr.strip().upper() == "NULL" or self.rules.policies.is_placeholder(agg_expr):
                 raise self.DaxRenderError("depends on untranslatable part: base aggregation is untranslatable")
 
             filter_clauses: List[str] = []
@@ -5617,21 +5660,21 @@ class DaxSqlRenderer:
             component = fiscal_ytd_component(fiscal_month)
         flag_name = self.anchor_flag_map.get((component,)) if component else None
         if flag_name:
-            condition_sql = f'{self.table_alias}."{flag_name}"'
+            condition_sql = self.dialect.qualify(self.table_alias, flag_name)
         else:
             # No flag column provisioned for this shape (schema-blind
             # dry-run/preview, or enrichment couldn't anchor this fact
             # table) -- anchor to CURRENT_DATE(); render() records the
             # ADVISORY_CATEGORY_TI_ANCHORED_TO_CURRENT_DATE advisory.
-            max_date = "CURRENT_DATE()"
+            max_date = self.dialect.current_date()
             if unit is None:
                 raise self.DaxRenderError(f"Unhandled period-to-date func: {func}")
             if fiscal_month:
                 start_sql = (
-                    f"DATEADD(MONTH, {fiscal_month}, DATE_TRUNC('YEAR', DATEADD(MONTH, -{fiscal_month}, {max_date})))"
+                    self.dialect.date_add("MONTH", fiscal_month, self.dialect.date_trunc("YEAR", self.dialect.date_add("MONTH", f"-{fiscal_month}", max_date)))
                 )
             else:
-                start_sql = f"DATE_TRUNC('{unit}', {max_date})"
+                start_sql = self.dialect.date_trunc(unit, max_date)
             condition_sql = f"{date_col} >= {start_sql} AND {date_col} <= {max_date}"
         if extra_filter_nodes:
             preds = [self._render_calc_filter_predicate(n) for n in extra_filter_nodes]
@@ -5646,7 +5689,7 @@ class DaxSqlRenderer:
             sql_func = "AVG" if inner_func == "AVERAGE" else inner_func
             if sql_func == "COUNTA":
                 sql_func = "COUNT"
-            cast = "::FLOAT" if inner_func in ("SUM", "AVERAGE") else ""
+            cast = self.dialect.float_cast_suffix if inner_func in ("SUM", "AVERAGE") else ""
             return f"{sql_func}(CASE WHEN {condition_sql} THEN {col_sql}{cast} END)"
         # Base argument isn't a direct aggregation call -- typically a
         # measure reference. Inject the window into ITS aggregate leaves
@@ -5736,10 +5779,10 @@ class DaxSqlRenderer:
         if len(args) != 2:
             raise self.DaxRenderError("Period function expects (aggregate, date_column) arguments")
         date_col = self._ti_date_column_sql(args)
-        max_date = "CURRENT_DATE()"
+        max_date = self.dialect.current_date()
         unit = interval.upper()
         full_period = (func_name or "").upper() in self._FULL_PERIOD_LAG_FUNCS
-        shift_expr = f"DATEADD({unit}, {amount}, {max_date})"
+        shift_expr = self.dialect.date_add(unit, amount, max_date)
         agg_node = args[0]
         lag_component = self.lag_shape_component(func_name, interval, amount)
         if getattr(self, "_comparison_context", None) and self._comparison_context.get("lag_flag"):
@@ -5771,7 +5814,7 @@ class DaxSqlRenderer:
                     return f"YEAR({date_col}) = YEAR({shift_expr})"
                 return (
                     f"YEAR({date_col}) = YEAR({shift_expr}) "
-                    f"AND {date_col} BETWEEN DATEADD(YEAR, {amount}, DATE_TRUNC('YEAR', {max_date})) "
+                    f"AND {date_col} BETWEEN {self.dialect.date_add('YEAR', amount, self.dialect.date_trunc('YEAR', max_date))} "
                     f"AND {shift_expr}"
                 )
             if unit == "QUARTER":
@@ -5788,14 +5831,14 @@ class DaxSqlRenderer:
 
         if isinstance(agg_node, FunctionCallNode) and agg_node.func.upper() in self._AGG_MAP:
             inner_func = agg_node.func.upper()
-            condition_sql = f'{self.table_alias}."{base_flag}"' if base_flag else _inline_condition()
+            condition_sql = self.dialect.qualify(self.table_alias, base_flag) if base_flag else _inline_condition()
             if inner_func in ("COUNTROWS", "DISTINCTCOUNT"):
                 return self._rewrite_filtered_aggregate(agg_node, condition_sql)
             col_sql = self._render_node(agg_node.args[0]) if agg_node.args else self._no_arg_aggregate()
             sql_func = "AVG" if inner_func == "AVERAGE" else inner_func
             if sql_func == "COUNTA":
                 sql_func = "COUNT"
-            cast = "::FLOAT" if inner_func in ("SUM", "AVERAGE") else ""
+            cast = self.dialect.float_cast_suffix if inner_func in ("SUM", "AVERAGE") else ""
             return f"{sql_func}(CASE WHEN {condition_sql} THEN {col_sql}{cast} END)"
         # Base argument isn't a direct aggregation call -- e.g. a measure
         # reference such as SAMEPERIODLASTYEAR([Total Sales], 'Date'[Date]).
@@ -5804,12 +5847,12 @@ class DaxSqlRenderer:
             # Shape-flag mode: nested composition swaps the inner shape's flag
             # for the combined shape's flag (see time_intelligence_shapes).
             for inner_shape, inner_flag in self.anchor_flag_map.items():
-                inner_ref = f'{self.table_alias}."{inner_flag}"'
+                inner_ref = self.dialect.qualify(self.table_alias, inner_flag)
                 if inner_ref not in agg_sql:
                     continue
                 combined_flag = self.anchor_flag_map.get(inner_shape + (lag_component,))
                 if combined_flag:
-                    return agg_sql.replace(inner_ref, f'{self.table_alias}."{combined_flag}"')
+                    return agg_sql.replace(inner_ref, self.dialect.qualify(self.table_alias, combined_flag))
                 raise self.DaxRenderError(
                     f"Period function needs a flag column for the nested shape "
                     f"{inner_shape + (lag_component,)!r}, but none was provisioned -- "
@@ -5818,7 +5861,7 @@ class DaxSqlRenderer:
                 )
             if base_flag:
                 rewritten = self._inject_case_filter_into_rendered_aggregate(
-                    agg_sql, f'{self.table_alias}."{base_flag}"'
+                    agg_sql, self.dialect.qualify(self.table_alias, base_flag)
                 )
                 if rewritten:
                     return rewritten
@@ -5833,7 +5876,7 @@ class DaxSqlRenderer:
         # of the shifted period (DAX: the inner measure is evaluated over the
         # whole previous period, so its LASTDATE is that period's end).
         if full_period and unit in ("YEAR", "QUARTER", "MONTH"):
-            anchor_replacement = f"LAST_DAY({shift_expr}, '{unit}')"
+            anchor_replacement = self.dialect.last_day(shift_expr, unit)
         elif full_period:
             anchor_replacement = None
         else:
@@ -5842,13 +5885,13 @@ class DaxSqlRenderer:
             if anchor_replacement is None:
                 raise self.DaxRenderError("not applicable: full-period shift of an anchored measure by this interval")
             return agg_sql.replace(max_date, anchor_replacement)
-        legacy_max_date = f'{self.table_alias}."MAX_DATE"'
+        legacy_max_date = self.dialect.qualify(self.table_alias, "MAX_DATE")
         if legacy_max_date in agg_sql:
-            legacy_shift = f"DATEADD({unit}, {amount}, {legacy_max_date})"
+            legacy_shift = self.dialect.date_add(unit, amount, legacy_max_date)
             if full_period:
                 if unit not in ("YEAR", "QUARTER", "MONTH"):
                     raise self.DaxRenderError("not applicable: full-period shift of an anchored measure by this interval")
-                legacy_shift = f"LAST_DAY({legacy_shift}, '{unit}')"
+                legacy_shift = self.dialect.last_day(legacy_shift, unit)
             return agg_sql.replace(legacy_max_date, legacy_shift)
         rewritten = self._inject_case_filter_into_rendered_aggregate(agg_sql, _inline_condition())
         if rewritten:
@@ -5888,7 +5931,7 @@ class DaxSqlRenderer:
 
         )
 
-        return f"DATEADD({interval_str}, {amount}, {date_col})"
+        return self.dialect.date_add(interval_str, amount, date_col)
 
 
 
@@ -5943,11 +5986,14 @@ def try_ast_translate(
     model_metadata: Optional[Any] = None,
     dataset_col_lookup: Optional[Dict[str, Any]] = None,
     render_errors: Optional[List[str]] = None,
+    dialect: Optional[SqlDialect] = None,
+    rules: Optional[Any] = None,
 ) -> Optional[str]:
 
     """
 
-    Attempt to translate a DAX expression to Snowflake SQL via AST parsing.
+    Attempt to translate a DAX expression to SQL via AST parsing, spelled
+    in `dialect` (default: Snowflake, as every existing caller expects).
 
 
 
@@ -5997,6 +6043,10 @@ def try_ast_translate(
         table_key_map,
 
         allow_window_enrichment,
+
+        # Platform + dialect: both can change the result.
+        f"{(rules or SNOWFLAKE_RULES).target}:"
+        f"{(dialect or (rules.dialect if rules is not None else _DEFAULT_DIALECT)).name}",
 
     )
 
@@ -6080,6 +6130,8 @@ def try_ast_translate(
 
         model_metadata=model_metadata,
         dataset_col_lookup=dataset_col_lookup,
+        dialect=dialect,
+        rules=rules,
 
     )
 
@@ -6816,15 +6868,42 @@ def classify_dax_ast_not_applicable(
     non_additive_map: Optional[Dict[str, Any]] = None,
     metrics_context: Optional[Iterable[Any]] = None,
     allow_window_enrichment: bool = False,
+    rules: Optional[Any] = None,
 ) -> Optional[str]:
-    """Classify unrepresentable DAX patterns from AST and model metadata before SQL rendering:
-    1. text result -> 'not applicable: text result'
-    2. constant -> 'not applicable: constant' (numeric literals translated as MAX(<literal>))
-    3. ranking -> 'not applicable: needs window metric (ranking)'
-    4. window metric -> 'not applicable: needs window metric'
-    5. non-additive closing balance + time intelligence -> 'not applicable: depends on non-additive metric'
-    5. non-additive dependency -> 'not applicable: depends on non-additive metric [X]'
-    6. disconnected selector -> 'not applicable: selector over a disconnected table'
+    """The worded "not applicable" reason for an unrepresentable DAX pattern,
+    or None. The pattern is found by classify_dax_ast_reason (neutral); the
+    target platform's rules word it (default: Snowflake, today's text)."""
+    found = classify_dax_ast_reason(
+        parsed_ast,
+        relationships=relationships,
+        non_additive_map=non_additive_map,
+        metrics_context=metrics_context,
+        allow_window_enrichment=allow_window_enrichment,
+    )
+    if found is None:
+        return None
+    code, detail = found
+    policies = (rules or SNOWFLAKE_RULES).policies
+    return policies.reason_text(code, detail)
+
+
+def classify_dax_ast_reason(
+    parsed_ast: DaxNode,
+    relationships: Optional[Iterable[Any]] = None,
+    non_additive_map: Optional[Dict[str, Any]] = None,
+    metrics_context: Optional[Iterable[Any]] = None,
+    allow_window_enrichment: bool = False,
+) -> Optional[Tuple[ReasonCode, Optional[str]]]:
+    """Classify unrepresentable DAX patterns from AST and model metadata
+    before SQL rendering, as a platform-neutral (ReasonCode, detail):
+    1. text result -> TEXT_RESULT
+    2. constant -> CONSTANT (numeric literals translated as MAX(<literal>))
+    3. ranking -> RANKING
+    4. window metric -> NEEDS_WINDOW / NOT_DECOMPOSABLE_WINDOW / ALLSELECTED
+    5. non-additive closing balance + time intelligence -> NON_ADDITIVE_TIME_INTEL
+    5. non-additive dependency -> NON_ADDITIVE_DEPENDENCY (detail: the measure)
+    6. disconnected selector -> DISCONNECTED_SELECTOR
+    The platform's policies decide what each code means and how it is worded.
     """
     if parsed_ast is None:
         return None
@@ -6833,56 +6912,56 @@ def classify_dax_ast_not_applicable(
         return None
 
     if _has_non_literal_dateadd(parsed_ast):
-        return "not applicable: DATEADD shift amount must be a literal integer"
+        return ReasonCode.DATEADD_NOT_LITERAL, None
 
     node = unwrap_var_body(parsed_ast)
 
     # 1. Text result
     if _is_text_producing_node(node):
-        return "not applicable: text result"
+        return ReasonCode.TEXT_RESULT, None
 
     # 2. Compile-time constant (Rule B: numeric literal -> constant metric MAX(<literal>))
     if not _refs_any_data(parsed_ast):
         if dax_numeric_literal_value(parsed_ast) is not None:
             pass
         else:
-            return "not applicable: constant"
+            return ReasonCode.CONSTANT, None
 
     # CASE WHEN / IF over a window metric (Snowflake error 010258 / 010273)
     if _has_case_when_or_if(parsed_ast) and _has_window_construct(parsed_ast):
-        return "not applicable: CASE WHEN over a window metric is not supported in Snowflake semantic views"
+        return ReasonCode.WINDOW_CASE, None
 
     # Virtual relationships (TREATAS)
     if _has_treatas(parsed_ast):
-        return "not applicable: virtual relationship (TREATAS) not supported in semantic views"
+        return ReasonCode.TREATAS, None
 
     # 3. Ranking functions
     if _has_ranking_function(parsed_ast):
-        return "not applicable: needs window metric (ranking)"
+        return ReasonCode.RANKING, None
 
     # 4. Window metric & report selection
     if _has_allselected(parsed_ast):
-        return "not applicable: depends on report selection (ALLSELECTED)"
+        return ReasonCode.ALLSELECTED, None
     if _has_selectedvalue_in_filter_all(parsed_ast):
         if not _is_leave_one_out(parsed_ast) or _has_non_decomposable_aggregate(parsed_ast):
-            return "not applicable: needs window metric"
+            return ReasonCode.NEEDS_WINDOW, None
     if _calculate_has_direct_all_or_allexcept_modifier(parsed_ast):
         if _is_enrichable_all_measure(parsed_ast):
             pass
         elif _is_leave_one_out(parsed_ast):
             if _has_non_decomposable_aggregate(parsed_ast):
-                return "not applicable: not decomposable for a window"
+                return ReasonCode.NOT_DECOMPOSABLE_WINDOW, None
         elif _calculate_has_allexcept_modifier(parsed_ast):
             if _has_non_decomposable_aggregate(parsed_ast):
-                return "not applicable: not decomposable for a window"
+                return ReasonCode.NOT_DECOMPOSABLE_WINDOW, None
         elif _has_non_decomposable_aggregate(parsed_ast):
-            return "not applicable: not decomposable for a window"
+            return ReasonCode.NOT_DECOMPOSABLE_WINDOW, None
         else:
-            return "not applicable: not decomposable for a window"
+            return ReasonCode.NOT_DECOMPOSABLE_WINDOW, None
 
     # 5. Non-additive closing balance + time intelligence
     if _has_closing_balance(parsed_ast) and _has_time_intel_function(parsed_ast):
-        return "not applicable: depends on non-additive metric"
+        return ReasonCode.NON_ADDITIVE_TIME_INTEL, None
 
     # 5. Non-additive dependencies
     if non_additive_map:
@@ -6895,7 +6974,7 @@ def classify_dax_ast_not_applicable(
             first_ref = next((m for m in non_add_refs if non_additive_map.get(m) and non_additive_map[m][0]), non_add_refs[0])
             # CASE WHEN over a semi-additive metric triggers Snowflake compilation error 010902
             if _has_case_when_or_if(parsed_ast):
-                return f"not applicable: CASE WHEN over a semi-additive metric is not supported in Snowflake semantic views [{first_ref}]"
+                return ReasonCode.SEMI_ADDITIVE_CASE, first_ref
 
             is_pure_filtered = False
             if isinstance(node, MeasureRefNode):
@@ -6918,12 +6997,12 @@ def classify_dax_ast_not_applicable(
                     is_pure_filtered = True
 
             if not is_pure_filtered:
-                return f"not applicable: depends on non-additive metric [{first_ref}]"
+                return ReasonCode.NON_ADDITIVE_DEPENDENCY, first_ref
 
     # 6. Disconnected selector
     if relationships is not None:
         if _is_selector_over_disconnected_table(node, relationships):
-            return "not applicable: selector over a disconnected table"
+            return ReasonCode.DISCONNECTED_SELECTOR, None
 
     return None
 

@@ -116,6 +116,8 @@ def _open_adomd_connection(conn_str: str):
 
         dll_candidates = [
             *glob.glob(r"C:\Program Files\Microsoft Power BI Desktop\bin\Microsoft.AnalysisServices.AdomdClient.dll"),
+            # Power BI Desktop ships the ADOMD.NET client under this name (same Microsoft.AnalysisServices.AdomdClient namespace)
+            *glob.glob(r"C:\Program Files\Microsoft Power BI Desktop\bin\Microsoft.PowerBI.AdomdClient.dll"),
             *glob.glob(r"C:\Program Files (x86)\Microsoft.NET\ADOMD.NET\*\Microsoft.AnalysisServices.AdomdClient.dll"),
             *glob.glob(r"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\Microsoft.AnalysisServices.AdomdClient\*\Microsoft.AnalysisServices.AdomdClient.dll"),
         ]

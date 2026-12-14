@@ -843,6 +843,7 @@ def _gate_jobs(config: Dict[str, Any]) -> tuple[List[Dict[str, Any]], str]:
         _assign_project_mode_naming,
         _build_sync_jobs,
         _normalize_connector_type,
+        resolve_target_type,
         _resolve_target_config,
     )
     from semabridge.utils.identifiers import clean_pbix_model_name
@@ -856,7 +857,7 @@ def _gate_jobs(config: Dict[str, Any]) -> tuple[List[Dict[str, Any]], str]:
         logger.info("Dry-run gate: sync jobs not resolvable (%s); naming configured entries directly.", exc)
     source_cfg = config.get("source") or {}
     source_type = _normalize_connector_type(source_cfg.get("type", "pbix"), "pbix")
-    target_type = _normalize_connector_type((_resolve_target_config(config) or {}).get("type"), "snowflake")
+    target_type = resolve_target_type(_resolve_target_config(config) or {}, "snowflake")
     entries = [model_entry_key(m) for m in (source_cfg.get("models") or [])]
     entries = [e for e in entries if e] or ([str(source_cfg["pbix_path"])] if source_cfg.get("pbix_path") else [])
     jobs = []
@@ -910,28 +911,19 @@ def _plan_blockers(result: Dict[str, Any], overrides: List[Dict[str, Any]], targ
     from semabridge.api.services.mapping_service import _compat_collect_dry_run_blockers
 
     issues: List[str] = []
-    from semabridge.utils.identifiers import (
-        is_column_source_path,
-        is_legacy_auto_column_name,
-        snowflake_target_name,
-    )
+    from semabridge.target_rules.naming import override_deploy_name
 
-    is_snowflake = str(target_type or "").lower() == "snowflake"
     override_names: Dict[str, str] = {}
     for row in overrides or []:
         if isinstance(row, dict) and str(row.get("source_path") or "").strip() and str(row.get("target_name") or "").strip():
             source_path = str(row["source_path"]).strip()
-            name = str(row["target_name"]).strip()
-            if is_snowflake:
-                if is_column_source_path(source_path):
-                    # A saved COL_DATE for 'Date' is only the old automatic
-                    # name: the sync ignores it, so the gate must too.
-                    source_name = source_path.split(".columns.", 1)[1]
-                    if is_legacy_auto_column_name(source_name, name):
-                        continue
-                # Same rule the sync deploys with (columns: semantic alias,
-                # metrics: to_alias), so 'Value' clashes with VALUE here too.
-                name = snowflake_target_name(name, source_path)
+            # Same rule the sync deploys with (columns: semantic alias,
+            # metrics: to_alias), so 'Value' clashes with VALUE here too; a
+            # saved COL_DATE for 'Date' is only the old automatic name
+            # (Snowflake): the sync ignores it, so the gate must too.
+            name = override_deploy_name(row["target_name"], source_path, target_type)
+            if name is None:
+                continue
             override_names[source_path.lower()] = name
 
     rows = [r for r in (result.get("entity_mappings") or []) if isinstance(r, dict)]
@@ -969,6 +961,26 @@ def _plan_blockers(result: Dict[str, Any], overrides: List[Dict[str, Any]], targ
     if conflicts:
         issues.append(f"{len(conflicts)} ontology blocking conflict(s)")
     return issues
+
+
+def latest_job_file_for_folder(project_id: str, preview_project_id: str) -> Optional[Dict[str, Any]]:
+    """{job_id, file_id, completed_at} of the newest successful dry-run file of this
+    project that ran in ``preview_project_id`` (the folder of an active plan), or None."""
+    from semabridge.repository.orm.session_factory import db_manager
+
+    with db_manager.get_session() as session:
+        row = (
+            session.query(DryRunJobFile, DryRunJob)
+            .join(DryRunJob, DryRunJobFile.job_id == DryRunJob.job_id)
+            .filter(DryRunJob.project_id == project_id, DryRunJobFile.preview_project_id == preview_project_id,
+                    DryRunJobFile.status == "success")
+            .order_by(DryRunJobFile.completed_at.desc())
+            .first()
+        )
+        if row is None:
+            return None
+        f, _job = row
+        return {"job_id": f.job_id, "file_id": f.file_id, "completed_at": _iso(f.completed_at)}
 
 
 def _load_gate_files(project_id: str) -> List[Dict[str, Any]]:
