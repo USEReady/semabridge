@@ -107,13 +107,27 @@ def build_joins(source: str, decisions: List[Decision], graph: ModelGraph, bindi
     notes: List[str] = []
     paths = graph.paths_from(source)
     children = {c for d in decisions if d.placement == "B" for c, _e in d.children}
-    # Root-level joins (directly under `source`) may not be named like a column of the
-    # main table: `alias`.`x` would be ambiguous with the column `alias` (Databricks
-    # AMBIGUOUS_REFERENCE). Nested aliases are unchanged (not shown to clash).
-    main_cols = bindings.physical_columns(source, [c.unique_name for c in graph.tables[source].columns.values()]
-                                          if source in graph.tables else ())
+    # A join may not be named like a column of the table it joins under: `parent`.`alias`
+    # would be ambiguous with that column (Databricks AMBIGUOUS_REFERENCE). Root-level
+    # joins (directly under `source`) avoid the main table's columns; a nested join
+    # avoids its parent table's columns (seen live: Product has a `manufacturer` column
+    # and the Manufacturer join under Product was named `manufacturer`).
+    def physical(table: str):
+        return bindings.physical_columns(table, [c.unique_name for c in graph.tables[table].columns.values()]
+                                         if table in graph.tables else ())
+
+    main_cols = physical(source)
     roots = {t for t, ps in paths.items() if ps and len(ps[0]) == 1} | children
-    alias = join_aliases(sorted(set(paths) | children), avoid={t: main_cols for t in roots})
+    avoid = {t: main_cols for t in roots}
+    parents: Dict[str, str] = {}
+    for t, ps in paths.items():
+        if t in roots or len(ps) != 1:      # two paths: not joined (blocked below)
+            continue
+        parent = ps[0][-1].many
+        if parent != source:
+            avoid[t] = physical(parent)
+            parents[t] = parent
+    alias = join_aliases(sorted(set(paths) | children), avoid=avoid, parents=parents)
     plain: Dict[str, str] = {source: "source"}
     blocked: Dict[str, str] = {t: AMBIGUOUS for t, ps in paths.items() if len(ps) > 1}
     for t in sorted(blocked):

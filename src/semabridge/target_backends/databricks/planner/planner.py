@@ -124,6 +124,20 @@ def plan_metric_views(sml_model: Any, table_plan: Optional[Any] = None,
                 f"join {', '.join(clashes)} in {view.name} has the same name as a column of "
                 f"{source}: references through it would be ambiguous",
                 view=view.name, scope="view", details={"joins": clashes}))
+        by_name = {j.name: j for j in join_list}
+        for j in join_list:       # nested joins: same rule against the table they join under
+            parent = by_name.get(j.parent) if j.parent_alias != "source" else None
+            if parent is None:
+                continue
+            parent_cols = bindings.physical_columns(
+                parent.dataset, [c.unique_name for c in graph.tables[parent.dataset].columns.values()]
+                if parent.dataset in graph.tables else ())
+            if names.alias_column_clashes([j.alias], parent_cols):
+                alias_blockers.append(Blocker(
+                    "ambiguous_reference",
+                    f"join {j.alias} in {view.name} has the same name as a column of {parent.dataset}, "
+                    "the table it joins under: references through it would be ambiguous",
+                    view=view.name, scope="view", details={"joins": [j.alias], "parent": parent.dataset}))
         result.views.append(view)
 
     measures.propagate(placed, anchors._order(graph, reader))

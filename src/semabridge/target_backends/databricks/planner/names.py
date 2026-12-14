@@ -367,16 +367,19 @@ def view_names(sources: Sequence[str], reserved: Mapping[str, str],
     return out, renames
 
 
-def join_aliases(tables: Sequence[str], avoid: Optional[Mapping[str, Iterable[str]]] = None) -> Dict[str, str]:
+def join_aliases(tables: Sequence[str], avoid: Optional[Mapping[str, Iterable[str]]] = None,
+                 parents: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """{table: join alias}, unique within one view; `source` reserved.
 
     ``avoid`` ({table: column names}) lists names a table's alias must not take:
-    for a root-level join, the physical columns of the view's main table. In a
-    metric view those columns can be written without `source.`, so a join named
-    like one makes `alias`.`x` ambiguous (Databricks refuses the view). Such an
-    alias becomes ``<name>_table`` (then ``_table_2`` ...). Without ``avoid`` the
-    result is exactly as before."""
+    for a root-level join, the physical columns of the view's main table (they can be
+    written without `source.`, so a join named like one makes `alias`.`x` ambiguous);
+    for a nested join, the physical columns of the table it joins under (``parents``
+    names that table), where `parent`.`alias` would be ambiguous with the column.
+    Databricks refuses either view. Such an alias becomes ``<name>_table`` (then
+    ``_table_2`` ...). Without ``avoid`` the result is exactly as before."""
     avoid = avoid or {}
+    parents = parents or {}
     alloc = Allocator(["source"])
     items = []
     for t in tables:
@@ -388,7 +391,8 @@ def join_aliases(tables: Sequence[str], avoid: Optional[Mapping[str, Iterable[st
             secondary = (lambda n, b=base: f"{b}_{n + 1}")
         it = _Item(None, SourceId("table", t, t), base, t, "join", secondary, (0, t))
         it.avoid = blocked
-        it.avoid_why = f"{base} is a column of the view's main table"
+        it.avoid_why = (f"{base} is a column of {parents[t]}, the table it joins under" if t in parents
+                        else f"{base} is a column of the view's main table")
         items.append(it)
     alloc.allocate(items, {})
     return {it.sid.table: it.final for it in items}

@@ -156,7 +156,7 @@ measures:
   - Count of Product
 $$;
 
--- sales_fact_metrics  sha256=1d094b9177665ff498c4f99dd5d7313009f30113fdfaaecb3e602a5838fec93f
+-- sales_fact_metrics  sha256=75c144097b9d0dc5ac67c7d06bbe861157cabbe833f4d8e907239fbe8f4402ff
 -- note: field date: format 'General Date' omitted: pattern not expressible exactly
 -- note: measure sales_dollars: format '\\$#,0;(\\$#,0);\\$#,0' omitted: currency symbol '$' is ambiguous (no locale tag)
 -- note: measure total_category_volume: format '\\$#,0;(\\$#,0);\\$#,0' omitted: currency symbol '$' is ambiguous (no locale tag)
@@ -177,12 +177,12 @@ joins:
   source: workspace.semabridge_dev.product
   'on': source.`product_id` = `product`.`product_id`
   joins:
-  - name: category
+  - name: category_table
     source: workspace.semabridge_dev.category
-    'on': '`product`.`segment` = `category`.`category`'
-  - name: manufacturer
+    'on': '`product`.`segment` = `category_table`.`category`'
+  - name: manufacturer_table
     source: workspace.semabridge_dev.manufacturer
-    'on': '`product`.`manufacturer_id` = `manufacturer`.`manufacturer_id`'
+    'on': '`product`.`manufacturer_id` = `manufacturer_table`.`manufacturer_id`'
 fields:
 - name: date
   expr: '`date_table`.`date`'
@@ -235,12 +235,12 @@ fields:
   display_name: District
   synonyms:
   - District
-- name: product_manufacturer
+- name: manufacturer
   expr: '`product`.`manufacturer`'
   display_name: Manufacturer (Product)
   synonyms:
   - Manufacturer
-- name: product_category
+- name: category
   expr: '`product`.`category`'
   display_name: Category (Product)
   synonyms:
@@ -256,23 +256,23 @@ fields:
   synonyms:
   - Product
 - name: category_category
-  expr: '`product`.`category`.`category`'
+  expr: '`product`.`category_table`.`category`'
   display_name: Category (Category)
   synonyms:
   - Category
   - Product Category
 - name: channel
-  expr: '`product`.`category`.`channel`'
+  expr: '`product`.`category_table`.`channel`'
   display_name: Channel
   synonyms:
   - Channel
 - name: sort
-  expr: '`product`.`category`.`sort`'
+  expr: '`product`.`category_table`.`sort`'
   display_name: Sort
   synonyms:
   - Sort
 - name: manufacturer_manufacturer
-  expr: '`product`.`manufacturer`.`manufacturer`'
+  expr: '`product`.`manufacturer_table`.`manufacturer`'
   display_name: Manufacturer (Manufacturer)
   synonyms:
   - Manufacturer

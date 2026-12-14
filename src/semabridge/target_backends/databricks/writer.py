@@ -292,6 +292,17 @@ class _ViewWriter:
         if clashes:
             self.fail("ambiguous_reference", f"join {', '.join(clashes)} has the same name as a column of the "
                                              "view's main table; references through it would be ambiguous")
+        dataset_of = {str(j.get("name")): str(j.get("dataset") or "") for j in joins}
+        for j in joins:           # nested joins: same rule against the table they join under
+            parent = str(j.get("parent") or "source")
+            if parent == "source":
+                continue
+            parent_dataset = dataset_of.get(parent, "")
+            alias = str(j.get("alias") or "")
+            if alias_column_clashes([alias], self.table_columns.get(parent_dataset, [])):
+                self.fail("ambiguous_reference", f"join {alias} has the same name as a column of "
+                                                 f"{parent_dataset}, the table it joins under; references "
+                                                 "through it would be ambiguous")
         if sum(1 for _ in aliases) != len(joins):
             self.fail("join_tree_incomplete", "some joins are not reachable from the source")
         return built, {"source"} | {str(j.get("name")).lower() for j in joins}, aliases

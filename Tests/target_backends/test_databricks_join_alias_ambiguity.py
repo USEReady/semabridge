@@ -100,3 +100,81 @@ def test_writer_refuses_a_join_named_like_a_main_table_column():
 def test_writer_accepts_the_renamed_join():
     built, _paths, _aliases = _writer("date_table").joins()
     assert built[0]["name"] == "date_table" and built[0]["source"] == "c.s.date"   # the real table, unchanged
+
+
+# --- nested joins (seen live: Product has a `manufacturer` column and the Manufacturer
+# join under Product was named `manufacturer`, so `product`.`manufacturer` was ambiguous) ---
+
+def test_nested_alias_named_like_a_parent_column_becomes_table():
+    got = names.join_aliases(["Store", "District"], avoid={"Store": {"sale_id"}, "District": {"district", "store_id"}},
+                             parents={"District": "Store"})
+    assert got == {"Store": "store", "District": "district_table"}
+
+
+def test_alias_column_clashes_ignores_names_of_other_tables():
+    # only the parent's columns count: a nested alias equal to a MAIN-table column is fine
+    assert names.join_aliases(["District"], avoid={"District": {"store_id"}}, parents={"District": "Store"}) == {
+        "District": "district"}
+
+
+def _nested_writer(alias):
+    view = {"name": "sales_metrics", "source_dataset": "Sales",
+            "joins": [{"name": "store", "alias": "store", "parent": "source", "parent_alias": "source",
+                       "dataset": "Store", "on_local": "source.`store_id` = `store`.`store_id`"},
+                      {"name": f"store.{alias}", "alias": alias, "parent": "store", "parent_alias": "store",
+                       "dataset": "District", "on_local": f"`store`.`district_id` = `{alias}`.`district_id`"}]}
+    locations = {"Sales": ("c", "s", "sales"), "Store": ("c", "s", "store"), "District": ("c", "s", "district")}
+    columns = {"Sales": ["sale_id", "store_id"], "Store": ["store_id", "district_id", "district"],
+               "District": ["district_id", "district_name"]}
+    return _ViewWriter(view, locations, None, names.NAMING, columns)
+
+
+def test_writer_refuses_a_nested_join_named_like_a_parent_column():
+    with pytest.raises(WriterError) as exc:
+        _nested_writer("district").joins()
+    assert exc.value.code == "ambiguous_reference"
+    assert "Store" in str(exc.value)
+
+
+def test_writer_accepts_the_renamed_nested_join():
+    built, _paths, _aliases = _nested_writer("district_table").joins()
+    assert built[0]["joins"][0]["name"] == "district_table"
+
+
+# --- end to end: planner + writer on a model with the nested clash ------------------------------
+
+def _chain(store_has_district_column: bool):
+    from Tests.target_backends.test_databricks_writer import chain_model
+
+    model = chain_model()
+    if store_has_district_column:
+        from Tests.target_backends.test_databricks_writer import col
+
+        store = next(d for d in model.datasets if d.unique_name == "Store")
+        store.columns.append(col("District"))
+    return model
+
+
+def _sales_view(model):
+    from Tests.target_backends.test_databricks_writer import stub_plan
+
+    plan = stub_plan(model)
+    view = next(v for v in plan["views"] if v["source_dataset"] == "Sales")
+    return plan, view
+
+
+def test_planner_renames_a_clashing_nested_join_and_the_view_renders():
+    from Tests.target_backends.test_databricks_writer import render
+
+    plan, view = _sales_view(_chain(True))
+    nested = [j for j in view["joins"] if j["parent_alias"] != "source"]
+    assert [j["alias"] for j in nested] == ["district_table"]
+    assert not [b for b in plan.get("blockers", []) if b.get("code") == "ambiguous_reference"]
+    rendered = render(plan)
+    rv = next(r for r in rendered if r.view == view["name"])          # the writer accepts it
+    assert "district_table" in rv.yaml
+
+
+def test_planner_keeps_nested_names_without_a_clash():
+    _plan, view = _sales_view(_chain(False))
+    assert [j["alias"] for j in view["joins"] if j["parent_alias"] != "source"] == ["district"]
