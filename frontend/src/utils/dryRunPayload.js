@@ -194,3 +194,14 @@ export function buildMappingSignature(input = {}) {
     effectiveSources: Array.isArray(input.effectiveSources) ? input.effectiveSources.map(String) : [],
   });
 }
+
+/**
+ * Wizard step 4 for Fabric -> Databricks reads each Fabric model live (Fabric returns
+ * a definition as a background job), so it may take longer than the standard request
+ * limit. Every other source and target keeps the standard limit.
+ */
+export function ontologyReviewNeedsLongWait(payload) {
+  const source = String(payload?.source_config?.type || '').toLowerCase();
+  const target = String(payload?.target_type || '').toLowerCase();
+  return source === 'fabric' && target.includes('databricks');
+}

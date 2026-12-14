@@ -1,5 +1,6 @@
 // ...existing code...
 // (Removed duplicate export of api. Only export once at the end of the file, with getDatabricksSources included as a method.)
+import { ontologyReviewNeedsLongWait } from './dryRunPayload.js';
 import { requestSyncConflictDecision, syncConflictDetail, syncConflictKind } from './duplicateSyncPrompt';
 import {
     buildRunReportUrl,
@@ -340,6 +341,15 @@ function getFabricAuthHeaders() {
     localStorage.removeItem(FABRIC_TOKEN_KEY);
     localStorage.removeItem(FABRIC_TOKEN_EXPIRES_KEY);
     return {};
+}
+
+/**
+ * Wizard step 4 reads Fabric models live (Fabric returns each definition as a
+ * background job), which can outlast the standard limit. Fabric -> Databricks only
+ * gets the long run limit; every other source and target keeps the standard one.
+ */
+export function ontologyReviewTimeoutMs(payload) {
+    return ontologyReviewNeedsLongWait(payload) ? PROJECT_RUN_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS;
 }
 
 export async function fetchWithTimeout(url, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS) {
@@ -869,6 +879,7 @@ export const api = {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
+            timeoutMs: ontologyReviewTimeoutMs(payload),
         });
         return handleResponse(res);
     },
