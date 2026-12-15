@@ -67,7 +67,29 @@ def _slug(text: str) -> str:
 
 
 def _load_model_meta(pbix_path: str):
-    """Extract table/column sanitization map and relationships from the .pbix."""
+    """Extract table/column sanitization map and relationships from .pbix (DataModel) or .pbit (DataModelSchema)."""
+    with zipfile.ZipFile(pbix_path) as z:
+        names = set(z.namelist())
+        if "DataModel" not in names and "DataModelSchema" in names:
+            schema_obj = json.loads(z.read("DataModelSchema").decode("utf-16-le"))
+            model = schema_obj.get("model") or {}
+            rels = []
+            for r in model.get("relationships") or []:
+                if r.get("isActive", True) is False:
+                    continue
+                rels.append({
+                    "from_t": r.get("fromTable", ""),
+                    "from_c": r.get("fromColumn", ""),
+                    "to_t": r.get("toTable", ""),
+                    "to_c": r.get("toColumn", ""),
+                })
+            table_cols = {}
+            for t in model.get("tables") or []:
+                tname = t.get("name", "")
+                cols = [c.get("name", "") for c in (t.get("columns") or []) if c.get("name")]
+                table_cols[tname] = {sb_column_name(c) for c in cols}
+            return rels, table_cols
+
     from pbixray import PBIXRay
 
     m = PBIXRay(pbix_path)
@@ -360,11 +382,93 @@ def _resolve_overlaps(page_layout: list):
         placed.append(pos)
 
 
+def _parse_pbir_sections(z: zipfile.ZipFile) -> list[dict]:
+    """Parse PBIR (Report/definition/pages/...) into classic-compatible section dicts."""
+    names = set(z.namelist())
+    page_order: list[str] = []
+    if "Report/definition/pages/pages.json" in names:
+        try:
+            meta = json.loads(z.read("Report/definition/pages/pages.json").decode("utf-8"))
+            page_order = meta.get("pageOrder") or []
+        except Exception:
+            page_order = []
+
+    if not page_order:
+        discovered = set()
+        for n in names:
+            m = re.match(r"^Report/definition/pages/([^/]+)/page\.json$", n)
+            if m:
+                discovered.add(m.group(1))
+        page_order = sorted(discovered)
+
+    sections: list[dict] = []
+    for pid in page_order:
+        pjson_path = f"Report/definition/pages/{pid}/page.json"
+        if pjson_path not in names:
+            continue
+        pjson = json.loads(z.read(pjson_path).decode("utf-8"))
+        page_title = pjson.get("displayName") or pid
+        page_w = pjson.get("width") or 1280
+        page_h = pjson.get("height") or 720
+
+        visual_prefix = f"Report/definition/pages/{pid}/visuals/"
+        visual_files = sorted(
+            n for n in names if n.startswith(visual_prefix) and n.endswith("/visual.json")
+        )
+        vcs = []
+        for vf in visual_files:
+            try:
+                vjson = json.loads(z.read(vf).decode("utf-8"))
+            except Exception:
+                continue
+            pos = vjson.get("position") or {}
+            vis = vjson.get("visual") or {}
+            vtype = vis.get("visualType") or ""
+            if not vtype:
+                continue
+            # Normalize PBIR visual into classic singleVisual shape
+            sv: dict = {"visualType": vtype}
+            if vis.get("vcObjects"):
+                sv["vcObjects"] = vis["vcObjects"]
+            if vis.get("objects"):
+                sv["objects"] = vis["objects"]
+            if vis.get("prototypeQuery"):
+                sv["prototypeQuery"] = vis["prototypeQuery"]
+            elif vis.get("query", {}).get("queryState"):
+                # Map PBIR queryState fields into prototypeQuery-like Select items when available
+                select_items = []
+                for role_data in (vis.get("query", {}).get("queryState") or {}).values():
+                    for proj in role_data.get("projections") or []:
+                        field = proj.get("field") or {}
+                        if field:
+                            select_items.append(field)
+                if select_items:
+                    sv["prototypeQuery"] = {"Select": select_items}
+            vcs.append({
+                "x": pos.get("x", 0),
+                "y": pos.get("y", 0),
+                "width": pos.get("width", 400),
+                "height": pos.get("height", 300),
+                "config": json.dumps({"singleVisual": sv}),
+            })
+        sections.append({
+            "displayName": page_title,
+            "width": page_w,
+            "height": page_h,
+            "visualContainers": vcs,
+        })
+    return sections
+
+
 def convert_pbix_dashboard(pbix_path: str, catalog: str, schema: str, out_dir: str):
     with zipfile.ZipFile(pbix_path) as z:
-        if "Report/Layout" not in z.namelist():
-            raise RuntimeError(f"{os.path.basename(pbix_path)} does not contain Report/Layout (PBIR format not yet supported).")
-        layout_json = json.loads(z.read("Report/Layout").decode("utf-16-le"))
+        names = set(z.namelist())
+        if "Report/Layout" in names:
+            layout_json = json.loads(z.read("Report/Layout").decode("utf-16-le"))
+        elif any(n.startswith("Report/definition/") for n in names):
+            layout_json = {"sections": _parse_pbir_sections(z)}
+        else:
+            raise RuntimeError(f"{os.path.basename(pbix_path)} does not contain Report/Layout or PBIR Report/definition.")
 
     rels, table_cols = _load_model_meta(pbix_path)
     datasets = []

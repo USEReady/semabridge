@@ -1,0 +1,440 @@
+{
+  "Buckets": {
+    "sf_table": "LE_BUCKETS",
+    "rows": 6,
+    "columns": {
+      "BUCKET": {
+        "source": "Bucket",
+        "type": "VARCHAR(500)"
+      },
+      "CATEGORY": {
+        "source": "Category",
+        "type": "NUMBER(15,0)"
+      },
+      "BUCKET_SORT": {
+        "source": "Bucket Sort",
+        "type": "NUMBER(15,0)"
+      },
+      "BUCKET_2": {
+        "source": "Bucket_2",
+        "type": "VARCHAR(500)"
+      }
+    }
+  },
+  "Country": {
+    "sf_table": "LE_COUNTRY",
+    "rows": 248,
+    "columns": {
+      "COUNTRY": {
+        "source": "Country",
+        "type": "VARCHAR(500)"
+      },
+      "COUNTRY_CODE": {
+        "source": "Country Code",
+        "type": "VARCHAR(500)"
+      },
+      "REGION": {
+        "source": "Region",
+        "type": "VARCHAR(500)"
+      },
+      "CONTINENT": {
+        "source": "Continent",
+        "type": "VARCHAR(500)"
+      },
+      "WORLD": {
+        "source": "World",
+        "type": "VARCHAR(500)"
+      }
+    }
+  },
+  "Flags": {
+    "sf_table": "LE_FLAGS",
+    "rows": 206,
+    "columns": {
+      "COUNTRY_CODE": {
+        "source": "Country Code",
+        "type": "VARCHAR(500)"
+      },
+      "COUNTRY": {
+        "source": "Country",
+        "type": "VARCHAR(500)"
+      },
+      "IMAGES_FILE_NAME": {
+        "source": "Images File Name",
+        "type": "VARCHAR(500)"
+      },
+      "IMAGEURL": {
+        "source": "ImageURL",
+        "type": "VARCHAR(500)"
+      }
+    }
+  },
+  "Indicators": {
+    "sf_table": "LE_INDICATORS",
+    "rows": 72645,
+    "columns": {
+      "YEAR": {
+        "source": "Year",
+        "type": "NUMBER(15,0)"
+      },
+      "REGION": {
+        "source": "Region",
+        "type": "VARCHAR(500)"
+      },
+      "COUNTRY_CODE": {
+        "source": "Country Code",
+        "type": "VARCHAR(500)"
+      },
+      "COUNTRY": {
+        "source": "Country",
+        "type": "VARCHAR(500)"
+      },
+      "SEX": {
+        "source": "Sex",
+        "type": "VARCHAR(500)"
+      },
+      "CHOLERA_CASE_FATALITY_RATE": {
+        "source": "Cholera case fatality rate",
+        "type": "NUMBER(15,0)"
+      },
+      "NUMBER_OF_NEONATAL_DEATHS_THOUSANDS": {
+        "source": "Number of neonatal deaths (thousands)",
+        "type": "NUMBER(15,0)"
+      },
+      "MALARIA_NUMBER_OF_REPORTED_DEATHS": {
+        "source": "Malaria - number of reported deaths",
+        "type": "NUMBER(15,0)"
+      },
+      "ESTIMATED_NUMBER_OF_MALARIA_DEATHS": {
+        "source": "Estimated number of malaria deaths",
+        "type": "NUMBER(15,0)"
+      },
+      "UNDER_FIVE_MORTALITY_RATE_PROBABILITY_OF_DYING_BY_AGE_5_PER_1000_LIVE_BIRTHS": {
+        "source": "Under-five mortality rate (probability of dying by age 5 per 1000 live births)",
+        "type": "NUMBER(15,0)"
+      },
+      "CHILDREN_AGED_LT_5_YEARS_SLEEPING_UNDER_INSECTICIDE_TREATED_NETS_PCT": {
+        "source": "Children aged <5 years sleeping under insecticide-treated nets (%)",
+        "type": "NUMBER(15,0)"
+      },
+      "INCIDENCE_OF_TUBERCULOSIS_PER_100_000_POPULATION_PER_YEAR": {
+        "source": "Incidence of tuberculosis (per 100 000 population per year)",
+        "type": "NUMBER(15,0)"
+      },
+      "PREVALENCE_OF_TUBERCULOSIS_PER_100_000_POPULATION": {
+        "source": "Prevalence of tuberculosis (per 100 000 population)",
+        "type": "NUMBER(15,0)"
+      },
+      "BIRTHS_ATTENDED_BY_SKILLED_HEALTH_PERSONNEL_AMONG_GIRLS_AGED_15_19_PCT": {
+        "source": "Births attended by skilled health personnel, among girls aged 15-19 (%)",
+        "type": "NUMBER(15,0)"
+      },
+      "MATERNAL_MORTALITY_RATIO_PER_100_000_LIVE_BIRTHS": {
+        "source": "Maternal mortality ratio (per 100 000 live births)",
+        "type": "NUMBER(15,0)"
+      },
+      "LIFE_EXPECTANCY_AT_BIRTH_YEARS": {
+        "source": "Life expectancy at birth (years)",
+        "type": "NUMBER(15,0)"
+      },
+      "NEONATAL_MORTALITY_RATE_PER_1000_LIVE_BIRTHS": {
+        "source": "Neonatal mortality rate (per 1000 live births)",
+        "type": "NUMBER(15,0)"
+      },
+      "LIFE_EXPECTANCY_AT_AGE_60_YEARS": {
+        "source": "Life expectancy at age 60 (years)",
+        "type": "NUMBER(15,0)"
+      },
+      "HEPATITIS_B_HEPB3_IMMUNIZATION_COVERAGE_AMONG_1_YEAR_OLDS_PCT": {
+        "source": "Hepatitis B (HepB3) immunization coverage among 1-year-olds (%)",
+        "type": "NUMBER(15,0)"
+      },
+      "HIB_HIB3_IMMUNIZATION_COVERAGE_AMONG_1_YEAR_OLDS_PCT": {
+        "source": "Hib (Hib3) immunization coverage among 1-year-olds (%)",
+        "type": "NUMBER(15,0)"
+      },
+      "HOSPITAL_BEDS_PER_10_000_POPULATION": {
+        "source": "Hospital beds (per 10 000 population)",
+        "type": "NUMBER(15,0)"
+      },
+      "GENERAL_GOVERNMENT_EXPENDITURE_ON_HEALTH_AS_A_PERCENTAGE_OF_TOTAL_GOVERNMENT_EXPENDITURE": {
+        "source": "General government expenditure on health as a percentage of total government expenditure",
+        "type": "NUMBER(15,0)"
+      },
+      "GENERAL_GOVERNMENT_EXPENDITURE_ON_HEALTH_AS_A_PERCENTAGE_OF_TOTAL_EXPENDITURE_ON_HEALTH": {
+        "source": "General government expenditure on health as a percentage of total expenditure on health",
+        "type": "NUMBER(15,0)"
+      },
+      "MEASLES_CONTAINING_VACCINE_FIRST_DOSE_MCV1_IMMUNIZATION_COVERAGE_AMONG_1_YEAR_OLDS_PCT": {
+        "source": "Measles-containing-vaccine first-dose (MCV1) immunization coverage among 1-year-olds (%)",
+        "type": "NUMBER(15,0)"
+      },
+      "GROSS_NATIONAL_INCOME_PER_CAPITA_PPP_INT_USD": {
+        "source": "Gross national income per capita (PPP int. $)",
+        "type": "NUMBER(15,0)"
+      },
+      "NUMBER_OF_COMMUNITY_HEALTH_WORKERS": {
+        "source": "Number of community health workers",
+        "type": "NUMBER(15,0)"
+      },
+      "COMMUNITY_HEALTH_WORKERS_DENSITY_PER_10_000_POPULATION": {
+        "source": "Community health workers density (per 10 000 population)",
+        "type": "NUMBER(15,0)"
+      },
+      "CHILDREN_AGED_LT_5_YEARS_WITH_ARI_SYMPTOMS_WHO_TOOK_ANTIBIOTIC_TREATMENT_PCT": {
+        "source": "Children aged <5 years with ARI symptoms who took antibiotic treatment (%)",
+        "type": "NUMBER(15,0)"
+      },
+      "INCOME_SHARE_HELD_BY_LOWEST_20PCT": {
+        "source": "Income share held by lowest 20%",
+        "type": "FLOAT"
+      },
+      "PCT_OF_POPULATION_LIVING_ON_LESS_THAN_USD1_90_PER_DAY": {
+        "source": "% of population living on less than $1.90 per day",
+        "type": "FLOAT"
+      },
+      "NET_NATIONAL_INCOME_PER_CAPITA": {
+        "source": "Net national income per capita",
+        "type": "FLOAT"
+      },
+      "GDP_PER_CAPITA_CURRENT_USUSD": {
+        "source": "GDP per capita (current US$)",
+        "type": "FLOAT"
+      },
+      "PERCENTAGE_OF_FEMALE_POPULATION_WITH_NO_EDUCATION": {
+        "source": "Percentage of female population with no education",
+        "type": "FLOAT"
+      },
+      "FEMALE_PUPILS_BELOW_MINIMUM_READING_PROFICIENCY_AT_END_OF_PRIMARY_PCT": {
+        "source": "Female pupils below minimum reading proficiency at end of primary (%)",
+        "type": "VARCHAR(500)"
+      },
+      "LIFE_EXPECTANCY_YRS": {
+        "source": "Life expectancy (yrs)",
+        "type": "FLOAT"
+      },
+      "GDP_PER_CAPITA_US_USD": {
+        "source": "GDP per capita (US $)",
+        "type": "FLOAT"
+      },
+      "INCOME_SHARE_HELD_BY_LOWEST_20PCT_BINS": {
+        "source": "Income share held by lowest 20% (bins)",
+        "type": "FLOAT"
+      },
+      "GENERAL_GOVERNMENT_EXPENDITURE_ON_HEALTH_AS_A_PERCENTAGE_OF_TOTAL_EXPENDITURE_ON_HEALTH_BINS": {
+        "source": "General government expenditure on health as a percentage of total expenditure on health (bins)",
+        "type": "FLOAT"
+      },
+      "HIGH_LOW": {
+        "source": "High/Low",
+        "type": "VARCHAR(500)"
+      },
+      "GDP_PER_CAPITA_CURRENT_US_USD_BINS": {
+        "source": "GDP per capita (current US $) (bins)",
+        "type": "FLOAT"
+      },
+      "PEOPLE_USING_AT_LEAST_BASIC_DRINKING_WATER_SERVICES_PCT_OF_POPULATION": {
+        "source": "People using at least basic drinking water services (% of population)",
+        "type": "FLOAT"
+      },
+      "PEOPLE_USING_SAFELY_MANAGED_DRINKING_WATER_SERVICES_PCT_OF_POPULATION": {
+        "source": "People using safely managed drinking water services (% of population)",
+        "type": "FLOAT"
+      },
+      "PCT_OF_INCOME_HELD_BY_POOREST_20PCT": {
+        "source": "% of income held by poorest 20%",
+        "type": "VARCHAR(500)"
+      },
+      "BASIC_DRINKING_WATER_SERVICES_PCT_OF_POPULATION": {
+        "source": "Basic drinking water services (% of population)",
+        "type": "VARCHAR(500)"
+      },
+      "SAFE_DRINKING_WATER_SERVICES_PCT_OF_POPULATION": {
+        "source": "Safe drinking water services (% of population)",
+        "type": "VARCHAR(500)"
+      },
+      "HOSPITAL_BEDS_PER_10_000_PEOPLE": {
+        "source": "Hospital beds per 10,000 people",
+        "type": "VARCHAR(500)"
+      },
+      "HIB3_IMMUNIZATION_COVERAGE_AMONG_1_YEAR_OLDS_PCT": {
+        "source": "Hib3 immunization coverage among 1 year olds (%)",
+        "type": "VARCHAR(500)"
+      },
+      "LIFE_EXP_BUCKETS": {
+        "source": "Life Exp Buckets",
+        "type": "NUMBER(15,0)"
+      },
+      "ALL_CELLS": {
+        "source": "All Cells",
+        "type": "VARCHAR(500)"
+      },
+      "MEASLES_NUMBER_OF_REPORTED_CASES": {
+        "source": "Measles - number of reported cases",
+        "type": "NUMBER(15,0)"
+      },
+      "DIPHTHERIA_TETANUS_TOXOID_AND_PERTUSSIS_DTP3_IMMUNIZATION_COVERAGE_AMONG_1_YEAR_OLDS_PCT": {
+        "source": "Diphtheria tetanus toxoid and pertussis (DTP3) immunization coverage among 1-year-olds (%)",
+        "type": "NUMBER(15,0)"
+      }
+    }
+  },
+  "Legend": {
+    "sf_table": "LE_LEGEND",
+    "rows": 1,
+    "columns": {
+      "METRIC": {
+        "source": "Metric",
+        "type": "VARCHAR(500)"
+      },
+      "BUBBLE01": {
+        "source": "Bubble01",
+        "type": "NUMBER(15,0)"
+      },
+      "BUBBLE02": {
+        "source": "Bubble02",
+        "type": "NUMBER(15,0)"
+      },
+      "BUBBLE03": {
+        "source": "Bubble03",
+        "type": "NUMBER(15,0)"
+      },
+      "BUBBLE04": {
+        "source": "Bubble04",
+        "type": "NUMBER(15,0)"
+      },
+      "BUBBLE05": {
+        "source": "Bubble05",
+        "type": "NUMBER(15,0)"
+      }
+    }
+  },
+  "Population": {
+    "sf_table": "LE_POPULATION",
+    "rows": 46883,
+    "columns": {
+      "ENTITY": {
+        "source": "Entity",
+        "type": "VARCHAR(500)"
+      },
+      "CODE": {
+        "source": "Code",
+        "type": "VARCHAR(500)"
+      },
+      "YEAR": {
+        "source": "Year",
+        "type": "NUMBER(15,0)"
+      },
+      "POPULATION": {
+        "source": "Population",
+        "type": "NUMBER(15,0)"
+      }
+    }
+  },
+  "Sex": {
+    "sf_table": "LE_SEX",
+    "rows": 3,
+    "columns": {
+      "SEX": {
+        "source": "Sex",
+        "type": "VARCHAR(500)"
+      }
+    }
+  },
+  "Variance Analysis": {
+    "sf_table": "LE_VARIANCE_ANALYSIS",
+    "rows": 193,
+    "columns": {
+      "MATERNAL_MORTALITY_CHANGE": {
+        "source": "Maternal Mortality Change",
+        "type": "NUMBER(15,0)"
+      },
+      "MATERNAL_MORTALITY": {
+        "source": "Maternal Mortality",
+        "type": "VARCHAR(500)"
+      },
+      "MALARIA_CASES_CHANGE": {
+        "source": "Malaria Cases Change",
+        "type": "NUMBER(15,0)"
+      },
+      "MALARIA_CASES": {
+        "source": "Malaria Cases",
+        "type": "VARCHAR(500)"
+      },
+      "NEONATAL_MORTALITY_CHANGE": {
+        "source": "Neonatal Mortality Change",
+        "type": "NUMBER(15,0)"
+      },
+      "NEONATAL_MORTALITY": {
+        "source": "Neonatal Mortality",
+        "type": "VARCHAR(500)"
+      },
+      "GDP_CHANGE": {
+        "source": "GDP Change",
+        "type": "FLOAT"
+      },
+      "GDP_PER_CAPITA": {
+        "source": "GDP per capita",
+        "type": "VARCHAR(500)"
+      },
+      "PUPIL_TEACHER_RATIO": {
+        "source": "Pupil Teacher Ratio",
+        "type": "VARCHAR(500)"
+      },
+      "PUPIL_TEACHER_RATIO_CHANGE": {
+        "source": "Pupil Teacher Ratio Change",
+        "type": "NUMBER(15,0)"
+      },
+      "TUBERCULOSIS_INCIDENTS_CHANGE": {
+        "source": "Tuberculosis Incidents Change",
+        "type": "NUMBER(15,0)"
+      },
+      "TUBERCULOSIS_INCIDENTS": {
+        "source": "Tuberculosis Incidents",
+        "type": "VARCHAR(500)"
+      },
+      "COUNTRY": {
+        "source": "Country",
+        "type": "VARCHAR(500)"
+      },
+      "MEASLES_VACCINE": {
+        "source": "Measles Vaccine",
+        "type": "VARCHAR(500)"
+      },
+      "MEASLES_VACCINES": {
+        "source": "Measles Vaccines",
+        "type": "VARCHAR(500)"
+      },
+      "HIB3_IMMUNIZATIONS_PCT": {
+        "source": "Hib3 Immunizations %",
+        "type": "VARCHAR(500)"
+      },
+      "HIB3_IMMUNIZATIONS": {
+        "source": "Hib3 Immunizations",
+        "type": "VARCHAR(500)"
+      },
+      "WATER_SERVICES": {
+        "source": "Water Services",
+        "type": "VARCHAR(500)"
+      },
+      "WATER_SERVICES_ACCESS": {
+        "source": "Water Services Access",
+        "type": "VARCHAR(500)"
+      }
+    }
+  },
+  "Year": {
+    "sf_table": "LE_YEAR",
+    "rows": 221,
+    "columns": {
+      "YEAR": {
+        "source": "Year",
+        "type": "NUMBER(15,0)"
+      },
+      "DATE": {
+        "source": "Date",
+        "type": "DATE"
+      }
+    }
+  }
+}

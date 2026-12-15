@@ -17,5 +17,9 @@ generated/
 generated_sql/
 generated_databricks/
 generated_dashboards/
+uploads/
+backend/data/
+frontend/node_modules/
+frontend/dist/
 *.pbix
 *.pbit
