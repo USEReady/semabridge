@@ -1,0 +1,6 @@
+pbixray>=0.15.4
+snowflake-connector-python>=4.7.2
+databricks-sql-connector>=4.0.0
+pandas>=3.0.5
+pyarrow>=14.0.0
+apsw>=3.53.4.0

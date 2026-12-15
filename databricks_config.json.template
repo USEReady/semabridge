@@ -1,0 +1,8 @@
+{
+  "server_hostname": "adb-XXXXXXXXXXXX.XX.azuredatabricks.net",
+  "http_path": "/sql/1.0/warehouses/XXXXXXXXXXXXXXXX",
+  "catalog": "semabridge",
+  "access_token": "",
+  "auth_type": "databricks-oauth",
+  "comment": "Leave access_token empty to use browser SSO (databricks-oauth), or set a PAT in access_token / DATABRICKS_TOKEN."
+}

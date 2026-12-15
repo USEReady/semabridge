@@ -1,0 +1,10 @@
+{
+  "account": "YOUR_SNOWFLAKE_ACCOUNT",
+  "user": "YOUR_SNOWFLAKE_USERNAME",
+  "warehouse": "YOUR_SNOWFLAKE_WAREHOUSE",
+  "database": "YOUR_SNOWFLAKE_DATABASE",
+  "schema": "PUBLIC",
+  "role": "ACCOUNTADMIN",
+  "authenticator": "externalbrowser",
+  "comment": "No plain password required. Uses browser SSO (externalbrowser) or optional key-pair (private_key_path)."
+}

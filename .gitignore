@@ -1,0 +1,21 @@
+# Python / virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+
+# Secrets & local credentials (use *.template instead)
+databricks_config.json
+snowflake_config.json
+*.pem
+*.p8
+*.key
+.env
+
+# Large data & generated outputs
+exported_csv/
+generated/
+generated_sql/
+generated_databricks/
+generated_dashboards/
+*.pbix
+*.pbit
