@@ -1,9 +1,12 @@
-import React from 'react';
-import { Download, ExternalLink, Rocket, Table } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, ExternalLink, RotateCcw, Rocket, Table } from 'lucide-react';
+import { api } from '../api';
 import type { MigrationRun } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 
 export function DeploymentPage({ run }: { run: MigrationRun | null }) {
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rbMsg, setRbMsg] = useState<string | null>(null);
   if (!run) {
     return (
       <div className="rounded-lg border border-[#272d3a] bg-[#11141a] p-6 text-xs text-zinc-400">
@@ -25,6 +28,28 @@ export function DeploymentPage({ run }: { run: MigrationRun | null }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {dep?.pre_change_snapshot && (
+            <button
+              type="button"
+              disabled={rollingBack}
+              onClick={async () => {
+                setRollingBack(true);
+                setRbMsg(null);
+                try {
+                  const res = await api.rollbackDashboard(run.run_id);
+                  setRbMsg(`Rolled back dashboard to pre-change snapshot: ${res.dashboard_url}`);
+                } catch (e: unknown) {
+                  setRbMsg(e instanceof Error ? e.message : 'Rollback failed');
+                } finally {
+                  setRollingBack(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {rollingBack ? 'Rolling back...' : '1-Click Rollback'}
+            </button>
+          )}
           <a
             href={`/api/migrations/${run.run_id}/bundle.zip`}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
@@ -52,6 +77,12 @@ export function DeploymentPage({ run }: { run: MigrationRun | null }) {
           )}
         </div>
       </div>
+
+      {rbMsg && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+          {rbMsg}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
         <div className="rounded-lg border border-[#272d3a] bg-[#11141a] p-4 space-y-1">

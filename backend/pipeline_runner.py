@@ -9,6 +9,7 @@ import asyncio
 import datetime as dt
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -26,6 +27,7 @@ RUNS_FILE = os.path.join(DATA_DIR, "migrations.json")
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+from backend import env_settings, factory_packager  # noqa: E402
 import export_pbix_dashboard as epd  # noqa: E402
 import load_pbix_databricks as lpd  # noqa: E402
 
@@ -61,23 +63,47 @@ def _now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively replace NaN/Inf floats with None so Starlette JSONResponse never fails."""
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def _load_runs() -> dict[str, dict[str, Any]]:
     os.makedirs(DATA_DIR, exist_ok=True)
     if not os.path.exists(RUNS_FILE):
         return {}
     try:
         with open(RUNS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            return _sanitize_json(json.load(f))
     except Exception:
         return {}
 
 
 def _save_runs(runs: dict[str, dict[str, Any]]) -> None:
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = RUNS_FILE + ".tmp"
+    clean_runs = _sanitize_json(runs)
+    tmp = RUNS_FILE + f".{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(runs, f, indent=2, default=str)
-    os.replace(tmp, RUNS_FILE)
+        json.dump(clean_runs, f, indent=2, default=str)
+    for attempt in range(12):
+        try:
+            os.replace(tmp, RUNS_FILE)
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    # Fallback write in-place under _LOCK if another reader holds the handle
+    with open(RUNS_FILE, "w", encoding="utf-8") as f:
+        json.dump(clean_runs, f, indent=2, default=str)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
 
 
 def list_runs() -> list[dict[str, Any]]:
@@ -157,6 +183,10 @@ def inspect_pbix_archive(pbix_path: str) -> dict[str, Any]:
                 vtype = sv.get("visualType", "unknown")
                 title = epd._extract_title(sv)
                 mapped = epd.VISUAL_TYPE_MAP.get(vtype)
+                if not mapped and vtype in ("actionButton", "pageNavigator", "bookmarkNavigator", "basicShape", "shape", "qnaVisual", "aiNarratives"):
+                    mapped = "textbox"
+                elif not mapped and sv.get("prototypeQuery"):
+                    mapped = epd._infer_custom_visual_type(vtype)
                 entry = {"visualType": vtype, "title": title, "mappedType": mapped}
                 vis_list.append(entry)
                 if mapped:
@@ -246,7 +276,7 @@ def inspect_pbix_archive(pbix_path: str) -> dict[str, Any]:
         except Exception:
             pass
 
-    return {
+    return _sanitize_json({
         "file_name": os.path.basename(pbix_path),
         "file_path": pbix_path,
         "file_size_bytes": file_size,
@@ -264,7 +294,8 @@ def inspect_pbix_archive(pbix_path: str) -> dict[str, Any]:
         "report_pages": report_pages,
         "supported_visuals_count": len(supported_visuals),
         "unsupported_visuals": unsupported_visuals,
-    }
+        "power_query_m": factory_packager.detect_power_query_m(pbix_path),
+    })
 
 
 def _new_nodes(pre_uploaded: bool = True) -> list[dict[str, Any]]:
@@ -741,8 +772,8 @@ def execute_migration_background(run_id: str, target_config: dict[str, Any]) -> 
                     with open(tmp_cfg_path, "w", encoding="utf-8") as tf:
                         json.dump(target_config, tf)
                     try:
-                        url, dash_id = epd.push_dashboard_to_databricks(
-                            lvdash_path, schema, config_path=tmp_cfg_path, publish=publish_dash
+                        url, dash_id, pre_snap = epd.push_dashboard_to_databricks(
+                            lvdash_path, schema, config_path=tmp_cfg_path, publish=publish_dash, return_snapshot=True
                         )
                         deploy_info = {
                             "workspace": target_config.get("server_hostname"),
@@ -753,8 +784,9 @@ def execute_migration_background(run_id: str, target_config: dict[str, Any]) -> 
                             "dashboard_url": url,
                             "creation_status": "Created",
                             "publishing_status": "Published" if publish_dash else "Draft",
+                            "pre_change_snapshot": pre_snap,
                         }
-                        logs.append(f"Lakeview dashboard created: id={dash_id}")
+                        logs.append(f"Lakeview dashboard created: id={dash_id}" + (" (pre-change snapshot saved)" if pre_snap else ""))
                     except Exception as api_exc:
                         logs.append(f"Lakeview API push failed ({api_exc}); falling back to local .lvdash.json artifact for manual Databricks import")
                         validation_warnings.append(f"Lakeview API fallback triggered: {api_exc}")

@@ -44,10 +44,13 @@ export function BulkMigrationPage({
 
   // Staging & Jobs
   const [staging, setStaging] = useState(false);
+  const [batchSize, setBatchSize] = useState(10);
+  const [cleanPackage, setCleanPackage] = useState(true);
   const [stageResult, setStageResult] = useState<{
     volume_dir: string;
-    staged: Array<{ file_name: string; remote_path: string; bytes: number }>;
+    staged: Array<{ file_name: string; remote_path: string; bytes: number; artifact_sha256?: string; batch?: string }>;
     failed: Array<{ file_name?: string; file?: string; error: string }>;
+    batches?: Array<{ batch: string; volume_dir: string; files: unknown[]; genie_command: string }>;
     genie_command: string;
   } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -142,6 +145,8 @@ export function BulkMigrationPage({
       const res = await api.bulkStageVolume({
         pbix_paths: selectedPaths,
         volume_dir: volumeDir,
+        batch_size: batchSize,
+        clean_package: cleanPackage,
       });
       setStageResult(res);
     } catch (e: unknown) {
@@ -403,6 +408,22 @@ export function BulkMigrationPage({
                   <input type="checkbox" checked={!publishDash} onChange={(e) => setPublishDash(!e.target.checked)} />
                   <span className="text-zinc-200">Draft Mode (Unpublished)</span>
                 </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={cleanPackage} onChange={(e) => setCleanPackage(e.target.checked)} />
+                  <span className="text-zinc-200">Clean .pbit + visual_spec.json</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="text-zinc-400">Batch:</span>
+                  <select
+                    value={batchSize}
+                    onChange={(e) => setBatchSize(Number(e.target.value))}
+                    className="rounded border border-[#272d3a] bg-[#0b0d10] px-2 py-1 text-zinc-200"
+                  >
+                    {[5, 10, 15, 20].map((n) => (
+                      <option key={n} value={n}>{n}/batch</option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -449,6 +470,15 @@ export function BulkMigrationPage({
                 <div className="font-mono text-[11px] bg-[#0b0d10] border border-[#272d3a] rounded px-3 py-2 text-orange-300">
                   {stageResult.genie_command}
                 </div>
+                {stageResult.batches && stageResult.batches.length > 1 && (
+                  <div className="space-y-1 pt-1">
+                    {stageResult.batches.map((b) => (
+                      <div key={b.batch} className="font-mono text-[11px] bg-black/30 rounded px-2.5 py-1 text-zinc-300">
+                        {b.batch}: {b.genie_command}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

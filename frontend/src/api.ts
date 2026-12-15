@@ -174,11 +174,17 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  bulkStageVolume: (payload: { pbix_paths: string[]; volume_dir: string }) =>
+  bulkStageVolume: (payload: {
+    pbix_paths: string[];
+    volume_dir: string;
+    batch_size?: number;
+    clean_package?: boolean;
+  }) =>
     req<{
       volume_dir: string;
-      staged: Array<{ file_name: string; remote_path: string; bytes: number }>;
+      staged: Array<{ file_name: string; remote_path: string; bytes: number; artifact_sha256?: string; batch?: string }>;
       failed: Array<{ file_name?: string; file?: string; error: string }>;
+      batches?: Array<{ batch: string; volume_dir: string; files: unknown[]; genie_command: string }>;
       genie_command: string;
     }>('/api/bulk/stage-volume', {
       method: 'POST',
@@ -220,6 +226,17 @@ export const api = {
         body: JSON.stringify({ query, push_to_databricks: pushToDatabricks }),
       }
     ),
+  lockPlan: (plan: Record<string, unknown>, approver = 'local-approver') =>
+    req<{ manifest_sha256: string; approver: string }>('/api/plan/lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan, approver }),
+    }),
+
+  rollbackDashboard: (runId: string) =>
+    req<{ ok: boolean; dashboard_url: string; run: MigrationRun }>(`/api/migrations/${runId}/rollback`, {
+      method: 'POST',
+    }),
 };
 
 export function formatBytes(bytes: number | null | undefined): string {

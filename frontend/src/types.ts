@@ -97,6 +97,7 @@ export interface PbixInspection {
   report_pages: ReportPageInfo[];
   supported_visuals_count: number;
   unsupported_visuals: VisualEntry[];
+  power_query_m?: Array<{ table: string; transforms: string }>;
 }
 
 export interface TransferRecord {
@@ -159,6 +160,7 @@ export interface DeploymentInfo {
   dashboard_url: string | null;
   creation_status: string;
   publishing_status: string;
+  pre_change_snapshot?: Record<string, unknown> | null;
 }
 
 export interface ValidationReport {

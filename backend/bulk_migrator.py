@@ -9,10 +9,11 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from typing import Any, Optional
 
-from backend import env_settings, pipeline_runner
+from backend import env_settings, factory_packager, pipeline_runner
 import load_pbix_databricks as lpd
 
 _LOCK = threading.Lock()
@@ -33,10 +34,21 @@ def _load_jobs() -> dict[str, dict[str, Any]]:
 
 def _save_jobs(jobs: dict[str, dict[str, Any]]) -> None:
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = BULK_FILE + ".tmp"
+    tmp = BULK_FILE + f".{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(jobs, f, indent=2, default=str)
-    os.replace(tmp, BULK_FILE)
+    for attempt in range(12):
+        try:
+            os.replace(tmp, BULK_FILE)
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    with open(BULK_FILE, "w", encoding="utf-8") as f:
+        json.dump(jobs, f, indent=2, default=str)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
 
 
 def inventory_paths(paths: list[str]) -> dict[str, Any]:
@@ -103,8 +115,12 @@ def stage_files_to_volume(
     file_paths: list[str],
     volume_dir: str,
     target_overrides: Optional[dict[str, Any]] = None,
+    batch_size: int = 10,
+    clean_package: bool = True,
 ) -> dict[str, Any]:
-    """Upload .pbix/.pbit files to a Unity Catalog Volume for Databricks Genie Code /importBI."""
+    """Chunk & upload clean .pbit + *_visual_spec.json (or raw files) to UC Volume with SHA-256 checksums."""
+    import tempfile
+
     clean_vol = volume_dir.strip().rstrip("/")
     parts = [p for p in clean_vol.split("/") if p]
     if len(parts) < 4 or parts[0].lower() != "volumes":
@@ -115,19 +131,54 @@ def stage_files_to_volume(
     cur = conn.cursor()
     staged = []
     failed = []
+    batches = []
+    bsize = max(1, min(50, int(batch_size or 10)))
+
     try:
         cur.execute(f"CREATE VOLUME IF NOT EXISTS {lpd.q(parts[1])}.{lpd.q(parts[2])}.{lpd.q(parts[3])}")
-        for local_path in file_paths:
-            if not os.path.exists(local_path):
-                failed.append({"file": local_path, "error": "File not found"})
-                continue
-            fname = os.path.basename(local_path)
-            remote_path = f"{clean_vol}/{fname}"
-            try:
-                cur.execute(f"PUT '{local_path.replace(os.sep, '/')}' INTO '{remote_path}' OVERWRITE")
-                staged.append({"file_name": fname, "remote_path": remote_path, "bytes": os.path.getsize(local_path)})
-            except Exception as exc:
-                failed.append({"file_name": fname, "error": f"{type(exc).__name__}: {exc}"})
+        with tempfile.TemporaryDirectory() as tmp_pkg_dir:
+            for b_idx in range(0, len(file_paths), bsize):
+                chunk = file_paths[b_idx : b_idx + bsize]
+                batch_name = f"batch_{b_idx // bsize + 1:03d}"
+                batch_vol = f"{clean_vol}/{batch_name}" if len(file_paths) > bsize else clean_vol
+                batch_files = []
+                for local_path in chunk:
+                    if not os.path.exists(local_path):
+                        failed.append({"file": local_path, "error": "File not found"})
+                        continue
+                    to_upload: list[tuple[str, str]] = []
+                    if clean_package:
+                        try:
+                            pkg = factory_packager.build_clean_package(local_path, tmp_pkg_dir)
+                            to_upload.append((pkg["clean_pbit_path"], pkg["clean_pbit_sha256"]))
+                            to_upload.append((pkg["visual_spec_path"], pkg["visual_spec_sha256"]))
+                        except Exception:
+                            to_upload.append((local_path, factory_packager.sha256_file(local_path)))
+                    else:
+                        to_upload.append((local_path, factory_packager.sha256_file(local_path)))
+
+                    for up_path, sha in to_upload:
+                        fname = os.path.basename(up_path)
+                        remote_path = f"{batch_vol}/{fname}"
+                        try:
+                            cur.execute(f"PUT '{up_path.replace(os.sep, '/')}' INTO '{remote_path}' OVERWRITE")
+                            entry = {
+                                "file_name": fname,
+                                "remote_path": remote_path,
+                                "bytes": os.path.getsize(up_path),
+                                "artifact_sha256": sha,
+                                "batch": batch_name,
+                            }
+                            staged.append(entry)
+                            batch_files.append(entry)
+                        except Exception as exc:
+                            failed.append({"file_name": fname, "error": f"{type(exc).__name__}: {exc}"})
+                batches.append({
+                    "batch": batch_name,
+                    "volume_dir": batch_vol,
+                    "files": batch_files,
+                    "genie_command": f"/importBI {batch_vol}/",
+                })
     finally:
         cur.close()
         conn.close()
@@ -136,7 +187,8 @@ def stage_files_to_volume(
         "volume_dir": clean_vol,
         "staged": staged,
         "failed": failed,
-        "genie_command": f"/importBI {clean_vol}/",
+        "batches": batches,
+        "genie_command": batches[0]["genie_command"] if batches else f"/importBI {clean_vol}/",
     }
 
 

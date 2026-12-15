@@ -93,6 +93,7 @@ export function NewMigrationPage({ onRunCreated, onNavigate }: NewMigrationPageP
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [planLock, setPlanLock] = useState<{ manifest_sha256: string; approver: string } | null>(null);
 
   useEffect(() => {
     api.getEnvSettings().then((res) => {
@@ -609,25 +610,49 @@ export function NewMigrationPage({ onRunCreated, onNavigate }: NewMigrationPageP
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {SCOPES.map((sc) => (
-              <button
-                key={sc.id}
-                type="button"
-                onClick={() => setScope(sc.id as typeof scope)}
-                className={`text-left rounded-lg border p-4 transition-colors ${
-                  scope === sc.id
-                    ? 'border-orange-500 bg-[#1c212b]'
-                    : 'border-[#272d3a] bg-[#0b0d10] hover:border-zinc-600'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-100">{sc.title}</span>
-                  <Layers className={`h-4 w-4 ${scope === sc.id ? 'text-orange-400' : 'text-zinc-500'}`} />
-                </div>
-                <p className="text-xs text-zinc-400 mt-1.5">{sc.desc}</p>
-                <p className="text-[11px] text-amber-300/90 mt-2">Limitation: {sc.limitations}</p>
-              </button>
-            ))}
+            {SCOPES.map((sc) => {
+              const isSelected =
+                sc.id === 'full'
+                  ? dataEnabled && dashEnabled
+                  : sc.id === 'data_only'
+                  ? dataEnabled
+                  : sc.id === 'dashboard_only'
+                  ? dashEnabled
+                  : !dataEnabled && !dashEnabled;
+              const handleCardToggle = () => {
+                if (sc.id === 'full') setToggles(!(dataEnabled && dashEnabled), !(dataEnabled && dashEnabled));
+                else if (sc.id === 'data_only') setToggles(!dataEnabled, dashEnabled);
+                else if (sc.id === 'dashboard_only') setToggles(dataEnabled, !dashEnabled);
+                else setToggles(false, false);
+              };
+              return (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={handleCardToggle}
+                  className={`text-left rounded-lg border p-4 transition-colors ${
+                    isSelected
+                      ? 'border-orange-500 bg-[#1c212b]'
+                      : 'border-[#272d3a] bg-[#0b0d10] hover:border-zinc-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        readOnly
+                        className="rounded border-[#272d3a] bg-[#0b0d10] text-orange-500 pointer-events-none"
+                      />
+                      <span className="text-xs font-semibold text-zinc-100">{sc.title}</span>
+                    </div>
+                    <Layers className={`h-4 w-4 shrink-0 ${isSelected ? 'text-orange-400' : 'text-zinc-500'}`} />
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1.5">{sc.desc}</p>
+                  <p className="text-[11px] text-amber-300/90 mt-2">Limitation: {sc.limitations}</p>
+                </button>
+              );
+            })}
           </div>
 
           {(scope === 'full' || scope === 'dashboard_only') && (
@@ -700,9 +725,9 @@ export function NewMigrationPage({ onRunCreated, onNavigate }: NewMigrationPageP
               )}
 
               {inspection.report_format === 'pbir' && (
-                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300 flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  Detected PBIR report format. Classic Report/Layout converter will be skipped for dashboard conversion.
+                <div className="rounded-md border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-300 flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  Detected PBIR report format — supported via PBIR parser for Lakeview dashboard conversion.
                 </div>
               )}
 
@@ -805,13 +830,50 @@ export function NewMigrationPage({ onRunCreated, onNavigate }: NewMigrationPageP
                       {inspection.total_rows.toLocaleString()} row(s)
                     </li>
                   )}
-                  {(scope === 'full' || scope === 'dashboard_only') && inspection.report_format === 'classic_layout' && (
+                  {(scope === 'full' || scope === 'dashboard_only') && (inspection.report_format === 'classic_layout' || inspection.report_format === 'pbir') && (
                     <li>
                       Convert {inspection.supported_visuals_count} supported visual(s) across {inspection.report_pages.length} page(s) to Lakeview
                       {publishDashboard ? ' and publish' : ' (draft only)'}
                     </li>
                   )}
                 </ul>
+              </div>
+
+              {inspection.power_query_m && inspection.power_query_m.length > 0 && (
+                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-1">
+                  <div className="font-semibold">
+                    Power Query (M) Transforms Detected ({inspection.power_query_m.length} table/partition)
+                  </div>
+                  <div className="text-[11px] text-amber-300/90">
+                    {inspection.power_query_m.map((m) => `${m.table}: ${m.transforms}`).join(' · ')}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-md border border-[#272d3a] bg-[#0b0d10] p-3 text-xs flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold text-zinc-200">Governance Plan Lock (SHA-256)</div>
+                  <div className="font-mono text-[11px] text-zinc-400 mt-0.5">
+                    {planLock ? `Locked: ${planLock.manifest_sha256.slice(0, 24)}... (${planLock.approver})` : 'Optional: freeze canonical plan snapshot before execution'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await api.lockPlan({
+                      file: uploadedFile?.file_name,
+                      catalog,
+                      schemaName,
+                      scope,
+                      selectedTables,
+                      tablesCount: inspection.tables.length,
+                    });
+                    setPlanLock(res);
+                  }}
+                  className="px-3 py-1.5 rounded border border-[#272d3a] bg-[#161a22] text-xs font-medium text-emerald-300 hover:bg-[#1c212b]"
+                >
+                  {planLock ? 'Re-Lock SHA-256' : 'Lock & Approve Plan'}
+                </button>
               </div>
 
               {inspection.unsupported_visuals.length > 0 && (

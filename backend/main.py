@@ -31,7 +31,8 @@ FRONTEND_DIST = os.path.join(ROOT_DIR, "frontend", "dist")
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from backend import bulk_migrator, code_explorer, env_settings, pipeline_runner  # noqa: E402
+from backend import bulk_migrator, code_explorer, env_settings, factory_packager, pipeline_runner  # noqa: E402
+from report_converter.publisher import restore_dashboard_snapshot  # noqa: E402
 import export_pbix_dashboard as epd  # noqa: E402
 import load_pbix_databricks as lpd  # noqa: E402
 
@@ -611,9 +612,53 @@ class BulkInventoryRequest(BaseModel):
     pbix_paths: Optional[list[str]] = None
 
 
+class PlanLockRequest(BaseModel):
+    plan: dict[str, Any]
+    approver: str = "local-approver"
+
+
+@app.post("/api/plan/lock")
+def lock_plan(payload: PlanLockRequest):
+    return factory_packager.lock_migration_plan(payload.plan, approver=payload.approver)
+
+
+@app.post("/api/migrations/{run_id}/rollback")
+def rollback_migration_dashboard(run_id: str):
+    run = pipeline_runner.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Migration run not found.")
+    dep = run.get("deployment") or {}
+    snap = dep.get("pre_change_snapshot")
+    if not snap:
+        raise HTTPException(status_code=400, detail="No pre-change dashboard snapshot available for rollback.")
+    cfg = env_settings.get_effective_databricks_config({
+        "server_hostname": run.get("workspace_host"),
+        "catalog": run.get("catalog"),
+    })
+    tmp_cfg = os.path.join(pipeline_runner.DATA_DIR, f"_tmp_rb_{run_id}.json")
+    with open(tmp_cfg, "w", encoding="utf-8") as tf:
+        json.dump(cfg, tf)
+    try:
+        url = restore_dashboard_snapshot(snap, config_path=tmp_cfg)
+    finally:
+        if os.path.exists(tmp_cfg):
+            os.remove(tmp_cfg)
+
+    def _mark_rb(r):
+        d = r.get("deployment") or {}
+        d["creation_status"] = "Rolled Back"
+        d["dashboard_url"] = url
+        r["deployment"] = d
+
+    updated = pipeline_runner._mutate_run(run_id, _mark_rb)
+    return {"ok": True, "dashboard_url": url, "run": updated}
+
+
 class BulkStageRequest(BaseModel):
     pbix_paths: list[str]
     volume_dir: str
+    batch_size: int = 10
+    clean_package: bool = True
     server_hostname: Optional[str] = None
     http_path: Optional[str] = None
     auth_type: Optional[str] = None
@@ -658,6 +703,8 @@ def bulk_stage_volume(payload: BulkStageRequest):
                 "auth_type": payload.auth_type,
                 "access_token": payload.access_token,
             },
+            batch_size=payload.batch_size,
+            clean_package=payload.clean_package,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
