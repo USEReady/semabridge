@@ -272,6 +272,11 @@ def get_project_detail(
     return proj
 
 
+# Settings saved by other screens (not the wizard form); an edit that doesn't send them keeps them.
+_KEPT_ON_EDIT = ("project_group", "ontology_overrides", "field_overrides", "ai_resolved_metrics",
+                 "materialized_power_query_tables", "genie_space_id", "sync_schedule")
+
+
 @router.put("/projects/{project_id}")
 def update_project(
     project_id: str,
@@ -291,6 +296,8 @@ def update_project(
     src_p, tgt_p = c.registry.validate_sync_pair(payload.source_plugin, payload.target_plugin)
     seeded_src = {**{f.name: f.default for f in src_p.config_schema().source_fields if f.default is not None}, **payload.source_config}
     seeded_tgt = {**{f.name: f.default for f in tgt_p.config_schema().target_fields if f.default is not None}, **payload.target_config}
+    prior = current.get("target_config") or {}
+    seeded_tgt.update({k: prior[k] for k in _KEPT_ON_EDIT if k in prior and k not in payload.target_config})
     model_key = payload.source_model_key or str(seeded_src.get("pbix_path") or seeded_src.get("dataset_id") or seeded_src.get("workbook_path") or seeded_src.get("view_name") or payload.name)
     return c.lifecycle.update_project(
         project_id,

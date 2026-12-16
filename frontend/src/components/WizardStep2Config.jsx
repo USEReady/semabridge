@@ -26,13 +26,17 @@ export function WizardStep2Config({
   onToggleMultiMode,
   selectedModels = [],
   onChangeSelectedModels,
+  batchModels = [],
   busy,
   onBack,
   onSubmitDryRun,
 }) {
   const srcPid = activeSourceSchema?.plugin_id || "";
   const canMulti = !isEditing && ["fabric", "powerbi_fabric", "powerbi"].includes(srcPid);
-  const effectiveMulti = canMulti && multiMode;
+  // An existing batch is shown read-only: its models can't change after the projects exist.
+  const lockedBatch = batchModels.length > 0;
+  const effectiveMulti = (canMulti && multiMode) || lockedBatch;
+  const modelCount = lockedBatch ? batchModels.length : selectedModels.length;
   const visibleSourceFields = effectiveMulti
     ? (activeSourceSchema?.source_fields || []).filter((f) => !["dataset_id", "pbix_path"].includes(f.name))
     : (activeSourceSchema?.source_fields || []);
@@ -136,7 +140,15 @@ export function WizardStep2Config({
         )}
       </div>
 
-      {effectiveMulti && (
+      {lockedBatch && (
+        <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 p-4 text-xs text-slate-300 space-y-1.5">
+          <div className="font-semibold text-cyan-300">Multi-Model: ON ({batchModels.length} model{batchModels.length === 1 ? "" : "s"} in this batch)</div>
+          {batchModels.map((m) => <div key={m}>• {m}</div>)}
+          <div className="text-slate-500">Models can&apos;t be changed after the batch is created. Settings below apply to every model.</div>
+        </div>
+      )}
+
+      {effectiveMulti && !lockedBatch && (
         <WizardMultiModelPicker
           sourcePluginId={srcPid}
           sourceAccountId={sourceAccountId}
@@ -199,7 +211,7 @@ export function WizardStep2Config({
         </button>
         <button
           type="button"
-          disabled={busy || (effectiveMulti && selectedModels.length === 0)}
+          disabled={busy || (effectiveMulti && modelCount === 0)}
           onClick={onSubmitDryRun}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold disabled:opacity-50"
         >
@@ -207,7 +219,7 @@ export function WizardStep2Config({
           {busy
             ? "Inspecting Ontology & Target..."
             : effectiveMulti
-              ? `Review Ontology & Target Pre-Check (${selectedModels.length} Model${selectedModels.length === 1 ? "" : "s"}) →`
+              ? `Review Ontology & Target Pre-Check (${modelCount} Model${modelCount === 1 ? "" : "s"}) →`
               : "Review Ontology & Target Pre-Check →"}
         </button>
       </div>

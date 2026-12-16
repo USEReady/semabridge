@@ -204,14 +204,15 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
       const built = await runBatchPreflight({
         name, sourceId, targetId, sourceAccountId, targetAccountId,
         sourceCfg, targetCfg, activeTargetSchema, modelKey,
-        multiMode, selectedModels, createdProject,
+        multiMode, selectedModels, createdProject, batchItems,
       });
+      const idx = built.length === batchItems.length ? activeBatchIdx : 0;
       setBatchItems(built);
-      setActiveBatchIdx(0);
-      setCreatedProject(built[0].project);
-      setPreflightReview(built[0].preflightReview);
-      await onCreated(built[0].project.project_id);
-      advanceTo(3, built[0].project.project_id);
+      setActiveBatchIdx(idx);
+      setCreatedProject(built[idx].project);
+      setPreflightReview(built[idx].preflightReview);
+      await onCreated(built[idx].project.project_id);
+      advanceTo(3, built[idx].project.project_id);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -343,6 +344,7 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
           targetCfg={targetCfg} onChangeTargetCfg={setTargetCfg} sampleFiles={sampleFiles}
           isEditing={Boolean(createdProject || routeProjectId)} multiMode={multiMode} onToggleMultiMode={setMultiMode}
           selectedModels={selectedModels} onChangeSelectedModels={setSelectedModels}
+          batchModels={multiMode ? batchItems.map((it) => it.project.name) : []}
           busy={busy} onBack={() => setStep(1)} onSubmitDryRun={handleInspectOntologyAndTarget}
         />
       )}

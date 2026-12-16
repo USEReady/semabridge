@@ -1,5 +1,11 @@
 import { api } from "./api";
 
+// Saved by other screens, not the wizard form; never sent back on an edit (the server keeps them).
+const OWNED_ELSEWHERE = [
+  "project_group", "ontology_overrides", "field_overrides", "ai_resolved_metrics",
+  "materialized_power_query_tables", "sync_schedule",
+];
+
 export async function runBatchPreflight({
   name,
   sourceId,
@@ -13,6 +19,7 @@ export async function runBatchPreflight({
   multiMode,
   selectedModels,
   createdProject,
+  batchItems = [],
 }) {
   const cleanTargetCfg = { ...targetCfg };
   (activeTargetSchema?.target_fields || []).forEach((f) => {
@@ -20,14 +27,35 @@ export async function runBatchPreflight({
       cleanTargetCfg[f.name] = f.default;
     }
   });
+  OWNED_ELSEWHERE.forEach((k) => delete cleanTargetCfg[k]);
 
   const isFabric = sourceId === "fabric" || sourceId === "powerbi_fabric";
+  const modelField = isFabric ? "dataset_id" : "pbix_path";
+
+  // Back to step 2 on an existing batch: update every project, each keeping its own name and model.
+  if (createdProject && multiMode && batchItems.length > 0) {
+    const built = [];
+    for (const it of batchItems) {
+      const p = it.project;
+      const proj = await api.updateProject(p.project_id, {
+        name: p.name,
+        source_plugin: sourceId,
+        target_plugin: targetId,
+        source_account_id: sourceAccountId,
+        target_account_id: targetAccountId,
+        source_model_key: p.source_model_key,
+        source_config: { ...sourceCfg, [modelField]: p.source_config?.[modelField] },
+        target_config: cleanTargetCfg,
+      });
+      const rev = await api.runPreflightReview(proj.project_id);
+      built.push({ project: proj, preflightReview: rev, mappingData: null, dryRunResult: null });
+    }
+    return built;
+  }
+
   const isBatch = multiMode && selectedModels.length > 0 && !createdProject;
-  const groupName = isBatch
-    ? name.trim() || `${sourceId.toUpperCase()} → ${targetId.toUpperCase()} Batch`
-    : cleanTargetCfg.project_group || "";
-  if (groupName) {
-    cleanTargetCfg.project_group = groupName;
+  if (isBatch) {
+    cleanTargetCfg.project_group = name.trim() || `${sourceId.toUpperCase()} → ${targetId.toUpperCase()} Batch`;
   }
   const targets = isBatch
     ? selectedModels
@@ -36,7 +64,7 @@ export async function runBatchPreflight({
   const built = [];
   for (const item of targets) {
     const cleanSourceCfg = isBatch
-      ? { ...sourceCfg, ...(isFabric ? { dataset_id: item.value } : { pbix_path: item.value }) }
+      ? { ...sourceCfg, [modelField]: item.value }
       : { ...sourceCfg };
     const cleanLabel = String(item.label || item.value || "Model").replace(/\.pbix$/i, "").slice(0, 60);
     const payload = {
