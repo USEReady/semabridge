@@ -42,7 +42,7 @@ def _match_metrics_and_dims(
                     continue
                 if tbl.is_fact and col.data_type in {SIRDataType.INTEGER, SIRDataType.DECIMAL, SIRDataType.FLOAT}:
                     continue
-                c_names = [col.source_name.lower(), *(s.lower() for s in col.presentation.synonyms)]
+                c_names = [col.source_name.lower(), (col.target_name or "").lower(), *(s.lower() for s in col.presentation.synonyms)]
                 if any(cn and (cn == dim_phrase or cn in dim_phrase) for cn in c_names):
                     matched_dims.append((tbl.table_id, col.source_name))
                     break

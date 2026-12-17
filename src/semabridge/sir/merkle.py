@@ -57,8 +57,11 @@ def compute_merkle_snapshot(model: SIRModel) -> SIRMerkleSnapshot:
     table_hashes: Dict[str, str] = {}
     for tbl in model.tables:
         # Fields added after hashes were first persisted are omitted while unset, so stored hashes stay valid.
-        unset_new = {"physical_platform"} if tbl.physical_platform is None else None
-        table_hashes[tbl.table_id] = _sha256_canonical(tbl.model_dump(mode="json", exclude=unset_new))
+        unset_new: Dict[str, Any] = {"physical_platform": True} if tbl.physical_platform is None else {}
+        unset_cols = {i: {"target_name"} for i, c in enumerate(tbl.columns) if c.target_name is None}
+        if unset_cols:
+            unset_new["columns"] = unset_cols
+        table_hashes[tbl.table_id] = _sha256_canonical(tbl.model_dump(mode="json", exclude=unset_new or None))
 
     join_hashes: Dict[str, str] = {}
     for j in model.joins:

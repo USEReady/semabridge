@@ -66,7 +66,8 @@ class SIRPresentation(_GraphBase):
 
 class SIRColumn(_GraphBase):
     column_id: str = Field(..., min_length=1)
-    source_name: str = Field(..., min_length=1)
+    source_name: str = Field(..., min_length=1)  # the physical column read from the source table
+    target_name: Optional[str] = None  # user-chosen field name in the deployed view; never the physical column
     data_type: SIRDataType = SIRDataType.STRING
     is_key: bool = False
     is_nullable: bool = True

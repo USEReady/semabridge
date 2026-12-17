@@ -121,7 +121,10 @@ def resolve_snowflake_metric_ref(model: SIRModel, metric_id: str, deployed_name:
 def resolve_snowflake_dim_ref(model: SIRModel, table_id: str, col_source_name: str) -> str:
     aliases, _ = build_table_aliases_and_joins(model)
     alias = aliases.get(table_id, to_upper_identifier(table_id))
-    return f"{alias}.{quote_ident(safe_snowflake_ident(col_source_name, 'COL'), SqlDialect.SNOWFLAKE)}"
+    tbl = model.table_map().get(table_id)
+    col = next((c for c in tbl.columns if c.source_name == col_source_name), None) if tbl else None
+    field_name = (col.target_name if col else None) or col_source_name  # a user rename names the semantic field
+    return f"{alias}.{quote_ident(safe_snowflake_ident(field_name, 'COL'), SqlDialect.SNOWFLAKE)}"
 
 
 def snowflake_base_location(tbl: SIRTable, database: str, schema: str) -> Tuple[str, str, str]:

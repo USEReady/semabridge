@@ -129,7 +129,10 @@ def _claim_dimensions(layout: MetricViewLayout) -> None:
             if col.presentation.is_hidden:
                 continue
             cname = layout.column_names[(tbl.table_id, col.column_id)]
-            raw_dim = cname if (is_fact or cname.startswith(f"{prefix}_")) else f"{prefix}_{cname}"
+            if col.target_name:  # user rename: names the field only; expr below still reads the physical column
+                raw_dim = to_snake_identifier(col.target_name)
+            else:
+                raw_dim = cname if (is_fact or cname.startswith(f"{prefix}_")) else f"{prefix}_{cname}"
             dim_name = layout.names.claim(raw_dim)
             if dim_name != raw_dim:
                 layout.renames.append(

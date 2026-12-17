@@ -202,7 +202,8 @@ def compile_snowflake_plan(
 
         for col in tbl.columns:
             phys_c = col_names[(tbl.table_id, col.column_id)]
-            sem_c = safe_snowflake_ident(col.source_name, "COL")
+            sem_base = col.target_name or phys_c  # a user rename names the semantic field; phys_c is still read
+            sem_c = safe_snowflake_ident(col.target_name or col.source_name, "COL")
             if sem_c in used_sem_names:
                 continue
             used_sem_names.add(sem_c)
@@ -215,14 +216,14 @@ def compile_snowflake_plan(
                 and col.column_id not in tbl_fks_set
             )
             if is_numeric_fact:
-                fact_sem = safe_snowflake_ident(phys_c, "FACT")
+                fact_sem = safe_snowflake_ident(sem_base, "FACT")
                 sem_col_names[(tbl.table_id, col.column_id)] = fact_sem
                 cortex_tbl.add_column(fact_sem, phys_c, col, is_fact=True)
                 facts_clauses.append(
                     f"  {priv}{alias}.{quote_ident(fact_sem, SqlDialect.SNOWFLAKE)} AS {alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)}"
                 )
             else:
-                dim_sem = safe_snowflake_ident(phys_c, "COL")
+                dim_sem = safe_snowflake_ident(sem_base, "COL")
                 sem_col_names[(tbl.table_id, col.column_id)] = dim_sem
                 sem_names.dimension_keys.add((tbl.table_id, col.column_id))
                 if not col.presentation.is_hidden:
@@ -237,7 +238,8 @@ def compile_snowflake_plan(
                     f"{alias}.{quote_ident(phys_c, SqlDialect.SNOWFLAKE)}{csyn_sql}{ccomm}"
                 )
 
-        cortex_tbl.primary_key = [safe_snowflake_ident(k, "COL") for k in pks]
+        renamed = {col_names[(tbl.table_id, c.column_id)]: c.target_name for c in tbl.columns if c.target_name}
+        cortex_tbl.primary_key = [safe_snowflake_ident(renamed.get(k, k), "COL") for k in pks]
 
     rel_clauses: List[str] = []
     cortex_rels: List[Dict[str, Any]] = []

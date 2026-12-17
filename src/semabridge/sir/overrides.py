@@ -68,7 +68,8 @@ def apply_field_overrides_to_sir(model: SIRModel, field_overrides: Optional[Mapp
             key = unique_override_row_id(base_key, seen_keys)
             ov = str(field_overrides.get(key) or "").strip()
             if ov:
-                upd: Dict[str, Any] = {"source_name": ov}
+                # A rename names the deployed field only: the physical column (source_name) is still what is read.
+                upd: Dict[str, Any] = {"target_name": ov}
                 if key != base_key:
                     upd["column_id"] = re.sub(r"[^A-Za-z0-9]+", "_", ov).strip("_").lower() or f"{c.column_id}_2"
                 new_cols.append(c.model_copy(update=upd))
