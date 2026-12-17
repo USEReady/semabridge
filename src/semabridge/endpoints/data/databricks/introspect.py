@@ -11,6 +11,8 @@ import httpx
 import yaml
 
 from semabridge.endpoints.data.core import to_snake_identifier
+from semabridge.endpoints.data.databricks.discovery import _resolve_dbx_token
+from semabridge.endpoints.data.databricks.genie import _resolve_host
 from semabridge.sir import (
     ColumnRef,
     SIRColumn,
@@ -251,14 +253,23 @@ def parse_metric_view_yaml_to_sir(yaml_text: str, model_id: str = "databricks_me
     ).with_propagated_deployability()
 
 
+def _genie_http_error(resp: Any) -> NativeAIResponse:
+    """Keep Databricks' own error message (a bare status code says nothing about the cause)."""
+    return NativeAIResponse(
+        answered=False,
+        provider_name="Databricks AI/BI Genie",
+        error=f"Databricks Genie API returned HTTP {resp.status_code}: {resp.text[:500]}",
+    )
+
+
 def call_databricks_genie(
     question: str,
     config: Mapping[str, Any],
     creds: RunCredentials,
 ) -> NativeAIResponse:
-    host = str(config.get("host") or "").strip().rstrip("/")
+    host = _resolve_host(config)  # the saved host may or may not carry a scheme; URLs below always use https
     space_id = str(config.get("genie_space_id") or "").strip()
-    token = creds.access_token
+    token = _resolve_dbx_token(host, config, creds) if host else None
     if not (host and space_id and token):
         return NativeAIResponse(
             answered=False,
@@ -266,23 +277,17 @@ def call_databricks_genie(
             error="Genie requires 'host', 'genie_space_id', and a scoped OAuth/OBO or PAT token.",
         )
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    start_resp = httpx.post(
-        f"{host}/api/2.0/genie/spaces/{space_id}/start-conversation",
-        json={"content": question},
-        headers=headers,
-        timeout=20.0,
-    )
-    start_resp.raise_for_status()
+    base = f"https://{host}/api/2.0/genie/spaces/{space_id}"
+    start_resp = httpx.post(f"{base}/start-conversation", json={"content": question}, headers=headers, timeout=20.0)
+    if start_resp.status_code >= 400:
+        return _genie_http_error(start_resp)
     start_body = start_resp.json()
     conv_id = start_body.get("conversation_id")
     msg_id = start_body.get("message_id")
     for _ in range(15):
-        poll = httpx.get(
-            f"{host}/api/2.0/genie/spaces/{space_id}/conversations/{conv_id}/messages/{msg_id}",
-            headers=headers,
-            timeout=15.0,
-        )
-        poll.raise_for_status()
+        poll = httpx.get(f"{base}/conversations/{conv_id}/messages/{msg_id}", headers=headers, timeout=15.0)
+        if poll.status_code >= 400:
+            return _genie_http_error(poll)
         msg = poll.json()
         status = str(msg.get("status") or "").upper()
         if status == "COMPLETED":
