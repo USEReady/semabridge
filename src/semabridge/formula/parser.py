@@ -47,12 +47,19 @@ class DaxIdent:
     name: str
 
 
-DaxAst = Union[DaxLit, DaxColRef, DaxCall, DaxBinOp, DaxUnOp, DaxVarBlock, DaxIdent]
+@dataclass(frozen=True)
+class DaxTableCtor:
+    """Single-column table constructor ``{v1, v2, ..}``; DAX's right-hand side of ``IN``."""
+
+    values: Tuple["DaxAst", ...]
+
+
+DaxAst = Union[DaxLit, DaxColRef, DaxCall, DaxBinOp, DaxUnOp, DaxVarBlock, DaxIdent, DaxTableCtor]
 
 
 @dataclass(frozen=True)
 class _Tok:
-    kind: str  # "IDENT" | "STR" | "NUM" | "TABLE" | "BRACKET" | "OP" | "LP" | "RP" | "COMMA" | "EOF"
+    kind: str  # "IDENT" | "STR" | "NUM" | "TABLE" | "BRACKET" | "OP" | "LP" | "RP" | "LB" | "RB" | "COMMA" | "EOF"
     val: str
 
 
@@ -137,6 +144,9 @@ def tokenize_dax(text: str) -> List[_Tok]:
         elif ch == ",":
             tokens.append(_Tok("COMMA", ch))
             i += 1
+        elif ch in "{}":
+            tokens.append(_Tok("LB" if ch == "{" else "RB", ch))
+            i += 1
         elif ch in "+-*/=&<>":
             tokens.append(_Tok("OP", ch))
             i += 1
@@ -212,11 +222,17 @@ class _Parser:
 
     def _parse_cmp(self) -> DaxAst:
         left = self._parse_concat()
-        while self.peek().kind == "OP" and self.peek().val in {"=", "==", "<>", "<", "<=", ">", ">="}:
-            op = self.eat().val
-            norm_op = "!=" if op == "<>" else op  # "==" stays distinct: DAX strict equality
-            left = DaxBinOp(norm_op, left, self._parse_concat())
-        return left
+        while True:
+            tok = self.peek()
+            if tok.kind == "OP" and tok.val in {"=", "==", "<>", "<", "<=", ">", ">="}:
+                op = self.eat().val
+                norm_op = "!=" if op == "<>" else op  # "==" stays distinct: DAX strict equality
+                left = DaxBinOp(norm_op, left, self._parse_concat())
+            elif tok.kind == "IDENT" and tok.val.upper() == "IN":
+                self.eat()
+                left = DaxBinOp("IN", left, self._parse_concat())
+            else:
+                return left
 
     def _parse_concat(self) -> DaxAst:
         left = self._parse_add()
@@ -246,8 +262,9 @@ class _Parser:
             operand = self._parse_unary()
             return operand if tok.val == "+" else DaxUnOp("-", operand)
         if tok.kind == "IDENT" and tok.val.upper() == "NOT" and self.peek(1).kind != "LP":
+            # DAX binds NOT looser than comparisons: NOT a = b and NOT a IN {..} negate the whole comparison.
             self.eat()
-            return DaxUnOp("NOT", self._parse_unary())
+            return DaxUnOp("NOT", self._parse_cmp())
         return self._parse_primary()
 
     def _parse_primary(self) -> DaxAst:
@@ -257,6 +274,8 @@ class _Parser:
             inner = self._parse_var_or_expr()
             self.eat("RP")
             return inner
+        if tok.kind == "LB":
+            return self._parse_table_ctor()
         if tok.kind == "NUM":
             raw = self.eat().val
             return DaxLit(float(raw) if "." in raw else int(raw))
@@ -296,6 +315,17 @@ class _Parser:
                 return DaxCall(func=upper, args=tuple(args))
             return DaxIdent(ident)
         raise DaxSyntaxError(f"Unexpected token {tok.kind} ({tok.val!r})")
+
+    def _parse_table_ctor(self) -> DaxTableCtor:
+        self.eat("LB")
+        values: List[DaxAst] = []
+        if self.peek().kind != "RB":
+            values.append(self._parse_or())
+            while self.peek().kind == "COMMA":
+                self.eat("COMMA")
+                values.append(self._parse_or())
+        self.eat("RB")
+        return DaxTableCtor(values=tuple(values))
 
 
 def parse_dax_formula(formula: str) -> DaxAst:

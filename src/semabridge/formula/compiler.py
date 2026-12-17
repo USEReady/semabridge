@@ -193,6 +193,8 @@ class DaxToSirCompiler:
         if isinstance(node, DaxUnOp) and node.op == "NOT":
             return negate_metric(self._ast_to_metric(node.operand, home_table_id, local_vars), local_vars)
         if isinstance(node, DaxBinOp):
+            if node.op == "IN":
+                raise ValueError("IN is supported on row-level columns, not on measure values")
             if node.op == "/":
                 return Ratio(
                     numerator=self._ast_to_metric(node.left, home_table_id, local_vars),

@@ -19,7 +19,7 @@ BLANK (aggregates, measure references, nullable columns), so non-null row-level 
 from __future__ import annotations
 
 import operator
-from typing import Any, Callable, Dict, Literal as PyLiteral, Mapping, Optional, Union
+from typing import Any, Callable, Dict, Literal as PyLiteral, Mapping, Optional, Sequence, Union
 
 from semabridge.formula.negation import metric_is_boolean, scalar_kind
 from semabridge.sir import (
@@ -178,6 +178,23 @@ def _compare(op: str, left: ScalarExpr, right: ScalarExpr, tables: Tables, dax_s
         left=_or_blank(left, kind) if left_blank else left,
         right=_or_blank(right, kind) if right_blank else right,
     )
+
+
+def scalar_in(left: ScalarExpr, values: Sequence[ScalarExpr], tables: Tables, dax_semantics: bool) -> ScalarExpr:
+    """Row-level DAX ``x IN {v1, ..}``: values match like DAX ``==`` (a BLANK ``x`` matches no non-blank value, so
+    SQL's falsy ``NULL IN (..)`` agrees) and text compares case-insensitively, as DAX ``=`` does."""
+    if not values:
+        raise ValueError("IN needs at least one value in its {..} list")
+    if any(isinstance(v, Literal) and v.value is None for v in values):
+        raise ValueError("IN with BLANK() in its value list cannot be translated faithfully")
+    if not dax_semantics:
+        return ScalarIn(expr=left, values=tuple(values))
+    kinds = {value_kind(e, tables) for e in (left, *values)} - {None}
+    if len(kinds) > 1:
+        raise ValueError(f"IN compares values of different types ({', '.join(sorted(kinds))}); DAX coercion is not translated")
+    if kinds == {"text"}:
+        left, values = _upper(left), [_upper(v) for v in values]
+    return ScalarIn(expr=left, values=tuple(values))
 
 
 def _numeric_or_blank(expr: ScalarExpr, tables: Tables) -> bool:

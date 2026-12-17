@@ -11,10 +11,11 @@ from semabridge.formula.parser import (
     DaxColRef,
     DaxIdent,
     DaxLit,
+    DaxTableCtor,
     DaxUnOp,
     DaxVarBlock,
 )
-from semabridge.formula.blank import scalar_binop, scalar_condition
+from semabridge.formula.blank import scalar_binop, scalar_condition, scalar_in
 from semabridge.formula.negation import negate_scalar
 from semabridge.sir import (
     ColumnRef,
@@ -161,6 +162,10 @@ def ast_to_scalar(
         if node.op == "NOT":
             return negate_scalar(operand, tables_by_key)
         return ScalarUnary(op=ScalarUnaryOperator.NEG, operand=operand)
+    if isinstance(node, DaxBinOp) and node.op == "IN":
+        if not isinstance(node.right, DaxTableCtor):
+            raise ValueError("IN is supported only with a {..} list of values, not a table expression")
+        return scalar_in(rec(node.left), [rec(v) for v in node.right.values], tables_by_key, dax_semantics)
     if isinstance(node, DaxBinOp):
         return scalar_binop(node.op, rec(node.left), rec(node.right), tables_by_key, dax_semantics)
     if isinstance(node, DaxCall):
