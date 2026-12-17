@@ -224,6 +224,12 @@ def scalar_binop(op: str, left: ScalarExpr, right: ScalarExpr, tables: Tables, d
     """Row-level binary operator (DAX operator text after parsing) with source-language semantics."""
     if op in _COMPARISONS or op == STRICT_EQ:
         return _compare(op, left, right, tables, dax_semantics)
+    if op == "^":
+        if dax_semantics and "text" in {value_kind(left, tables), value_kind(right, tables)}:
+            raise ValueError("DAX ^ over a text operand (implicit text-to-number conversion) is not translated")
+        if dax_semantics and scalar_may_be_blank(right, tables):
+            right = _or_blank(right, "numeric")  # DAX: a BLANK exponent counts as 0 (x ^ BLANK = 1)
+        return ScalarFunc(func=ScalarFuncName.POWER, args=(left, right))
     simple = {
         "*": ScalarBinaryOperator.MUL,
         "/": ScalarBinaryOperator.DIV,
@@ -319,6 +325,10 @@ def metric_binop(
         return MetricOp(op=mop, left=_as_flag(left, local_vars), right=_as_flag(right, local_vars))
     if op == "*":
         return MetricOp(op=MetricBinaryOperator.MUL, left=left, right=right)
+    if op == "^":
+        # DAX: a BLANK base stays BLANK (BLANK ^ 1 is BLANK, like SQL NULL); a BLANK exponent counts as 0 (1 ^ BLANK = 1).
+        exponent = _metric_or_zero(right) if dax_semantics and metric_may_be_blank(right, local_vars) else right
+        return MetricOp(op=MetricBinaryOperator.POW, left=left, right=exponent)
     left_blank = dax_semantics and metric_may_be_blank(left, local_vars)
     right_blank = dax_semantics and metric_may_be_blank(right, local_vars)
     if op == STRICT_EQ:

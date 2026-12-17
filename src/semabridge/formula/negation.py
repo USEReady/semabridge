@@ -65,6 +65,7 @@ _NUMERIC_SCALAR_FUNCS = {
     ScalarFuncName.FLOOR,
     ScalarFuncName.CEIL,
     ScalarFuncName.DATE_DIFF,
+    ScalarFuncName.POWER,
 }
 _NUMERIC_TYPES = {SIRDataType.INTEGER, SIRDataType.DECIMAL, SIRDataType.FLOAT}
 _BOOLEAN_METRIC_OPS = {

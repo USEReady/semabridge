@@ -101,6 +101,7 @@ class ScalarFuncName(str, Enum):
     ABS = "abs"
     FLOOR = "floor"
     CEIL = "ceil"
+    POWER = "power"
 
 
 class MetricBinaryOperator(str, Enum):
@@ -123,6 +124,7 @@ class MetricBinaryOperator(str, Enum):
     GTE = ">="
     AND = "and"
     OR = "or"
+    POW = "^"
 
 
 class DivideByZeroPolicy(str, Enum):

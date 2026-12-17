@@ -41,7 +41,7 @@ _METRIC_OPS = {
     MetricBinaryOperator.ADD: "+", MetricBinaryOperator.SUB: "-", MetricBinaryOperator.MUL: "*",
     MetricBinaryOperator.EQ: "=", MetricBinaryOperator.NEQ: "!=", MetricBinaryOperator.LT: "<",
     MetricBinaryOperator.LTE: "<=", MetricBinaryOperator.GT: ">", MetricBinaryOperator.GTE: ">=",
-    MetricBinaryOperator.AND: "AND", MetricBinaryOperator.OR: "OR",
+    MetricBinaryOperator.AND: "AND", MetricBinaryOperator.OR: "OR", MetricBinaryOperator.POW: "^",
 }
 
 

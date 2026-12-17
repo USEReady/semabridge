@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple, Union
 
@@ -112,15 +113,28 @@ def tokenize_dax(text: str) -> List[_Tok]:
             i = j
             continue
         if ch == "[":
-            end = text.find("]", i + 1)
-            val = text[i + 1 :] if end < 0 else text[i + 1 : end]
-            tokens.append(_Tok("BRACKET", val.strip()))
-            i = n if end < 0 else end + 1
+            # Inside [..] a literal "]" is written "]]" (e.g. [Population 2019[2]]] names "Population 2019[2]").
+            j = i + 1
+            buf = []
+            while j < n:
+                if text[j] == "]" and j + 1 < n and text[j + 1] == "]":
+                    buf.append("]")
+                    j += 2
+                elif text[j] == "]":
+                    break
+                else:
+                    buf.append(text[j])
+                    j += 1
+            tokens.append(_Tok("BRACKET", "".join(buf).strip()))
+            i = j + 1
             continue
         if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
             j = i
             while j < n and (text[j].isdigit() or text[j] == "."):
                 j += 1
+            exp = re.match(r"[eE][+-]?\d+", text[j:])  # scientific notation: 1E6, 2.5e-3
+            if exp:
+                j += exp.end()
             tokens.append(_Tok("NUM", text[i:j]))
             i = j
             continue
@@ -147,7 +161,7 @@ def tokenize_dax(text: str) -> List[_Tok]:
         elif ch in "{}":
             tokens.append(_Tok("LB" if ch == "{" else "RB", ch))
             i += 1
-        elif ch in "+-*/=&<>":
+        elif ch in "+-*/^=&<>":
             tokens.append(_Tok("OP", ch))
             i += 1
         else:
@@ -265,6 +279,22 @@ class _Parser:
             # DAX binds NOT looser than comparisons: NOT a = b and NOT a IN {..} negate the whole comparison.
             self.eat()
             return DaxUnOp("NOT", self._parse_cmp())
+        return self._parse_power()
+
+    def _parse_power(self) -> DaxAst:
+        """DAX ``^`` binds tighter than the sign (``-2^2`` is -4) and chains left to right (``2^3^2`` is 64)."""
+        left = self._parse_primary()
+        while self.peek().kind == "OP" and self.peek().val == "^":
+            self.eat()
+            left = DaxBinOp("^", left, self._parse_exponent())
+        return left
+
+    def _parse_exponent(self) -> DaxAst:
+        tok = self.peek()
+        if tok.kind == "OP" and tok.val in {"-", "+"}:  # 2^-1: a sign may lead the exponent
+            self.eat()
+            operand = self._parse_exponent()
+            return operand if tok.val == "+" else DaxUnOp("-", operand)
         return self._parse_primary()
 
     def _parse_primary(self) -> DaxAst:
@@ -278,7 +308,7 @@ class _Parser:
             return self._parse_table_ctor()
         if tok.kind == "NUM":
             raw = self.eat().val
-            return DaxLit(float(raw) if "." in raw else int(raw))
+            return DaxLit(float(raw) if any(c in raw for c in ".eE") else int(raw))
         if tok.kind == "STR":
             return DaxLit(self.eat().val)
         if tok.kind == "BRACKET":

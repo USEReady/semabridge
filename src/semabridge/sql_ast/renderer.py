@@ -271,4 +271,6 @@ class SqlAstRenderer:
             return f"ROUND({left}, CAST({right} AS INT))"
         if op == MetricBinaryOperator.IS_NULL:
             return f"({left} IS NULL)"
+        if op == MetricBinaryOperator.POW:  # SQL "^" is bitwise XOR on Databricks
+            return f"POWER({left}, {right})"
         return f"({left} {op.value.upper()} {right})"
