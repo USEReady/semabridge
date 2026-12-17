@@ -81,7 +81,7 @@ def test_extract_warehouse_id_handles_http_path_and_raw_id() -> None:
 def test_build_genie_serialized_space_binds_metric_view_and_sir_context() -> None:
     model = _sample_model()
     payload = build_genie_serialized_space(model, "`main`.`analytics`.`sales_demo_metric_view`", {})
-    assert payload["version"] == 1
+    assert payload["version"] == 2
     assert payload["data_sources"]["tables"] == [{"identifier": "main.analytics.sales_demo_metric_view"}]
     instructions = "\n".join(payload["instructions"]["text_instructions"][0]["content"])
     assert "Total Sales" in instructions
@@ -161,3 +161,36 @@ def test_plugin_hooks_are_opt_in_by_default() -> None:
     field_names = {f.name for f in plugin.config_schema().target_fields}
     assert "create_genie_space" in field_names
     assert "genie_space_title" in field_names
+
+
+def test_serialized_space_follows_genie_schema_v2_ids_and_ordering() -> None:
+    """Databricks rejects (HTTP 400) element ids that are not 32 lowercase hex chars and unsorted arrays."""
+    base = _sample_model()
+    extra = [
+        base.metrics[0].model_copy(update={"metric_id": f"m{i}", "source_name": name, "presentation": SIRPresentation(label=name)})
+        for i, name in enumerate(["Zeta Units", "Alpha Units", "Mid Units"])
+    ]
+    model = base.model_copy(update={"metrics": [*base.metrics, *extra]})
+    payload = build_genie_serialized_space(model, "main.analytics.mv", {"project_id": "proj-1"})
+
+    ids = [q["id"] for q in payload["config"]["sample_questions"]]
+    ids.append(payload["instructions"]["text_instructions"][0]["id"])
+    assert all(len(i) == 32 and all(c in "0123456789abcdef" for c in i) for i in ids)
+    questions = payload["config"]["sample_questions"]
+    assert [q["id"] for q in questions] == sorted(q["id"] for q in questions)
+    assert len(questions) == 4
+    assert len(payload["instructions"]["text_instructions"][0]["content"]) == 1
+    assert build_genie_serialized_space(model, "main.analytics.mv", {"project_id": "proj-1"}) == payload
+
+
+def test_failed_create_reports_databricks_error_message() -> None:
+    model = _sample_model()
+    cfg = {"host": "adb-123.azuredatabricks.net", "warehouse_id": "wh1"}
+    body = {"error_code": "INVALID_PARAMETER_VALUE", "message": "Invalid serialized_space: element id must be 32 hex"}
+    with (
+        patch("semabridge.endpoints.data.databricks.genie.httpx.get", return_value=_mock_resp(200, {"spaces": []})),
+        patch("semabridge.endpoints.data.databricks.genie.httpx.post", return_value=_mock_resp(400, body)),
+    ):
+        failed = ensure_genie_space_on_deploy(model, "main.analytics.mv", cfg, RunCredentials(access_token="dapi-test"))
+    assert failed["status"] == "failed"
+    assert "400" in failed["error"] and "element id must be 32 hex" in failed["error"]

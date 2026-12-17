@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -14,6 +15,14 @@ from semabridge.sir import SIRModel
 from semabridge.spi import RunCredentials
 
 _MAX_SERIALIZED_BYTES = 512_000
+# Genie's serialized_space schema: version 2, element ids of 32 lowercase hex characters, arrays sorted by id.
+_SPACE_VERSION = 2
+_ERROR_BODY_CHARS = 500
+
+
+def _stable_id(*parts: str) -> str:
+    """Deterministic 32-hex element id, so re-syncing the same content produces the same payload."""
+    return hashlib.sha256("\x1f".join(("semabridge-genie", *parts)).encode("utf-8")).hexdigest()[:32]
 
 
 def _clean_fqn(view_fqn: str) -> str:
@@ -46,7 +55,7 @@ def build_genie_serialized_space(
     view_fqn: str,
     config: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    """Build a Databricks Genie Space v1 serialized_space payload bound to the UC Metric View."""
+    """Build a Databricks Genie Space (schema version 2) serialized_space payload bound to the UC Metric View."""
     fqn = _clean_fqn(view_fqn)
     deployable = [m for m in model.metrics if m.is_deployable]
 
@@ -65,21 +74,21 @@ def build_genie_serialized_space(
             parts.append(f" (synonyms: {syns})")
         instruction_lines.append("".join(parts))
 
-    sample_questions: List[Dict[str, Any]] = []
-    for idx, m in enumerate(deployable[:4], start=1):
-        label = m.presentation.label or m.source_name
-        sample_questions.append({"id": f"q{idx}", "question": [f"What is the total {label}?"]})
+    questions = [f"What is the total {m.presentation.label or m.source_name}?" for m in deployable[:4]]
+    sample_questions = sorted(
+        ({"id": _stable_id("question", q), "question": [q]} for q in dict.fromkeys(questions)), key=lambda x: x["id"]
+    )
 
     return {
-        "version": 1,
+        "version": _SPACE_VERSION,
         "data_sources": {
             "tables": [{"identifier": fqn}] if fqn else [],
         },
         "instructions": {
             "text_instructions": [
                 {
-                    "id": "semabridge-sir-context",
-                    "content": instruction_lines,
+                    "id": _stable_id("instruction", str(config.get("project_id") or model.model_id)),
+                    "content": ["\n".join(instruction_lines)],
                 }
             ]
         },
@@ -115,7 +124,7 @@ def _space_id(space: Mapping[str, Any]) -> str:
 def _api_error(resp: Any) -> str:
     if resp.status_code in {401, 403}:
         return f"Databricks token lacks AI/BI Genie permission (HTTP {resp.status_code})."
-    return f"Databricks Genie API returned HTTP {resp.status_code}: {resp.text[:160]}"
+    return f"Databricks Genie API returned HTTP {resp.status_code}: {resp.text[:_ERROR_BODY_CHARS]}"
 
 
 def _get_configured_space(host: str, token: str, space_id: str) -> GenieTarget:
@@ -335,7 +344,16 @@ def ensure_genie_space_on_deploy(
             )
             action_done = "created"
 
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            return {
+                "provider": "databricks_genie",
+                "status": "failed",
+                "space_id": configured_space_id,
+                "title": title,
+                "url": "",
+                "error": _api_error(resp),
+                "warnings": list(target.warnings),
+            }
         data = resp.json() if resp.content else {}
         space_id = str(data.get("space_id") or data.get("id") or target_space_id)
         return {
