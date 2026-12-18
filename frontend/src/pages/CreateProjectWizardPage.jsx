@@ -276,7 +276,7 @@ export function CreateProjectWizardPage({ runtime, onCreated }) {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100">Create Semantic Sync Project</h1>
           <p className="text-xs text-slate-400">
-            Ontology review · Column &amp; target match · Collision check · 50ms DuckDB verification
+            Ontology review · Column &amp; target match · Collision check · PostgreSQL SQL check
           </p>
         </div>
 

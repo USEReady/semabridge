@@ -30,7 +30,7 @@ flowchart LR
   SIR["SIRModel\n(Immutable, Tool-Neutral Blueprint)"]
 
   subgraph Core["Core Engine on SIR"]
-    VER["DuckDB Symbolic Verifier (~50ms)"]
+    VER["PostgreSQL Symbolic Verifier (Dry-Run checks)"]
     MRK["Merkle-DAG Change Detector"]
     DRP["DropLedger Transparency"]
   end
@@ -111,7 +111,7 @@ KPIs and measures cannot be represented as plain row math because their value de
 | 1 | **`MeasureAgg`** | `SUM(x)`, `AVG(x)`, `MIN`, `MAX`, `COUNT`, `DISTINCTCOUNT`, `COUNTROWS` | Standard SQL aggregate (`SUM(...)`, `COUNT(DISTINCT ...)`), wrapping row filters inside `CASE WHEN ... END` when needed. |
 | 2 | **`StatAgg`** | `MEDIAN`, `PERCENTILE.INC`, `STDEV`, `VAR` | `MEDIAN(...)`, `PERCENTILE_CONT(...)` (Snowflake) / `PERCENTILE_APPROX(...)` (Databricks). |
 | 3 | **`MetricConst`** | Numeric constant (`0`, `100.0`, `BLANK()`) | Literal number or `CAST(NULL AS DOUBLE)`. |
-| 4 | **`MetricRef`** | Referencing another measure `[Total Units]` | Inlined AST expansion (Snowflake/DuckDB) or `MEASURE(...)` (Databricks when unfiltered). |
+| 4 | **`MetricRef`** | Referencing another measure `[Total Units]` | Inlined AST expansion (Snowflake/PostgreSQL checker) or `MEASURE(...)` (Databricks when unfiltered). |
 | 5 | **`MetricOp`** | `[Revenue] - [Cost]`, `INT([Share] * 100)`, `ROUND`, `ABS`, `ISBLANK([M])` | Aggregate-level arithmetic, rounding, floor/ceiling, or null checks. |
 | 6 | **`MetricCase`** | `IF([Margin] < 0, 1, IF([Margin] > 0.2, 3, 2))` | SQL `CASE WHEN <metric_cond> THEN <metric_res> ... END`. |
 | 7 | **`Ratio`** | `DIVIDE([Numerator], [Denominator], 0)` | `(CAST(num AS DOUBLE) / NULLIF(CAST(den AS DOUBLE), 0))` wrapped with `COALESCE(..., 0)` so division by zero never fails. |
@@ -121,7 +121,7 @@ KPIs and measures cannot be represented as plain row math because their value de
 | 11 | **`GrainLockedAgg`** | Tableau `{ FIXED [Customer] : SUM([Sales]) }` / `SUMX(VALUES(...))` | Locks inner aggregation grain before outer rollup. |
 | 12 | **`TimeShift`** | `TOTALYTD`, `TOTALQTD`, `SAMEPERIODLASTYEAR`, `DATEADD`, rolling windows | Injects dialect-specific date window predicates (`DATE_TRUNC`, `DATEADD` / `TIMESTAMPADD` / `INTERVAL`). |
 | 13 | **`WindowMetric`** | `RANKX`, running totals, moving averages | Analytic `RANK() OVER (...)` / `SUM(...) OVER (ROWS BETWEEN ...)`. |
-| 14 | **`SemiAdditive`** | `LASTNONBLANK`, `CLOSINGBALANCEMONTH` | `MAX_BY(val, date_col)` (Snowflake/Databricks) or `ARG_MAX(val, date_col)` (DuckDB). |
+| 14 | **`SemiAdditive`** | `LASTNONBLANK`, `CLOSINGBALANCEMONTH` | `MAX_BY(val, date_col)` (Snowflake/Databricks) (native semi-additive measure; the PostgreSQL checker verifies only the inner metric). |
 
 #### Non-SQL Transparency Nodes
 Not every BI measure is a warehouse number — Power BI authors frequently create measures returning CSS hex colors (`"#28A745"`), SVG icons, or dynamic title text. Instead of failing or silently hiding them, SIR assigns one of two explicit nodes:
@@ -140,7 +140,7 @@ sequenceDiagram
   participant Fml as DAX Compiler (formula/)
   participant Gov as Ontology & Field Overrides
   participant Mrk as Merkle Hasher (merkle.py)
-  participant Ver as DuckDB Verifier (verifier/)
+  participant Ver as PostgreSQL Verifier (verifier/)
   participant Tgt as Target Compiler (e.g. Snowflake)
 
   Src->>Fml: Raw tables, joins, DAX formulas
@@ -174,12 +174,12 @@ Because hashes cascade upward like a Git Merkle tree:
 - Untouched KPIs stay **`unchanged`**.
 - Every successful sync saves the full `SIRModel` JSON + `model_hash` in SQLite/PostgreSQL so any historical snapshot can be diffed or rolled back in one click.
 
-### Step 4 — 50ms In-Memory DuckDB Symbolic Verification ([duckdb_symbolic.py](file:///Users/bonifacea/Desktop/Docs/Projects/Semabridge_code/semabridge/src/semabridge/verifier/duckdb_symbolic.py))
+### Step 4 — Symbolic Verification on a PostgreSQL Scratch Database ([symbolic.py](file:///Users/bonifacea/Desktop/Docs/Projects/Semabridge_code/semabridge/src/semabridge/verifier/symbolic.py), [scratch_db.py](file:///Users/bonifacea/Desktop/Docs/Projects/Semabridge_code/semabridge/src/semabridge/verifier/scratch_db.py))
 Before any warehouse warehouse credits are spent or production views are touched:
-1. SemaBridge spins up an ephemeral in-memory DuckDB database.
-2. Creates every `SIRTable` with exact column types and seeds deterministic edge-case rows (zeros, `NULL`s, matching join keys, dates).
-3. Renders every deployable `SIRMetric` into DuckDB SQL via [renderer.py](file:///Users/bonifacea/Desktop/Docs/Projects/Semabridge_code/semabridge/src/semabridge/sql_ast/renderer.py), builds the required `LEFT JOIN` path from `SIRJoin` edges, and executes the query.
-4. Flags broken join paths (CROSS JOIN fan-out warnings) or type mismatches in ~40–60ms. Sync is blocked by `SyncReadinessGateError` if verification fails.
+1. SemaBridge opens one transaction on the PostgreSQL database in `SEMABRIDGE_VERIFIER_DATABASE_URL`; it is always rolled back, so nothing is kept.
+2. Creates every `SIRTable` as a temporary table with exact column types and seeds deterministic edge-case rows (zeros, `NULL`s, matching join keys, dates).
+3. Renders every deployable `SIRMetric` into PostgreSQL SQL via [renderer.py](file:///Users/bonifacea/Desktop/Docs/Projects/Semabridge_code/semabridge/src/semabridge/sql_ast/renderer.py), builds the required `LEFT JOIN` path from `SIRJoin` edges, and executes the query.
+4. Flags broken join paths (CROSS JOIN fan-out warnings) or type mismatches (each query in its own savepoint, so one failure does not stop the rest). Sync is blocked by `SyncReadinessGateError` if verification fails.
 
 ### Step 5 — Multi-Dialect Rendering & Staged Deployment ([sql_ast/](file:///Users/bonifacea/Desktop/Docs/Projects/Semabridge_code/semabridge/src/semabridge/sql_ast/renderer.py))
 Once verified, the target plugin compiles the `SIRModel`:
@@ -221,7 +221,7 @@ SIRMetric(
 ```
 
 ### 3. Rendered SQL per Engine (from the Same SIR Tree)
-- **DuckDB Pre-Flight Check**:
+- **PostgreSQL Pre-Flight Check**:
   ```sql
   SUM(CASE
     WHEN ("product"."isvanarsdel" = 'Yes')

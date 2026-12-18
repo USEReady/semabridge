@@ -10,25 +10,23 @@ from __future__ import annotations
 
 from typing import Dict, List, Tuple
 
-import duckdb
-
 from semabridge.sir.drop_ledger import DropEntry
 from semabridge.sir.graph import SIRMetric, SIRModel, SIRTable
 from semabridge.sir.metrics import UnresolvedExpr, collect_lineage
 from semabridge.sir.scalar import ColumnRef
 from semabridge.verifier.fixtures import materialize_calculated_columns, seed_star_schema
+from semabridge.verifier.scratch_db import open_scratch_db
 
 CALC_COLUMN_UNVERIFIABLE = "calc_column_unverifiable"
 DEPENDS_ON_UNVERIFIABLE_CALC_COLUMN = "depends_on_unverifiable_calc_column"
 
 
 def _find_failing_calculated_columns(model: SIRModel) -> Dict[Tuple[str, str], str]:
-    conn = duckdb.connect(":memory:")
-    try:
+    if not any(t.calculated_columns for t in model.tables):
+        return {}  # nothing to check: no database round trip
+    with open_scratch_db() as conn:
         seed_star_schema(conn, model)
         return materialize_calculated_columns(conn, model)
-    finally:
-        conn.close()
 
 
 def _strip_columns(table: SIRTable, failing_ids: set[str]) -> SIRTable:
@@ -56,7 +54,7 @@ def _demote_metric(metric: SIRMetric, bad_cols: List[Tuple[str, str]], source_ki
 
 
 def demote_failing_calculated_columns(model: SIRModel) -> Tuple[SIRModel, List[DropEntry]]:
-    """Remove calculated columns that fail DuckDB verification and demote every dependent metric.
+    """Remove calculated columns that fail the SQL check and demote every dependent metric.
 
     Returns the cleaned model and one DropLedger entry per removed calculated column (metric
     demotions surface through ``DropLedger.from_model`` as UnresolvedExpr entries).

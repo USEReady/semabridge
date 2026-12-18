@@ -2,7 +2,7 @@
 - Real Power BI .pbix + TMSL -> SIR -> Snowflake Semantic View & Databricks Metric View v1.1
 - Tableau FIXED / EXCLUDE LODs -> SIR -> Snowflake & Databricks (zero core changes!)
 - Bidirectional Data -> BI reverse sync (Snowflake / Databricks -> Power BI TMSL & Tableau .tds)
-- Guarded Neuro-Symbolic AI Lifter (UnresolvedExpr -> SIR JSON + DuckDB gate)
+- Guarded Neuro-Symbolic AI Lifter (UnresolvedExpr -> SIR JSON + SQL-check gate)
 - SPI BI <-> Data pair enforcement (rejects BI <-> BI and Data <-> Data)
 """
 
@@ -216,7 +216,7 @@ def test_neuro_symbolic_ai_lifter_accepts_valid_sir_and_rejects_bad_candidates()
     base_model = pbi.extract_to_sir({"tmsl": tmsl}, RunCredentials())
     assert isinstance(base_model.metrics[0].expr, UnresolvedExpr)
 
-    # 1. Valid structured SIR JSON returned by Host LLM -> Verified in DuckDB & accepted!
+    # 1. Valid structured SIR JSON returned by Host LLM -> Verified by the SQL check & accepted!
     good_llm = CallableLLMClient(
         provider_name="snowflake_cortex_complete",
         fn=lambda _sys, _usr: json.dumps(
@@ -232,7 +232,7 @@ def test_neuro_symbolic_ai_lifter_accepts_valid_sir_and_rejects_bad_candidates()
     assert outcomes[0].lifted is True
     assert lifted_model.metrics[0].is_deployable is True
 
-    # 2. Hallucinated nonexistent column returned by LLM -> Rejected by DuckDB symbolic check!
+    # 2. Hallucinated nonexistent column returned by LLM -> Rejected by the symbolic SQL check!
     bad_llm = CallableLLMClient(
         provider_name="hallucinating_llm",
         fn=lambda _sys, _usr: json.dumps(

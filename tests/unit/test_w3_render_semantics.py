@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Tuple
 
-import duckdb
 import pytest
 import yaml
 
@@ -32,6 +31,7 @@ from semabridge.sir import (
 from semabridge.sir.types import ScalarBinaryOperator
 from semabridge.sql_ast import SIRWindowRenderError, SqlAstRenderer, SqlDialect
 from semabridge.sql_ast.dialect import safe_date_sql
+from semabridge.verifier.scratch_db import open_scratch_db
 
 DBX_CFG = {"catalog": "main", "schema": "gold", "staging_schema": "stg"}
 
@@ -102,8 +102,13 @@ def test_snowflake_demotes_window_metrics() -> None:
 
 
 def _duck(sql: str, where: str = "") -> Any:
-    con = duckdb.connect()
-    con.execute("CREATE TABLE sales(amount DOUBLE, order_date DATE, order_ts TIMESTAMP, date_text VARCHAR, cust VARCHAR, region VARCHAR)")
+    """Run ``sql`` over four sales rows in a rolled-back PostgreSQL scratch transaction."""
+    with open_scratch_db() as con:
+        return _run_on_sales(con, sql, where)
+
+
+def _run_on_sales(con: Any, sql: str, where: str) -> Any:
+    con.execute("CREATE TEMPORARY TABLE sales(amount DOUBLE PRECISION, order_date DATE, order_ts TIMESTAMP, date_text VARCHAR, cust VARCHAR, region VARCHAR)")
     con.execute(
         "INSERT INTO sales VALUES "
         "(1, DATE '2024-01-01', TIMESTAMP '2024-01-01 10:00:00', '2024-01-01', 'a', 'EU'),"
@@ -111,11 +116,11 @@ def _duck(sql: str, where: str = "") -> Any:
         "(3, DATE '2024-01-03', TIMESTAMP '2024-01-03 10:00:00', '2024-01-03', 'b', 'US'),"
         "(4, DATE '2024-01-04', TIMESTAMP '2024-01-04 10:00:00', '2024-01-04', NULL, 'US')"
     )
-    return con.execute(f'SELECT {sql} FROM sales {where}').fetchone()[0]
+    return con.fetchone(f'SELECT {sql} FROM sales {where}')[0]
 
 
 def _render(expr: Any) -> str:
-    return SqlAstRenderer(SqlDialect.DUCKDB, model=_model(), table_aliases={"sales": "sales"}).render_metric(expr)
+    return SqlAstRenderer(SqlDialect.POSTGRES, model=_model(), table_aliases={"sales": "sales"}).render_metric(expr)
 
 
 def test_distinctcount_counts_blank_as_one_value() -> None:
@@ -166,8 +171,8 @@ def test_snowflake_year_of_typed_columns(column: str, expected: str) -> None:
     assert r.render_scalar(ScalarFunc(func=ScalarFuncName.YEAR, args=(_col(column),))) == expected
 
 
-def test_typed_date_sql_executes_in_duckdb() -> None:
-    r = SqlAstRenderer(SqlDialect.DUCKDB, model=_model(), table_aliases={"sales": "sales"})
+def test_typed_date_sql_executes_in_postgres() -> None:
+    r = SqlAstRenderer(SqlDialect.POSTGRES, model=_model(), table_aliases={"sales": "sales"})
     for column in ("order_date", "order_ts", "date_text"):
         sql = r.render_scalar(ScalarFunc(func=ScalarFuncName.MONTH, args=(_col(column),)))
         assert _duck(f"MAX({sql})") == 1

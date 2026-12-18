@@ -217,7 +217,7 @@ def run_scheduled_sync_once(
     sym = dry.get("symbolic_verification") or {}
     if dry.get("status") != "succeeded" or not sym.get("passed"):
         failed_cnt = len(sym.get("failed_metrics") or [])
-        msg = f"Scheduled sync halted at Dry-Run: {failed_cnt} metric(s) failed DuckDB verification. Production untouched."
+        msg = f"Scheduled sync halted at Dry-Run: {failed_cnt} metric(s) failed the Dry-Run SQL check. Production untouched."
         updated = _record_schedule_outcome(
             store, project_id=project_id, tenant_id=tenant_id, actor=actor,
             status="blocked_dry_run_failed", summary=msg, failed=True, webhook_url=webhook_url,

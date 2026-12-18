@@ -101,7 +101,7 @@ export function AiProvidersTab({ runtime, providers = [], onRefresh }) {
               <span className="font-mono text-cyan-300">{runtime?.llm_provider || "local"}</span>
             </div>
             <div className="text-slate-400">
-              Neuro-symbolic AI Lifter repairs complex tier-4 formulas into typed SIR AST nodes and verifies them symbolically in DuckDB before acceptance.
+              Neuro-symbolic AI Lifter repairs complex tier-4 formulas into typed SIR AST nodes and checks them on PostgreSQL before acceptance.
             </div>
           </div>
         </div>

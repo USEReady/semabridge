@@ -16,7 +16,20 @@ jobs:
     name: Backend test suite
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    services:
+      postgres:  # scratch database for the Dry-Run checks (semabridge.verifier); temporary tables only
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: sbtest
+          POSTGRES_PASSWORD: sbtest
+          POSTGRES_DB: semabridge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sbtest"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
+      SEMABRIDGE_VERIFIER_DATABASE_URL: "postgresql://sbtest:sbtest@127.0.0.1:5432/semabridge_test"
       # In-memory SQLite; tests build their own stores and keep any .env
       # out of the run. Live tests (real Fabric / Snowflake) and wall-clock
       # tests are skipped: SEMABRIDGE_LIVE_TESTS / SEMABRIDGE_SLOW_TESTS unset.
@@ -82,6 +95,7 @@ jobs:
       SEMABRIDGE_DATABASE_URL: "postgresql+psycopg2://sbtest:sbtest@127.0.0.1:5432/semabridge_test"
       SEMABRIDGE_DB_BACKEND: orm
       SEMABRIDGE_DISABLE_DOTENV: "1"
+      SEMABRIDGE_VERIFIER_DATABASE_URL: "postgresql://sbtest:sbtest@127.0.0.1:5432/semabridge_test"
       PYTHONPATH: ${{ github.workspace }}/src
     steps:
       - name: Checkout repository
@@ -118,7 +132,20 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    services:
+      postgres:  # scratch database for the Dry-Run checks (semabridge.verifier); temporary tables only
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: sbtest
+          POSTGRES_PASSWORD: sbtest
+          POSTGRES_DB: semabridge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sbtest"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
+      SEMABRIDGE_VERIFIER_DATABASE_URL: "postgresql://sbtest:sbtest@127.0.0.1:5432/semabridge_test"
       SEMABRIDGE_DATABASE_URL: "sqlite:///file::memory:?cache=shared&uri=true"
       SEMABRIDGE_DB_BACKEND: orm
       SEMABRIDGE_SLOW_TESTS: "1"

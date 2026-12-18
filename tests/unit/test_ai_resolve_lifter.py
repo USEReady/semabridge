@@ -1,4 +1,4 @@
-"""Unit tests for per-row and one-click Resolve-All AI Lifter (Claude default + DuckDB guardrails)."""
+"""Unit tests for per-row and one-click Resolve-All AI Lifter (Claude default + SQL-check guardrails)."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def _sample_model_with_unresolved() -> SIRModel:
     )
 
 
-def test_per_row_and_resolve_all_ai_lifter_with_duckdb_verification() -> None:
+def test_per_row_and_resolve_all_ai_lifter_with_sql_verification() -> None:
     model = _sample_model_with_unresolved()
 
     def _fake_claude(_sys: str, user_prompt: str) -> str:
@@ -238,7 +238,7 @@ def test_lifter_repairs_invalid_candidate_on_second_attempt() -> None:
         req = json.loads(user_prompt)
         attempts.append(req)
         if "validation_error" not in req:
-            # First attempt uses a nonexistent column so DuckDB verification fails
+            # First attempt uses a nonexistent column so the SQL check fails
             return json.dumps(
                 {
                     "kind": "measure_agg",

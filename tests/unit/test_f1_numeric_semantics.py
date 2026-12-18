@@ -1,4 +1,4 @@
-"""F1: DAX / Tableau semantics that used to deploy silently wrong numbers, checked in DuckDB.
+"""F1: DAX / Tableau semantics that used to deploy silently wrong numbers, checked in PostgreSQL.
 
 Every expected value is hand-computed from DAX (or Tableau) semantics on the oracle star schema of
 ``test_w2_numeric_oracle``. Groups: Red = sales 1,2,6 (amount 10,20,5; qty 1,2,1; returned F,T,T);
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-import duckdb
 import pytest
 from test_w2_numeric_oracle import JOIN, PRODUCT, PRODUCT_ROWS, SALES, SALES_ROWS, T, _build_model, _col
 
@@ -35,29 +34,29 @@ from semabridge.sir import (
 )
 from semabridge.sql_ast import SIRRenderError, SqlAstRenderer, SqlDialect, native_window_spec
 from semabridge.verifier.fixtures import build_star_from_clause
+from semabridge.verifier.scratch_db import ScratchDb
 
 
 @pytest.fixture(scope="module")
-def conn() -> duckdb.DuckDBPyConnection:
-    con = duckdb.connect(":memory:")
-    con.execute('CREATE TABLE "product" (product_id INTEGER, color VARCHAR, price DOUBLE)')
-    con.execute(
-        'CREATE TABLE "sales" (sale_id INTEGER, product_id INTEGER, order_date DATE, amount DOUBLE, '
+def conn(scratch_db: ScratchDb) -> ScratchDb:
+    """The oracle star schema as temporary tables in the test PostgreSQL database (rolled back afterwards)."""
+    scratch_db.execute('CREATE TEMPORARY TABLE "product" (product_id INTEGER, color VARCHAR, price DOUBLE PRECISION)')
+    scratch_db.execute(
+        'CREATE TEMPORARY TABLE "sales" (sale_id INTEGER, product_id INTEGER, order_date DATE, amount DOUBLE PRECISION, '
         "qty INTEGER, customer VARCHAR, returned BOOLEAN)"
     )
-    con.executemany('INSERT INTO "product" VALUES (?, ?, ?)', PRODUCT_ROWS)
-    con.executemany('INSERT INTO "sales" VALUES (?, ?, ?, ?, ?, ?, ?)', SALES_ROWS)
-    yield con
-    con.close()
+    scratch_db.insert_rows('"product"', PRODUCT_ROWS)
+    scratch_db.insert_rows('"sales"', SALES_ROWS)
+    return scratch_db
 
 
-def _by_color(con: duckdb.DuckDBPyConnection, model: SIRModel, metric_id: str, home: str = "sales") -> Dict[str, Any]:
+def _by_color(con: ScratchDb, model: SIRModel, metric_id: str, home: str = "sales") -> Dict[str, Any]:
     """Evaluate a metric per Product[color] on the row set of its owning table (as a semantic view does)."""
     metric = model.metric_map()[metric_id]
     assert metric.is_deployable, f"{metric_id} not deployable: {metric.expr}"
-    sql = SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric(metric.expr)
+    sql = SqlAstRenderer(SqlDialect.POSTGRES, model=model).render_metric(metric.expr)
     from_clause, _ = build_star_from_clause(model, home, {"product"} - {home})
-    rows = con.execute(f'SELECT "product"."color", {sql} FROM {from_clause} GROUP BY 1').fetchall()
+    rows = con.fetchall(f'SELECT "product"."color", {sql} FROM {from_clause} GROUP BY 1')
     return {color: value for color, value in rows}
 
 
@@ -111,14 +110,14 @@ BLANK_EXPECTED: Dict[str, Dict[str, Optional[float]]] = {
 
 
 @pytest.mark.parametrize("name", sorted(BLANK_EXPECTED))
-def test_dax_blank_semantics_match_hand_computed_values(conn: duckdb.DuckDBPyConnection, name: str) -> None:
+def test_dax_blank_semantics_match_hand_computed_values(conn: ScratchDb, name: str) -> None:
     model = _build_model(BLANK_MEASURES)
     _check(_by_color(conn, model, name.lower().replace(" ", "_")), BLANK_EXPECTED[name])
 
 
 def test_comparison_with_a_constant_blank_cannot_satisfy_stays_plain_sql() -> None:
     model = _build_model({"Total": "SUM(Sales[amount])", "Big": "IF([Total] > 20, 1, 0)", "Q": "CALCULATE([Total], Sales[qty] >= 2)"})
-    render = SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric
+    render = SqlAstRenderer(SqlDialect.POSTGRES, model=model).render_metric
     assert "COALESCE" not in render(model.metric_map()["big"].expr)
     assert "IS NULL" not in render(model.metric_map()["q"].expr)
 
@@ -133,7 +132,7 @@ def test_tableau_keeps_sql_null_semantics() -> None:
 # ------------------------------------------------------------------ 2. aggregation grain (fan-out)
 
 
-def test_dimension_aggregates_are_owned_by_their_table(conn: duckdb.DuckDBPyConnection) -> None:
+def test_dimension_aggregates_are_owned_by_their_table(conn: ScratchDb) -> None:
     model = _build_model({"Prod Count": "COUNTROWS(Product)", "Price Sum": "SUM(Product[price])"})
     _, adj = build_table_aliases_and_joins(model)
     for mid in ("prod_count", "price_sum"):
@@ -174,7 +173,7 @@ OVERRIDE_EXPECTED: Dict[str, Dict[str, Optional[float]]] = {
 
 
 @pytest.mark.parametrize("name", sorted(OVERRIDE_EXPECTED))
-def test_calculate_filter_override_and_keepfilters(conn: duckdb.DuckDBPyConnection, name: str) -> None:
+def test_calculate_filter_override_and_keepfilters(conn: ScratchDb, name: str) -> None:
     model = _build_model(OVERRIDE_MEASURES)
     _check(_by_color(conn, model, name.lower().replace(" ", "_")), OVERRIDE_EXPECTED[name])
 
@@ -186,14 +185,14 @@ def test_grouping_override_is_an_advisory_and_partial_table_override_fails_close
     assert not any(obj == "red_keep" for obj, _ in advisories)
     # FILTER(Sales, ..) is a table filter: a nested CALCULATE on Sales[qty] cannot replace only part of it.
     with pytest.raises(SIRRenderError):
-        SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric(model.metric_map()["table_then_column"].expr)
+        SqlAstRenderer(SqlDialect.POSTGRES, model=model).render_metric(model.metric_map()["table_then_column"].expr)
     assert _ledger(model, "snowflake")["table_then_column"] == "unrenderable_sql_semantics"
 
 
 # ------------------------------------------------------------------ 4. / 5. case-insensitive text, Tableau COUNTD
 
 
-def test_text_comparison_is_case_insensitive(conn: duckdb.DuckDBPyConnection) -> None:
+def test_text_comparison_is_case_insensitive(conn: ScratchDb) -> None:
     model = _build_model({"Total": "SUM(Sales[amount])", "Red Lower": 'CALCULATE([Total], Product[color] = "red")'})
     _check(_by_color(conn, model, "red_lower"), {"Red": 35.0, "Blue": None, "Green": None})
 
@@ -214,19 +213,19 @@ def _tableau_model(formulas: Dict[str, str]) -> SIRModel:
     return SIRModel(model_id="t", name="t", tables=(SALES, PRODUCT), joins=(JOIN,), metrics=metrics).with_propagated_deployability()
 
 
-def test_tableau_countd_ignores_nulls_and_text_follows_the_warehouse(conn: duckdb.DuckDBPyConnection) -> None:
+def test_tableau_countd_ignores_nulls_and_text_follows_the_warehouse(conn: ScratchDb) -> None:
     model = _tableau_model({"countd": "COUNTD([customer])", "strcmp": "SUM(IF [color] = 'Red' THEN [amount] END)"})
     # Red customers a, b, NULL -> 2; Blue NULL, a -> 1; Green c -> 1.
     _check(_by_color(conn, model, "countd"), {"Red": 2, "Blue": 1, "Green": 1})
     # Tableau pushes text comparison to the connected warehouse: plain SQL, no UPPER() rewrite.
     _check(_by_color(conn, model, "strcmp"), {"Red": 35.0, "Blue": None, "Green": None})
-    assert "UPPER" not in SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric(model.metric_map()["strcmp"].expr)
+    assert "UPPER" not in SqlAstRenderer(SqlDialect.POSTGRES, model=model).render_metric(model.metric_map()["strcmp"].expr)
 
 
 # ------------------------------------------------------------------ 6. percentiles
 
 
-def test_exact_percentiles_and_percentile_exc_fails_closed(conn: duckdb.DuckDBPyConnection) -> None:
+def test_exact_percentiles_and_percentile_exc_fails_closed(conn: ScratchDb) -> None:
     model = _build_model({"Med": "MEDIAN(Sales[amount])", "P90": "PERCENTILE.INC(Sales[amount], 0.9)", "Pexc": "PERCENTILE.EXC(Sales[amount], 0.5)"})
     # Red {5, 10, 20}: median 10; PERCENTILE.INC rank 1 + 0.9*2 = 2.8 -> 10 + 0.8*10 = 18.
     _check(_by_color(conn, model, "med"), {"Red": 10.0, "Blue": 30.0, "Green": 0.0})
@@ -239,12 +238,12 @@ def test_exact_percentiles_and_percentile_exc_fails_closed(conn: duckdb.DuckDBPy
         assert "PERCENTILE_CONT(" in sql and "WITHIN GROUP" in sql and "APPROX" not in sql
 
 
-def test_percentile_cont_on_even_count_interpolates(conn: duckdb.DuckDBPyConnection) -> None:
-    conn.execute("CREATE OR REPLACE TABLE vals AS SELECT * FROM (VALUES (0.0), (10.0), (20.0), (30.0)) v(x)")
+def test_percentile_cont_on_even_count_interpolates(conn: ScratchDb) -> None:
+    conn.execute("CREATE TEMPORARY TABLE vals AS SELECT * FROM (VALUES (0.0), (10.0), (20.0), (30.0)) v(x)")
     model = _build_model({"Total": "SUM(Sales[amount])"})
     expr = StatAgg(op=StatOp.MEDIAN, table_id="sales", expr=_col_ref("x"))
-    sql = SqlAstRenderer(SqlDialect.DUCKDB, model=model, table_aliases={"sales": "vals"}).render_metric(expr)
-    assert conn.execute(f"SELECT {sql} FROM vals").fetchone()[0] == pytest.approx(15.0)  # DAX MEDIAN = 15
+    sql = SqlAstRenderer(SqlDialect.POSTGRES, model=model, table_aliases={"sales": "vals"}).render_metric(expr)
+    assert conn.fetchone(f"SELECT {sql} FROM vals")[0] == pytest.approx(15.0)  # DAX MEDIAN = 15
 
 
 def _col_ref(column_id: str) -> Any:

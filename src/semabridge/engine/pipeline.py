@@ -213,7 +213,7 @@ class SyncEngine:
 
         # Step 2: AI lifting is never applied here; only human-approved resolutions (applied above) deploy.
 
-        # Step 3: Embedded DuckDB 50ms Symbolic Pre-Verification
+        # Step 3: Symbolic Pre-Verification on PostgreSQL scratch tables (semabridge.verifier)
         symbolic = verify_model_symbolically(sir_model)
         drop_ledger = DropLedger.from_model(sir_model, extra=calc_col_drops)
 
@@ -303,7 +303,8 @@ class SyncEngine:
         assert_sync_ready(self.store, project_id, tenant_id, actor, fingerprint)
 
         if prior_snap_row is not None and merkle_diff.is_clean and not force_full_override:
-            post_deploy, post_warnings = None, []
+            post_deploy: Optional[Dict[str, Any]] = None
+            post_warnings: List[str] = []
             if post_deploy_needs_retry(self.store, project_id, tenant_id):
                 # Model unchanged, so no DDL; only the post-deploy step (e.g. a failed Genie Space) is tried again.
                 post_deploy, post_warnings = self._run_post_deploy(

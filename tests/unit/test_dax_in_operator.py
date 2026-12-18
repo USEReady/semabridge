@@ -1,4 +1,4 @@
-"""DAX ``x IN {v1, ..}``: parsing, faithful lowering (BLANK, case, NOT) and SQL checked against DuckDB.
+"""DAX ``x IN {v1, ..}``: parsing, faithful lowering (BLANK, case, NOT) and SQL checked against PostgreSQL.
 
 Data comes from the numeric-oracle star schema. Per Product[color] group:
 Red = sales 1, 2, 6 (customers "a", "b", BLANK; qty 1, 2, 1); Blue = sales 3, 4 (customers BLANK, "a";
@@ -7,13 +7,13 @@ qty 3, 4); Green = sale 5 (customer "c", qty 5).
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 
 from semabridge.formula.compiler import DaxToSirCompiler
 from semabridge.formula.parser import DaxBinOp, DaxSyntaxError, DaxTableCtor, DaxUnOp, parse_dax_formula
 from semabridge.sir import ScalarIn, UnresolvedExpr
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect
+from semabridge.verifier.scratch_db import ScratchDb
 from test_w2_numeric_oracle import JOIN, PRODUCT, SALES, _assert_groups, _build_model, _by_color, conn  # noqa: F401
 
 
@@ -49,7 +49,7 @@ def test_malformed_or_multi_column_constructors_are_syntax_errors(formula: str) 
         parse_dax_formula(formula)
 
 
-# ------------------------------------------------------------------ results match DAX (DuckDB)
+# ------------------------------------------------------------------ results match DAX (PostgreSQL)
 
 CASES = {
     # Text is compared case-insensitively: "A" matches "a". Sale 4 matches but its amount is BLANK.
@@ -63,7 +63,7 @@ CASES = {
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
-def test_in_matches_hand_computed_dax_per_group(conn: duckdb.DuckDBPyConnection, name: str) -> None:  # noqa: F811
+def test_in_matches_hand_computed_dax_per_group(conn: ScratchDb, name: str) -> None:  # noqa: F811
     formula, expected = CASES[name]
     model = _build_model({"Total": "SUM(Sales[amount])", name: formula})
     metric = model.metric_map()[name.lower().replace(" ", "_")]
@@ -71,11 +71,11 @@ def test_in_matches_hand_computed_dax_per_group(conn: duckdb.DuckDBPyConnection,
     _assert_groups(_by_color(conn, model, metric.metric_id), expected, name)
 
 
-def test_calculated_column_with_in_runs_row_by_row(conn: duckdb.DuckDBPyConnection) -> None:  # noqa: F811
+def test_calculated_column_with_in_runs_row_by_row(conn: ScratchDb) -> None:  # noqa: F811
     compiler = DaxToSirCompiler({"sales": SALES, "product": PRODUCT}, (JOIN,), {})
     expr = compiler.compile_scalar('IF(Sales[customer] IN {"a", "B"}, "AB", "Other")', "sales")
-    sql = SqlAstRenderer(SqlDialect.DUCKDB).render_scalar(expr)
-    rows = conn.execute(f'SELECT {sql} FROM "sales" ORDER BY sale_id').fetchall()
+    sql = SqlAstRenderer(SqlDialect.POSTGRES).render_scalar(expr)
+    rows = conn.fetchall(f'SELECT {sql} FROM "sales" ORDER BY sale_id')
     assert [r[0] for r in rows] == ["AB", "AB", "Other", "AB", "Other", "Other"]
 
 

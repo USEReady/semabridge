@@ -59,9 +59,9 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
         ok: res.resolved_count > 0,
         text:
           res.resolved_count > 0
-            ? `${res.provider} resolved & DuckDB-verified ${res.resolved_count} metric(s)` +
+            ? `${res.provider} resolved & SQL-checked ${res.resolved_count} metric(s)` +
               (res.failed_count > 0 ? ` (${res.failed_count} could not be lifted: ${errDetail})` : ".")
-            : `${res.provider} could not lift the metric(s): ${errDetail || "DuckDB verification rejected candidate."}`,
+            : `${res.provider} could not lift the metric(s): ${errDetail || "The SQL check rejected the candidate."}`,
       });
     } catch (err) {
       setAiBanner({ ok: false, text: err.message || "AI resolution failed." });
@@ -104,7 +104,7 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-slate-100">
-            SIR Compilation &amp; DuckDB Symbolic Check:{" "}
+            SIR Compilation &amp; PostgreSQL SQL Check:{" "}
             <span className="text-emerald-300">{dryRunResult.readiness_status.toUpperCase()}</span>
           </h2>
           <p className="text-[11px] font-mono text-slate-400">
@@ -156,7 +156,7 @@ export function DryRunSummaryCard({ projectId, dryRunResult, onDryRunUpdated, on
       {dryRunResult.symbolic_verification?.failed_metrics?.length > 0 && (
         <div className="p-3 rounded-md bg-rose-950/50 border border-rose-700/50 text-xs space-y-1.5">
           <div className="font-semibold text-rose-200">
-            DuckDB Symbolic Verification Failed ({dryRunResult.symbolic_verification.failed_metrics.length} metric(s))
+            PostgreSQL SQL Check Failed ({dryRunResult.symbolic_verification.failed_metrics.length} metric(s))
           </div>
           {dryRunResult.symbolic_verification.failed_metrics.map((fm) => (
             <div key={fm.metric_id} className="font-mono text-[11px] text-rose-300 break-words">

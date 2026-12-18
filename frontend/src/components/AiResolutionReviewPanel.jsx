@@ -46,7 +46,7 @@ export function AiResolutionReviewPanel({
       if (res.dry_run && onDryRunUpdated) onDryRunUpdated(res.dry_run);
       setEditingId(null);
     } catch (err) {
-      setRowErr((prev) => ({ ...prev, [metricId]: err.message || "Invalid JSON or DuckDB verification failed." }));
+      setRowErr((prev) => ({ ...prev, [metricId]: err.message || "Invalid JSON or SQL check failed." }));
     } finally {
       setBusyId(null);
     }
@@ -156,7 +156,7 @@ export function AiResolutionReviewPanel({
                       o.lifted ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"
                     }`}
                   >
-                    {o.lifted ? (o.edited ? "Edited · DuckDB Verified" : "AI Resolved · DuckDB Verified") : "Could not lift"}
+                    {o.lifted ? (o.edited ? "Edited · SQL Check Passed" : "AI Resolved · SQL Check Passed") : "Could not lift"}
                   </span>
                   {o.lifted && (
                     <span
@@ -219,7 +219,7 @@ export function AiResolutionReviewPanel({
                   {o.lifted ? (
                     <div className="text-emerald-300 break-words">{o.rendered_sql || "Verified SIR MetricExpr"}</div>
                   ) : (
-                    <div className="text-rose-300 break-words">{o.error || "Rejected by DuckDB verifier."}</div>
+                    <div className="text-rose-300 break-words">{o.error || "Rejected by the SQL check."}</div>
                   )}
                 </div>
               </div>
@@ -227,7 +227,7 @@ export function AiResolutionReviewPanel({
               {isEditing && (
                 <div className="space-y-2 pt-1">
                   <div className="text-[10px] text-slate-400">
-                    Edit SIR <span className="font-mono">MetricExpr</span> JSON (validated by Pydantic + 50ms DuckDB check on save):
+                    Edit SIR <span className="font-mono">MetricExpr</span> JSON (validated by Pydantic + PostgreSQL SQL check on save):
                   </div>
                   <textarea
                     aria-label={`SIR MetricExpr JSON for ${o.source_name || o.metric_id}`}

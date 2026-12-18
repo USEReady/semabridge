@@ -1,6 +1,6 @@
-"""Numeric oracle: DAX measures -> SIR -> DuckDB SQL compared against hand-computed DAX results.
+"""Numeric oracle: DAX measures -> SIR -> PostgreSQL SQL compared against hand-computed DAX results.
 
-A small star schema with NULLs and two years of dates is loaded into DuckDB. Every expected
+A small star schema with NULLs and two years of dates is loaded into PostgreSQL (temporary tables). Every expected
 value below is computed by hand from DAX semantics (BLANK handling, DIVIDE, NOT, DISTINCTCOUNT
 counting BLANK) per Product[color] group, then compared with the SQL the real pipeline emits.
 """
@@ -10,7 +10,6 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Dict, Optional
 
-import duckdb
 import pytest
 
 from semabridge.engine.post_deploy import demote_unrenderable_metrics
@@ -28,6 +27,7 @@ from semabridge.sir import (
     UnresolvedExpr,
 )
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect
+from semabridge.verifier.scratch_db import ScratchDb
 from semabridge.verifier.fixtures import build_star_from_clause
 
 T = SIRDataType
@@ -160,23 +160,22 @@ def _build_model(formulas: Dict[str, str]) -> SIRModel:
 
 
 @pytest.fixture(scope="module")
-def conn() -> duckdb.DuckDBPyConnection:
-    con = duckdb.connect(":memory:")
-    con.execute('CREATE TABLE "product" (product_id INTEGER, color VARCHAR, price DOUBLE)')
-    con.execute(
-        'CREATE TABLE "sales" (sale_id INTEGER, product_id INTEGER, order_date DATE, amount DOUBLE, '
+def conn(scratch_db: ScratchDb) -> ScratchDb:
+    """The oracle star schema as temporary tables in the test PostgreSQL database (rolled back afterwards)."""
+    scratch_db.execute('CREATE TEMPORARY TABLE "product" (product_id INTEGER, color VARCHAR, price DOUBLE PRECISION)')
+    scratch_db.execute(
+        'CREATE TEMPORARY TABLE "sales" (sale_id INTEGER, product_id INTEGER, order_date DATE, amount DOUBLE PRECISION, '
         "qty INTEGER, customer VARCHAR, returned BOOLEAN)"
     )
-    con.executemany('INSERT INTO "product" VALUES (?, ?, ?)', PRODUCT_ROWS)
-    con.executemany('INSERT INTO "sales" VALUES (?, ?, ?, ?, ?, ?, ?)', SALES_ROWS)
-    yield con
-    con.close()
+    scratch_db.insert_rows('"product"', PRODUCT_ROWS)
+    scratch_db.insert_rows('"sales"', SALES_ROWS)
+    return scratch_db
 
 
-def _by_color(con: duckdb.DuckDBPyConnection, model: SIRModel, metric_id: str) -> Dict[str, Any]:
-    sql = SqlAstRenderer(SqlDialect.DUCKDB, model=model).render_metric(model.metric_map()[metric_id].expr)
+def _by_color(con: ScratchDb, model: SIRModel, metric_id: str) -> Dict[str, Any]:
+    sql = SqlAstRenderer(SqlDialect.POSTGRES, model=model).render_metric(model.metric_map()[metric_id].expr)
     from_clause, _ = build_star_from_clause(model, "sales", {"product"})
-    rows = con.execute(f'SELECT "product"."color", {sql} FROM {from_clause} GROUP BY 1').fetchall()
+    rows = con.fetchall(f'SELECT "product"."color", {sql} FROM {from_clause} GROUP BY 1')
     return {color: value for color, value in rows}
 
 
@@ -191,14 +190,14 @@ def _assert_groups(actual: Dict[str, Any], expected: Dict[str, Optional[float]],
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
-def test_measure_matches_hand_computed_dax_per_group(conn: duckdb.DuckDBPyConnection, name: str) -> None:
+def test_measure_matches_hand_computed_dax_per_group(conn: ScratchDb, name: str) -> None:
     model = _build_model(MEASURES)
     metric = model.metric_map()[_mid(name)]
     assert metric.is_deployable, f"{name} unexpectedly not deployable: {metric.expr}"
     _assert_groups(_by_color(conn, model, metric.metric_id), EXPECTED[name], name)
 
 
-def test_distinctcount_counts_blank_as_a_value(conn: duckdb.DuckDBPyConnection) -> None:
+def test_distinctcount_counts_blank_as_a_value(conn: ScratchDb) -> None:
     model = _build_model({"Customers": "DISTINCTCOUNT(Sales[customer])"})
     actual = _by_color(conn, model, "customers")
     for color, want in DISTINCTCOUNT_EXPECTED.items():
@@ -238,7 +237,7 @@ def test_not_over_text_operand_fails_closed() -> None:
     assert isinstance(expr, UnresolvedExpr) and "NOT" in expr.reason_detail
 
 
-def test_divide_alternate_only_applies_to_zero_or_blank_denominator(conn: duckdb.DuckDBPyConnection) -> None:
+def test_divide_alternate_only_applies_to_zero_or_blank_denominator(conn: ScratchDb) -> None:
     formulas = {"Total": MEASURES["Total"], "Rows": MEASURES["Rows"], "Big Only": MEASURES["Big Only"]}
     model = _build_model({**formulas, "Blank Num": "DIVIDE([Big Only], [Rows], 99)"})
     actual = _by_color(conn, model, "blank_num")

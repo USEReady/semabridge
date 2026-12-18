@@ -35,7 +35,7 @@ def ai_resolve_unresolved_metrics(
     request: Request,
     actor: RequestActor = Depends(get_actor),
 ) -> Dict[str, Any]:
-    """Resolve one or all unresolved Dry-Run metrics using Claude (default) + DuckDB guardrails."""
+    """Resolve one or all unresolved Dry-Run metrics using Claude (default) + SQL-check guardrails."""
     c = _container(request)
     with external_errors_as_400(f"AI resolve on project {project_id}"):
         return ai_resolve.resolve_unresolved_metrics_with_ai(

@@ -1,4 +1,4 @@
-"""Unit tests for Slice 1 (3-Layer SIR, Merkle Diff, DropLedger, DuckDB Verifier)
+"""Unit tests for Slice 1 (3-Layer SIR, Merkle Diff, DropLedger, Symbolic Verifier)
 and Slice 2 (Bidirectional SPI Registry, Safe-Deploy Leases, Journals & Reconcile).
 """
 
@@ -168,7 +168,7 @@ def _sample_star_model() -> SIRModel:
     )
 
 
-def test_duckdb_symbolic_verifier_executes_under_250ms_and_handles_edge_cases() -> None:
+def test_symbolic_verifier_handles_edge_cases() -> None:
     model = _sample_star_model()
     report = verify_model_symbolically(model)
     assert report.passed is True

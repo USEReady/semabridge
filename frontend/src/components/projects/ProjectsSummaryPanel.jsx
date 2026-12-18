@@ -147,7 +147,7 @@ export function ProjectsSummaryPanel({ projects = [], runs = [], onSelectProject
                 measures lifted with SIR AI resolver
               </div>
               <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-                Verified in DuckDB symbolic engine
+                Checked on PostgreSQL before deploy
               </div>
             </div>
 

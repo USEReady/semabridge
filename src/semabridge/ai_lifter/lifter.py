@@ -5,7 +5,7 @@ Never emits raw target warehouse SQL:
    to emit structured SIR MetricExpr JSON.
 2. Validates the JSON strictly against Pydantic's discriminated MetricExpr schema
    and verifies all referenced tables/columns exist in the SIRModel.
-3. Runs the 50ms embedded DuckDB symbolic star-schema verifier; if verification
+3. Runs the symbolic star-schema verifier (PostgreSQL scratch tables); if verification
    fails, keeps the original UnresolvedExpr in the DropLedger (zero silent approximation).
 """
 
@@ -125,7 +125,7 @@ def _parse_and_verify_candidate(
     metric: SIRMetric,
     working: SIRModel,
 ) -> Tuple[SIRModel, MetricExpr, str]:
-    """Parse, normalize, validate, and DuckDB-verify one LLM MetricExpr candidate."""
+    """Parse, normalize, validate, and SQL-verify one LLM MetricExpr candidate."""
     raw_json = _extract_json_object(raw_text)
     parsed = _normalize_candidate_json(json.loads(raw_json))
     candidate_expr = _METRIC_ADAPTER.validate_python(parsed)
@@ -144,7 +144,7 @@ def _parse_and_verify_candidate(
     ver = verify_model_symbolically(probe_model)
     m_ver = next((r for r in ver.metric_results if r.metric_id == metric.metric_id), None)
     if m_ver is None or not m_ver.passed:
-        err_msg = m_ver.error if m_ver else "DuckDB symbolic check did not validate candidate"
+        err_msg = m_ver.error if m_ver else "Symbolic SQL check did not validate candidate"
         raise ValueError(err_msg)
     return probe_model, candidate_expr, m_ver.rendered_sql
 

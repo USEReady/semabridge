@@ -1,8 +1,8 @@
-"""Embedded DuckDB 50ms Symbolic Star-Schema Verifier.
+"""Symbolic Star-Schema Verifier (the Dry-Run checks), run on a PostgreSQL scratch database.
 
 Generates synthetic edge-case micro-fixtures (NULLs, zero denominators, negative
-numbers, duplicate fact keys, boundary dates) inside an in-memory DuckDB instance
-to verify before cloud deployment:
+numbers, duplicate fact keys, boundary dates) in temporary tables that are rolled back
+afterwards (see ``scratch_db``), to verify before cloud deployment:
 1. Active star/snowflake join graphs never introduce accidental row fan-out.
 2. Every deployable SIRMetric compiles and executes cleanly across NULL/zero edge cases.
 3. Optional Neuro-Symbolic AI candidate SIR expressions match reference expressions.
@@ -14,14 +14,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Tuple
 
-import duckdb
-
 from semabridge.sir.graph import SIRMetric, SIRModel
 from semabridge.sir.metrics import MetricExpr, TimeShift, collect_lineage
 from semabridge.sql_ast.dialect import SqlDialect, quote_ident
 from semabridge.sql_ast.renderer import SIRRenderError, SqlAstRenderer
 from semabridge.sql_ast.windows import NativeWindowSpec, native_window_spec
 from semabridge.verifier.fixtures import build_star_from_clause, materialize_calculated_columns, seed_star_schema
+from semabridge.verifier.scratch_db import ScratchDb, VerifierSqlError, check_error_text, open_scratch_db
 
 
 @dataclass(frozen=True)
@@ -60,7 +59,7 @@ def _needed_tables(model: SIRModel, metric: SIRMetric, expr: MetricExpr) -> set[
 
 
 def _verify_native_window(
-    conn: duckdb.DuckDBPyConnection,
+    conn: ScratchDb,
     model: SIRModel,
     renderer: SqlAstRenderer,
     metric: SIRMetric,
@@ -78,10 +77,10 @@ def _verify_native_window(
     if tbl is None or col is None:
         raise SIRRenderError(f"Native window order column '{order.table_id}.{order.column_id}' does not exist.")
     inner_sql = renderer.render_metric(spec.inner)
-    date_sql = f"{quote_ident(tbl.table_id, SqlDialect.DUCKDB)}.{quote_ident(col.column_id, SqlDialect.DUCKDB)}"
+    date_sql = f"{quote_ident(tbl.table_id, SqlDialect.POSTGRES)}.{quote_ident(col.column_id, SqlDialect.POSTGRES)}"
     from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
     fanout.extend(w for w in warnings if w not in fanout)
-    conn.execute(f"SELECT {inner_sql} AS inner_val, MAX({date_sql}) AS max_date FROM {from_clause}").fetchone()
+    conn.fetchone(f"SELECT {inner_sql} AS inner_val, MAX({date_sql}) AS max_date FROM {from_clause}")
     if spec.semiadditive is not None:
         window = f"semi-additive ({spec.semiadditive} date per group)"
     else:
@@ -99,7 +98,7 @@ def _verify_native_window(
 
 
 def _verify_metric(
-    conn: duckdb.DuckDBPyConnection,
+    conn: ScratchDb,
     model: SIRModel,
     renderer: SqlAstRenderer,
     metric: SIRMetric,
@@ -116,7 +115,7 @@ def _verify_metric(
     sql_expr = renderer.render_metric(metric.expr)
     from_clause, warnings = build_star_from_clause(model, metric.home_table_id, _needed_tables(model, metric, metric.expr))
     fanout.extend(w for w in warnings if w not in fanout)
-    row = conn.execute(f"SELECT {sql_expr} AS metric_val FROM {from_clause}").fetchone()
+    row = conn.fetchone(f"SELECT {sql_expr} AS metric_val FROM {from_clause}")
     return MetricVerificationResult(
         metric_id=metric.metric_id,
         passed=True,
@@ -126,10 +125,9 @@ def _verify_metric(
 
 
 def verify_model_symbolically(model: SIRModel) -> SymbolicVerificationReport:
-    """Verify a SIRModel in <50ms using an isolated in-memory DuckDB star schema."""
+    """Verify a SIRModel on an isolated, rolled-back PostgreSQL star schema of temporary tables."""
     started = time.perf_counter()
-    conn = duckdb.connect(":memory:")
-    try:
+    with open_scratch_db() as conn:
         seed_star_schema(conn, model)
         all_fanout_warnings: List[str] = []
         results: List[MetricVerificationResult] = []
@@ -144,7 +142,7 @@ def verify_model_symbolically(model: SIRModel) -> SymbolicVerificationReport:
                 )
             )
 
-        renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=model)
+        renderer = SqlAstRenderer(SqlDialect.POSTGRES, model=model)
         ordered_metrics, cycles = model.topological_metrics()
         cycle_members = {m_id for cyc in cycles for m_id in cyc}
         for metric in ordered_metrics:
@@ -162,9 +160,11 @@ def verify_model_symbolically(model: SIRModel) -> SymbolicVerificationReport:
                 continue
             try:
                 results.append(_verify_metric(conn, model, renderer, metric, all_fanout_warnings))
-            except (SIRRenderError, duckdb.Error) as exc:
+            except (SIRRenderError, VerifierSqlError) as exc:
                 results.append(
-                    MetricVerificationResult(metric_id=metric.metric_id, passed=False, rendered_sql="", error=str(exc))
+                    MetricVerificationResult(
+                        metric_id=metric.metric_id, passed=False, rendered_sql="", error=check_error_text(exc)
+                    )
                 )
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
@@ -175,8 +175,6 @@ def verify_model_symbolically(model: SIRModel) -> SymbolicVerificationReport:
             fanout_warnings=tuple(all_fanout_warnings),
             metric_results=tuple(results),
         )
-    finally:
-        conn.close()
 
 
 def check_metric_equivalence(

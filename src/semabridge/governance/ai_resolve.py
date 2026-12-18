@@ -127,7 +127,7 @@ def resolve_unresolved_metrics_with_ai(
     actor_creds: Optional[RunCredentials] = None,
     llm_client: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Resolve one or all UnresolvedExpr metrics via Claude (default) + DuckDB verification."""
+    """Resolve one or all UnresolvedExpr metrics via Claude (default) + SQL-check verification."""
     proj, target_cfg, sir_model = _load_project_sir(
         store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds
     )
@@ -234,7 +234,7 @@ def update_ai_resolved_metric(
     tenant_id: str = "default",
     actor_creds: Optional[RunCredentials] = None,
 ) -> Dict[str, Any]:
-    """Validate a human-edited MetricExpr JSON (Pydantic + DuckDB + target render), save it approved, re-run Dry-Run."""
+    """Validate a human-edited MetricExpr JSON (Pydantic + SQL check + target render), save it approved, re-run Dry-Run."""
     proj, target_cfg, sir_model = _load_project_sir(
         store, settings, registry, project_id=project_id, actor_id=actor_id, tenant_id=tenant_id, actor_creds=actor_creds
     )
@@ -257,7 +257,7 @@ def update_ai_resolved_metric(
     ver = verify_model_symbolically(probe)
     m_ver = next((r for r in ver.metric_results if r.metric_id == metric_id), None)
     if m_ver is None or not m_ver.passed:
-        raise ValueError(f"DuckDB verification failed: {m_ver.error if m_ver else 'metric check did not pass'}")
+        raise ValueError(f"SQL check failed: {m_ver.error if m_ver else 'metric check did not pass'}")
     render_error = _target_render_error(probe, metric_id, proj["target_plugin"], registry, target_cfg)
     if render_error is not None:
         raise ValueError(render_error)

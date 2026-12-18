@@ -19,7 +19,7 @@ from semabridge.sir.types import (
     AggOp, DivideByZeroPolicy, MetricBinaryOperator, ScalarFuncName, StatOp,
 )
 from semabridge.sql_ast.dialect import (
-    SqlDialect, quote_ident, render_data_type, render_date_binary_op,
+    SqlDialect, float_sql_type, pg_round, quote_ident, render_data_type, render_date_binary_op,
     render_literal, render_scalar_func_sql, scalar_temporal_type,
 )
 from semabridge.sql_ast.errors import SIRRenderError, SIRWindowRenderError
@@ -31,7 +31,7 @@ _BARE_ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
 class SqlAstRenderer:
-    """Renders typed SIR expressions into Snowflake, Databricks, or DuckDB SQL."""
+    """Renders typed SIR expressions into Snowflake, Databricks, or PostgreSQL (Dry-Run checker) SQL."""
 
     def __init__(
         self,
@@ -104,6 +104,8 @@ class SqlAstRenderer:
                 if dt_sql is not None:
                     return dt_sql
             if expr.op.value == "/":
+                if self.dialect == SqlDialect.POSTGRES:  # integer / integer truncates in PostgreSQL; DAX "/" never does
+                    left = f"CAST({left} AS {float_sql_type(self.dialect)})"
                 return f"({left} / NULLIF({right}, 0))"
             return f"({left} {op_sql} {right})"
         if isinstance(expr, ScalarCase):
@@ -152,7 +154,7 @@ class SqlAstRenderer:
         if isinstance(expr, (ExcludedByDesign, UnresolvedExpr)):
             raise SIRRenderError(f"Cannot render non-deployable metric node: {expr.kind}")
         if isinstance(expr, MetricConst):
-            return "CAST(NULL AS DOUBLE)" if expr.value is None else str(expr.value)
+            return f"CAST(NULL AS {float_sql_type(self.dialect)})" if expr.value is None else str(expr.value)
         if isinstance(expr, LocalVarRef):
             if expr.name not in env:
                 raise SIRRenderError(f"Unbound LetBinding variable: {expr.name}")
@@ -180,7 +182,8 @@ class SqlAstRenderer:
             return " ".join(parts)
         if isinstance(expr, Ratio):
             den = sub(expr.denominator)
-            raw = f"(CAST({sub(expr.numerator)} AS DOUBLE) / NULLIF(CAST({den} AS DOUBLE), 0))"
+            dbl = float_sql_type(self.dialect)
+            raw = f"(CAST({sub(expr.numerator)} AS {dbl}) / NULLIF(CAST({den} AS {dbl}), 0))"
             # DAX DIVIDE substitutes only when the denominator is 0 or BLANK; a BLANK numerator stays BLANK.
             if expr.on_zero == DivideByZeroPolicy.ZERO:
                 return f"(CASE WHEN COALESCE({den}, 0) = 0 THEN 0 ELSE {raw} END)"
@@ -245,7 +248,7 @@ class SqlAstRenderer:
     def _render_stat_agg(self, agg: StatAgg, filters: Tuple[ActiveFilter, ...]) -> str:
         """Exact quantiles only: MEDIAN / PERCENTILE_CONT interpolate (DAX MEDIAN, PERCENTILE.INC)."""
         inner = self._filtered_scalar(self.render_scalar(agg.expr), filters)
-        if agg.op == StatOp.MEDIAN and self.dialect != SqlDialect.DATABRICKS:
+        if agg.op == StatOp.MEDIAN and self.dialect == SqlDialect.SNOWFLAKE:
             return f"MEDIAN({inner})"
         if agg.op in {StatOp.MEDIAN, StatOp.PERCENTILE_CONT, StatOp.PERCENTILE_DISC}:
             fn = StatOp.PERCENTILE_CONT if agg.op == StatOp.MEDIAN else agg.op
@@ -253,8 +256,7 @@ class SqlAstRenderer:
             return f"{fn.value.upper()}({q}) WITHIN GROUP (ORDER BY {inner})"
         return f"{agg.op.value.upper()}({inner})"
 
-    @staticmethod
-    def _render_metric_op(op: MetricBinaryOperator, left: str, right: str) -> str:
+    def _render_metric_op(self, op: MetricBinaryOperator, left: str, right: str) -> str:
         if op == MetricBinaryOperator.COALESCE:
             return f"COALESCE({left}, {right})"
         if op == MetricBinaryOperator.MIN_OF:
@@ -268,6 +270,8 @@ class SqlAstRenderer:
         if op == MetricBinaryOperator.ABS:
             return f"ABS({left})"
         if op == MetricBinaryOperator.ROUND:
+            if self.dialect == SqlDialect.POSTGRES:
+                return pg_round(left, right)
             return f"ROUND({left}, CAST({right} AS INT))"
         if op == MetricBinaryOperator.IS_NULL:
             return f"({left} IS NULL)"

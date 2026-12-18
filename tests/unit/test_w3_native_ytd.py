@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Tuple
 
-import duckdb
 import pytest
 import yaml
 
@@ -35,6 +34,7 @@ from semabridge.sir import (
 )
 from semabridge.sir.drop_ledger import DropLedger
 from semabridge.sql_ast import SIRWindowRenderError, SqlAstRenderer, SqlDialect
+from semabridge.verifier.scratch_db import open_scratch_db
 
 DBX_CFG = {"catalog": "main", "schema": "gold", "staging_schema": "stg"}
 ROWS: List[Tuple[str, float]] = [
@@ -129,7 +129,7 @@ def test_qtd_mtd_share_order_field_and_avoid_name_collisions() -> None:
 
 
 def _emulate_window_measure(spec: Dict[str, Any], measure: str, group_dim_expr: str) -> Dict[str, float]:
-    """Evaluate a metric-view window measure in DuckDB following the documented semantics.
+    """Evaluate a metric-view window measure in PostgreSQL following the documented semantics.
 
     For each group, the anchor is the last ``order`` value in the group (semiadditive: last); the measure
     expr is evaluated over rows with order <= anchor (cumulative) and equal period field (current).
@@ -142,9 +142,6 @@ def _emulate_window_measure(spec: Dict[str, Any], measure: str, group_dim_expr: 
     assert cumulative["semiadditive"] == current["semiadditive"] == "last"
     order_col = dims[cumulative["order"]]
     period_expr = dims[current["order"]].replace(cumulative["order"], order_col)
-    con = duckdb.connect()
-    con.execute("CREATE TABLE sales(amount DOUBLE, order_date DATE)")
-    con.executemany("INSERT INTO sales VALUES (?, CAST(? AS DATE))", [(a, d) for d, a in ROWS])
     sql = f"""
         WITH anchors AS (
             SELECT {group_dim_expr} AS grp, MAX({order_col}) AS anchor FROM sales GROUP BY 1
@@ -154,13 +151,16 @@ def _emulate_window_measure(spec: Dict[str, Any], measure: str, group_dim_expr: 
                          AND {period_expr.replace(order_col, 'r.' + order_col)} = {period_expr.replace(order_col, 'a.anchor')})
         FROM anchors a ORDER BY 1
     """
-    return {str(g): float(v) for g, v in con.execute(sql).fetchall()}
+    with open_scratch_db() as con:
+        con.execute("CREATE TEMPORARY TABLE sales(amount DOUBLE PRECISION, order_date DATE)")
+        con.insert_rows("sales", [(a, d) for d, a in ROWS])
+        return {str(g): float(v) for g, v in con.fetchall(sql)}
 
 
-def test_duckdb_emulation_matches_dax_totalytd_per_month_and_year() -> None:
+def test_postgres_emulation_matches_dax_totalytd_per_month_and_year() -> None:
     spec = _mv_yaml(_model(("sales_ytd", _date())))
-    by_month = _emulate_window_measure(spec, "sales_ytd", "STRFTIME(order_date, '%Y-%m')")
-    by_year = _emulate_window_measure(spec, "sales_ytd", "STRFTIME(order_date, '%Y')")
+    by_month = _emulate_window_measure(spec, "sales_ytd", "TO_CHAR(order_date, 'YYYY-MM')")
+    by_year = _emulate_window_measure(spec, "sales_ytd", "TO_CHAR(order_date, 'YYYY')")
     assert by_month == DAX_YTD_BY_MONTH
     assert by_year == DAX_YTD_BY_YEAR
 

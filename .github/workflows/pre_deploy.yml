@@ -34,6 +34,20 @@ jobs:
   backend-quality-gate:
     name: "Gate 2-4: Backend Compilation & Tests"
     runs-on: ubuntu-latest
+    services:
+      postgres:  # scratch database for the Dry-Run checks (semabridge.verifier); temporary tables only
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: sbtest
+          POSTGRES_PASSWORD: sbtest
+          POSTGRES_DB: semabridge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sbtest"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SEMABRIDGE_VERIFIER_DATABASE_URL: "postgresql://sbtest:sbtest@127.0.0.1:5432/semabridge_test"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

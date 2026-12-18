@@ -10,13 +10,13 @@ qty values Red 1, 2, 1 / Blue 3, 4 / Green 5. "Big Only" and "Big Flag" are BLAN
 
 from __future__ import annotations
 
-import duckdb
 import pytest
 
 from semabridge.formula.compiler import DaxToSirCompiler
 from semabridge.formula.parser import DaxBinOp, DaxColRef, DaxLit, DaxSyntaxError, DaxUnOp, parse_dax_formula
 from semabridge.sir import SIRColumn, SIRDataType, SIRTable, UnresolvedExpr
 from semabridge.sql_ast import SqlAstRenderer, SqlDialect
+from semabridge.verifier.scratch_db import ScratchDb
 from test_w2_numeric_oracle import MEASURES, _assert_groups, _build_model, _by_color, conn  # noqa: F401
 
 BASE = {name: MEASURES[name] for name in ("Total", "Rows", "Big Only", "Big Flag")}
@@ -54,7 +54,7 @@ def test_double_right_bracket_is_a_literal_bracket_in_a_name() -> None:
     assert parse_dax_formula("[a]]] + 1") == DaxBinOp("+", DaxColRef(None, "a]"), DaxLit(1))
 
 
-# ------------------------------------------------------------------ results match DAX (DuckDB)
+# ------------------------------------------------------------------ results match DAX (PostgreSQL)
 
 CASES = {
     "Sq": ("[Total]^2", {"Red": 1225.0, "Blue": 900.0, "Green": 0.0}),
@@ -73,7 +73,7 @@ CASES = {
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
-def test_power_and_literals_match_hand_computed_dax(conn: duckdb.DuckDBPyConnection, name: str) -> None:  # noqa: F811
+def test_power_and_literals_match_hand_computed_dax(conn: ScratchDb, name: str) -> None:  # noqa: F811
     formula, expected = CASES[name]
     model = _build_model({**BASE, name: formula})
     metric = model.metric_map()[name.lower().replace(" ", "_")]

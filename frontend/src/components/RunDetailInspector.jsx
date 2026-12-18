@@ -110,7 +110,7 @@ export function RunDetailInspector({ selected, projectName, routeLabel, onRunRef
           )}
           {activeSummary.symbolic_verification && (
             <span className="px-2.5 py-1 rounded bg-cyan-500/15 text-cyan-300 font-mono text-[11px]">
-              DuckDB Verifier: {activeSummary.symbolic_verification.elapsed_ms}ms
+              PostgreSQL Check: {activeSummary.symbolic_verification.elapsed_ms}ms
             </span>
           )}
         </div>

@@ -52,7 +52,7 @@ def build_preflight_review(
 
     sir_model = src_plugin.extract_to_sir(src_cfg, src_creds)
     sir_model = demote_for_target(sir_model, proj["target_plugin"], tgt_plugin, target_cfg=tgt_cfg)
-    renderer = SqlAstRenderer(SqlDialect.DUCKDB, model=sir_model)
+    renderer = SqlAstRenderer(SqlDialect.POSTGRES, model=sir_model)
 
     # 1. Canonical SQL signature per deployable metric -> detect Duplicate Formulas
     sig_groups: Dict[str, List[SIRMetric]] = {}

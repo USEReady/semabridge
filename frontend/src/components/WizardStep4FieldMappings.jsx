@@ -338,7 +338,7 @@ export function WizardStep4FieldMappings({
         >
           <Sparkles className="w-3.5 h-3.5" />
           {busy
-            ? "Compiling SIR & Verifying in DuckDB..."
+            ? "Compiling SIR & Checking on PostgreSQL..."
             : collisionCount > 0
             ? `Resolve ${collisionCount} Collision(s) to Run Dry-Run`
             : "Save Field Mappings & Run SIR Dry-Run →"}

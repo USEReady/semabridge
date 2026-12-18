@@ -76,7 +76,7 @@ export function PreferencesAndStorageTab({
             <li>• Active Deployment Profile: {runtime?.profile || "local"}</li>
             <li>• Multi-Tenant Isolation: PostgreSQL Row-Level Security (RLS) + Project RBAC</li>
             <li>• Credential Isolation: Immutable RunCredentials (0 runtime os.environ mutations)</li>
-            <li>• Pre-Deploy Verifier: Embedded In-Memory DuckDB Symbolic AST Verifier (~50ms)</li>
+            <li>• Pre-Deploy Verifier: Symbolic SQL check on PostgreSQL temporary tables (nothing kept)</li>
             <li>• Sync Topology: Strictly Bidirectional BI Layer ↔ Data Semantic Layer</li>
           </ul>
         </div>

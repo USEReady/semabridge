@@ -80,7 +80,7 @@ export function SyncScheduleCard({ projectId, onRunCompleted }) {
               Scheduled Upsert Sync (Fail-Closed Dry-Run → Deploy)
             </div>
             <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              Runs Dry-Run first; skips DDL if unchanged, halts before deploy on DuckDB failure or breaking removals, and auto-pauses after 3 consecutive failures.
+              Runs Dry-Run first; skips DDL if unchanged, halts before deploy on a failed SQL check or breaking removals, and auto-pauses after 3 consecutive failures.
             </div>
           </div>
         </div>
