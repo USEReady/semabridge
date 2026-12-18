@@ -7,11 +7,14 @@ import json
 import logging
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from sqlalchemy import select
+
 from semabridge.engine.plan_validator import validate_compiled_plan
 from semabridge.engine.power_query_materialization import apply_power_query_materializations, plugin_fqn_resolver
 from semabridge.engine.relationship_semantics import relationship_demotions, relationship_issues
 from semabridge.sir import MetricExpr, SIRModel, TableKind, UnresolvedExpr
 from semabridge.spi import CompiledArtifacts, EndpointRole, RunCredentials
+from semabridge.store import ControlPlaneStore, RunJobRow
 from semabridge.sql_ast import SIRRenderError, SIRWindowRenderError, SqlAstRenderer, SqlDialect, native_window_spec
 
 logger = logging.getLogger(__name__)
@@ -257,3 +260,28 @@ def run_target_post_deploy(
             saved_cfg["genie_space_id"] = result["space_id"]
             project_row.target_config_json = json.dumps(saved_cfg)
     return result
+
+
+_POST_DEPLOY_LOOKBACK_RUNS = 20
+
+
+def post_deploy_needs_retry(store: ControlPlaneStore, project_id: str, tenant_id: str) -> bool:
+    """For an unchanged sync: True unless the latest recorded post-deploy result (e.g. Genie Space) succeeded.
+
+    With no recorded result (hook disabled, or older runs) the hook runs; a disabled hook returns at once.
+    """
+    with store.session(tenant_id) as sess:
+        rows = sess.scalars(
+            select(RunJobRow.summary_json)
+            .where(RunJobRow.tenant_id == tenant_id, RunJobRow.project_id == project_id, RunJobRow.run_kind == "sync")
+            .order_by(RunJobRow.created_at.desc())
+            .limit(_POST_DEPLOY_LOOKBACK_RUNS)
+        ).all()
+    for raw in rows:
+        try:
+            post_deploy = json.loads(raw or "{}").get("post_deploy")
+        except (json.JSONDecodeError, AttributeError):
+            continue
+        if isinstance(post_deploy, dict) and post_deploy.get("status"):
+            return post_deploy["status"] == "failed"
+    return True

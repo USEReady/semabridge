@@ -11,6 +11,14 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import httpx
 
 from semabridge.endpoints.data.databricks.discovery import _resolve_dbx_token
+from semabridge.endpoints.data.databricks.genie_http import (
+    MAX_ATTEMPTS,
+    failed_result,
+    is_retryable,
+    send_space,
+    success_result,
+    wait_before_retry,
+)
 from semabridge.sir import SIRModel
 from semabridge.spi import RunCredentials
 
@@ -62,6 +70,8 @@ def build_genie_serialized_space(
     instruction_lines: List[str] = [
         f"Semantic model '{model.name}' managed by SemaBridge.",
         f"Always query the Unity Catalog Metric View '{fqn}' using MEASURE(<metric_name>) for KPIs.",
+        "Use each measure exactly as defined. Do not add filters the question does not ask for "
+        "(for example latest date, latest period or top N); aggregate over all rows that match the question.",
     ]
     for m in deployable[:25]:
         label = m.presentation.label or m.source_name
@@ -305,19 +315,6 @@ def ensure_genie_space_on_deploy(
             }
 
         marker = ownership_marker(model, config)
-        target = resolve_genie_target(host, token, configured_space_id, title, marker)
-        if not target.ok:
-            return {
-                "provider": "databricks_genie",
-                "status": "failed",
-                "space_id": configured_space_id,
-                "title": title,
-                "url": "",
-                "error": target.detail,
-                "warnings": list(target.warnings),
-            }
-        target_space_id = target.space_id
-
         serialized = json.dumps(build_genie_serialized_space(model, fqn, config))
         body = {
             "title": title,
@@ -327,44 +324,29 @@ def ensure_genie_space_on_deploy(
         }
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-        if target_space_id:
-            resp = httpx.patch(
-                f"https://{host}/api/2.0/genie/spaces/{target_space_id}",
-                headers=headers,
-                json=body,
-                timeout=30.0,
-            )
-            action_done = "updated"
-        else:
-            resp = httpx.post(
-                f"https://{host}/api/2.0/genie/spaces",
-                headers=headers,
-                json=body,
-                timeout=30.0,
-            )
-            action_done = "created"
-
-        if resp.status_code >= 400:
-            return {
-                "provider": "databricks_genie",
-                "status": "failed",
-                "space_id": configured_space_id,
-                "title": title,
-                "url": "",
-                "error": _api_error(resp),
-                "warnings": list(target.warnings),
-            }
-        data = resp.json() if resp.content else {}
-        space_id = str(data.get("space_id") or data.get("id") or target_space_id)
-        return {
-            "provider": "databricks_genie",
-            "status": action_done,
-            "space_id": space_id,
-            "title": title,
-            "url": f"https://{host}/genie/rooms/{space_id}" if space_id else "",
-            "error": "",
-            "warnings": list(target.warnings),
-        }
+        last_error = ""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            # Resolved again before every attempt: a create that timed out may still have made the space,
+            # and the retry must then update it rather than create a duplicate.
+            target = resolve_genie_target(host, token, configured_space_id, title, marker)
+            if not target.ok:
+                return failed_result(configured_space_id, title, target.detail, target.warnings, attempt)
+            resp = None
+            try:
+                resp = send_space(host, headers, body, target.space_id)
+            except httpx.TransportError as exc:
+                last_error = f"Unable to reach Databricks Genie API: {exc}"
+            else:
+                if resp.status_code < 400:
+                    return success_result(host, title, resp, target.space_id, target.warnings, attempt)
+                last_error = _api_error(resp)
+                if not is_retryable(resp):
+                    return failed_result(configured_space_id, title, last_error, target.warnings, attempt)
+            if attempt < MAX_ATTEMPTS:
+                wait_before_retry(resp, attempt)
+        return failed_result(
+            configured_space_id, title, f"{last_error} (gave up after {MAX_ATTEMPTS} attempts)", target.warnings, MAX_ATTEMPTS
+        )
     except Exception as exc:
         return {
             "provider": "databricks_genie",

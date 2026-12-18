@@ -17,7 +17,9 @@ from semabridge.ai_lifter import apply_ai_resolutions_to_sir
 from semabridge.ai_lifter.lifter import ai_resolution_flags
 from semabridge.endpoints.data.core.lease_store import bind_deploy_abort_check, bind_lease_journal_store
 from semabridge.engine.deploy_bookkeeping import record_deployment
-from semabridge.engine.post_deploy import compute_plan_digest, demote_for_target, run_target_post_deploy, run_target_post_deploy_precheck
+from semabridge.engine.post_deploy import (
+    compute_plan_digest, demote_for_target, post_deploy_needs_retry, run_target_post_deploy, run_target_post_deploy_precheck,
+)
 from semabridge.engine.readiness import SyncReadinessGateError, assert_sync_ready, compute_readiness_fingerprint, record_dry_run_readiness
 from semabridge.engine.run_heartbeat import RunCancelledError, RunGuard, RunOwnershipLostError, run_heartbeat
 from semabridge.sir import DropLedger, SIRModel, apply_field_overrides_to_sir, apply_ontology_overrides, compute_merkle_snapshot, diff_sir_models
@@ -301,13 +303,24 @@ class SyncEngine:
         assert_sync_ready(self.store, project_id, tenant_id, actor, fingerprint)
 
         if prior_snap_row is not None and merkle_diff.is_clean and not force_full_override:
+            post_deploy, post_warnings = None, []
+            if post_deploy_needs_retry(self.store, project_id, tenant_id):
+                # Model unchanged, so no DDL; only the post-deploy step (e.g. a failed Genie Space) is tried again.
+                post_deploy, post_warnings = self._run_post_deploy(
+                    tgt_plugin, sir_model, proj.get("deployed_view_fqn") or primary_view_fqn, target_cfg, tgt_creds,
+                    project_id, tenant_id, actor,
+                )
             summary = {
                 "run_id": run_id or f"sync-{uuid.uuid4().hex[:8]}", "project_id": project_id, "run_kind": "sync",
                 "status": "succeeded", "deploy_status": "skipped_unchanged", "sync_mode": "upsert_noop",
                 "executed_sql_steps": 0, "deployed_view": proj.get("deployed_view_fqn") or primary_view_fqn,
                 "merkle_diff": {"is_clean": True, "dirty_metrics": []}, "mappings": mappings_preview,
                 "name_changes": renames, "drop_ledger": drop_ledger.model_dump(mode="json"),
-                "warnings": ["Target model is already up to date — skipped DDL (Upsert mode). Enable 'Force Full Override' to redeploy."],
+                "warnings": [
+                    "Target model is already up to date — skipped DDL (Upsert mode). Enable 'Force Full Override' to redeploy.",
+                    *post_warnings,
+                ],
+                **({"post_deploy": post_deploy} if post_deploy is not None else {}),
             }
             self._finalize_job(run_id, tenant_id, owner, "succeeded", summary, "")
             return summary

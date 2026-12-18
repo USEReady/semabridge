@@ -147,6 +147,7 @@ def test_ensure_genie_space_create_update_and_failure_isolation() -> None:
     with (
         patch("semabridge.endpoints.data.databricks.genie.httpx.get", return_value=_mock_resp(200, {"space_id": "sp-existing"})),
         patch("semabridge.endpoints.data.databricks.genie.httpx.patch", return_value=_mock_resp(500, {"error": "boom"})),
+        patch("semabridge.endpoints.data.databricks.genie_http._sleep"),
     ):
         failed = ensure_genie_space_on_deploy(model, "main.analytics.mv", cfg_upd, creds)
     assert failed["status"] == "failed"
